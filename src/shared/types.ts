@@ -120,6 +120,13 @@ export interface DocChunkInput {
   content: string
 }
 
+export interface ReadingDay {
+  day: string
+  docId: string
+  title: string
+  durationMs: number
+}
+
 export interface TocItem {
   id: string
   title: string
@@ -313,6 +320,8 @@ export interface BanduApi {
   resetDocumentCover: (docId: string) => Promise<void>
   setDocumentFavorite: (docId: string, isFavorite: boolean) => Promise<void>
   markDocumentOpened: (docId: string) => Promise<number>
+  recordReadingInterval: (docId: string, start: number, end: number) => Promise<void>
+  listReadingDays: (month: string) => Promise<ReadingDay[]>
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) => Promise<void>
   searchDocChunks: (docId: string, query: string, limit?: number) => Promise<DocChunk[]>
   updateScrollPos: (docId: string, scrollPos: number, pdfPage?: number, readingPercent?: number) => Promise<void>

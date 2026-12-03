@@ -15,6 +15,7 @@ import type {
   NoteMarkStyle,
   NoteRecord,
   SearchSource,
+  ReadingDay,
   UpdateNoteInput
 } from '../shared/types'
 
@@ -175,6 +176,14 @@ export class LibraryDatabase {
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS reading_days (
+        day TEXT NOT NULL,
+        doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        duration_ms INTEGER NOT NULL CHECK (duration_ms > 0),
+        PRIMARY KEY (day, doc_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_reading_days_doc ON reading_days(doc_id);
+
       CREATE TABLE IF NOT EXISTS document_covers (
         doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
         id TEXT NOT NULL,
@@ -332,6 +341,49 @@ export class LibraryDatabase {
     const now = Date.now()
     this.db.prepare('UPDATE documents SET last_opened_at = ? WHERE id = ?').run(now, docId)
     return now
+  }
+
+  recordReadingInterval(docId: string, start: number, end: number): void {
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 ||
+        end <= start || end - start > 30_000 || end > 8.64e15) return
+
+    const upsert = this.db.prepare(`
+      INSERT INTO reading_days (day, doc_id, duration_ms)
+      SELECT ?, id, ? FROM documents WHERE id = ?
+      ON CONFLICT(day, doc_id) DO UPDATE SET duration_ms = duration_ms + excluded.duration_ms
+    `)
+
+    this.db.exec('BEGIN')
+    try {
+      let cursor = start
+      while (cursor < end) {
+        const date = new Date(cursor)
+        const year = date.getFullYear()
+        const month = date.getMonth()
+        const day = date.getDate()
+        const localDay = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+        date.setHours(24, 0, 0, 0)
+        const boundary = date.getTime()
+        const sliceEnd = boundary > cursor ? Math.min(end, boundary) : end
+        upsert.run(localDay, sliceEnd - cursor, docId)
+        cursor = sliceEnd
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  listReadingDays(month: string): ReadingDay[] {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return []
+    const rows = this.db.prepare(`
+      SELECT day, doc_id AS docId, documents.title, duration_ms AS durationMs
+      FROM reading_days JOIN documents ON documents.id = reading_days.doc_id
+      WHERE day BETWEEN ? AND ?
+      ORDER BY day, duration_ms DESC, documents.title, doc_id
+    `).all(`${month}-01`, `${month}-31`) as unknown as ReadingDay[]
+    return rows.map((row) => ({ ...row }))
   }
 
   updateScrollPos(docId: string, scrollPos: number, pdfPage?: number, readingPercent?: number): void {

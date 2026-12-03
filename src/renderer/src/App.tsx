@@ -31,6 +31,8 @@ import { FlowReader } from './components/FlowReader'
 import { LeftDrawer } from './components/LeftDrawer'
 import { NoteHoverCard } from './components/NoteHoverCard'
 import { PdfReader } from './components/PdfReader'
+import { ReaderDock } from './components/ReaderDock'
+import { ReaderOutline } from './components/ReaderOutline'
 import { RightDrawer } from './components/RightDrawer'
 import type { AttachedTutorContext } from './components/RightDrawer'
 import { SelectionPopover } from './components/SelectionPopover'
@@ -96,10 +98,8 @@ export const App: React.FC = () => {
   const [chunks, setChunks] = useState<DocChunk[]>([])
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
 
-  // Default: paper-first, both drawers collapsed
-  const [leftOpen, setLeftOpen] = useState(false)
-  const [rightOpen, setRightOpen] = useState(false)
-  const [leftTab, setLeftTab] = useState<'outline' | 'docs'>('outline')
+  const [leftOpen, setLeftOpen] = useState(true)
+  const [rightOpen, setRightOpen] = useState(true)
   const [rightTab, setRightTab] = useState<'tutor' | 'notes'>('tutor')
   const [workspaceLayout, setWorkspaceLayout] = useState<WorkspaceLayoutState>(() =>
     loadWorkspaceLayout()
@@ -290,6 +290,14 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', finish)
     window.addEventListener('blur', finish)
   }
+
+  const saveReaderDockShare = useCallback((readerDockShare: number | null): void => {
+    setWorkspaceLayout((previous) => {
+      const next = { ...previous, readerDockShare }
+      saveWorkspaceLayout(next)
+      return next
+    })
+  }, [])
 
   const resetLeftDrawerWidth = (): void => {
     setWorkspaceLayout((prev) => {
@@ -932,28 +940,12 @@ export const App: React.FC = () => {
         >
           <LeftDrawer
             open={leftOpen}
-            activeTab={leftTab}
-            onTabChange={setLeftTab}
             docs={docs}
             activeDoc={activeDoc}
-            toc={toc}
-            chunks={chunks}
-            customPrompts={settings.customPrompts}
             onSelectDoc={(doc) => void openDoc(doc)}
             onImport={() => void handleImportDialog()}
             onDeleteDoc={(docId) => void handleDeleteDoc(docId)}
             onToggleFavorite={(docId, nextFavorite) => void handleToggleFavorite(docId, nextFavorite)}
-            onJumpToToc={(item) => {
-              if (activeDoc?.format === 'pdf' && item.pageNumber) {
-                setPdfPageJump({ page: item.pageNumber, nonce: Date.now() })
-              } else {
-                setTocJumpTarget({ headingId: item.id, nonce: Date.now() })
-              }
-            }}
-            onOutlineSaved={(docId, outlineMd) => {
-              setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, outlineMd } : d)))
-              setActiveDoc((prev) => (prev && prev.id === docId ? { ...prev, outlineMd } : prev))
-            }}
           />
 
           {leftOpen && (
@@ -1094,6 +1086,39 @@ export const App: React.FC = () => {
               setJumpTarget({ anchor: note.anchor, noteId: note.id, nonce: Date.now() })
             }}
             onExportNotes={handleExportNotes}
+            dock={
+              <ReaderDock
+                open={rightOpen}
+                docId={activeDoc.id}
+                share={workspaceLayout.readerDockShare}
+                onShareChange={saveReaderDockShare}
+                onOpenDocument={(docId) => {
+                  const doc = docsRef.current.find((item) => item.id === docId)
+                  if (doc) void openDoc(doc)
+                  else showToast('该文档已不在书架中')
+                }}
+                outline={
+                  <ReaderOutline
+                    key={activeDoc.id}
+                    activeDoc={activeDoc}
+                    toc={toc}
+                    chunks={chunks}
+                    customPrompts={settings.customPrompts}
+                    onJump={(item) => {
+                      if (activeDoc.format === 'pdf' && item.pageNumber) {
+                        setPdfPageJump({ page: item.pageNumber, nonce: Date.now() })
+                      } else {
+                        setTocJumpTarget({ headingId: item.id, nonce: Date.now() })
+                      }
+                    }}
+                    onOutlineSaved={(docId, outlineMd) => {
+                      setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, outlineMd } : d)))
+                      setActiveDoc((prev) => (prev?.id === docId ? { ...prev, outlineMd } : prev))
+                    }}
+                  />
+                }
+              />
+            }
             isFloating={workspaceLayout.rightFloating}
             floatingRect={effectiveFloatingRect}
             workspaceBounds={workspaceBounds}

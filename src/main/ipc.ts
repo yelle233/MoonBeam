@@ -244,6 +244,14 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return db.markDocumentOpened(docId)
   })
 
+  ipcMain.handle('reading:record-interval', (_e, docId: string, start: number, end: number) => {
+    if (typeof docId === 'string') db.recordReadingInterval(docId, start, end)
+  })
+
+  ipcMain.handle('reading:list-days', (_e, month: string) => {
+    return typeof month === 'string' ? db.listReadingDays(month) : []
+  })
+
   ipcMain.handle('doc:save-chunks', (_e, docId: string, chunks: DocChunkInput[]) => {
     db.replaceChunks(docId, chunks)
   })

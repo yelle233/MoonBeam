@@ -942,3 +942,104 @@ test('Viewport virtualization for large flow documents (#25)', async () => {
   )
   assert.ok(paperCss.includes('.flow-vspacer') && paperCss.includes('.flow-vsection'))
 })
+
+test('Reading clock pauses in the background, after five minutes idle, and during suspension', async () => {
+  const { ReadingClock } = await importTypeScript('../src/renderer/src/engine/readingClock.ts')
+  const clock = new ReadingClock(0)
+  assert.equal(clock.tick(10_000), null)
+  assert.equal(clock.setForeground(true, 10_000), null)
+  assert.deepEqual(clock.tick(20_000), { start: 10_000, end: 20_000 })
+  assert.deepEqual(clock.setForeground(false, 22_000), { start: 20_000, end: 22_000 })
+  assert.equal(clock.tick(30_000), null)
+  clock.activity(31_000)
+  assert.equal(clock.tick(35_000), null)
+  clock.setForeground(true, 40_000)
+  for (let time = 50_000; time <= 335_000; time += 10_000) clock.tick(time)
+  assert.deepEqual(clock.tick(345_000), { start: 330_000, end: 340_000 })
+  assert.equal(clock.tick(350_000), null)
+  clock.activity(352_000)
+  assert.deepEqual(clock.tick(360_000), { start: 352_000, end: 360_000 })
+  assert.equal(clock.tick(420_000), null)
+  assert.equal(clock.tick(430_000), null)
+  clock.activity(431_000)
+  assert.deepEqual(clock.tick(440_000), { start: 431_000, end: 440_000 })
+})
+
+test('Reading history totals local days across midnight, survives reopen, and follows document deletion', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-reading-'))
+  const dbPath = path.join(root, 'library.db')
+  let library = new LibraryDatabase(dbPath, root)
+  try {
+    library.insertDocument({ id: 'doc', title: 'Paper', format: 'md', filePath: 'paper.md', fileHash: 'hash' })
+    library.markDocumentOpened('doc')
+    assert.deepEqual(library.listReadingDays('2026-08'), [])
+    const midnight = new Date(2026, 8, 1).getTime()
+    library.recordReadingInterval('doc', midnight - 2500, midnight + 7500)
+    library.recordReadingInterval('doc', midnight + 7500, midnight + 12500)
+    library.recordReadingInterval('missing', midnight, midnight + 2000)
+    library.recordReadingInterval('doc', midnight, midnight + 60_000)
+    library.recordReadingInterval('doc', midnight, midnight - 100)
+    library.close()
+    library = new LibraryDatabase(dbPath, root)
+    assert.deepEqual(library.listReadingDays('2026-08'), [
+      { day: '2026-08-31', docId: 'doc', title: 'Paper', durationMs: 2500 }
+    ])
+    assert.deepEqual(library.listReadingDays('2026-09'), [
+      { day: '2026-09-01', docId: 'doc', title: 'Paper', durationMs: 12500 }
+    ])
+    assert.deepEqual(library.listReadingDays('2026-10'), [])
+    library.deleteDocument('doc')
+    assert.deepEqual(library.listReadingDays('2026-09'), [])
+  } finally {
+    library.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Reader outline nests headings under the nearest shallower heading and preserves order', async () => {
+  const { buildOutlineTree } = await importTypeScript('../src/renderer/src/engine/outlineTree.ts')
+  const toc = [
+    { id: 'a', title: 'First', level: 2 },
+    { id: 'b', title: 'Deep', level: 4, pageNumber: 3 },
+    { id: 'c', title: 'Middle', level: 3 },
+    { id: 'd', title: 'Next', level: 2 },
+    { id: 'e', title: 'New root', level: 1 }
+  ]
+  const tree = buildOutlineTree(toc)
+  assert.deepEqual(tree.map((node) => node.item.id), ['a', 'd', 'e'])
+  assert.deepEqual(tree[0].children.map((node) => node.item.id), ['b', 'c'])
+  assert.equal(tree[0].children[0].item.pageNumber, 3)
+  assert.deepEqual(buildOutlineTree([]), [])
+})
+
+test('Reader dock dragging reserves room for both panels and keeps the chosen split across window sizes', async () => {
+  const { getReaderDockSizes, getDefaultWorkspaceLayout, loadWorkspaceLayout, saveWorkspaceLayout } =
+    await importTypeScript('../src/renderer/src/engine/workspaceLayout.ts')
+  assert.deepEqual(getReaderDockSizes(0, null), { min: 0, max: 0, height: 0 })
+  assert.deepEqual(getReaderDockSizes(700, null), { min: 136, max: 544, height: 320 })
+  assert.equal(getReaderDockSizes(700, 0.6).height, 420)
+  assert.equal(getReaderDockSizes(500, 0.6).height, 300)
+  assert.equal(getReaderDockSizes(700, 0).height, 136)
+  assert.equal(getReaderDockSizes(700, 1).height, 544)
+  assert.deepEqual(getReaderDockSizes(270, 1), { min: 108, max: 122, height: 122 })
+
+  const data = new Map()
+  const oldWindow = globalThis.window
+  globalThis.window = { localStorage: { getItem: (key) => data.get(key), setItem: (key, value) => data.set(key, value) } }
+  try {
+    const defaults = getDefaultWorkspaceLayout()
+    assert.equal(defaults.readerDockShare, null)
+    saveWorkspaceLayout({ ...defaults, rightWidth: 395, readerDockShare: 0.6 })
+    assert.equal(loadWorkspaceLayout().readerDockShare, 0.6)
+    assert.equal(loadWorkspaceLayout().rightWidth, 395)
+    saveWorkspaceLayout({ ...defaults, readerDockShare: 2 })
+    assert.equal(loadWorkspaceLayout().readerDockShare, null)
+    const { readerDockShare, ...legacyLayout } = defaults
+    saveWorkspaceLayout(legacyLayout)
+    assert.equal(loadWorkspaceLayout().readerDockShare, null)
+  } finally {
+    if (oldWindow === undefined) delete globalThis.window
+    else globalThis.window = oldWindow
+  }
+})
