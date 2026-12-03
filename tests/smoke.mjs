@@ -1905,3 +1905,30 @@ test('LlmGateway sends stream_options.include_usage for OpenAI-compatible endpoi
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Desktop package dependencies stay lean: renderer-only libraries are in devDependencies so app.asar excludes unused node_modules', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'))
+  const runtimeDeps = new Set(Object.keys(pkg.dependencies ?? {}))
+
+  // Renderer libraries are bundled by Vite into out/renderer and must not be duplicated into app.asar/node_modules
+  for (const rendererOnly of ['mermaid', 'pdfjs-dist', 'lucide-react', 'react', 'react-dom', 'katex', 'mammoth', 'marked']) {
+    assert.ok(!runtimeDeps.has(rendererOnly), `${rendererOnly} should live in devDependencies, not dependencies`)
+    assert.ok(pkg.devDependencies?.[rendererOnly], `${rendererOnly} must remain in devDependencies`)
+  }
+
+  // Every non-builtin external runtime import in src/main or src/preload must be declared in dependencies
+  const mainPreloadFiles = [
+    ...fs.readdirSync(path.resolve('src/main')).map((f) => path.resolve('src/main', f)),
+    ...fs.readdirSync(path.resolve('src/preload')).map((f) => path.resolve('src/preload', f))
+  ].filter((f) => f.endsWith('.ts'))
+
+  for (const file of mainPreloadFiles) {
+    const src = fs.readFileSync(file, 'utf8')
+    for (const m of src.matchAll(/^import\s+(?!type\b)[^;\n]*?\s+from\s+['"]([^.'"][^'"]*)['"]/gm)) {
+      const mod = m[1]
+      if (mod === 'electron' || mod.startsWith('node:')) continue
+      const pkgName = mod.startsWith('@') ? mod.split('/').slice(0, 2).join('/') : mod.split('/')[0]
+      assert.ok(runtimeDeps.has(pkgName), `${path.basename(file)} runtime import "${pkgName}" must be listed in dependencies`)
+    }
+  }
+})
