@@ -311,15 +311,14 @@ export class SettingsStore {
     temperature: number
     maxTokens: number | null
   } {
-    const target = resolveActiveProvider(
-      this.state.modelProviders,
-      providerId ?? this.state.activeProviderId
-    )
+    const target = providerId === undefined
+      ? resolveActiveProvider(this.state.modelProviders, this.state.activeProviderId)
+      : this.state.modelProviders.find((provider) => provider.id === providerId)
     return {
-      baseUrl: target.baseUrl,
-      model: target.model,
-      fastModel: target.fastModel,
-      apiKey: decryptSecret(target.encryptedApiKey),
+      baseUrl: target?.baseUrl ?? '',
+      model: target?.model ?? '',
+      fastModel: target?.fastModel ?? '',
+      apiKey: decryptSecret(target?.encryptedApiKey),
       searchProvider: this.state.searchProvider,
       searchApiKey: decryptSecret(this.state.encryptedSearchApiKey),
       searxngUrl: this.state.searxngUrl,

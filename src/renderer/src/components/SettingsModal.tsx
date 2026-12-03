@@ -278,7 +278,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ...(selectedProvider.apiKeyInput.trim()
           ? { apiKey: selectedProvider.apiKeyInput.trim() }
           : {}),
-        ...(selectedProvider.clearApiKey ? { clearApiKey: true } : {})
+        ...(selectedProvider.clearApiKey || (!selectedProvider.hasApiKey && !selectedProvider.apiKeyInput.trim())
+          ? { clearApiKey: true }
+          : {})
       })
       setTestResult(res)
     } finally {
@@ -297,7 +299,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         ...(selectedProvider.apiKeyInput.trim()
           ? { apiKey: selectedProvider.apiKeyInput.trim() }
           : {}),
-        ...(selectedProvider.clearApiKey ? { clearApiKey: true } : {})
+        ...(selectedProvider.clearApiKey || (!selectedProvider.hasApiKey && !selectedProvider.apiKeyInput.trim())
+          ? { clearApiKey: true }
+          : {})
       })
       if (res.ok && res.models.length > 0) {
         setFetchedModelsMap((prev) => ({ ...prev, [selectedProvider.id]: res.models }))

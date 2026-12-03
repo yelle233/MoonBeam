@@ -20,6 +20,78 @@ async function importTypeScript(relativePath) {
   return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 }
 
+test('Unsaved model providers never inherit another provider credential', async () => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-safe-storage',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const safeStorage = { isEncryptionAvailable: () => false }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-provider-'))
+  const originalFetch = globalThis.fetch
+  const requests = []
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const store = new SettingsStore(path.join(root, 'settings.json'))
+    store.saveSettings({ apiKey: 'saved-provider-secret' })
+    const gateway = new LlmGateway(store, root)
+    globalThis.fetch = async (url, options) => {
+      requests.push({ url, ...options })
+      return new Response(JSON.stringify({ data: [{ id: 'test-model' }] }), { status: 200 })
+    }
+
+    assert.equal(store.getRuntimeConfig().apiKey, 'saved-provider-secret')
+    assert.equal(store.getRuntimeConfig('openai').apiKey, 'saved-provider-secret')
+    const unknown = store.getRuntimeConfig('custom-unsaved')
+    assert.equal(unknown.apiKey, '')
+    assert.equal(unknown.baseUrl, '')
+    assert.equal(unknown.model, '')
+    assert.equal(unknown.fastModel, '')
+
+    for (const call of [gateway.testConnection.bind(gateway), gateway.fetchModels.bind(gateway)]) {
+      const blocked = await call({ providerId: 'custom-unsaved', baseUrl: 'https://other.example/v1' })
+      assert.equal(blocked.ok, false)
+      assert.equal(requests.length, 0)
+      const local = await call({ providerId: 'custom-unsaved', baseUrl: 'http://127.0.0.1:1234/v1' })
+      assert.equal(local.ok, true)
+      assert.equal(requests.at(-1).headers.Authorization, undefined)
+      if (requests.at(-1).method === 'POST') assert.equal(JSON.parse(requests.at(-1).body).model, '')
+      const explicit = await call({ providerId: 'custom-unsaved', baseUrl: 'https://other.example/v1', apiKey: 'new-secret', model: 'new-model' })
+      assert.equal(explicit.ok, true)
+      assert.equal(requests.at(-1).headers.Authorization, 'Bearer new-secret')
+      if (requests.at(-1).method === 'POST') assert.equal(JSON.parse(requests.at(-1).body).model, 'new-model')
+      const saved = await call({ providerId: 'openai' })
+      assert.equal(saved.ok, true)
+      assert.equal(requests.at(-1).headers.Authorization, 'Bearer saved-provider-secret')
+      const cleared = await call({ providerId: 'openai', baseUrl: 'http://localhost:1234/v1', clearApiKey: true })
+      assert.equal(cleared.ok, true)
+      assert.equal(requests.at(-1).headers.Authorization, undefined)
+      requests.length = 0
+    }
+
+    globalThis.fetch = async () => { throw new Error('network unavailable') }
+    assert.equal((await gateway.testConnection({ providerId: 'openai' })).ok, false)
+    assert.equal((await gateway.fetchModels({ providerId: 'openai' })).ok, false)
+    assert.equal(store.getRuntimeConfig('custom-unsaved').apiKey, '')
+    assert.equal(store.getRuntimeConfig('openai').apiKey, 'saved-provider-secret')
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('Existing libraries preserve reading position and persist progress, covers, and favorites', async () => {
   const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-bookshelf-'))
