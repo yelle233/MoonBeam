@@ -6,6 +6,7 @@ import type { OpenDialogOptions } from 'electron'
 import type {
   AddChatMessageInput,
   AppSettingsUpdate,
+  CloseBehavior,
   CreateNoteInput,
   DocChunkInput,
   DocFormat,
@@ -132,10 +133,20 @@ export interface RegisterIpcDeps {
   getMainWindow: () => BrowserWindow | null
   onRendererReady: () => void
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
+  onCloseBehaviorChanged?: (closeBehavior: CloseBehavior) => void
 }
 
 export function registerIpcHandlers(deps: RegisterIpcDeps): void {
-  const { db, paths, settingsStore, llm, getMainWindow, onRendererReady, onThemeChanged } = deps
+  const {
+    db,
+    paths,
+    settingsStore,
+    llm,
+    getMainWindow,
+    onRendererReady,
+    onThemeChanged,
+    onCloseBehaviorChanged
+  } = deps
 
   ipcMain.handle('doc:list', () => db.listDocuments())
 
@@ -341,6 +352,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     const updated = settingsStore.saveSettings(patch)
     if (patch.theme !== undefined || patch.paperBgPreset !== undefined) {
       onThemeChanged?.(updated.theme, updated.paperBgPreset)
+    }
+    if (patch.closeBehavior !== undefined) {
+      onCloseBehaviorChanged?.(updated.closeBehavior)
     }
     return updated
   })

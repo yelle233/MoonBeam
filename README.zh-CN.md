@@ -5,7 +5,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/Version-v1.0.3-2f5e4e?style=flat-square" alt="Version" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%20(Intel%20x64)-2f5e4e?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Ubuntu-2f5e4e?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square" alt="React" />
     <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
@@ -107,7 +107,7 @@ flowchart LR
 | **零摩擦的上下文提问** | 划词微气泡 + 自动分级上下文 + `Alt + 拖拽` 框选识图，将单次求助成本降到最低，实现“指哪问哪”。 |
 | **速度、质量与费用兼顾** | 双模型分流将轻量模型用于瞬时译词，主力/多模态模型用于公式拆解与导读总结，省 Token 且高响应。 |
 | **多格式统一底座与闭环笔记** | `.pdf`、`.md`、`.docx`、`.txt` 共用同一套脉络导读、问答与双向锚定笔记体系，支持导出 `.md` 备份。 |
-| **桌面端本地隐私与毫秒检索** | 基于 Electron + `node:sqlite` FTS5 全文检索 + Windows DPAPI / macOS Keychain（`safeStorage`）系统级加密存储 API Key，支持最小化至系统托盘 / 菜单栏。 |
+| **桌面端本地隐私与毫秒检索** | 基于 Electron + `node:sqlite` FTS5 全文检索 + 系统密钥存储（`safeStorage`）系统级加密存储 API Key，支持最小化至系统托盘 / 菜单栏。 |
 
 <p align="center">
   <img src="./docs/screenshots/05-settings.png" alt="MoonBeam 模型预设与参数设置界面" width="90%" /><br />
@@ -136,21 +136,40 @@ flowchart LR
 | `⌘ + ,`（macOS） | 打开设置 |
 | `Esc` | 关闭设置、悬浮窗、悬停笔记或退出框选模式 |
 
-### 直接安装或源码构建（`Windows 10/11` & `macOS Intel x64`，`Node.js >= 22`）
+### 下载与源码构建
 
-- 前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载 **`MoonBeam Setup 1.0.3.exe`** 或 macOS Intel 版 **`MoonBeam-1.0.3-x64.dmg`**。
-- 或从源码运行打包：
+在 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 选择对应平台的安装包。
+
+| 平台 | 安装包 |
+| :--- | :--- |
+| Windows 10/11 x64 | NSIS 安装包（`.exe`） |
+| macOS Apple Silicon（`arm64`） | `arm64` 版 `.dmg` 或 `.zip` |
+| macOS Intel（`x64`） | `x64` 版 `.dmg` 或 `.zip` |
+| Ubuntu 22.04 / 24.04 / 26.04（`amd64`） | `.deb` |
+
+Ubuntu 下用 `sudo apt install ./<安装包名>.deb` 安装，用 `sudo apt purge moonbeam` 卸载。关闭窗口默认退出，可在「设置」中改为最小化到系统托盘。若桌面占用了 `Alt + 拖拽`，可点击顶栏「框选识别」。可通过 `ELECTRON_OZONE_PLATFORM_HINT=auto` 启用 Wayland 原生缩放。
+
+源码构建需要 Node.js 22 或以上。请在对应操作系统执行打包命令。
 
 ```bash
 git clone https://github.com/yelle233/MoonBeam.git
 cd MoonBeam
-npm install
-npm run dev              # 启动开发模式
+npm ci
+npm run dev              # 开发模式
 npm run typecheck        # 类型检查
 npm test                 # 冒烟测试
-npm run build:win        # 打包 Windows 安装版至 dist/
-npm run build:mac        # 打包 macOS Intel (x64) .dmg 与 .zip 至 dist/
-npm run build:mac:intel  # 同上，Intel (x64) 专用构建别名
+npm run build:win        # Windows x64 .exe
+npm run build:mac:apple  # Apple Silicon .dmg 与 .zip
+npm run build:mac:intel  # Intel Mac .dmg 与 .zip
+npm run build:linux      # Ubuntu amd64 .deb
 ```
 
-本地数据目录在 Windows 位于 `%APPDATA%\MoonBeam\`，在 macOS 位于 `~/Library/Application Support/MoonBeam/`（包含 `library.db`、`settings.json`、`files/`、`captures/`、`exports/`）。基于 MIT 协议开源。
+本地数据目录分别为 Windows 的 `%APPDATA%\MoonBeam\`、macOS 的 `~/Library/Application Support/MoonBeam/` 和 Linux 的 `~/.config/MoonBeam/`，可用 `MOONBEAM_DATA_DIR` 自定义。
+
+### CI 与版本发布
+
+推送到 `dev` 或 `main`，以及向这两个分支提交 PR，都会运行四套平台构建。安装包可在对应 Actions 运行的 **Artifacts** 中下载，文件扩展名前带有 12 位提交 SHA。
+
+发布时同步更新 `package.json` 和 `package-lock.json` 中的版本，将版本提交合并到 `main`，再推送对应的 `v` Tag。例如版本 `1.0.4` 对应 `v1.0.4`。四套构建通过且六个安装包齐全后，Actions 会发布一个 GitHub Release。
+
+基于 MIT 协议开源。

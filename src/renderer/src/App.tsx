@@ -81,7 +81,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   customPrompts: { ...DEFAULT_PROMPTS },
   temperature: 0.35,
   maxTokens: null,
-  closeBehavior: 'tray',
+  closeBehavior:
+    typeof navigator !== 'undefined' && navigator.userAgent.includes('Linux') ? 'quit' : 'tray',
   pdfLayoutMode: 'scroll'
 }
 

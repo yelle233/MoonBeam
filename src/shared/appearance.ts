@@ -30,10 +30,10 @@ export interface FontPresetOption {
 }
 
 const DEFAULT_UI_FALLBACK =
-  '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif'
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Ubuntu", "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif'
 
 const DEFAULT_READER_FALLBACK =
-  '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif'
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Ubuntu", "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif'
 
 export const FONT_PRESETS: FontPresetOption[] = [
   {

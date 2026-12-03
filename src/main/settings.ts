@@ -86,7 +86,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
   customPrompts: { ...DEFAULT_PROMPTS },
   temperature: 0.35,
   maxTokens: null,
-  closeBehavior: 'tray',
+  closeBehavior: process.platform === 'linux' ? 'quit' : 'tray',
   pdfLayoutMode: 'scroll'
 }
 
@@ -231,7 +231,10 @@ export class SettingsStore {
           typeof raw.maxTokens === 'number' && raw.maxTokens >= 64 && raw.maxTokens <= 32768
             ? Math.round(raw.maxTokens)
             : null,
-        closeBehavior: raw.closeBehavior === 'quit' ? 'quit' : 'tray',
+        closeBehavior:
+          raw.closeBehavior === 'quit' || raw.closeBehavior === 'tray'
+            ? raw.closeBehavior
+            : DEFAULT_SETTINGS.closeBehavior,
         pdfLayoutMode: raw.pdfLayoutMode === 'paged' ? 'paged' : 'scroll'
       }
     } catch {

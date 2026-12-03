@@ -1,9 +1,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { app, BrowserWindow, Menu, nativeImage, net, protocol, session, Tray } from 'electron'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getWindowBgColor } from '../shared/appearance'
-import type { PaperBgPreset } from '../shared/types'
+import type { CloseBehavior, PaperBgPreset } from '../shared/types'
 import { LibraryDatabase } from './db'
 import { importLocalFiles, registerIpcHandlers } from './ipc'
 import { LlmGateway } from './llm'
@@ -25,13 +25,29 @@ protocol.registerSchemesAsPrivileged([
 const isMac = process.platform === 'darwin'
 const SUPPORTED_EXTS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt'])
 
+function normalizeIncomingFileArg(arg: string): string | null {
+  if (!arg || arg.startsWith('-')) return null
+  let target = arg
+  if (arg.startsWith('file://')) {
+    try {
+      target = fileURLToPath(arg)
+    } catch {
+      return null
+    }
+  }
+  const ext = path.extname(target).toLowerCase()
+  if (SUPPORTED_EXTS.has(ext) && fs.existsSync(target)) {
+    return target
+  }
+  return null
+}
+
 function extractOpenFilePaths(argv: string[]): string[] {
   const paths: string[] = []
   for (const arg of argv.slice(1)) {
-    if (!arg || arg.startsWith('-')) continue
-    const ext = path.extname(arg).toLowerCase()
-    if (SUPPORTED_EXTS.has(ext) && fs.existsSync(arg)) {
-      paths.push(arg)
+    const resolved = normalizeIncomingFileArg(arg)
+    if (resolved) {
+      paths.push(resolved)
     }
   }
   return paths
@@ -230,6 +246,21 @@ function setupApplicationMenu(): void {
   ]
 
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+function destroyTray(): void {
+  if (tray) {
+    tray.destroy()
+    tray = null
+  }
+}
+
+function syncTrayForCloseBehavior(behavior: CloseBehavior): void {
+  if (process.platform === 'linux' && behavior !== 'tray') {
+    destroyTray()
+    return
+  }
+  createTray()
 }
 
 function createTray(): void {
@@ -435,13 +466,14 @@ if (!gotLock) {
         rendererReady = true
         flushPendingExternalFiles()
       },
-      onThemeChanged: (theme, paperBgPreset) => applyWindowTheme(mainWindow, theme, paperBgPreset)
+      onThemeChanged: (theme, paperBgPreset) => applyWindowTheme(mainWindow, theme, paperBgPreset),
+      onCloseBehaviorChanged: (behavior) => syncTrayForCloseBehavior(behavior)
     })
 
     setupApplicationMenu()
     mainWindow = createWindow()
     revealWindow(mainWindow)
-    createTray()
+    syncTrayForCloseBehavior(settingsInstance.getPublicSettings().closeBehavior)
 
     if (pendingShowAfterReady) {
       pendingShowAfterReady = false
@@ -454,7 +486,11 @@ if (!gotLock) {
   })
 
   app.on('window-all-closed', () => {
-    if (isQuitting) {
+    if (
+      isQuitting ||
+      (process.platform !== 'darwin' &&
+        settingsInstance?.getPublicSettings().closeBehavior === 'quit')
+    ) {
       quitApp()
     }
   })

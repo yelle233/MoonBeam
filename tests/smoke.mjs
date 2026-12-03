@@ -694,6 +694,53 @@ test('Bookshelf delete (#14), flow highlight persistence across scroll saves (#1
   assert.ok(llmSrc.includes('getRuntimeConfig(override?.providerId)'))
 })
 
+test('Linux packaging config, AppArmor/purge maintainer scripts, and cross-platform defaults are valid', () => {
+  const builderYml = fs.readFileSync(path.resolve('electron-builder.yml'), 'utf8')
+  for (const needle of [
+    'linux:',
+    'deb:',
+    'StartupWMClass: moonbeam',
+    'libgtk-3-0t64 | libgtk-3-0',
+    'libasound2t64 | libasound2',
+    'libgbm1',
+    'scripts/linux/after-install.sh',
+    'scripts/linux/after-remove.sh'
+  ]) {
+    assert.ok(builderYml.includes(needle), `Missing electron-builder Linux config: ${needle}`)
+  }
+
+  const allowedMacros = new Set(['executable', 'sanitizedProductName', 'productFilename'])
+  for (const scriptRel of ['scripts/linux/after-install.sh', 'scripts/linux/after-remove.sh']) {
+    const scriptSrc = fs.readFileSync(path.resolve(scriptRel), 'utf8')
+    const macros = [...scriptSrc.matchAll(/\$\{([a-zA-Z]+)\}/g)].map((m) => m[1])
+    for (const macro of macros) {
+      assert.ok(
+        allowedMacros.has(macro),
+        `${scriptRel} contains unsupported electron-builder macro \${${macro}}`
+      )
+    }
+  }
+
+  const afterInstall = fs.readFileSync(path.resolve('scripts/linux/after-install.sh'), 'utf8')
+  assert.ok(afterInstall.includes('apparmor_parser --skip-kernel-load'), 'after-install must probe AppArmor ABI support')
+  assert.ok(!afterInstall.includes('@{exec_path}'), 'after-install must not reference undeclared @{exec_path}')
+  assert.ok(!afterInstall.includes('--preprocess'), 'after-install should compile-check AppArmor profile without --preprocess')
+  assert.ok(afterInstall.includes('apparmor_restrict_unprivileged_userns'), 'after-install must check userns sysctl')
+
+  const afterRemove = fs.readFileSync(path.resolve('scripts/linux/after-remove.sh'), 'utf8')
+  assert.ok(afterRemove.includes('"remove"') && afterRemove.includes('"purge"'), 'after-remove must handle remove and purge')
+  assert.ok(afterRemove.includes('apparmor_parser -R'), 'after-remove must unload AppArmor profile')
+
+  const mainIndex = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8')
+  assert.ok(mainIndex.includes('fileURLToPath'), 'Main process should resolve file:// URIs from desktop %U args')
+
+  const settingsSrc = fs.readFileSync(path.resolve('src/main/settings.ts'), 'utf8')
+  assert.ok(
+    settingsSrc.includes("process.platform === 'linux' ? 'quit' : 'tray'"),
+    'Linux default closeBehavior should be quit'
+  )
+})
+
 test('PDF horizontal pan (#22), /models fetch (#19), active capture box (#18), and tutor full-text context (#20)', async () => {
   // #22: PDF horizontal scroll & panning
   const pdfCss = fs.readFileSync(path.resolve('src/renderer/src/styles/pdf.css'), 'utf8')
@@ -1136,4 +1183,33 @@ test('macOS port preserves its assets, entitlements, and both architecture build
   assert.ok(settingsModalSrc.includes("platform === 'darwin'"))
   assert.ok(globalCss.includes('.app-shell.is-mac:not(.is-fullscreen) .topbar'))
   assert.ok(bookshelfCss.includes('.app-shell.is-mac.is-bookshelf:not(.is-fullscreen) .topbar'))
+})
+
+test('CI names daily packages with the commit hash and release packages with the version', async () => {
+  const { packageNames } = await import('../scripts/ci-packages.mjs')
+  const sha = '0123456789abcdef0123456789abcdef01234567'
+  assert.deepEqual(packageNames('windows-x64', '1.2.3', sha), [
+    'MoonBeam-1.2.3-windows-x64-0123456789ab.exe'
+  ])
+  assert.deepEqual(packageNames('macos-arm64', '1.2.3', sha), [
+    'MoonBeam-1.2.3-macos-arm64-0123456789ab.dmg',
+    'MoonBeam-1.2.3-macos-arm64-0123456789ab.zip'
+  ])
+  assert.deepEqual(packageNames('macos-x64', '1.2.3'), [
+    'MoonBeam-1.2.3-macos-x64.dmg',
+    'MoonBeam-1.2.3-macos-x64.zip'
+  ])
+  assert.deepEqual(packageNames('linux-amd64', '1.2.3'), ['MoonBeam-1.2.3-linux-amd64.deb'])
+  assert.throws(() => packageNames('linux-arm64', '1.2.3'), /Unknown package target/)
+})
+
+test('Release validation rejects a mismatched tag and missing or unexpected installers', async () => {
+  const { packageNames, verifyReleasePackages } = await import('../scripts/ci-packages.mjs')
+  const version = '1.2.3'
+  const names = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+    .flatMap((target) => packageNames(target, version))
+  assert.doesNotThrow(() => verifyReleasePackages(names, version, 'v1.2.3'))
+  assert.throws(() => verifyReleasePackages(names, version, 'v1.2.4'), /package\.json version/)
+  assert.throws(() => verifyReleasePackages(names.slice(1), version, 'v1.2.3'), /Missing:/)
+  assert.throws(() => verifyReleasePackages([...names, 'debug.log'], version, 'v1.2.3'), /Unexpected:/)
 })

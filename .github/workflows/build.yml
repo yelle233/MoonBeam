@@ -1,0 +1,194 @@
+name: Build Desktop Packages
+
+on:
+  push:
+    branches: [main, dev]
+    tags: ['v*']
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-2025
+            script: build:win
+          - target: macos-arm64
+            runner: macos-15
+            script: build:mac:apple
+            mac-arch: arm64
+          - target: macos-x64
+            runner: macos-15-intel
+            script: build:mac:intel
+            mac-arch: x86_64
+          - target: linux-amd64
+            runner: ubuntu-24.04
+            script: build:linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      MOONBEAM_RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and run smoke tests
+        shell: bash
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Prepare Windows icon tool
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'winCodeSign-2.6.0.7z'
+          $cache = Join-Path $env:LOCALAPPDATA 'electron-builder/Cache/winCodeSign/winCodeSign-2.6.0'
+          Invoke-WebRequest 'https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z' -OutFile $archive
+          $extractor = node -p "require('7zip-bin').path7za"
+          & $extractor x $archive "-o$cache" rcedit-x64.exe -y
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path -LiteralPath (Join-Path $cache 'rcedit-x64.exe'))) { throw 'rcedit-x64.exe is missing' }
+
+      - name: Build installer
+        env:
+          PACKAGE_SCRIPT: ${{ matrix.script }}
+        shell: bash
+        run: npm run "$PACKAGE_SCRIPT" -- --publish never
+
+      - name: Verify macOS application architecture
+        if: runner.os == 'macOS'
+        env:
+          EXPECTED_ARCH: ${{ matrix.mac-arch }}
+        shell: bash
+        run: |
+          executable=$(find dist -type f -path '*/MoonBeam.app/Contents/MacOS/MoonBeam' -print -quit)
+          test -n "$executable"
+          test "$(lipo -archs "$executable")" = "$EXPECTED_ARCH"
+
+      - name: Verify .deb install, shared libraries, AppArmor, and purge
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          packages=(dist/*.deb)
+          test "${#packages[@]}" = 1
+          test "$(dpkg-deb --field "${packages[0]}" Architecture)" = amd64
+          for ubuntu in 22.04 24.04 26.04; do
+            echo "Testing Ubuntu $ubuntu"
+            docker run --rm -i \
+              -v "$GITHUB_WORKSPACE/dist:/dist:ro" \
+              -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/runner-ca.crt:ro \
+              "ubuntu:$ubuntu" bash -eu -s -- "$(basename "${packages[0]}")" <<'VERIFY_DEB'
+          export DEBIAN_FRONTEND=noninteractive
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+            if [ -f "$source" ]; then
+              sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#https://azure.archive.ubuntu.com/ubuntu#g' "$source"
+            fi
+          done
+          printf 'Acquire::https::CaInfo "/etc/ssl/runner-ca.crt";\nAcquire::Retries "5";\nAcquire::https::Timeout "20";\n' > /etc/apt/apt.conf.d/99ci-https
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends apparmor >/dev/null
+          apt-get install -y -qq --no-install-recommends "/dist/$1"
+
+          libraries=$(ldd /opt/MoonBeam/moonbeam)
+          if [[ "$libraries" == *'not found'* ]]; then
+            printf '%s\n' "$libraries"
+            exit 1
+          fi
+          test -x /usr/bin/moonbeam
+          if [ -f /etc/apparmor.d/moonbeam ]; then
+            apparmor_parser --skip-kernel-load /etc/apparmor.d/moonbeam
+          fi
+
+          apt-get install -y -qq --reinstall --no-install-recommends "/dist/$1"
+          test -x /usr/bin/moonbeam
+          apt-get purge -y -qq moonbeam
+          for path in /opt/MoonBeam /usr/bin/moonbeam /etc/alternatives/moonbeam /etc/apparmor.d/moonbeam /etc/apparmor.d/local/moonbeam /usr/share/applications/moonbeam.desktop; do
+            if [ -e "$path" ] || [ -L "$path" ]; then
+              echo "Leftover after purge: $path"
+              exit 1
+            fi
+          done
+          VERIFY_DEB
+          done
+
+      - name: Stage packages
+        env:
+          PACKAGE_TARGET: ${{ matrix.target }}
+        shell: bash
+        run: node scripts/ci-packages.mjs stage "$PACKAGE_TARGET"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: moonbeam-${{ matrix.target }}-${{ github.sha }}
+          path: ci-packages/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: release-${{ github.ref }}
+    permissions:
+      contents: write
+    env:
+      MOONBEAM_RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: moonbeam-*-${{ github.sha }}
+          path: ci-packages
+          merge-multiple: true
+
+      - name: Validate release assets
+        run: node scripts/ci-packages.mjs verify
+
+      - name: Publish all platform packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          assets=(ci-packages/*)
+          release_flags=()
+          if [[ "$MOONBEAM_RELEASE_TAG" == *-* ]]; then release_flags+=(--prerelease); fi
+
+          if existing=$(gh release view "$MOONBEAM_RELEASE_TAG" --json isDraft,assets); then
+            if jq -e '.isDraft' <<< "$existing" >/dev/null; then
+              gh release upload "$MOONBEAM_RELEASE_TAG" "${assets[@]}" --clobber
+              gh release edit "$MOONBEAM_RELEASE_TAG" --draft=false "${release_flags[@]}"
+            else
+              diff -u <(printf '%s\n' "${assets[@]##*/}" | sort) <(jq -r '.assets[].name' <<< "$existing" | sort)
+            fi
+          else
+            gh release create "$MOONBEAM_RELEASE_TAG" "${assets[@]}" --verify-tag --generate-notes "${release_flags[@]}"
+          fi

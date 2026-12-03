@@ -52,9 +52,9 @@
   --paper-padding-x: 54px;
   --reader-font-size: 16.5px;
 
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
-  --font-serif: "Source Serif 4", "Noto Serif SC", Georgia, "Songti SC", serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Ubuntu", "Noto Sans CJK SC", "WenQuanYi Micro Hei", sans-serif;
+  --font-serif: "Source Serif 4", "Noto Serif SC", "Noto Serif CJK SC", Georgia, "Songti SC", serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, "Ubuntu Mono", "DejaVu Sans Mono", monospace;
   --font-ui: var(--font-sans);
   --font-reader: var(--font-ui);
 }

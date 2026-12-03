@@ -5,7 +5,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/Version-v1.0.3-2f5e4e?style=flat-square" alt="Version" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%20(Intel%20x64)-2f5e4e?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Ubuntu-2f5e4e?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square" alt="React" />
     <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
@@ -107,7 +107,7 @@ flowchart LR
 | **Zero-Friction Context Asking** | Micro-popover + tiered context assembly + `Alt + Drag` region capture lets you point and ask wherever a doubt appears. |
 | **Balanced Speed, Quality & Cost** | Dual-model routing pairs a fast model for instant word translation with a flagship or vision model for derivations, outlines, and screenshots. |
 | **Unified Multi-Format Base & Anchored Notes** | `.pdf`, `.md`, `.docx`, and `.txt` share one outline, Q&A, and anchored note workflow with one-click `.md` export. |
-| **Local-First Privacy & Desktop Performance** | Built on Electron + `node:sqlite` FTS5 full-text search + Windows DPAPI / macOS Keychain (`safeStorage`) key encryption, with system tray / Menu Bar minimization. |
+| **Local-First Privacy & Desktop Performance** | Built on Electron + `node:sqlite` FTS5 full-text search + OS-backed key storage (`safeStorage`) key encryption, with system tray / Menu Bar minimization. |
 
 <p align="center">
   <img src="./docs/screenshots/05-settings.png" alt="MoonBeam Settings & Model Presets" width="90%" /><br />
@@ -136,21 +136,40 @@ flowchart LR
 | `⌘ + ,` (macOS) | Open Settings |
 | `Esc` | Close settings, popover, hover preview, or capture mode |
 
-### Download or Build (`Windows 10/11` & `macOS Intel x64`, `Node.js >= 22`)
+### Download or Build
 
-- Download **`MoonBeam Setup 1.0.3.exe`** or macOS Intel **`MoonBeam-1.0.3-x64.dmg`** from [GitHub Releases](https://github.com/yelle233/MoonBeam/releases).
-- Or build from source:
+Choose your platform on [GitHub Releases](https://github.com/yelle233/MoonBeam/releases).
+
+| Platform | Package |
+| :--- | :--- |
+| Windows 10/11 x64 | NSIS installer (`.exe`) |
+| macOS Apple Silicon (`arm64`) | `.dmg` or `.zip` for `arm64` |
+| macOS Intel (`x64`) | `.dmg` or `.zip` for `x64` |
+| Ubuntu 22.04 / 24.04 / 26.04 (`amd64`) | `.deb` |
+
+On Ubuntu, run `sudo apt install ./<downloaded-package>.deb` with the downloaded filename. Use `sudo apt purge moonbeam` to remove the package. Closing the window exits by default and can be switched to system tray in **Settings**. If the desktop reserves `Alt + Drag`, use the region capture button in the top bar. Set `ELECTRON_OZONE_PLATFORM_HINT=auto` to enable native Wayland scaling.
+
+To build from source, use Node.js 22 or newer and run the matching command on the target OS.
 
 ```bash
 git clone https://github.com/yelle233/MoonBeam.git
 cd MoonBeam
-npm install
+npm ci
 npm run dev              # Development mode
 npm run typecheck        # Typecheck
 npm test                 # Smoke tests
-npm run build:win        # Build Windows installer into dist/
-npm run build:mac        # Build macOS Intel (x64) .dmg & .zip into dist/
-npm run build:mac:intel  # Alias for Intel (x64) macOS build
+npm run build:win        # Windows x64 .exe
+npm run build:mac:apple  # Apple Silicon .dmg and .zip
+npm run build:mac:intel  # Intel Mac .dmg and .zip
+npm run build:linux      # Ubuntu amd64 .deb
 ```
 
-Local data directory: `%APPDATA%\MoonBeam\` on Windows, `~/Library/Application Support/MoonBeam/` on macOS (`library.db`, `settings.json`, `files/`, `captures/`, `exports/`). Released under the MIT License.
+Local data lives in `%APPDATA%\MoonBeam\` on Windows, `~/Library/Application Support/MoonBeam/` on macOS, and `~/.config/MoonBeam/` on Linux. Use `MOONBEAM_DATA_DIR` to override the directory.
+
+### CI and Releases
+
+Pushes to `dev` or `main` and pull requests targeting either branch run the four platform builds. Download the packages from the workflow run's **Artifacts** section. Each filename ends in the 12-character commit SHA before the extension.
+
+For a release, update the version in `package.json` and `package-lock.json`, merge the version commit into `main`, and push the matching `v` tag. For example, use `v1.0.4` for version `1.0.4`. Actions publishes a single GitHub Release after all four builds pass and all six packages are present.
+
+Released under the MIT License.
