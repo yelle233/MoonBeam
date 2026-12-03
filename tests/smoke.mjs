@@ -1220,3 +1220,27 @@ test('Release validation rejects a mismatched tag and missing or unexpected inst
   assert.throws(() => verifyReleasePackages(names.slice(1), version, 'v1.2.3'), /Missing:/)
   assert.throws(() => verifyReleasePackages([...names, 'debug.log'], version, 'v1.2.3'), /Unexpected:/)
 })
+
+test('Release retries reject extra, empty, or incompletely uploaded remote assets', async () => {
+  const { packageNames, verifyReleaseInventory } = await import('../scripts/ci-packages.mjs')
+  const version = '1.2.3'
+  const tag = 'v1.2.3'
+  const assets = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+    .flatMap((target) => packageNames(target, version))
+    .map((name) => ({ name, size: 123, state: 'uploaded' }))
+  assert.doesNotThrow(() => verifyReleaseInventory(assets, version, tag))
+  assert.doesNotThrow(() => verifyReleaseInventory(assets.slice(1), version, tag, { draft: true }))
+  assert.throws(() => verifyReleaseInventory(assets.slice(1), version, tag), /Missing:/)
+  assert.throws(
+    () => verifyReleaseInventory([...assets, { name: 'extra.txt' }], version, tag, { draft: true }),
+    /Unexpected: extra\.txt/
+  )
+  assert.throws(
+    () => verifyReleaseInventory([{ ...assets[0], size: 0 }, ...assets.slice(1)], version, tag),
+    /Missing or incomplete upload/
+  )
+  assert.throws(
+    () => verifyReleaseInventory([{ ...assets[0], state: 'starter' }, ...assets.slice(1)], version, tag),
+    /Missing or incomplete upload/
+  )
+})

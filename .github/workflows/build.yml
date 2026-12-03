@@ -182,13 +182,21 @@ jobs:
           release_flags=()
           if [[ "$MOONBEAM_RELEASE_TAG" == *-* ]]; then release_flags+=(--prerelease); fi
 
-          if existing=$(gh release view "$MOONBEAM_RELEASE_TAG" --json isDraft,assets); then
+          read_release() {
+            gh release view "$MOONBEAM_RELEASE_TAG" --json isDraft,assets
+          }
+
+          if existing=$(read_release); then
             if jq -e '.isDraft' <<< "$existing" >/dev/null; then
+              node scripts/ci-packages.mjs verify-remote draft <<< "$existing"
               gh release upload "$MOONBEAM_RELEASE_TAG" "${assets[@]}" --clobber
-              gh release edit "$MOONBEAM_RELEASE_TAG" --draft=false "${release_flags[@]}"
             else
-              diff -u <(printf '%s\n' "${assets[@]##*/}" | sort) <(jq -r '.assets[].name' <<< "$existing" | sort)
+              node scripts/ci-packages.mjs verify-remote uploaded <<< "$existing"
+              exit 0
             fi
           else
-            gh release create "$MOONBEAM_RELEASE_TAG" "${assets[@]}" --verify-tag --generate-notes "${release_flags[@]}"
+            gh release create "$MOONBEAM_RELEASE_TAG" "${assets[@]}" --draft --verify-tag --generate-notes "${release_flags[@]}"
           fi
+
+          read_release | node scripts/ci-packages.mjs verify-remote uploaded
+          gh release edit "$MOONBEAM_RELEASE_TAG" --draft=false "${release_flags[@]}"

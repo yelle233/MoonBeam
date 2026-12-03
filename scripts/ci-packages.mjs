@@ -21,13 +21,24 @@ function verifyTag(version, tag) {
   }
 }
 
-export function verifyReleasePackages(names, version, tag) {
+export function verifyReleasePackages(names, version, tag, { draft = false } = {}) {
   verifyTag(version, tag)
   const expected = Object.keys(extensions).flatMap((target) => packageNames(target, version))
-  const missing = expected.filter((name) => !names.includes(name))
+  const missing = draft ? [] : expected.filter((name) => !names.includes(name))
   const unexpected = names.filter((name) => !expected.includes(name))
   if (missing.length || unexpected.length) {
     throw new Error(`Release package list does not match. Missing: ${missing.join(', ')}. Unexpected: ${unexpected.join(', ')}.`)
+  }
+}
+
+export function verifyReleaseInventory(assets, version, tag, { draft = false } = {}) {
+  verifyReleasePackages(assets.map((asset) => asset.name), version, tag, { draft })
+  if (draft) return
+
+  for (const { name, size, state } of assets) {
+    if (state !== 'uploaded' || !Number.isSafeInteger(size) || size <= 0) {
+      throw new Error(`Missing or incomplete upload: ${name}`)
+    }
   }
 }
 
@@ -48,7 +59,14 @@ function run() {
     for (const name of names) verifyFile(path.join(output, name))
     return
   }
-  if (mode !== 'stage') throw new Error('Usage: ci-packages.mjs stage <target> | verify')
+  if (mode === 'verify-remote' && (target === 'draft' || target === 'uploaded')) {
+    const { assets } = JSON.parse(fs.readFileSync(0, 'utf8'))
+    verifyReleaseInventory(assets, version, tag, { draft: target === 'draft' })
+    return
+  }
+  if (mode !== 'stage') {
+    throw new Error('Usage: ci-packages.mjs stage <target> | verify | verify-remote <draft|uploaded>')
+  }
 
   const commit = tag ? '' : process.env.GITHUB_SHA
   if (tag) verifyTag(version, tag)
