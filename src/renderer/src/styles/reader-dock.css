@@ -1,0 +1,389 @@
+.reader-documents-title {
+  min-height: 47px;
+  padding-inline: 15px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.reader-side-split {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.reader-dock {
+  display: flex;
+  flex: 0 0 clamp(142px, 46%, 320px);
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.reader-dock.is-collapsed {
+  flex-basis: auto;
+}
+
+.reader-dock-resizer {
+  position: relative;
+  flex: 0 0 8px;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.reader-dock-resizer::after {
+  position: absolute;
+  inset: 3px 0 auto;
+  width: 28px;
+  height: 2px;
+  margin-inline: auto;
+  border-radius: 2px;
+  background: var(--border-strong);
+  content: '';
+}
+
+.reader-dock-resizer:hover::after,
+.reader-dock-resizer:focus-visible::after,
+.reader-dock-resizer.is-active::after {
+  background: var(--accent);
+}
+
+.reader-dock-tabs {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 11px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.reader-dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 4px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.reader-dock-tab:hover,
+.reader-dock-tab[aria-pressed='true'] {
+  color: var(--accent);
+}
+
+.reader-dock-tab[aria-pressed='true'] {
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.reader-dock-toggle {
+  margin-left: auto;
+  height: 26px;
+  width: 26px;
+}
+
+.reader-dock-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.reader-dock-panel {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.reader-dock-message {
+  margin: 6px 0;
+  padding-inline: 5px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.reader-dock-message.is-error {
+  color: var(--danger);
+}
+
+.reader-outline {
+  --outline-line: var(--border-strong);
+  --outline-dot: var(--text-muted);
+  --outline-row-height: 26px;
+  min-width: 225px;
+  padding: 8px 10px 10px;
+}
+
+.outline-root,
+.outline-summary-toggle,
+.outline-heading {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: var(--outline-row-height);
+  padding: 2px 5px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.outline-root {
+  width: 100%;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.outline-root:hover,
+.outline-summary-toggle:hover,
+.outline-fold:hover,
+.outline-heading:hover {
+  background: var(--bg-hover);
+}
+
+.outline-root-content {
+  margin-left: 11px;
+  padding-left: 9px;
+  border-left: 1px solid var(--outline-line);
+}
+
+.outline-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  margin: 4px 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.outline-summary-header > span {
+  padding-left: 5px;
+}
+
+.outline-root svg,
+.outline-summary-toggle svg,
+.outline-fold svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.outline-root[aria-expanded='true'] svg,
+.outline-summary-toggle[aria-expanded='true'] svg,
+.outline-fold[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+
+.outline-tree,
+.reading-calendar-entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.outline-node-row {
+  display: flex;
+  align-items: stretch;
+  min-height: var(--outline-row-height);
+}
+
+.outline-fold,
+.outline-fold-spacer {
+  display: grid;
+  flex: 0 0 19px;
+  place-items: center;
+  border-radius: 4px;
+}
+
+.outline-heading {
+  flex: 1;
+  justify-content: space-between;
+}
+
+.outline-heading > span,
+.outline-root > span,
+.reading-calendar-entries button > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outline-heading > small,
+.reading-calendar-entries button > small {
+  flex: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.outline-heading[aria-current='location'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.outline-tree-nested {
+  margin-left: 9px;
+}
+
+.outline-tree-nested > .outline-node {
+  position: relative;
+}
+
+.outline-tree-nested > .outline-node::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 1px;
+  background: var(--outline-line);
+  content: '';
+}
+
+.outline-tree-nested > .outline-node:last-child::before {
+  bottom: auto;
+  height: calc(var(--outline-row-height) / 2);
+}
+
+.outline-connector {
+  position: relative;
+  flex: 0 0 20px;
+}
+
+.outline-connector::before {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 12px;
+  height: 1px;
+  background: var(--outline-line);
+  content: '';
+}
+
+.outline-connector > span {
+  position: absolute;
+  top: 50%;
+  left: 11px;
+  width: 5px;
+  height: 5px;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background: var(--outline-dot);
+}
+
+.outline-node-row:has([aria-current='location']) .outline-connector > span {
+  background: var(--accent);
+}
+
+.reading-calendar {
+  min-width: 195px;
+  padding: 6px 11px 9px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reading-calendar-month,
+.reading-calendar-total {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.reading-calendar-month > div {
+  display: flex;
+  align-items: center;
+}
+
+.reading-calendar-month .icon-btn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 5px;
+}
+
+.reading-calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1px;
+  text-align: center;
+}
+
+.reading-calendar-grid[aria-hidden='true'] {
+  margin-block: 3px 2px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.reading-calendar-day {
+  position: relative;
+  height: 25px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  line-height: 1;
+}
+
+.reading-calendar-day:hover {
+  background: var(--bg-hover);
+}
+
+.reading-calendar-day[aria-current='date'] {
+  border-color: var(--accent);
+}
+
+.reading-calendar-day[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.reading-calendar-day.has-records::after {
+  position: absolute;
+  bottom: 1px;
+  left: calc(50% - 1.5px);
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
+}
+
+.reading-calendar-details {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.reading-calendar-total {
+  padding-inline: 4px;
+  color: var(--text-secondary);
+}
+
+.reading-calendar-total > strong {
+  color: var(--text-primary);
+}
+
+.reading-calendar-entries button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  color: var(--text-secondary);
+  text-align: left;
+}
+
+.reading-calendar-entries button:hover {
+  background: var(--bg-hover);
+}
+
+.reading-calendar-entries button > svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.reading-calendar-entries button > span {
+  flex: 1;
+}

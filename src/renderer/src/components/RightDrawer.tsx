@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import {
   BookmarkPlus,
   BookOpen,
@@ -84,6 +85,7 @@ interface RightDrawerProps {
   onDeleteNote: (id: string) => Promise<void>
   onJumpToNote: (note: NoteRecord) => void
   onExportNotes: () => Promise<void>
+  dock: ReactNode
   isFloating: boolean
   floatingRect: FloatingDrawerRect
   workspaceBounds: { width: number; height: number }
@@ -117,6 +119,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   onDeleteNote,
   onJumpToNote,
   onExportNotes,
+  dock,
   isFloating,
   floatingRect,
   workspaceBounds,
@@ -390,6 +393,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
       className={`drawer drawer-right ${isFloating ? 'is-floating' : ''} ${
         isInteracting ? 'is-interacting' : ''
       } ${open ? '' : 'collapsed'}`}
+      inert={!open}
       style={
         isFloating
           ? {
@@ -459,6 +463,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           </div>
         </div>
 
+      <div className="reader-side-split">
       {activeTab === 'tutor' ? (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           {/* Chat Header Toolbar */}
@@ -1009,6 +1014,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           </div>
         </div>
       )}
+        {dock}
+      </div>
       </div>
 
       {isFloating &&

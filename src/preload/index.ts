@@ -24,6 +24,9 @@ const api: BanduApi = {
   resetDocumentCover: (docId) => ipcRenderer.invoke('doc:reset-cover', docId),
   setDocumentFavorite: (docId, isFavorite) => ipcRenderer.invoke('doc:set-favorite', docId, isFavorite),
   markDocumentOpened: (docId) => ipcRenderer.invoke('doc:mark-opened', docId),
+  recordReadingInterval: (docId, start, end) =>
+    ipcRenderer.invoke('reading:record-interval', docId, start, end),
+  listReadingDays: (month) => ipcRenderer.invoke('reading:list-days', month),
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) =>
     ipcRenderer.invoke('doc:save-chunks', docId, chunks),
   searchDocChunks: (docId: string, query: string, limit?: number) =>

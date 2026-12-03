@@ -11,6 +11,7 @@ export interface WorkspaceLayoutState {
   leftWidth: number
   rightWidth: number
   rightFloating: boolean
+  readerDockShare: number | null
   floatingRect: FloatingDrawerRect
 }
 
@@ -39,6 +40,16 @@ const STORAGE_KEY = 'moonbeam:workspace-layout:v1'
 
 function clampNum(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, Math.round(val)))
+}
+
+export function getReaderDockSizes(
+  availableHeight: number,
+  share: number | null
+): { min: number; max: number; height: number } {
+  const min = Math.min(136, Math.round(availableHeight * 0.4))
+  const max = Math.max(Math.round(availableHeight * 0.45), availableHeight - 156)
+  const preferredHeight = share === null ? Math.min(320, availableHeight * 0.46) : availableHeight * share
+  return { min, max, height: clampNum(preferredHeight, min, max) }
 }
 
 export function clampLeftDrawerWidth(
@@ -175,6 +186,7 @@ export function getDefaultWorkspaceLayout(): WorkspaceLayoutState {
     leftWidth: DEFAULT_LEFT_DRAWER_WIDTH,
     rightWidth: DEFAULT_RIGHT_DRAWER_WIDTH,
     rightFloating: false,
+    readerDockShare: null,
     floatingRect: { ...DEFAULT_FLOATING_RECT }
   }
 }
@@ -197,6 +209,10 @@ export function loadWorkspaceLayout(): WorkspaceLayoutState {
           ? clampNum(parsed.rightWidth, MIN_RIGHT_DRAWER_WIDTH, MAX_RIGHT_DRAWER_WIDTH)
           : defaults.rightWidth,
       rightFloating: Boolean(parsed.rightFloating),
+      readerDockShare:
+        typeof parsed.readerDockShare === 'number' && parsed.readerDockShare >= 0 && parsed.readerDockShare <= 1
+          ? parsed.readerDockShare
+          : defaults.readerDockShare,
       floatingRect:
         floating &&
         typeof floating.x === 'number' &&
