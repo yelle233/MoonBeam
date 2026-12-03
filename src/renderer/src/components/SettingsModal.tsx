@@ -54,7 +54,7 @@ interface SettingsModalProps {
   onClose: () => void
   onSave: (patch: AppSettingsUpdate) => Promise<void>
   onPreviewChange?: (patch: Partial<AppearanceSettings> | null) => void
-  onPluginsChanged?: () => void
+  onPluginsChanged?: () => Promise<void> | void
   onUpdateResultChange?: (result: UpdateCheckResult) => void
 }
 
@@ -246,6 +246,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult)
   const [pluginSubTab, setPluginSubTab] = useState<'installed' | 'market'>('installed')
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginRecord[]>([])
+  const [pluginEnabledDraft, setPluginEnabledDraft] = useState<Record<string, boolean>>({})
+  const [pluginsDirty, setPluginsDirty] = useState(false)
   const [marketEntries, setMarketEntries] = useState<MarketplacePluginEntry[]>([])
   const [marketNotice, setMarketNotice] = useState<string | null>(null)
   const [loadingMarket, setLoadingMarket] = useState(false)
@@ -303,10 +305,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFetchModelsMsg(null)
     setPluginOpMsg(null)
     setPendingMarketInstall(null)
+    setPluginsDirty(false)
     if (typeof window !== 'undefined' && window.api) {
       void window.api.getDataDir().then(setDataDir)
       void window.api.getAppVersion().then(setAppVersion)
-      void window.api.listPlugins?.().then(setInstalledPlugins).catch(() => undefined)
+      void window.api
+        .listPlugins?.()
+        .then((list) => {
+          setInstalledPlugins(list)
+          setPluginEnabledDraft(
+            Object.fromEntries(list.map((p) => [p.manifest.id, p.enabled]))
+          )
+        })
+        .catch(() => undefined)
     }
   }, [open, settings, initialTab, initialUpdateResult])
 
@@ -500,8 +511,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (!rec) return
       const list = await window.api.listPlugins()
       setInstalledPlugins(list)
-      setPluginOpMsg({ ok: true, text: `已安装本地插件「${rec.manifest.name}」v${rec.manifest.version}` })
-      onPluginsChanged?.()
+      setPluginEnabledDraft((prev) => ({ ...prev, [rec.manifest.id]: rec.enabled }))
+      setPluginsDirty(true)
+      setPluginOpMsg({
+        ok: true,
+        text: `已安装本地插件「${rec.manifest.name}」v${rec.manifest.version}，点击「保存」后生效`
+      })
     } catch (err) {
       setPluginOpMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
     }
@@ -514,24 +529,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const rec = await window.api.installMarketplacePlugin(entry)
       const list = await window.api.listPlugins()
       setInstalledPlugins(list)
-      setPluginOpMsg({ ok: true, text: `已安装「${rec.manifest.name}」v${rec.manifest.version}` })
-      onPluginsChanged?.()
+      setPluginEnabledDraft((prev) => ({ ...prev, [rec.manifest.id]: rec.enabled }))
+      setPluginsDirty(true)
+      setPluginOpMsg({
+        ok: true,
+        text: `已安装「${rec.manifest.name}」v${rec.manifest.version}，点击「保存」后生效`
+      })
     } catch (err) {
       setPluginOpMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
     }
   }
 
-  const handleTogglePlugin = async (pluginId: string, enabled: boolean): Promise<void> => {
-    const nextList = await window.api.setPluginEnabled(pluginId, enabled)
-    setInstalledPlugins(nextList)
-    onPluginsChanged?.()
+  const handleTogglePlugin = (pluginId: string, enabled: boolean): void => {
+    setPluginEnabledDraft((prev) => ({ ...prev, [pluginId]: enabled }))
+    setPluginsDirty(true)
   }
 
   const handleUninstallPlugin = async (pluginId: string): Promise<void> => {
     const nextList = await window.api.uninstallPlugin(pluginId)
     setInstalledPlugins(nextList)
-    setPluginOpMsg({ ok: true, text: '已卸载插件' })
-    onPluginsChanged?.()
+    setPluginEnabledDraft((prev) => {
+      const next = { ...prev }
+      delete next[pluginId]
+      return next
+    })
+    setPluginsDirty(true)
+    setPluginOpMsg({ ok: true, text: '已卸载插件，点击「保存」后生效' })
   }
 
   const changeAppearance = (patch: Partial<AppearanceSettings>): void => {
@@ -578,6 +601,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         maxTokens:
           parsedMaxTokens && !Number.isNaN(parsedMaxTokens) ? parsedMaxTokens : null
       })
+
+      let hasPluginToggleChanges = false
+      for (const p of installedPlugins) {
+        const nextEnabled = pluginEnabledDraft[p.manifest.id] ?? p.enabled
+        if (nextEnabled !== p.enabled) {
+          hasPluginToggleChanges = true
+          await window.api.setPluginEnabled?.(p.manifest.id, nextEnabled)
+        }
+      }
+      if (pluginsDirty || hasPluginToggleChanges) {
+        await onPluginsChanged?.()
+      }
       onClose()
     } finally {
       setSaving(false)
@@ -1409,12 +1444,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     className="btn-secondary btn-sm"
                     onClick={() => void handleInstallLocalPlugin()}
+                    title="导入本地 .zip 插件压缩包"
                   >
                     <FolderOpen size={13} />
                     <span>本地安装</span>
                   </button>
                 </div>
               </div>
+
+              {pluginsDirty && !pluginOpMsg && (
+                <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
+                  <CheckCircle2 size={14} />
+                  <span>插件启用状态已修改，点击下方「保存」后应用生效</span>
+                </div>
+              )}
 
               {pluginOpMsg && (
                 <div
@@ -1468,7 +1511,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 installedPlugins.length === 0 ? (
                   <div className="settings-card-box" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
                     <span>
-                      暂未安装任何插件。可切换至「社区市场」一键安装官方示例插件，或点击「本地安装」加载本地插件目录。
+                      暂未安装任何插件。可切换至「社区市场」一键安装官方示例插件，或点击「本地安装」导入 .zip 插件压缩包。
                     </span>
                   </div>
                 ) : (
@@ -1482,7 +1525,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           p.manifest.description.toLowerCase().includes(q)
                         )
                       })
-                      .map((p) => (
+                      .map((p) => {
+                        const draftEnabled = pluginEnabledDraft[p.manifest.id] ?? p.enabled
+                        return (
                         <div key={p.manifest.id} className="plugin-card">
                           <div className="plugin-card-head">
                             <div>
@@ -1497,13 +1542,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 {p.manifest.description}
                               </div>
                             </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
                               <button
                                 type="button"
-                                className={p.enabled ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
-                                onClick={() => void handleTogglePlugin(p.manifest.id, !p.enabled)}
+                                role="switch"
+                                aria-checked={draftEnabled}
+                                aria-label={`${draftEnabled ? '停用' : '启用'}插件 ${p.manifest.name}`}
+                                title={draftEnabled ? '已启用' : '已禁用'}
+                                className={`mb-switch${draftEnabled ? ' is-checked' : ''}`}
+                                onClick={() => handleTogglePlugin(p.manifest.id, !draftEnabled)}
                               >
-                                {p.enabled ? '已启用' : '已禁用'}
+                                <span className="mb-switch-thumb" />
                               </button>
                               <button
                                 type="button"
@@ -1528,7 +1577,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             </div>
                           )}
                         </div>
-                      ))}
+                        )
+                      })}
                   </div>
                 )
               ) : (

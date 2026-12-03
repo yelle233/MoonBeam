@@ -88,6 +88,8 @@ function escapePluginHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
+const EMPTY_MARKDOWN_HOOKS: MarkdownRenderHooks = Object.freeze({})
+
 export class PluginRuntimeManager {
   private handles: PluginInstanceHandle[] = []
   private snapshot: LoadedPluginSnapshot = {
@@ -99,7 +101,7 @@ export class PluginRuntimeManager {
     settingsPanels: [],
     noteExporters: [],
     commands: [],
-    markdownHooks: {}
+    markdownHooks: EMPTY_MARKDOWN_HOOKS
   }
 
   getSnapshot(): LoadedPluginSnapshot {
@@ -321,11 +323,16 @@ export class PluginRuntimeManager {
       settingsPanels,
       noteExporters,
       commands,
-      markdownHooks: {
-        preprocessors,
-        codeBlockRenderers,
-        htmlPostprocessors
-      }
+      markdownHooks:
+        preprocessors.length === 0 &&
+        codeBlockRenderers.length === 0 &&
+        htmlPostprocessors.length === 0
+          ? EMPTY_MARKDOWN_HOOKS
+          : {
+              preprocessors,
+              codeBlockRenderers,
+              htmlPostprocessors
+            }
     }
     return this.snapshot
   }

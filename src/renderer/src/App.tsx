@@ -1484,7 +1484,7 @@ export const App: React.FC = () => {
         onClose={closeSettings}
         onSave={handleSaveSettings}
         onPreviewChange={setPreviewAppearance}
-        onPluginsChanged={() => void reloadPlugins(settings.pluginSafeMode)}
+        onPluginsChanged={() => reloadPlugins(settings.pluginSafeMode)}
         onUpdateResultChange={setUpdateCheckResult}
       />
 

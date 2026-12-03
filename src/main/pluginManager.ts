@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { app } from 'electron'
 import {
   validatePluginManifest,
@@ -21,7 +22,134 @@ interface PluginRegistryMeta {
 }
 
 const MAX_PLUGIN_ASSET_BYTES = 512 * 1024
+const MAX_PLUGIN_ZIP_BYTES = 2 * 1024 * 1024
+const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 2 * 1024 * 1024
 const MAX_PROXY_RESPONSE_BYTES = 1024 * 1024
+
+/**
+ * Extracts and validates files from a plugin `.zip` archive using pure Node.js built-ins.
+ */
+export function extractPluginZipEntries(zipBuffer: Buffer): Map<string, Buffer> {
+  if (zipBuffer.length > MAX_PLUGIN_ZIP_BYTES) {
+    throw new Error('插件压缩包超过 2MB 安全限制')
+  }
+  if (zipBuffer.length < 22) {
+    throw new Error('无效的 ZIP 压缩包文件')
+  }
+
+  const minEocdOffset = Math.max(0, zipBuffer.length - 65557)
+  let eocdOffset = -1
+  for (let i = zipBuffer.length - 22; i >= minEocdOffset; i--) {
+    if (zipBuffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i
+      break
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('未找到有效的 ZIP 中央目录索引')
+  }
+
+  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10)
+  const cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16)
+  if (cdOffset >= eocdOffset) {
+    throw new Error('损坏的 ZIP 压缩包目录结构')
+  }
+
+  const rawEntries = new Map<string, Buffer>()
+  let offset = cdOffset
+  let totalUncompressed = 0
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (offset + 46 > eocdOffset || zipBuffer.readUInt32LE(offset) !== 0x02014b50) {
+      throw new Error('损坏的 ZIP 中央目录条目')
+    }
+
+    const method = zipBuffer.readUInt16LE(offset + 10)
+    const compressedSize = zipBuffer.readUInt32LE(offset + 20)
+    const uncompressedSize = zipBuffer.readUInt32LE(offset + 24)
+    const nameLen = zipBuffer.readUInt16LE(offset + 28)
+    const extraLen = zipBuffer.readUInt16LE(offset + 30)
+    const commentLen = zipBuffer.readUInt16LE(offset + 32)
+    const localHeaderOffset = zipBuffer.readUInt32LE(offset + 42)
+    const rawName = zipBuffer.subarray(offset + 46, offset + 46 + nameLen).toString('utf8')
+    offset += 46 + nameLen + extraLen + commentLen
+
+    const normalized = rawName.replace(/\\/g, '/')
+    if (!normalized || normalized.endsWith('/')) continue
+    if (
+      normalized.startsWith('__MACOSX/') ||
+      normalized.endsWith('/.DS_Store') ||
+      normalized === '.DS_Store' ||
+      normalized.endsWith('/Thumbs.db') ||
+      normalized === 'Thumbs.db'
+    ) {
+      continue
+    }
+    if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) {
+      throw new Error(`压缩包包含非法绝对路径: ${normalized}`)
+    }
+    const parts = normalized.split('/')
+    if (parts.some((seg) => seg === '' || seg === '.' || seg === '..')) {
+      throw new Error(`压缩包包含不安全的相对路径: ${normalized}`)
+    }
+    if (uncompressedSize > MAX_PLUGIN_ASSET_BYTES) {
+      throw new Error(`插件文件 ${normalized} 超过 512KB 限制`)
+    }
+    if (localHeaderOffset + 30 > zipBuffer.length || zipBuffer.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+      throw new Error(`压缩包文件头损坏: ${normalized}`)
+    }
+
+    const localNameLen = zipBuffer.readUInt16LE(localHeaderOffset + 26)
+    const localExtraLen = zipBuffer.readUInt16LE(localHeaderOffset + 28)
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen
+    const dataEnd = dataStart + compressedSize
+    if (dataEnd > zipBuffer.length) {
+      throw new Error(`压缩包数据区越界: ${normalized}`)
+    }
+
+    const compressedSlice = zipBuffer.subarray(dataStart, dataEnd)
+    let fileBuf: Buffer
+    if (method === 0) {
+      fileBuf = Buffer.from(compressedSlice)
+    } else if (method === 8) {
+      fileBuf = zlib.inflateRawSync(compressedSlice, { maxOutputLength: MAX_PLUGIN_ASSET_BYTES })
+    } else {
+      throw new Error(`不支持的 ZIP 压缩算法 (${method})`)
+    }
+
+    if (fileBuf.length > MAX_PLUGIN_ASSET_BYTES) {
+      throw new Error(`插件文件 ${normalized} 超过 512KB 限制`)
+    }
+    totalUncompressed += fileBuf.length
+    if (totalUncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES) {
+      throw new Error('插件解压后总大小超过 2MB 安全限制')
+    }
+    rawEntries.set(normalized, fileBuf)
+  }
+
+  if (rawEntries.size === 0) {
+    throw new Error('ZIP 压缩包中未包含任何有效文件')
+  }
+
+  // Strip a single wrapping folder if manifest.json sits one level deep
+  if (!rawEntries.has('manifest.json')) {
+    const keys = Array.from(rawEntries.keys())
+    const firstSegments = keys.map((k) => k.split('/')[0])
+    const commonRoot = firstSegments[0]
+    if (
+      commonRoot &&
+      keys.every((k) => k.includes('/') && k.startsWith(`${commonRoot}/`))
+    ) {
+      const stripped = new Map<string, Buffer>()
+      for (const [k, v] of rawEntries.entries()) {
+        stripped.set(k.slice(commonRoot.length + 1), v)
+      }
+      return stripped
+    }
+  }
+
+  return rawEntries
+}
 
 export const BUILTIN_FALLBACK_MARKETPLACE: MarketplacePluginEntry[] = [
   {
@@ -196,6 +324,79 @@ export class PluginManager {
         const destStyles = path.resolve(targetDir, manifest.styles)
         fs.mkdirSync(path.dirname(destStyles), { recursive: true })
         fs.copyFileSync(srcStyles, destStyles)
+      }
+    }
+
+    const metaMap = this.readMetaMap()
+    const now = Date.now()
+    const prev = metaMap[manifest.id]
+    metaMap[manifest.id] = {
+      enabled: prev ? prev.enabled : true,
+      installSource,
+      installedAt: prev?.installedAt ?? now,
+      updatedAt: now,
+      dirName: manifest.id
+    }
+    this.writeMetaMap(metaMap)
+
+    const installed = this.listInstalled().find((p) => p.manifest.id === manifest.id)
+    if (!installed) throw new Error('插件安装后未能读取 manifest')
+    return installed
+  }
+
+  installFromZipFile(
+    zipPath: string,
+    installSource: 'local' | 'marketplace' = 'local'
+  ): InstalledPluginRecord {
+    const resolvedZip = path.resolve(zipPath)
+    if (!fs.existsSync(resolvedZip)) {
+      throw new Error('未找到所选插件压缩包文件')
+    }
+    const zipBuffer = fs.readFileSync(resolvedZip)
+    const entries = extractPluginZipEntries(zipBuffer)
+
+    const manifestBuf = entries.get('manifest.json')
+    if (!manifestBuf) {
+      throw new Error('插件压缩包缺少 manifest.json')
+    }
+    const rawManifestText = manifestBuf.toString('utf8').replace(/^\uFEFF/, '')
+    const rawManifest = JSON.parse(rawManifestText)
+    const validated = validatePluginManifest(rawManifest)
+    if (!validated.ok) {
+      throw new Error(validated.error)
+    }
+
+    const { manifest } = validated
+    const mainRel = (manifest.main || 'main.js').replace(/\\/g, '/')
+    const mainBuf = entries.get(mainRel)
+    if (!mainBuf) {
+      throw new Error(`插件压缩包缺少入口文件 ${mainRel}`)
+    }
+
+    const targetDir = path.join(this.pluginsDir, manifest.id)
+    if (!isInsideDir(targetDir, this.pluginsDir)) {
+      throw new Error('非法的插件安装目录')
+    }
+    fs.mkdirSync(targetDir, { recursive: true })
+    fs.writeFileSync(path.join(targetDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8')
+
+    const destMain = path.resolve(targetDir, mainRel)
+    if (!isInsideDir(destMain, targetDir)) {
+      throw new Error(`非法的入口文件路径 ${mainRel}`)
+    }
+    fs.mkdirSync(path.dirname(destMain), { recursive: true })
+    fs.writeFileSync(destMain, mainBuf)
+
+    if (manifest.styles) {
+      const stylesRel = manifest.styles.replace(/\\/g, '/')
+      const stylesBuf = entries.get(stylesRel)
+      if (stylesBuf) {
+        const destStyles = path.resolve(targetDir, stylesRel)
+        if (!isInsideDir(destStyles, targetDir)) {
+          throw new Error(`非法的样式文件路径 ${stylesRel}`)
+        }
+        fs.mkdirSync(path.dirname(destStyles), { recursive: true })
+        fs.writeFileSync(destStyles, stylesBuf)
       }
     }
 

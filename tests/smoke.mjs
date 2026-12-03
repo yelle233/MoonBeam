@@ -2279,11 +2279,80 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
     manager.uninstall('moonbeam-reading-companion')
     assert.equal(manager.listInstalled().length, 0)
 
+    const zlib = await import('node:zlib')
+    const buildZip = (files) => {
+      const localChunks = []
+      const cdChunks = []
+      let offset = 0
+      for (const [name, content] of files) {
+        const nameBuf = Buffer.from(name, 'utf8')
+        const raw = Buffer.from(content, 'utf8')
+        const deflated = zlib.deflateRawSync(raw)
+        const lh = Buffer.alloc(30)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(8, 8)
+        lh.writeUInt32LE(deflated.length, 18)
+        lh.writeUInt32LE(raw.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        localChunks.push(lh, nameBuf, deflated)
+
+        const cd = Buffer.alloc(46)
+        cd.writeUInt32LE(0x02014b50, 0)
+        cd.writeUInt16LE(20, 4)
+        cd.writeUInt16LE(20, 6)
+        cd.writeUInt16LE(8, 10)
+        cd.writeUInt32LE(deflated.length, 20)
+        cd.writeUInt32LE(raw.length, 24)
+        cd.writeUInt16LE(nameBuf.length, 28)
+        cd.writeUInt32LE(offset, 42)
+        cdChunks.push(cd, nameBuf)
+        offset += 30 + nameBuf.length + deflated.length
+      }
+      const cdBuf = Buffer.concat(cdChunks)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(files.length, 8)
+      eocd.writeUInt16LE(files.length, 10)
+      eocd.writeUInt32LE(cdBuf.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...localChunks, cdBuf, eocd])
+    }
+
+    const zipPath = path.join(tempPluginsDir, 'sample-zip-plugin.zip')
+    fs.writeFileSync(
+      zipPath,
+      buildZip([
+        [
+          'wrapped-plugin/manifest.json',
+          JSON.stringify({
+            id: 'zip-sample-plugin',
+            name: 'ZIP 示例插件',
+            version: '1.0.0',
+            description: 'zip install check',
+            author: 'yelle233',
+            permissions: ['ui:popover']
+          })
+        ],
+        ['wrapped-plugin/main.js', 'module.exports = { onload() {} }']
+      ])
+    )
+    const zipInstalled = manager.installFromZipFile(zipPath, 'local')
+    assert.equal(zipInstalled.manifest.id, 'zip-sample-plugin')
+    assert.ok(manager.readBundle('zip-sample-plugin')?.mainCode.includes('onload'))
+    manager.uninstall('zip-sample-plugin')
+
+    const badZipPath = path.join(tempPluginsDir, 'evil.zip')
+    fs.writeFileSync(badZipPath, buildZip([['../evil.js', 'bad']]))
+    assert.throws(() => manager.installFromZipFile(badZipPath, 'local'))
+
     const rightDrawerSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
     assert.ok(!rightDrawerSrc.includes('window.confirm'), 'RightDrawer must not block Electron focus with window.confirm')
     assert.ok(rightDrawerSrc.includes('confirmDeleteSession') && rightDrawerSrc.includes('is-confirming'))
     const popoverSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
     assert.ok(popoverSrc.includes('moonbeam:popover-action'))
+    const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+    assert.ok(settingsSrc.includes('role="switch"') && settingsSrc.includes('mb-switch') && settingsSrc.includes('pluginEnabledDraft'))
   } finally {
     await server.close()
     fs.rmSync(tempPluginsDir, { recursive: true, force: true })

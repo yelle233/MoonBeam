@@ -556,11 +556,12 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('plugin:install-local-dialog', async () => {
     const win = getMainWindow()
     const res = await dialog.showOpenDialog(win ?? undefined!, {
-      title: '选择本地插件文件夹（需包含 manifest.json）',
-      properties: ['openDirectory']
+      title: '选择本地插件压缩包 (.zip)',
+      filters: [{ name: 'MoonBeam 插件包', extensions: ['zip'] }],
+      properties: ['openFile']
     })
     if (res.canceled || res.filePaths.length === 0) return null
-    return pluginManager.installFromLocalDir(res.filePaths[0], 'local')
+    return pluginManager.installFromZipFile(res.filePaths[0], 'local')
   })
   ipcMain.handle('plugin:set-enabled', (_e, pluginId: string, enabled: boolean) =>
     pluginManager.setEnabled(pluginId, enabled)
