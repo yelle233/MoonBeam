@@ -50,6 +50,31 @@ export function syncMobileSystemBars(isDark: boolean, bgColor: string): void {
   if (meta) meta.setAttribute('content', bgColor)
 }
 
+export interface MobileFontItem {
+  name: string
+  fileName: string
+  url: string
+  source: 'system' | 'custom'
+}
+
+export interface MobileFontInventory {
+  fonts: MobileFontItem[]
+  defaultSerifUrl: string | null
+  defaultMonoUrl: string | null
+}
+
+export function listMobileFonts(): Promise<MobileFontInventory> {
+  if (!isAndroidNativeEnv()) {
+    return Promise.resolve({ fonts: [], defaultSerifUrl: null, defaultMonoUrl: null })
+  }
+  return invokeNative<MobileFontInventory>('font:list')
+}
+
+export function importMobileFont(): Promise<MobileFontItem | null> {
+  if (!isAndroidNativeEnv()) return Promise.resolve(null)
+  return invokeNative<MobileFontItem | null>('font:import')
+}
+
 export function isAndroidNativeEnv(): boolean {
   return typeof window !== 'undefined' && Boolean(window.__MOONBEAM_ANDROID__)
 }

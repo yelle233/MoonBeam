@@ -24,7 +24,13 @@ import { MobileBookshelf } from './components/MobileBookshelf'
 import { MobileCalendar } from './components/MobileCalendar'
 import { MobileReader } from './components/MobileReader'
 import { MobileSettings } from './components/MobileSettings'
-import { registerMobileBackHandler, syncMobileSystemBars } from './nativeBridge'
+import {
+  importMobileFont,
+  listMobileFonts,
+  registerMobileBackHandler,
+  syncMobileSystemBars,
+  type MobileFontInventory
+} from './nativeBridge'
 
 type HomeTab = 'shelf' | 'calendar' | 'settings'
 
@@ -71,6 +77,11 @@ export const MobileApp: React.FC = () => {
   const [notes, setNotes] = useState<NoteRecord[]>([])
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
+  const [fontInventory, setFontInventory] = useState<MobileFontInventory>({
+    fonts: [],
+    defaultSerifUrl: null,
+    defaultMonoUrl: null
+  })
   const [toast, setToast] = useState<string | null>(null)
 
   const toastTimerRef = useRef<number | null>(null)
@@ -82,8 +93,78 @@ export const MobileApp: React.FC = () => {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600)
   }, [])
 
-  const uiStack = resolveFontStack(settings.uiFontFamily, 'ui')
-  const readerStack = resolveFontStack(settings.readerFontFamily, 'reader', uiStack)
+  const refreshFonts = useCallback(async () => {
+    const inv = await listMobileFonts().catch(() => ({
+      fonts: [],
+      defaultSerifUrl: null,
+      defaultMonoUrl: null
+    }))
+    setFontInventory(inv)
+    return inv
+  }, [])
+
+  const handleImportFont = useCallback(async (): Promise<string | null> => {
+    try {
+      const added = await importMobileFont()
+      if (!added) return null
+      await refreshFonts()
+      showToast(`已导入字体「${added.name}」`)
+      return added.name
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导入字体失败')
+      return null
+    }
+  }, [refreshFonts, showToast])
+
+  // Dynamically register real Android system/imported @font-face rules so WebView renders chosen fonts
+  useEffect(() => {
+    const rules: string[] = []
+    const addedNames = new Set<string>()
+    const addFace = (family: string, url: string | null): void => {
+      if (!url || addedNames.has(family)) return
+      addedNames.add(family)
+      const safeFamily = family.replace(/["\\]/g, '')
+      rules.push(
+        `@font-face { font-family: "${safeFamily}"; src: url("${url}"); font-weight: 100 900; font-style: normal; font-display: swap; }`
+      )
+    }
+
+    addFace('MoonBeamAndroidSerif', fontInventory.defaultSerifUrl)
+    addFace('MoonBeamAndroidMono', fontInventory.defaultMonoUrl)
+
+    const kaitiCandidate = fontInventory.fonts.find((f) => /wenkai|kaiti|kai|楷/i.test(f.name))
+    if (kaitiCandidate) addFace('MoonBeamAndroidKaiti', kaitiCandidate.url)
+
+    for (const activeVal of [settings.uiFontFamily, settings.readerFontFamily]) {
+      if (!activeVal) continue
+      const match = fontInventory.fonts.find(
+        (f) => f.name.toLowerCase() === activeVal.trim().toLowerCase()
+      )
+      if (match) addFace(match.name, match.url)
+    }
+
+    let styleEl = document.getElementById('mb-android-fonts') as HTMLStyleElement | null
+    if (!styleEl) {
+      styleEl = document.createElement('style')
+      styleEl.id = 'mb-android-fonts'
+      document.head.appendChild(styleEl)
+    }
+    styleEl.textContent = rules.join('\n')
+  }, [fontInventory, settings.uiFontFamily, settings.readerFontFamily])
+
+  const resolveMobileFont = (value: string, role: 'reader' | 'ui', uiOverrideStack?: string): string => {
+    const base = resolveFontStack(value, role, uiOverrideStack)
+    if (value === 'serif' && fontInventory.defaultSerifUrl) {
+      return `"MoonBeamAndroidSerif", ${base}`
+    }
+    if (value === 'kaiti' && fontInventory.fonts.some((f) => /wenkai|kaiti|kai|楷/i.test(f.name))) {
+      return `"MoonBeamAndroidKaiti", ${base}`
+    }
+    return base
+  }
+
+  const uiStack = resolveMobileFont(settings.uiFontFamily, 'ui')
+  const readerStack = resolveMobileFont(settings.readerFontFamily, 'reader', uiStack)
 
   // Apply theme CSS variables & sync Android status/navigation bar colors
   useEffect(() => {
@@ -167,6 +248,7 @@ export const MobileApp: React.FC = () => {
           window.api.getSettings(),
           window.api.listDocuments()
         ])
+        void refreshFonts()
         if (cancelled) return
         setSettings(loadedSettings)
         setDocs(list)
@@ -387,6 +469,8 @@ export const MobileApp: React.FC = () => {
           docs={docs}
           settings={settings}
           readerFontFamily={readerStack}
+          availableFonts={fontInventory.fonts}
+          onImportFont={handleImportFont}
           notes={notes}
           chatMessages={chatMessages}
           onBack={() => {
@@ -437,6 +521,8 @@ export const MobileApp: React.FC = () => {
             ) : (
               <MobileSettings
                 settings={settings}
+                availableFonts={fontInventory.fonts}
+                onImportFont={handleImportFont}
                 onSave={handleSaveSettings}
                 onQuickAppearance={handleQuickAppearance}
                 onNotice={showToast}

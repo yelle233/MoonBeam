@@ -54,9 +54,60 @@ class MainActivity : AppCompatActivity() {
     private var pendingImportCallId: String? = null
     private var pendingCoverCall: Pair<String, String>? = null
     private var pendingExportCall: Pair<String, String>? = null
+    private var pendingFontImportCallId: String? = null
     private var pendingExternalUri: Uri? = null
     private var rendererReady = false
     private var lastBackPressMs = 0L
+
+    private val systemFontDirs = listOf(
+        File("/system/fonts"),
+        File("/product/fonts"),
+        File("/vendor/fonts")
+    )
+
+    private val importFontLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val callId = pendingFontImportCallId
+        pendingFontImportCallId = null
+        if (callId == null) return@registerForActivityResult
+        if (uri == null) {
+            sendNativeResponse(callId, true, "null")
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            try {
+                val rawName = resolveDisplayName(uri)
+                val ext = rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                if (ext !in setOf("ttf", "otf", "ttc", "woff", "woff2")) {
+                    throw IllegalArgumentException("请选择有效的字体文件（.ttf / .otf / .woff2）")
+                }
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法读取字体文件")
+                if (bytes.size > 40 * 1024 * 1024) {
+                    throw IllegalArgumentException("字体文件不能超过 40 MB")
+                }
+                val fontsDir = File(dataRootDir, "files/fonts").apply { mkdirs() }
+                val safeFileName = sanitizeFilename(rawName)
+                File(fontsDir, safeFileName).writeBytes(bytes)
+                val displayName = formatFontDisplayName(safeFileName)
+                val url = "https://appassets.androidplatform.net/userfont/${Uri.encode(safeFileName)}"
+                sendNativeResponse(
+                    callId,
+                    true,
+                    JSONObject().apply {
+                        put("name", displayName)
+                        put("fileName", safeFileName)
+                        put("url", url)
+                        put("source", "custom")
+                    }.toString()
+                )
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "导入字体失败") }
+                sendNativeResponse(callId, false, err.toString())
+            }
+        }
+    }
 
     private val openDocsLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -254,6 +305,12 @@ class MainActivity : AppCompatActivity() {
             .addPathHandler("/moonbeam-asset/", WebViewAssetLoader.PathHandler { relRaw ->
                 serveUserAsset(Uri.decode(relRaw.trimStart('/')))
             })
+            .addPathHandler("/sysfont/", WebViewAssetLoader.PathHandler { nameRaw ->
+                serveSystemFont(Uri.decode(nameRaw.trimStart('/')))
+            })
+            .addPathHandler("/userfont/", WebViewAssetLoader.PathHandler { nameRaw ->
+                serveUserFont(Uri.decode(nameRaw.trimStart('/')))
+            })
             .build()
 
         webView.settings.apply {
@@ -299,6 +356,8 @@ class MainActivity : AppCompatActivity() {
             "woff" -> "font/woff"
             "woff2" -> "font/woff2"
             "ttf" -> "font/ttf"
+            "otf" -> "font/otf"
+            "ttc" -> "font/collection"
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
             "webp" -> "image/webp"
@@ -319,6 +378,127 @@ class MainActivity : AppCompatActivity() {
         }
         val headers = mapOf("Access-Control-Allow-Origin" to "*")
         return WebResourceResponse("application/octet-stream", null, 200, "OK", headers, FileInputStream(file))
+    }
+
+    private fun formatFontDisplayName(fileName: String): String {
+        val base = fileName.substringBeforeLast('.')
+        return base
+            .replace(Regex("-(Regular|Normal|Book|Medium)$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[_-]+"), " ")
+            .trim()
+            .ifEmpty { base }
+    }
+
+    private fun isRegularStyleFont(fileName: String): Boolean {
+        val lower = fileName.lowercase(Locale.ROOT)
+        if (lower.contains("emoji") || lower.contains("symbol") || lower.contains("math") ||
+            lower.contains("clock") || lower.contains("comingsoon") || lower.contains("dancing")
+        ) return false
+        val weightExcludes = listOf("bold", "italic", "thin", "light", "black", "condensed", "medium", "semibold", "extrabold", "heavy", "oblique")
+        return weightExcludes.none { lower.contains(it) } || lower.contains("regular")
+    }
+
+    private fun listInstalledFonts(): JSONObject {
+        val seen = linkedMapOf<String, JSONObject>()
+        var defaultSerifUrl: String? = null
+        var defaultMonoUrl: String? = null
+
+        val userFontsDir = File(dataRootDir, "files/fonts")
+        if (userFontsDir.exists()) {
+            userFontsDir.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { f ->
+                val ext = f.extension.lowercase(Locale.ROOT)
+                if (f.isFile && ext in setOf("ttf", "otf", "ttc", "woff", "woff2")) {
+                    val displayName = formatFontDisplayName(f.name)
+                    seen[displayName.lowercase(Locale.ROOT)] = JSONObject().apply {
+                        put("name", displayName)
+                        put("fileName", f.name)
+                        put("url", "https://appassets.androidplatform.net/userfont/${Uri.encode(f.name)}")
+                        put("source", "custom")
+                    }
+                }
+            }
+        }
+
+        val cjkSerifPriority = listOf("notoserifcjk", "sourcehanserif", "songti", "stsong", "fangsong", "noto_serif", "notoserif", "droidserif")
+        val sysFiles = mutableListOf<File>()
+        for (dir in systemFontDirs) {
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.forEach { f ->
+                    val ext = f.extension.lowercase(Locale.ROOT)
+                    if (f.isFile && ext in setOf("ttf", "otf", "ttc")) sysFiles.add(f)
+                }
+            }
+        }
+
+        for (needle in cjkSerifPriority) {
+            if (defaultSerifUrl != null) break
+            val hit = sysFiles.firstOrNull { f ->
+                val l = f.name.lowercase(Locale.ROOT)
+                l.contains(needle) && (l.contains("regular") || !l.contains("bold"))
+            }
+            if (hit != null) {
+                defaultSerifUrl = "https://appassets.androidplatform.net/sysfont/${Uri.encode(hit.name)}"
+            }
+        }
+        val monoHit = sysFiles.firstOrNull { f ->
+            val l = f.name.lowercase(Locale.ROOT)
+            (l.contains("mono") || l.contains("courier")) && (l.contains("regular") || !l.contains("bold"))
+        }
+        if (monoHit != null) {
+            defaultMonoUrl = "https://appassets.androidplatform.net/sysfont/${Uri.encode(monoHit.name)}"
+        }
+
+        sysFiles.sortedBy { it.name.lowercase(Locale.ROOT) }.forEach { f ->
+            if (!isRegularStyleFont(f.name)) return@forEach
+            val displayName = formatFontDisplayName(f.name)
+            val key = displayName.lowercase(Locale.ROOT)
+            if (!seen.containsKey(key)) {
+                seen[key] = JSONObject().apply {
+                    put("name", displayName)
+                    put("fileName", f.name)
+                    put("url", "https://appassets.androidplatform.net/sysfont/${Uri.encode(f.name)}")
+                    put("source", "system")
+                }
+            }
+        }
+
+        val arr = JSONArray()
+        seen.values.forEach { arr.put(it) }
+        return JSONObject().apply {
+            put("fonts", arr)
+            put("defaultSerifUrl", defaultSerifUrl ?: JSONObject.NULL)
+            put("defaultMonoUrl", defaultMonoUrl ?: JSONObject.NULL)
+        }
+    }
+
+    private fun serveSystemFont(fileName: String): WebResourceResponse {
+        val clean = File(fileName).name
+        for (dir in systemFontDirs) {
+            if (!dir.exists()) continue
+            val candidate = File(dir, clean).canonicalFile
+            val dirPath = dir.canonicalFile.toPath()
+            if (candidate.toPath().startsWith(dirPath) && candidate.exists() && candidate.isFile) {
+                val headers = mapOf(
+                    "Access-Control-Allow-Origin" to "*",
+                    "Cache-Control" to "public, max-age=31536000"
+                )
+                return WebResourceResponse(guessMimeType(candidate.name), null, 200, "OK", headers, FileInputStream(candidate))
+            }
+        }
+        return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+    }
+
+    private fun serveUserFont(fileName: String): WebResourceResponse {
+        val fontsDir = File(dataRootDir, "files/fonts").canonicalFile
+        val candidate = File(fontsDir, File(fileName).name).canonicalFile
+        if (!candidate.toPath().startsWith(fontsDir.toPath()) || !candidate.exists() || !candidate.isFile) {
+            return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        }
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "public, max-age=31536000"
+        )
+        return WebResourceResponse(guessMimeType(candidate.name), null, 200, "OK", headers, FileInputStream(candidate))
     }
 
     private fun serveUserAsset(relPath: String): WebResourceResponse {
@@ -616,6 +796,14 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
+            if (method == "font:import") {
+                runOnUiThread {
+                    pendingFontImportCallId = callId
+                    importFontLauncher.launch(arrayOf("font/*", "application/x-font-ttf", "application/x-font-otf", "*/*"))
+                }
+                return
+            }
+
             if (method == "capture:page-region") {
                 val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
                 captureWebViewRegion(callId, args.getJSONObject(0))
@@ -626,6 +814,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
                     val result: Any? = when (method) {
+                        "font:list" -> listInstalledFonts()
                         "doc:list" -> db.listDocuments()
                         "doc:import-sample" -> importSampleDocument()
                         "doc:read-cover" -> db.readDocumentCover(args.getString(0), args.getString(1))

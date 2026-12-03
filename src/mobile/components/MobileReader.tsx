@@ -28,8 +28,7 @@ import {
 import {
   ACCENT_PRESETS,
   DEFAULT_APPEARANCE,
-  PAPER_BG_PRESETS,
-  resolveFontStack
+  PAPER_BG_PRESETS
 } from '../../shared/appearance'
 import { HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_MAP } from '../../shared/highlightColors'
 import { isLocalModelEndpoint } from '../../shared/modelProviders'
@@ -60,31 +59,23 @@ import {
   getFormattedFullTextLength
 } from '../../renderer/src/engine/prompts'
 import { useReadingHistory } from '../../renderer/src/engine/useReadingHistory'
-import { registerMobileBackHandler, resolveMobileAssetUrl } from '../nativeBridge'
+import { registerMobileBackHandler, resolveMobileAssetUrl, type MobileFontItem } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileFlowReader } from './MobileFlowReader'
+import { MobileFontPicker } from './MobileFontPicker'
 import { MobilePdfReader } from './MobilePdfReader'
 import { MobileSelect } from './MobileSelect'
 import { MobileSelectionBar, type MobileSelectionPayload } from './MobileSelectionBar'
 
 type ActiveSheet = null | 'outline' | 'tutor' | 'notes' | 'appearance'
 
-const READER_FONT_TILES = [
-  { id: '', label: '无衬线' },
-  { id: 'serif', label: '衬线' },
-  { id: 'kaiti', label: '楷体' }
-] as const
-
-const UI_FONT_TILES = [
-  { id: '', label: '系统' },
-  { id: 'serif', label: '衬线' }
-] as const
-
 interface MobileReaderProps {
   doc: DocumentRecord
   docs: DocumentRecord[]
   settings: AppSettings
   readerFontFamily: string
+  availableFonts: MobileFontItem[]
+  onImportFont: () => Promise<string | null>
   notes: NoteRecord[]
   chatMessages: ChatMessage[]
   onBack: () => void
@@ -159,6 +150,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   docs,
   settings,
   readerFontFamily,
+  availableFonts,
+  onImportFont,
   notes,
   chatMessages,
   onBack,
@@ -1395,42 +1388,35 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 />
               </div>
             )}
+
+            <MobileFontPicker
+              role="ui"
+              label="界面字体"
+              value={settings.uiFontFamily}
+              fonts={availableFonts}
+              onChange={(font) => onQuickAppearance({ uiFontFamily: font })}
+              onImportFont={onImportFont}
+            />
           </>
         ) : (
           <>
-            <div className="m-field">
-              <label className="m-label">正文字体</label>
-              <div className="m-font-grid">
-                {READER_FONT_TILES.map((f) => (
-                  <button
-                    key={f.id || 'default'}
-                    type="button"
-                    className={`m-font-tile ${settings.readerFontFamily === f.id ? 'active' : ''}`}
-                    onClick={() => onQuickAppearance({ readerFontFamily: f.id })}
-                  >
-                    <span style={{ fontSize: 17, fontWeight: 600, fontFamily: resolveFontStack(f.id, 'reader') }}>Aa</span>
-                    <span style={{ fontSize: 12 }}>{f.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <MobileFontPicker
+              role="reader"
+              label="正文字体"
+              value={settings.readerFontFamily}
+              fonts={availableFonts}
+              onChange={(font) => onQuickAppearance({ readerFontFamily: font })}
+              onImportFont={onImportFont}
+            />
 
-            <div className="m-field">
-              <label className="m-label">界面字体</label>
-              <div className="m-font-grid cols-2">
-                {UI_FONT_TILES.map((f) => (
-                  <button
-                    key={f.id || 'default'}
-                    type="button"
-                    className={`m-font-tile ${settings.uiFontFamily === f.id ? 'active' : ''}`}
-                    onClick={() => onQuickAppearance({ uiFontFamily: f.id })}
-                  >
-                    <span style={{ fontSize: 17, fontWeight: 600, fontFamily: resolveFontStack(f.id, 'ui') }}>Aa</span>
-                    <span style={{ fontSize: 12 }}>{f.label}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
+            <MobileFontPicker
+              role="ui"
+              label="界面字体"
+              value={settings.uiFontFamily}
+              fonts={availableFonts}
+              onChange={(font) => onQuickAppearance({ uiFontFamily: font })}
+              onImportFont={onImportFont}
+            />
 
             <div className="m-field">
               <label className="m-label">字号：{settings.fontSize}px</label>

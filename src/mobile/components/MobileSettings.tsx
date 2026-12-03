@@ -14,8 +14,7 @@ import {
 import {
   ACCENT_PRESETS,
   DEFAULT_APPEARANCE,
-  PAPER_BG_PRESETS,
-  resolveFontStack
+  PAPER_BG_PRESETS
 } from '../../shared/appearance'
 import { DEFAULT_PROMPTS } from '../../shared/defaultPrompts'
 import { isLocalModelEndpoint } from '../../shared/modelProviders'
@@ -28,6 +27,8 @@ import type {
   PaperBgPreset,
   SearchProvider
 } from '../../shared/types'
+import type { MobileFontItem } from '../nativeBridge'
+import { MobileFontPicker } from './MobileFontPicker'
 import { MobileSelect } from './MobileSelect'
 
 interface ProviderDraft {
@@ -53,21 +54,12 @@ function toDrafts(list: ModelProviderProfile[]): ProviderDraft[] {
 
 interface MobileSettingsProps {
   settings: AppSettings
+  availableFonts: MobileFontItem[]
+  onImportFont: () => Promise<string | null>
   onSave: (patch: AppSettingsUpdate) => Promise<void>
   onQuickAppearance: (patch: Partial<AppSettingsUpdate>) => void
   onNotice: (msg: string) => void
 }
-
-const READER_FONTS = [
-  { id: '', label: '无衬线' },
-  { id: 'serif', label: '衬线' },
-  { id: 'kaiti', label: '楷体' }
-] as const
-
-const UI_FONTS = [
-  { id: '', label: '系统' },
-  { id: 'serif', label: '衬线' }
-] as const
 
 const PROMPT_FIELDS: Array<{ key: keyof CustomPrompts; label: string }> = [
   { key: 'translate', label: '划词翻译' },
@@ -88,6 +80,8 @@ const SEARCH_PROVIDER_OPTIONS: Array<{ value: SearchProvider; label: string; sub
 
 export const MobileSettings: React.FC<MobileSettingsProps> = ({
   settings,
+  availableFonts,
+  onImportFont,
   onSave,
   onQuickAppearance,
   onNotice
@@ -550,39 +544,23 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           </div>
         </div>
 
-        <div className="m-field">
-          <label className="m-label">正文字体</label>
-          <div className="m-font-grid">
-            {READER_FONTS.map((f) => (
-              <button
-                key={f.id || 'default'}
-                type="button"
-                className={`m-font-tile ${settings.readerFontFamily === f.id ? 'active' : ''}`}
-                onClick={() => onQuickAppearance({ readerFontFamily: f.id })}
-              >
-                <span style={{ fontSize: 17, fontWeight: 600, fontFamily: resolveFontStack(f.id, 'reader') }}>Aa</span>
-                <span style={{ fontSize: 12 }}>{f.label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+        <MobileFontPicker
+          role="reader"
+          label="正文字体"
+          value={settings.readerFontFamily}
+          fonts={availableFonts}
+          onChange={(font) => onQuickAppearance({ readerFontFamily: font })}
+          onImportFont={onImportFont}
+        />
 
-        <div className="m-field">
-          <label className="m-label">界面字体</label>
-          <div className="m-font-grid cols-2">
-            {UI_FONTS.map((f) => (
-              <button
-                key={f.id || 'default'}
-                type="button"
-                className={`m-font-tile ${settings.uiFontFamily === f.id ? 'active' : ''}`}
-                onClick={() => onQuickAppearance({ uiFontFamily: f.id })}
-              >
-                <span style={{ fontSize: 17, fontWeight: 600, fontFamily: resolveFontStack(f.id, 'ui') }}>Aa</span>
-                <span style={{ fontSize: 12 }}>{f.label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
+        <MobileFontPicker
+          role="ui"
+          label="界面字体"
+          value={settings.uiFontFamily}
+          fonts={availableFonts}
+          onChange={(font) => onQuickAppearance({ uiFontFamily: font })}
+          onImportFont={onImportFont}
+        />
 
         <div className="m-field">
           <label className="m-label">字号：{settings.fontSize}px</label>

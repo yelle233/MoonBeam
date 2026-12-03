@@ -266,10 +266,22 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
   const currentPageRef = useRef(initialPdfPage)
   const lastScrollTopRef = useRef(-1)
   const scrollRafRef = useRef<number | null>(null)
+  const restoreReleaseRafRef = useRef<number | null>(null)
   const restoredRef = useRef(false)
+  const isRestoringZoomRef = useRef(false)
+  const previousLayoutRef = useRef(layoutMode)
+  const zoomAnchorRef = useRef({
+    page: Math.max(1, initialPdfPage),
+    pageOffsetRatio: 0,
+    xRatio: 0.5,
+    focalYRatio: 0.35,
+    focalXRatio: 0.5
+  })
   const pinchStartRef = useRef<{ dist: number; startZoom: number } | null>(null)
   const onSelectTextRef = useRef(onSelectText)
+  const onZoomChangeRef = useRef(onZoomChange)
   onSelectTextRef.current = onSelectText
+  onZoomChangeRef.current = onZoomChange
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null)
   const [pagesMeta, setPagesMeta] = useState<PageMeta[]>([])
@@ -296,6 +308,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
     return () => {
       observer.disconnect()
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
+      if (restoreReleaseRafRef.current !== null) cancelAnimationFrame(restoreReleaseRafRef.current)
     }
   }, [])
 
@@ -308,10 +321,196 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
     fitWidth && stageInnerWidth > 0 && refWidth > 0
       ? Math.min(2.6, Math.max(0.45, stageInnerWidth / refWidth))
       : zoom
+  const effectiveZoomRef = useRef(effectiveZoom)
+  effectiveZoomRef.current = effectiveZoom
 
   useEffect(() => {
     onFitZoomChange?.(effectiveZoom)
   }, [effectiveZoom, onFitZoomChange])
+
+  const captureAnchor = useCallback(
+    (stage: HTMLDivElement, focalClientX?: number, focalClientY?: number): void => {
+      if (stage.clientHeight <= 0 || stage.clientWidth <= 0) return
+      const sr = stage.getBoundingClientRect()
+      const focalY =
+        focalClientY !== undefined
+          ? Math.min(stage.clientHeight, Math.max(0, focalClientY - sr.top))
+          : stage.clientHeight * 0.35
+      const focalX =
+        focalClientX !== undefined
+          ? Math.min(stage.clientWidth, Math.max(0, focalClientX - sr.left))
+          : stage.clientWidth * 0.5
+      const focalYRatio = focalY / stage.clientHeight
+      const focalXRatio = focalX / stage.clientWidth
+      const xRatio =
+        stage.scrollWidth > stage.clientWidth
+          ? Math.min(1, Math.max(0, (stage.scrollLeft + focalX) / stage.scrollWidth))
+          : 0.5
+
+      if (layoutMode === 'paged') {
+        const shell = pageShellsRef.current.get(currentPageRef.current)
+        const pageOffsetRatio =
+          shell && shell.offsetHeight > 0
+            ? Math.min(1, Math.max(0, (stage.scrollTop + focalY - shell.offsetTop) / shell.offsetHeight))
+            : 0
+        zoomAnchorRef.current = {
+          page: currentPageRef.current,
+          pageOffsetRatio,
+          xRatio,
+          focalYRatio,
+          focalXRatio
+        }
+        return
+      }
+
+      const focusDocY = stage.scrollTop + focalY
+      let bestPage = currentPageRef.current
+      let bestShell: HTMLDivElement | null = null
+      let bestDist = Number.POSITIVE_INFINITY
+      for (const [pageNum, el] of pageShellsRef.current.entries()) {
+        const top = el.offsetTop
+        const bottom = top + el.offsetHeight
+        if (focusDocY >= top && focusDocY <= bottom) {
+          bestPage = pageNum
+          bestShell = el
+          break
+        }
+        const dist = Math.abs((top + bottom) * 0.5 - focusDocY)
+        if (dist < bestDist) {
+          bestDist = dist
+          bestPage = pageNum
+          bestShell = el
+        }
+      }
+      if (!bestShell) return
+      const pageOffsetRatio =
+        bestShell.offsetHeight > 0
+          ? Math.min(1.2, Math.max(-0.2, (focusDocY - bestShell.offsetTop) / bestShell.offsetHeight))
+          : 0
+      zoomAnchorRef.current = {
+        page: bestPage,
+        pageOffsetRatio,
+        xRatio,
+        focalYRatio,
+        focalXRatio
+      }
+    },
+    [layoutMode]
+  )
+
+  // Preserve exact page, line, and horizontal focal point across zoom & layout changes
+  useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!stage || loading || loadError || !restoredRef.current || pagesMeta.length === 0) return
+
+    isRestoringZoomRef.current = true
+    if (restoreReleaseRafRef.current !== null) {
+      cancelAnimationFrame(restoreReleaseRafRef.current)
+      restoreReleaseRafRef.current = null
+    }
+
+    if (previousLayoutRef.current !== layoutMode) {
+      previousLayoutRef.current = layoutMode
+      const page = currentPageRef.current
+      if (layoutMode === 'paged') {
+        setActivePagedNumber(page)
+        stage.scrollTo({ top: 0, left: 0, behavior: 'instant' })
+        zoomAnchorRef.current = { page, pageOffsetRatio: 0, xRatio: 0.5, focalYRatio: 0.35, focalXRatio: 0.5 }
+        saveScroll(
+          { scrollPos: 0, pdfPage: page, readingPercent: calculateReadingPercent(page, pagesMeta.length) },
+          true
+        )
+      } else {
+        const shell = pageShellsRef.current.get(page)
+        const top = shell ? Math.max(0, shell.offsetTop - 60) : 0
+        stage.scrollTo({ top, left: 0, behavior: 'instant' })
+        lastScrollTopRef.current = stage.scrollTop
+        zoomAnchorRef.current = { page, pageOffsetRatio: 0, xRatio: 0.5, focalYRatio: 0.35, focalXRatio: 0.5 }
+      }
+    } else {
+      const anchor = zoomAnchorRef.current
+      const shell = pageShellsRef.current.get(anchor.page)
+      const desiredLeft =
+        stage.scrollWidth > stage.clientWidth
+          ? Math.max(
+              0,
+              Math.min(
+                stage.scrollWidth - stage.clientWidth,
+                anchor.xRatio * stage.scrollWidth - stage.clientWidth * anchor.focalXRatio
+              )
+            )
+          : 0
+      if (shell) {
+        const desiredTop = Math.max(
+          0,
+          Math.min(
+            Math.max(0, stage.scrollHeight - stage.clientHeight),
+            shell.offsetTop + anchor.pageOffsetRatio * shell.offsetHeight - stage.clientHeight * anchor.focalYRatio
+          )
+        )
+        stage.scrollTo({ top: desiredTop, left: desiredLeft, behavior: 'instant' })
+      } else {
+        stage.scrollTo({ left: desiredLeft, behavior: 'instant' })
+      }
+      lastScrollTopRef.current = stage.scrollTop
+    }
+
+    restoreReleaseRafRef.current = requestAnimationFrame(() => {
+      restoreReleaseRafRef.current = null
+      isRestoringZoomRef.current = false
+    })
+  }, [effectiveZoom, layoutMode, loading, loadError, pagesMeta.length, saveScroll])
+
+  // Non-passive two-finger pinch-to-zoom anchored at finger midpoint
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+
+    const onTouchStart = (e: TouchEvent): void => {
+      if (e.touches.length === 2) {
+        const t0 = e.touches[0]
+        const t1 = e.touches[1]
+        const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY)
+        const midX = (t0.clientX + t1.clientX) * 0.5
+        const midY = (t0.clientY + t1.clientY) * 0.5
+        captureAnchor(stage, midX, midY)
+        pinchStartRef.current = { dist, startZoom: effectiveZoomRef.current }
+      }
+    }
+
+    const onTouchMove = (e: TouchEvent): void => {
+      const pinch = pinchStartRef.current
+      if (e.touches.length !== 2 || !pinch || pinch.dist <= 10) return
+      e.preventDefault()
+      const t0 = e.touches[0]
+      const t1 = e.touches[1]
+      const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY)
+      const next = Math.min(
+        2.6,
+        Math.max(0.5, Number((pinch.startZoom * (dist / pinch.dist)).toFixed(2)))
+      )
+      if (Math.abs(next - effectiveZoomRef.current) >= 0.04) {
+        onZoomChangeRef.current(next)
+      }
+    }
+
+    const onTouchEnd = (e: TouchEvent): void => {
+      if (e.touches.length < 2) {
+        pinchStartRef.current = null
+      }
+    }
+
+    stage.addEventListener('touchstart', onTouchStart, { passive: true })
+    stage.addEventListener('touchmove', onTouchMove, { passive: false })
+    stage.addEventListener('touchend', onTouchEnd, { passive: true })
+    stage.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    return () => {
+      stage.removeEventListener('touchstart', onTouchStart)
+      stage.removeEventListener('touchmove', onTouchMove)
+      stage.removeEventListener('touchend', onTouchEnd)
+      stage.removeEventListener('touchcancel', onTouchEnd)
+    }
+  }, [captureAnchor])
 
   // Debounced touch text selection on PDF TextLayer
   useEffect(() => {
@@ -499,12 +698,27 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
     const stage = stageRef.current
     if (!stage || !pagesMeta.length || restoredRef.current) return
     restoredRef.current = true
+    previousLayoutRef.current = layoutMode
     if (layoutMode === 'scroll') {
       const top = getRestoredScrollTop(stage, initialScrollPos, initialReadingPercent)
       stage.scrollTo({ top, behavior: 'instant' })
+      const savedPage = currentPageRef.current
+      if (savedPage > 1 && findVisiblePage(stage) !== savedPage) {
+        const shell = pageShellsRef.current.get(savedPage)
+        if (shell) stage.scrollTo({ top: Math.max(0, shell.offsetTop - 60), behavior: 'instant' })
+      }
       lastScrollTopRef.current = stage.scrollTop
+      captureAnchor(stage)
+    } else {
+      zoomAnchorRef.current = {
+        page: currentPageRef.current,
+        pageOffsetRatio: 0,
+        xRatio: 0.5,
+        focalYRatio: 0.35,
+        focalXRatio: 0.5
+      }
     }
-  }, [initialReadingPercent, initialScrollPos, layoutMode, pagesMeta.length])
+  }, [captureAnchor, initialReadingPercent, initialScrollPos, layoutMode, pagesMeta.length])
 
   const goToPage = useCallback(
     (pageNum: number) => {
@@ -566,14 +780,16 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
 
   const handleScroll = (): void => {
     const stage = stageRef.current
-    if (!stage || loading || loadError || layoutMode !== 'scroll') return
+    if (!stage || loading || loadError || isRestoringZoomRef.current) return
+    captureAnchor(stage)
+    if (layoutMode !== 'scroll') return
     if (Math.abs(stage.scrollTop - lastScrollTopRef.current) < 1) return
     lastScrollTopRef.current = stage.scrollTop
     if (scrollRafRef.current !== null) return
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = null
       const cur = stageRef.current
-      if (!cur) return
+      if (!cur || isRestoringZoomRef.current) return
       const page = findVisiblePage(cur)
       if (page !== currentPageRef.current) {
         currentPageRef.current = page
@@ -586,36 +802,6 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
         readingPercent: getScrollReadingPercent(cur)
       })
     })
-  }
-
-  // Two-finger pinch zoom gesture
-  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>): void => {
-    if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX
-      const dy = e.touches[0].clientY - e.touches[1].clientY
-      pinchStartRef.current = { dist: Math.hypot(dx, dy), startZoom: effectiveZoom }
-    }
-  }
-
-  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>): void => {
-    if (e.touches.length === 2 && pinchStartRef.current) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX
-      const dy = e.touches[0].clientY - e.touches[1].clientY
-      const dist = Math.hypot(dx, dy)
-      if (pinchStartRef.current.dist > 10) {
-        const next = Math.min(
-          2.6,
-          Math.max(0.5, Number((pinchStartRef.current.startZoom * (dist / pinchStartRef.current.dist)).toFixed(2)))
-        )
-        if (Math.abs(next - effectiveZoom) >= 0.06) {
-          onZoomChange(next)
-        }
-      }
-    }
-  }
-
-  const handleTouchEnd = (): void => {
-    pinchStartRef.current = null
   }
 
   const notesByPage = useMemo(() => {
@@ -636,9 +822,6 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
       ref={stageRef}
       className="m-pdf-stage"
       onScroll={handleScroll}
-      onTouchStart={handleTouchStart}
-      onTouchMove={handleTouchMove}
-      onTouchEnd={handleTouchEnd}
     >
       {loading ? (
         <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
