@@ -2,7 +2,7 @@ export const SAMPLE_DOCUMENT_TITLE = 'Transformer 精读指南'
 
 export const SAMPLE_DOCUMENT_CONTENT = `# Transformer 精读指南
 
-> 欢迎使用 **MoonBeam（月光）**。阅读过程中选中任意术语或段落即可快速翻译、释义或记笔记，也可按 \`Ctrl+L\` 打开右侧问答与笔记面板。
+> 欢迎使用 **MoonBeam（月光）**。阅读过程中选中任意术语或段落即可快速翻译、释义或记笔记，也可按 \`Ctrl+L\`（macOS 为 \`⌘L\`）打开右侧问答与笔记面板。
 
 ## 1. 为什么需要自注意力机制？
 
@@ -57,5 +57,5 @@ def positional_encoding(pos: int, i: int, d_model: int) -> float:
 
 - **划词翻译与解释**：选中术语（如 \`Permutation Invariance\`）或整段文字，点击悬浮栏中的 **\`[译]\`** 或 **\`[释]\`**。
 - **随读随记**：选中重点内容点击 **\`[记]\`** 保存高亮与批注，在右侧「笔记」面板点击任意条目即可定位回原文。
-- **框选公式与图表识别**：在任意文档（PDF、Markdown、Word、TXT）中，按住 \`Alt + 鼠标拖拽\` 或开启顶栏「框选识别」，框选公式、代码或示意图即可翻译或解析。
+- **框选公式与图表识别**：在任意文档（PDF、Markdown、Word、TXT）中，按住 \`Alt\` / \`⌥ + 鼠标拖拽\` 或开启顶栏「框选识别」，框选公式、代码或示意图即可翻译或解析。
 `

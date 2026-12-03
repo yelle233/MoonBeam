@@ -1043,3 +1043,97 @@ test('Reader dock dragging reserves room for both panels and keeps the chosen sp
     else globalThis.window = oldWindow
   }
 })
+
+function assertTransparentRgbaPng(filePath) {
+  const buf = fs.readFileSync(path.resolve(filePath))
+  assert.ok(buf.length > 100, `${filePath} should not be empty`)
+  assert.equal(buf[25], 6, `${filePath} must be RGBA (color type 6)`)
+  let offset = 8
+  const idatChunks = []
+  while (offset < buf.length) {
+    const len = buf.readUInt32BE(offset)
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii')
+    if (type === 'IDAT') {
+      idatChunks.push(buf.subarray(offset + 8, offset + 8 + len))
+    }
+    offset += 12 + len
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idatChunks))
+  assert.equal(raw[4], 0, `${filePath} corner pixel alpha must be 0`)
+}
+
+test('macOS port preserves its assets, entitlements, and both architecture builds', () => {
+  const icnsPath = path.resolve('resources/icon.icns')
+  const icnsBuf = fs.readFileSync(icnsPath)
+  assert.ok(icnsBuf.length > 10 * 1024, 'resources/icon.icns should be > 10 KB')
+  assert.equal(icnsBuf.subarray(0, 4).toString('ascii'), 'icns', 'resources/icon.icns must have icns magic header')
+
+  assertTransparentRgbaPng('resources/trayTemplate.png')
+  assertTransparentRgbaPng('resources/trayTemplate@2x.png')
+
+  const entitlements = fs.readFileSync(path.resolve('build/entitlements.mac.plist'), 'utf8')
+  for (const key of [
+    'com.apple.security.cs.allow-jit',
+    'com.apple.security.cs.allow-unsigned-executable-memory',
+    'com.apple.security.cs.disable-library-validation',
+    'com.apple.security.network.client',
+    'com.apple.security.files.user-selected.read-write'
+  ]) {
+    assert.ok(entitlements.includes(key), `Missing macOS entitlement key: ${key}`)
+  }
+
+  const builderYml = fs.readFileSync(path.resolve('electron-builder.yml'), 'utf8')
+  for (const token of ['mac:', 'dmg:', 'icon.icns', 'trayTemplate*.png', 'entitlements.mac.plist', 'arm64', 'x64', '${arch}']) {
+    assert.ok(builderYml.includes(token), `electron-builder.yml missing macOS token: ${token}`)
+  }
+
+  const pkgJson = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'))
+  assert.ok(
+    pkgJson.scripts?.['build:mac:apple']?.includes('--arm64') &&
+      pkgJson.scripts?.['build:mac:intel']?.includes('--x64'),
+    'package.json should provide Apple Silicon and Intel build scripts'
+  )
+
+  const mainIndexSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8')
+  for (const token of [
+    'hiddenInset',
+    'trafficLightPosition',
+    'setupApplicationMenu',
+    'open-file',
+    'setTemplateImage'
+  ]) {
+    assert.ok(mainIndexSrc.includes(token), `src/main/index.ts missing macOS token: ${token}`)
+  }
+
+  const preloadSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
+  assert.ok(
+    preloadSrc.includes('platform: process.platform') && preloadSrc.includes('onOpenSettings'),
+    'src/preload/index.ts should expose platform and onOpenSettings'
+  )
+
+  const settingsMainSrc = fs.readFileSync(path.resolve('src/main/settings.ts'), 'utf8')
+  assert.ok(
+    settingsMainSrc.includes("'safe:'") && settingsMainSrc.includes("'dpapi:'"),
+    'src/main/settings.ts should support both safe: and dpapi: secret prefixes'
+  )
+
+  const appSrc = fs.readFileSync(path.resolve('src/renderer/src/App.tsx'), 'utf8')
+  const topBarSrc = fs.readFileSync(path.resolve('src/renderer/src/components/TopBar.tsx'), 'utf8')
+  const bookshelfControlsSrc = fs.readFileSync(
+    path.resolve('src/renderer/src/components/BookshelfControls.tsx'),
+    'utf8'
+  )
+  const settingsModalSrc = fs.readFileSync(
+    path.resolve('src/renderer/src/components/SettingsModal.tsx'),
+    'utf8'
+  )
+  const globalCss = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  const bookshelfCss = fs.readFileSync(path.resolve('src/renderer/src/styles/bookshelf.css'), 'utf8')
+
+  assert.ok(appSrc.includes('is-mac') && appSrc.includes("platform === 'darwin'"))
+  assert.ok(topBarSrc.includes('!isMac') && topBarSrc.includes("platform === 'darwin'"))
+  assert.ok(bookshelfControlsSrc.includes("platform === 'darwin'"))
+  assert.ok(settingsModalSrc.includes("platform === 'darwin'"))
+  assert.ok(globalCss.includes('.app-shell.is-mac:not(.is-fullscreen) .topbar'))
+  assert.ok(bookshelfCss.includes('.app-shell.is-mac.is-bookshelf:not(.is-fullscreen) .topbar'))
+})

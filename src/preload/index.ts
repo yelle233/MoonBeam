@@ -54,6 +54,7 @@ const api: BanduApi = {
   clearChatMessages: (docId: string) => ipcRenderer.invoke('chat:clear', docId),
 
   // Settings & System
+  platform: process.platform,
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (patch: AppSettingsUpdate) => ipcRenderer.invoke('settings:save', patch),
   testLlmConnection: (override?: AppSettingsUpdate) =>
@@ -120,6 +121,15 @@ const api: BanduApi = {
     ipcRenderer.on('app:trigger-import', handler)
     return () => {
       ipcRenderer.removeListener('app:trigger-import', handler)
+    }
+  },
+  onOpenSettings: (callback: () => void) => {
+    const handler = (): void => {
+      callback()
+    }
+    ipcRenderer.on('app:open-settings', handler)
+    return () => {
+      ipcRenderer.removeListener('app:open-settings', handler)
     }
   }
 }

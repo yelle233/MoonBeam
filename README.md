@@ -5,7 +5,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/Version-v1.0.3-2f5e4e?style=flat-square" alt="Version" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-2f5e4e?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%20(Intel%20x64)-2f5e4e?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square" alt="React" />
     <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
@@ -107,7 +107,7 @@ flowchart LR
 | **Zero-Friction Context Asking** | Micro-popover + tiered context assembly + `Alt + Drag` region capture lets you point and ask wherever a doubt appears. |
 | **Balanced Speed, Quality & Cost** | Dual-model routing pairs a fast model for instant word translation with a flagship or vision model for derivations, outlines, and screenshots. |
 | **Unified Multi-Format Base & Anchored Notes** | `.pdf`, `.md`, `.docx`, and `.txt` share one outline, Q&A, and anchored note workflow with one-click `.md` export. |
-| **Local-First Privacy & Desktop Performance** | Built on Electron + `node:sqlite` FTS5 full-text search + Windows DPAPI (`safeStorage`) key encryption, with system tray minimization. |
+| **Local-First Privacy & Desktop Performance** | Built on Electron + `node:sqlite` FTS5 full-text search + Windows DPAPI / macOS Keychain (`safeStorage`) key encryption, with system tray / Menu Bar minimization. |
 
 <p align="center">
   <img src="./docs/screenshots/05-settings.png" alt="MoonBeam Settings & Model Presets" width="90%" /><br />
@@ -126,28 +126,31 @@ flowchart LR
 
 ## Shortcuts, Download & Build
 
-| Shortcut | Action |
+| Shortcut (Windows / macOS) | Action |
 | :--- | :--- |
-| `Ctrl + B` | Toggle Left Drawer (Outline & Library) |
-| `Ctrl + L` | Toggle Right Drawer (Q&A & Notes) |
-| `Ctrl + O` | Import local document(s) (`PDF` / `MD` / `DOCX` / `TXT`) |
-| `Alt + Drag` | Capture a region to translate or explain |
-| `F11` | Toggle fullscreen distraction-free reading |
+| `Ctrl + B` / `⌘ + B` | Toggle Left Drawer (Outline & Library) |
+| `Ctrl + L` / `⌘ + L` | Toggle Right Drawer (Q&A & Notes) |
+| `Ctrl + O` / `⌘ + O` | Import local document(s) (`PDF` / `MD` / `DOCX` / `TXT`) |
+| `Alt + Drag` / `⌥ + Drag` | Capture a region to translate or explain |
+| `F11` / `⌃ + ⌘ + F` | Toggle fullscreen distraction-free reading |
+| `⌘ + ,` (macOS) | Open Settings |
 | `Esc` | Close settings, popover, hover preview, or capture mode |
 
-### Download or Build (`Windows 10/11`, `Node.js >= 22`)
+### Download or Build (`Windows 10/11` & `macOS Intel x64`, `Node.js >= 22`)
 
-- Download **`MoonBeam Setup 1.0.3.exe`** from [GitHub Releases](https://github.com/yelle233/MoonBeam/releases).
+- Download **`MoonBeam Setup 1.0.3.exe`** or macOS Intel **`MoonBeam-1.0.3-x64.dmg`** from [GitHub Releases](https://github.com/yelle233/MoonBeam/releases).
 - Or build from source:
 
 ```bash
 git clone https://github.com/yelle233/MoonBeam.git
 cd MoonBeam
 npm install
-npm run dev        # Development mode
-npm run typecheck  # Typecheck
-npm test           # Smoke tests
-npm run build:win  # Build Windows installer into dist/
+npm run dev              # Development mode
+npm run typecheck        # Typecheck
+npm test                 # Smoke tests
+npm run build:win        # Build Windows installer into dist/
+npm run build:mac        # Build macOS Intel (x64) .dmg & .zip into dist/
+npm run build:mac:intel  # Alias for Intel (x64) macOS build
 ```
 
-Local data directory: `%APPDATA%\MoonBeam\` (`library.db`, `settings.json`, `files/`, `captures/`, `exports/`). Released under the MIT License.
+Local data directory: `%APPDATA%\MoonBeam\` on Windows, `~/Library/Application Support/MoonBeam/` on macOS (`library.db`, `settings.json`, `files/`, `captures/`, `exports/`). Released under the MIT License.

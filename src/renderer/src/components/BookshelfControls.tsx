@@ -69,6 +69,7 @@ export function BookshelfControls({
   onAppearanceChange,
   onImport
 }: BookshelfControlsProps) {
+  const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [searchOpen, setSearchOpen] = useState(false)
   const [detail, setDetail] = useState<{ page: DetailPage; open: boolean }>({ page: 'filter', open: false })
   const searchTrigger = useRef<HTMLButtonElement>(null)
@@ -150,7 +151,7 @@ export function BookshelfControls({
           >
             <SlidersHorizontal strokeWidth={1.8} aria-hidden="true" />
           </button>
-          <button className="shelf-toolbar-button shelf-toolbar-import" type="button" aria-label="导入文档" title="导入文档 (Ctrl+O)" onClick={onImport}>
+          <button className="shelf-toolbar-button shelf-toolbar-import" type="button" aria-label="导入文档" title={`导入文档 (${isMac ? '⌘O' : 'Ctrl+O'})`} onClick={onImport}>
             <Plus strokeWidth={1.85} aria-hidden="true" />
           </button>
         </div>

@@ -22,6 +22,7 @@ protocol.registerSchemesAsPrivileged([
   }
 ])
 
+const isMac = process.platform === 'darwin'
 const SUPPORTED_EXTS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt'])
 
 function extractOpenFilePaths(argv: string[]): string[] {
@@ -83,6 +84,13 @@ function applyWindowTheme(
 
 function revealWindow(win: BrowserWindow | null): void {
   if (!win || win.isDestroyed()) return
+  if (isMac) {
+    if (win.isMinimized()) win.restore()
+    if (!win.isVisible()) win.show()
+    app.focus({ steal: true })
+    win.focus()
+    return
+  }
   win.setSkipTaskbar(false)
   if (!win.isVisible()) win.show()
   if (win.isMinimized()) win.restore()
@@ -107,6 +115,19 @@ function showMainWindow(): void {
   revealWindow(mainWindow)
 }
 
+function sendToMainWindow(channel: string): void {
+  showMainWindow()
+  if (mainWindow && !mainWindow.isDestroyed() && rendererReady) {
+    mainWindow.webContents.send(channel)
+    return
+  }
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(channel)
+    }
+  }, 180)
+}
+
 function quitApp(): void {
   isQuitting = true
   llmInstance?.abortAll()
@@ -127,16 +148,106 @@ function quitApp(): void {
     mainWindow = null
   }
   app.quit()
-  // Safety net on Windows so no stray renderer/worker process hangs in background
-  setTimeout(() => {
-    app.exit(0)
-  }, 500).unref()
+  if (!isMac) {
+    // Safety net on Windows so no stray renderer/worker process hangs in background
+    setTimeout(() => {
+      app.exit(0)
+    }, 500).unref()
+  }
+}
+
+function setupApplicationMenu(): void {
+  if (!isMac) {
+    Menu.setApplicationMenu(null)
+    return
+  }
+
+  const template: Electron.MenuItemConstructorOptions[] = [
+    {
+      label: app.name,
+      submenu: [
+        { role: 'about', label: '关于 MoonBeam' },
+        { type: 'separator' },
+        {
+          label: '设置…',
+          accelerator: 'Cmd+,',
+          click: () => sendToMainWindow('app:open-settings')
+        },
+        { type: 'separator' },
+        { role: 'services', label: '服务' },
+        { type: 'separator' },
+        { role: 'hide', label: '隐藏 MoonBeam' },
+        { role: 'hideOthers', label: '隐藏其他' },
+        { role: 'unhide', label: '全部显示' },
+        { type: 'separator' },
+        {
+          label: '退出 MoonBeam',
+          accelerator: 'Cmd+Q',
+          click: () => quitApp()
+        }
+      ]
+    },
+    {
+      label: '文件',
+      submenu: [
+        {
+          label: '导入文档…',
+          accelerator: 'Cmd+O',
+          click: () => sendToMainWindow('app:trigger-import')
+        },
+        { type: 'separator' },
+        { role: 'close', label: '关闭窗口' }
+      ]
+    },
+    {
+      label: '编辑',
+      submenu: [
+        { role: 'undo', label: '撤销' },
+        { role: 'redo', label: '重做' },
+        { type: 'separator' },
+        { role: 'cut', label: '剪切' },
+        { role: 'copy', label: '复制' },
+        { role: 'paste', label: '粘贴' },
+        { role: 'selectAll', label: '全选' }
+      ]
+    },
+    {
+      label: '视图',
+      submenu: [
+        { role: 'togglefullscreen', label: '进入/退出全屏' },
+        ...(app.isPackaged ? [] : [{ role: 'toggleDevTools' as const }])
+      ]
+    },
+    {
+      label: '窗口',
+      submenu: [
+        { role: 'minimize', label: '最小化' },
+        { role: 'zoom', label: '缩放' },
+        { type: 'separator' },
+        { role: 'front', label: '前置全部窗口' }
+      ]
+    }
+  ]
+
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
 function createTray(): void {
   if (tray) return
-  const iconPath = resolveResourcePath('icon.png')
-  const img = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
+  let img: Electron.NativeImage
+  if (isMac) {
+    const templatePath = resolveResourcePath('trayTemplate.png')
+    if (fs.existsSync(templatePath)) {
+      img = nativeImage.createFromPath(templatePath)
+    } else {
+      img = nativeImage.createFromPath(resolveResourcePath('icon.png')).resize({ width: 16, height: 16 })
+    }
+    img.setTemplateImage(true)
+  } else {
+    const iconPath = resolveResourcePath('icon.png')
+    img = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
+  }
+
   tray = new Tray(img)
   tray.setToolTip('MoonBeam')
 
@@ -147,14 +258,7 @@ function createTray(): void {
     },
     {
       label: '导入文档',
-      click: () => {
-        showMainWindow()
-        setTimeout(() => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send('app:trigger-import')
-          }
-        }, 180)
-      }
+      click: () => sendToMainWindow('app:trigger-import')
     },
     { type: 'separator' },
     {
@@ -164,8 +268,10 @@ function createTray(): void {
   ])
 
   tray.setContextMenu(contextMenu)
-  tray.on('click', () => showMainWindow())
-  tray.on('double-click', () => showMainWindow())
+  if (!isMac) {
+    tray.on('click', () => showMainWindow())
+    tray.on('double-click', () => showMainWindow())
+  }
 }
 
 function createWindow(): BrowserWindow {
@@ -178,11 +284,12 @@ function createWindow(): BrowserWindow {
     minWidth: 900,
     minHeight: 640,
     show: true,
-    autoHideMenuBar: true,
+    autoHideMenuBar: !isMac,
     backgroundColor: bgColor,
-    titleBarStyle: 'hidden',
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    ...(isMac ? { trafficLightPosition: { x: 14, y: 15 } } : {}),
     title: 'MoonBeam',
-    icon: resolveResourcePath('icon.png'),
+    ...(isMac ? {} : { icon: resolveResourcePath('icon.png') }),
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -222,7 +329,16 @@ function createWindow(): BrowserWindow {
     const closeBehavior = settingsInstance?.getPublicSettings().closeBehavior ?? 'tray'
     if (closeBehavior === 'tray') {
       event.preventDefault()
-      win.hide()
+      if (isMac && win.isFullScreen()) {
+        win.once('leave-full-screen', () => {
+          if (!win.isDestroyed() && !isQuitting) {
+            win.hide()
+          }
+        })
+        win.setFullScreen(false)
+      } else {
+        win.hide()
+      }
     } else {
       event.preventDefault()
       quitApp()
@@ -250,6 +366,18 @@ const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
   app.quit()
 } else {
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault()
+    const ext = path.extname(filePath).toLowerCase()
+    if (SUPPORTED_EXTS.has(ext) && fs.existsSync(filePath)) {
+      pendingExternalFiles.push(filePath)
+    }
+    if (app.isReady()) {
+      showMainWindow()
+      flushPendingExternalFiles()
+    }
+  })
+
   app.on('second-instance', (_event, argv) => {
     const incoming = extractOpenFilePaths(argv)
     if (incoming.length > 0) {
@@ -310,6 +438,7 @@ if (!gotLock) {
       onThemeChanged: (theme, paperBgPreset) => applyWindowTheme(mainWindow, theme, paperBgPreset)
     })
 
+    setupApplicationMenu()
     mainWindow = createWindow()
     revealWindow(mainWindow)
     createTray()

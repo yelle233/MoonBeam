@@ -93,7 +93,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
 function encryptSecret(plain: string): string {
   if (!plain) return ''
   if (safeStorage.isEncryptionAvailable()) {
-    return 'dpapi:' + safeStorage.encryptString(plain).toString('base64')
+    return 'safe:' + safeStorage.encryptString(plain).toString('base64')
   }
   return 'b64:' + Buffer.from(plain, 'utf8').toString('base64')
 }
@@ -101,8 +101,9 @@ function encryptSecret(plain: string): string {
 function decryptSecret(encoded?: string): string {
   if (!encoded) return ''
   try {
-    if (encoded.startsWith('dpapi:')) {
-      const buf = Buffer.from(encoded.slice(6), 'base64')
+    if (encoded.startsWith('safe:') || encoded.startsWith('dpapi:')) {
+      const prefixLen = encoded.startsWith('safe:') ? 5 : 6
+      const buf = Buffer.from(encoded.slice(prefixLen), 'base64')
       return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : ''
     }
     if (encoded.startsWith('b64:')) {

@@ -123,6 +123,11 @@ button {
   color: #ffffff;
 }
 
+.app-shell.is-mac:not(.is-fullscreen) .topbar {
+  padding-left: 78px;
+  padding-right: 12px;
+}
+
 .app-shell.is-reading-fullscreen .topbar {
   position: fixed;
   top: 0;
@@ -150,6 +155,7 @@ button {
 
 .topbar-actions {
   align-self: stretch;
+  flex-shrink: 0;
 }
 
 .topbar-title-wrap {
@@ -218,6 +224,7 @@ button {
   border-radius: 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
 }
 
 .page-jump-input {

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import { execFileSync } from 'node:child_process'
 
 function crc32(buf) {
   let c = 0xffffffff
@@ -101,17 +102,16 @@ function roundedRectDistance(nx, ny, pad, r) {
  * Obsidian black rounded square tile with a crisp pure-white crescent moon.
  * Transparent outside the rounded corners (no white outer border).
  */
-function sampleMoonBeamIcon(nx, ny) {
-  const pad = 0.04
-  const radius = 0.22
+function sampleMoonBeamIconWithInsets(nx, ny, pad, radius) {
   const dist = roundedRectDistance(nx, ny, pad, radius)
   if (dist > 0) {
     return [0, 0, 0, 0]
   }
 
   // White crescent moon formed by subtracting an offset inner circle
-  const outerMoon = Math.hypot(nx - 0.495, ny - 0.505) <= 0.295
-  const cutout = Math.hypot(nx - 0.618, ny - 0.422) <= 0.246
+  const scale = (1 - 2 * pad) / 0.92
+  const outerMoon = Math.hypot(nx - 0.495, ny - 0.505) <= 0.295 * scale
+  const cutout = Math.hypot(nx - (0.495 + 0.123 * scale), ny - (0.505 - 0.083 * scale)) <= 0.246 * scale
   if (outerMoon && !cutout) {
     return [255, 255, 255, 1]
   }
@@ -127,6 +127,26 @@ function sampleMoonBeamIcon(nx, ny) {
   const g = Math.round(22 - t * 11)
   const b = Math.round(26 - t * 12)
   return [r, g, b, 1]
+}
+
+function sampleMoonBeamIcon(nx, ny) {
+  return sampleMoonBeamIconWithInsets(nx, ny, 0.04, 0.22)
+}
+
+function sampleMacMoonBeamIcon(nx, ny) {
+  return sampleMoonBeamIconWithInsets(nx, ny, 0.08, 0.21)
+}
+
+/**
+ * macOS Menu Bar Template icon: pure black crescent moon on transparent background.
+ */
+function sampleTrayTemplate(nx, ny) {
+  const outerMoon = Math.hypot(nx - 0.49, ny - 0.505) <= 0.36
+  const cutout = Math.hypot(nx - 0.64, ny - 0.405) <= 0.30
+  if (outerMoon && !cutout) {
+    return [0, 0, 0, 1]
+  }
+  return [0, 0, 0, 0]
 }
 
 function createIcoFromPngs(pngEntries) {
@@ -163,4 +183,41 @@ const pngEntries = sizes.map((size) => ({
 }))
 fs.writeFileSync(path.join(outDir, 'icon.png'), pngEntries[pngEntries.length - 1].buf)
 fs.writeFileSync(path.join(outDir, 'icon.ico'), createIcoFromPngs(pngEntries))
-console.log('Generated MoonBeam black/white crescent resources/icon.png and resources/icon.ico')
+
+// macOS Menu Bar Template icons (16x16 @1x, 32x32 @2x)
+fs.writeFileSync(path.join(outDir, 'trayTemplate.png'), createPng(16, sampleTrayTemplate))
+fs.writeFileSync(path.join(outDir, 'trayTemplate@2x.png'), createPng(32, sampleTrayTemplate))
+
+if (process.platform === 'darwin') {
+  const iconsetDir = path.join(outDir, 'icon.iconset')
+  fs.mkdirSync(iconsetDir, { recursive: true })
+  try {
+    const macCache = new Map()
+    const getMacPng = (size) => {
+      if (!macCache.has(size)) {
+        macCache.set(size, createPng(size, sampleMacMoonBeamIcon))
+      }
+      return macCache.get(size)
+    }
+    const iconsetSpecs = [
+      ['icon_16x16.png', 16],
+      ['icon_16x16@2x.png', 32],
+      ['icon_32x32.png', 32],
+      ['icon_32x32@2x.png', 64],
+      ['icon_128x128.png', 128],
+      ['icon_128x128@2x.png', 256],
+      ['icon_256x256.png', 256],
+      ['icon_256x256@2x.png', 512],
+      ['icon_512x512.png', 512],
+      ['icon_512x512@2x.png', 1024]
+    ]
+    for (const [name, size] of iconsetSpecs) {
+      fs.writeFileSync(path.join(iconsetDir, name), getMacPng(size))
+    }
+    execFileSync('iconutil', ['-c', 'icns', iconsetDir, '-o', path.join(outDir, 'icon.icns')])
+  } finally {
+    fs.rmSync(iconsetDir, { recursive: true, force: true })
+  }
+}
+
+console.log('Generated MoonBeam icons (icon.png, icon.ico, trayTemplate*.png, and icon.icns on macOS)')

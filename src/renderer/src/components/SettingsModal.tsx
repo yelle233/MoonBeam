@@ -161,6 +161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onSave,
   onPreviewChange
 }) => {
+  const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [tab, setTab] = useState<SettingsTab>('model')
   const [providerDrafts, setProviderDrafts] = useState<ProviderDraft[]>(() =>
     settings.modelProviders.map(toProviderDraft)
@@ -900,7 +901,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={closeBehavior}
                     onChange={(e) => setCloseBehavior(e.target.value as CloseBehavior)}
                   >
-                    <option value="tray">最小化到右下角托盘</option>
+                    <option value="tray">
+                      {isMac ? '隐藏到菜单栏与 Dock（保留后台）' : '最小化到右下角托盘'}
+                    </option>
                     <option value="quit">直接退出程序</option>
                   </select>
                 </div>
@@ -927,7 +930,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                     title={dataDir}
                   >
-                    数据目录：{dataDir || '%APPDATA%\\MoonBeam'}
+                    数据目录：{dataDir || (isMac ? '~/Library/Application Support/MoonBeam' : '%APPDATA%\\MoonBeam')}
                   </span>
                   <button
                     className="btn-secondary btn-sm"

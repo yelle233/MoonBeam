@@ -90,6 +90,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleMaximizeWindow,
   onCloseWindow
 }) => {
+  const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [pageInput, setPageInput] = useState(String(pdfPage))
   const fullscreenLabel = isFullscreen ? '退出全屏' : '全屏'
 
@@ -120,7 +121,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               className={`icon-btn ${leftOpen ? 'active' : ''}`}
               onClick={onToggleLeft}
-              title="目录与文档 (Ctrl+B)"
+              title={`目录与文档 (${isMac ? '⌘B' : 'Ctrl+B'})`}
             >
               <PanelLeft size={16} />
             </button>
@@ -136,7 +137,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-controls="bookshelf-navigation"
             aria-expanded={shelfSidebarExpanded}
             aria-label={shelfSidebarExpanded ? 'MoonBeam，收起侧栏' : 'MoonBeam，展开侧栏'}
-            title={`${shelfSidebarExpanded ? '收起侧栏' : '展开侧栏'} (Ctrl+B)`}
+            title={`${shelfSidebarExpanded ? '收起侧栏' : '展开侧栏'} (${isMac ? '⌘B' : 'Ctrl+B'})`}
             onClick={onToggleShelfSidebar}
           >
             <BrandLogo size={23} />
@@ -209,7 +210,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             className={`icon-btn ${captureMode ? 'active' : ''}`}
             style={{ height: 24, padding: '0 8px', fontSize: 12 }}
             onClick={onToggleCaptureMode}
-            title="框选识别 (Alt+拖拽)"
+            title={`框选识别 (${isMac ? '⌥+拖拽' : 'Alt+拖拽'})`}
           >
             <Crop size={13} />
             <span>框选识别</span>
@@ -229,7 +230,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               <Heart size={15} fill={doc.isFavorite ? 'currentColor' : 'none'} />
             </button>
-            <button className="icon-btn" onClick={onImport} title="导入文档 (Ctrl+O)">
+            <button className="icon-btn" onClick={onImport} title={`导入文档 (${isMac ? '⌘O' : 'Ctrl+O'})`}>
               <FolderOpen size={15} />
               <span>导入</span>
             </button>
@@ -248,7 +249,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="icon-btn"
             type="button"
             onClick={onToggleFullscreen}
-            title={`${fullscreenLabel} (F11)`}
+            title={`${fullscreenLabel} (${isMac ? '⌃⌘F' : 'F11'})`}
             aria-label={fullscreenLabel}
           >
             {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
@@ -261,17 +262,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             <button
               className={`icon-btn ${rightOpen ? 'active' : ''}`}
               onClick={onToggleRight}
-              title="问答与笔记 (Ctrl+L)"
+              title={`问答与笔记 (${isMac ? '⌘L' : 'Ctrl+L'})`}
             >
               <PanelRight size={16} />
             </button>
-            <button className="icon-btn" onClick={onOpenSettings} title="设置">
+            <button className="icon-btn" onClick={onOpenSettings} title={isMac ? '设置 (⌘,)' : '设置'}>
               <Settings size={15} />
             </button>
           </>
         )}
 
-        {!isFullscreen && (
+        {!isFullscreen && !isMac && (
           <div className="window-controls">
             <button
               className="window-ctrl-btn"

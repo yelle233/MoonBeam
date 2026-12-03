@@ -5,7 +5,7 @@
 
   <p>
     <img src="https://img.shields.io/badge/Version-v1.0.3-2f5e4e?style=flat-square" alt="Version" />
-    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-2f5e4e?style=flat-square" alt="Platform" />
+    <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20%7C%20macOS%20(Intel%20x64)-2f5e4e?style=flat-square" alt="Platform" />
     <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square" alt="React" />
     <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
@@ -107,7 +107,7 @@ flowchart LR
 | **零摩擦的上下文提问** | 划词微气泡 + 自动分级上下文 + `Alt + 拖拽` 框选识图，将单次求助成本降到最低，实现“指哪问哪”。 |
 | **速度、质量与费用兼顾** | 双模型分流将轻量模型用于瞬时译词，主力/多模态模型用于公式拆解与导读总结，省 Token 且高响应。 |
 | **多格式统一底座与闭环笔记** | `.pdf`、`.md`、`.docx`、`.txt` 共用同一套脉络导读、问答与双向锚定笔记体系，支持导出 `.md` 备份。 |
-| **桌面端本地隐私与毫秒检索** | 基于 Electron + `node:sqlite` FTS5 全文检索 + Windows DPAPI（`safeStorage`）系统级加密存储 API Key，支持最小化至系统托盘。 |
+| **桌面端本地隐私与毫秒检索** | 基于 Electron + `node:sqlite` FTS5 全文检索 + Windows DPAPI / macOS Keychain（`safeStorage`）系统级加密存储 API Key，支持最小化至系统托盘 / 菜单栏。 |
 
 <p align="center">
   <img src="./docs/screenshots/05-settings.png" alt="MoonBeam 模型预设与参数设置界面" width="90%" /><br />
@@ -126,28 +126,31 @@ flowchart LR
 
 ## 六、快捷键、下载与本地构建
 
-| 快捷键 | 功能 |
+| 快捷键（Windows / macOS） | 功能 |
 | :--- | :--- |
-| `Ctrl + B` | 切换左侧抽屉（全文导读与本地文档库） |
-| `Ctrl + L` | 切换右侧抽屉（问答面板与笔记列表） |
-| `Ctrl + O` | 导入本地文档（支持 `.pdf` / `.md` / `.docx` / `.txt`） |
-| `Alt + 鼠标拖拽` | 框选区域进行翻译或解释 |
-| `F11` | 切换全屏专注阅读 |
+| `Ctrl + B` / `⌘ + B` | 切换左侧抽屉（全文导读与本地文档库） |
+| `Ctrl + L` / `⌘ + L` | 切换右侧抽屉（问答面板与笔记列表） |
+| `Ctrl + O` / `⌘ + O` | 导入本地文档（支持 `.pdf` / `.md` / `.docx` / `.txt`） |
+| `Alt + 鼠标拖拽` / `⌥ + 鼠标拖拽` | 框选区域进行翻译或解释 |
+| `F11` / `⌃ + ⌘ + F` | 切换全屏专注阅读 |
+| `⌘ + ,`（macOS） | 打开设置 |
 | `Esc` | 关闭设置、悬浮窗、悬停笔记或退出框选模式 |
 
-### 直接安装或源码构建（`Windows 10/11`，`Node.js >= 22`）
+### 直接安装或源码构建（`Windows 10/11` & `macOS Intel x64`，`Node.js >= 22`）
 
-- 前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载 **`MoonBeam Setup 1.0.3.exe`**。
+- 前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载 **`MoonBeam Setup 1.0.3.exe`** 或 macOS Intel 版 **`MoonBeam-1.0.3-x64.dmg`**。
 - 或从源码运行打包：
 
 ```bash
 git clone https://github.com/yelle233/MoonBeam.git
 cd MoonBeam
 npm install
-npm run dev        # 启动开发模式
-npm run typecheck  # 类型检查
-npm test           # 冒烟测试
-npm run build:win  # 打包 Windows 安装版至 dist/
+npm run dev              # 启动开发模式
+npm run typecheck        # 类型检查
+npm test                 # 冒烟测试
+npm run build:win        # 打包 Windows 安装版至 dist/
+npm run build:mac        # 打包 macOS Intel (x64) .dmg 与 .zip 至 dist/
+npm run build:mac:intel  # 同上，Intel (x64) 专用构建别名
 ```
 
-本地数据目录位于 `%APPDATA%\MoonBeam\`（包含 `library.db`、`settings.json`、`files/`、`captures/`、`exports/`）。基于 MIT 协议开源。
+本地数据目录在 Windows 位于 `%APPDATA%\MoonBeam\`，在 macOS 位于 `~/Library/Application Support/MoonBeam/`（包含 `library.db`、`settings.json`、`files/`、`captures/`、`exports/`）。基于 MIT 协议开源。

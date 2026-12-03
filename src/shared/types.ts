@@ -6,6 +6,8 @@ export type { CustomPrompts, HighlightColor, NoteMarkStyle, PaperBgPreset }
 
 export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt'
 
+export type AppPlatform = 'darwin' | 'win32' | 'linux' | (string & {})
+
 export type CloseBehavior = 'tray' | 'quit'
 
 export type PdfLayoutMode = 'scroll' | 'paged'
@@ -345,6 +347,7 @@ export interface BanduApi {
   clearChatMessages: (docId: string) => Promise<void>
 
   // Settings & System
+  platform: AppPlatform
   getSettings: () => Promise<AppSettings>
   saveSettings: (patch: AppSettingsUpdate) => Promise<AppSettings>
   testLlmConnection: (override?: AppSettingsUpdate) => Promise<TestConnectionResult>
@@ -371,4 +374,5 @@ export interface BanduApi {
   onFullscreenChanged: (callback: (isFullscreen: boolean) => void) => () => void
   onMaximizeChanged: (callback: (isMaximized: boolean) => void) => () => void
   onTriggerImport: (callback: () => void) => () => void
+  onOpenSettings: (callback: () => void) => () => void
 }

@@ -6,9 +6,36 @@ directories:
 files:
   - out/**/*
   - resources/icon.png
+  - resources/trayTemplate*.png
   - package.json
 asar: true
 afterPack: scripts/after-pack.mjs
+mac:
+  icon: resources/icon.icns
+  category: public.app-category.education
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+    - target: zip
+      arch:
+        - x64
+        - arm64
+dmg:
+  title: MoonBeam ${version}
+  contents:
+    - x: 140
+      y: 220
+    - x: 410
+      y: 220
+      type: link
+      path: /Applications
 win:
   signAndEditExecutable: false
   target:

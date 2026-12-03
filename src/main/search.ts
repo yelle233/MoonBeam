@@ -39,14 +39,18 @@ function unwrapDuckDuckGoUrl(rawHref: string): string {
   }
 }
 
+const BROWSER_USER_AGENT =
+  process.platform === 'darwin'
+    ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+    : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+
 async function searchDuckDuckGo(query: string, signal?: AbortSignal): Promise<SearchSource[]> {
   const body = new URLSearchParams({ q: query, kl: 'wt-wt' }).toString()
   const resp = await fetch('https://html.duckduckgo.com/html/', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+      'User-Agent': BROWSER_USER_AGENT
     },
     body,
     signal
@@ -117,8 +121,7 @@ async function searchBaidu(
 
   const resp = await fetch(`https://www.baidu.com/s?wd=${encodeURIComponent(query)}&rn=8`, {
     headers: {
-      'User-Agent':
-        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36',
+      'User-Agent': BROWSER_USER_AGENT,
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8'
     },
