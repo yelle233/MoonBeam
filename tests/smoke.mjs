@@ -92,6 +92,43 @@ test('Unsaved model providers never inherit another provider credential', async 
   }
 })
 
+test('Remote Ollama and LM Studio settings expose the API key input', async () => {
+  const server = await createServer({
+    configFile: false,
+    esbuild: { jsx: 'automatic' },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { SettingsModal } = await server.ssrLoadModule('/src/renderer/src/components/SettingsModal.tsx')
+    const render = (id, baseUrl, hasApiKey = false) => renderToStaticMarkup(createElement(SettingsModal, {
+      open: true,
+      onClose: () => {},
+      onSave: async () => {},
+      settings: {
+        activeProviderId: id,
+        modelProviders: [{ id, label: id, baseUrl, model: 'model', fastModel: 'model', hasApiKey, apiKeyPreview: 'masked', builtin: true }],
+        searchProvider: 'duckduckgo', searxngUrl: '', closeBehavior: 'tray', customPrompts: {}, temperature: 0.5, maxTokens: null
+      }
+    }))
+    for (const id of ['ollama', 'lmstudio']) {
+      for (const baseUrl of ['http://192.168.1.20:11434/v1', 'https://model.example/v1']) {
+        assert.match(render(id, baseUrl), /type="password"/, `${id} remote URL needs a key field`)
+        const saved = render(id, baseUrl, true)
+        assert.match(saved, /type="password"/, `${id} saved remote key must remain editable`)
+        assert.match(saved, /masked/, `${id} saved key preview remains visible`)
+        assert.match(saved, /清除此服务商已保存的 API Key/, `${id} saved key can be cleared`)
+      }
+      for (const baseUrl of ['http://127.0.0.1:11434/v1', 'http://localhost:1234/v1', 'http://[::1]:1234/v1']) {
+        assert.doesNotMatch(render(id, baseUrl), /type="password"/, `${id} local URL remains keyless`)
+      }
+    }
+    assert.match(render('openai', 'http://localhost:1234/v1'), /type="password"/)
+  } finally {
+    await server.close()
+  }
+})
+
 test('Existing libraries preserve reading position and persist progress, covers, and favorites', async () => {
   const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-bookshelf-'))

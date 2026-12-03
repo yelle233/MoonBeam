@@ -545,7 +545,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 />
               </div>
 
-              {selectedProvider.id !== 'ollama' && selectedProvider.id !== 'lmstudio' && (
+              {((selectedProvider.id !== 'ollama' && selectedProvider.id !== 'lmstudio') ||
+                !isLocalModelEndpoint(selectedProvider.baseUrl)) && (
                 <div className="form-field">
                   <label className="form-label">API Key</label>
                   <div className="input-with-action">
