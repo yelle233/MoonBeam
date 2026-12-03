@@ -19,6 +19,7 @@ import type {
 import type { LibraryDatabase } from './db'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
+import { bundleMarkdownLocalImages } from './markdownAssets'
 import type { AppPaths } from './paths'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
@@ -94,6 +95,23 @@ export function importLocalFiles(
       const fileHash = crypto.createHash('sha256').update(buf).digest('hex')
       const existing = db.findDocumentByHash(fileHash)
       if (existing) {
+        if (format === 'md' && existing.filePath) {
+          const existingAssetsDir = path.join(paths.filesDir, `${existing.id}-assets`)
+          if (!fs.existsSync(existingAssetsDir)) {
+            const bundled = bundleMarkdownLocalImages({
+              markdown: buf.toString('utf8'),
+              sourceFilePath: filePath,
+              docId: existing.id,
+              filesDir: paths.filesDir
+            })
+            if (bundled.copiedCount > 0) {
+              const existingArchiveAbs = path.isAbsolute(existing.filePath)
+                ? existing.filePath
+                : path.join(paths.rootDir, existing.filePath)
+              fs.writeFileSync(existingArchiveAbs, bundled.markdown, 'utf8')
+            }
+          }
+        }
         db.touchDocument(existing.id)
         imported.push(db.getDocument(existing.id) ?? existing)
         continue
@@ -103,7 +121,17 @@ export function importLocalFiles(
       const archiveExt = ext === '.markdown' ? '.md' : ext
       const relArchivePath = path.join('files', `${docId}${archiveExt}`)
       const absArchivePath = path.join(paths.rootDir, relArchivePath)
-      fs.writeFileSync(absArchivePath, buf)
+      if (format === 'md') {
+        const bundled = bundleMarkdownLocalImages({
+          markdown: buf.toString('utf8'),
+          sourceFilePath: filePath,
+          docId,
+          filesDir: paths.filesDir
+        })
+        fs.writeFileSync(absArchivePath, bundled.markdown, 'utf8')
+      } else {
+        fs.writeFileSync(absArchivePath, buf)
+      }
 
       const title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
       const record = db.insertDocument({
@@ -261,6 +289,10 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
 
   ipcMain.handle('reading:list-days', (_e, month: string) => {
     return typeof month === 'string' ? db.listReadingDays(month) : []
+  })
+
+  ipcMain.handle('doc:get-chunks', (_e, docId: string) => {
+    return db.getChunks(docId)
   })
 
   ipcMain.handle('doc:save-chunks', (_e, docId: string, chunks: DocChunkInput[]) => {

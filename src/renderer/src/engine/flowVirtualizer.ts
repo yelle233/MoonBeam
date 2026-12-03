@@ -152,6 +152,11 @@ export function findSectionForBlockIndex(
   while (lo <= hi) {
     const mid = (lo + hi) >> 1
     const sec = sections[mid]
+    if (sec.maxBlockIndex < 0) {
+      return sections.findIndex(
+        (s) => s.maxBlockIndex >= 0 && blockIndex >= s.minBlockIndex && blockIndex <= s.maxBlockIndex
+      )
+    }
     if (blockIndex < sec.minBlockIndex) {
       hi = mid - 1
     } else if (blockIndex > sec.maxBlockIndex) {

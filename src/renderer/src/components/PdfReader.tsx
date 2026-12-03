@@ -30,7 +30,12 @@ interface PdfReaderProps {
   jumpTarget: { anchor: DocumentAnchor; noteId?: string; nonce: number } | null
   pageJumpRequest: { page: number; nonce: number } | null
   onFitZoomChange?: (zoom: number) => void
-  onParsed: (toc: TocItem[], chunks: DocChunkInput[], totalPages: number) => void
+  onParsed: (
+    toc: TocItem[],
+    chunks: DocChunkInput[] | null,
+    totalPages: number,
+    persistChunks?: boolean
+  ) => void
   onCurrentPageChange: (page: number) => void
   onSelect: (payload: PopoverSelectionPayload) => void
   onNoteClick: (noteId: string) => void
@@ -88,7 +93,9 @@ function findHitNoteRect(
   return null
 }
 
-const PdfPageView: React.FC<PdfPageViewProps> = ({
+const EMPTY_PAGE_NOTES: NoteRecord[] = []
+
+const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   pdf,
   meta,
   zoom,
@@ -109,13 +116,20 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
   const shellRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
-  const [isVisible, setIsVisible] = useState(forceVisible || meta.pageNumber <= 3)
+  const [isVisible, setIsVisible] = useState(Boolean(forceVisible) || meta.pageNumber <= 3)
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null)
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
+  const marqueeCleanupRef = useRef<(() => void) | null>(null)
   const hoveredNoteIdRef = useRef<string | null>(null)
 
   const displayWidth = Math.round(meta.width * zoom)
   const displayHeight = Math.round(meta.height * zoom)
+
+  useEffect(() => {
+    return () => {
+      marqueeCleanupRef.current?.()
+    }
+  }, [])
 
   useEffect(() => {
     if (forceVisible) setIsVisible(true)
@@ -132,19 +146,28 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
-          if (entry.isIntersecting) {
-            setIsVisible(true)
-          }
+          setIsVisible(entry.isIntersecting)
         }
       },
-      { rootMargin: '650px 0px' }
+      { rootMargin: '900px 400px' }
     )
     observer.observe(el)
     return () => observer.disconnect()
   }, [forceVisible])
 
   useEffect(() => {
-    if (!isVisible) return
+    const canvas = canvasRef.current
+    const textLayerEl = textLayerRef.current
+    if (!isVisible) {
+      if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+        canvas.width = 0
+        canvas.height = 0
+      }
+      if (textLayerEl && textLayerEl.childNodes.length > 0) {
+        textLayerEl.innerHTML = ''
+      }
+      return
+    }
     let cancelled = false
     let renderTask: ReturnType<PDFPageProxy['render']> | null = null
     let textLayerInstance: TextLayer | null = null
@@ -156,16 +179,16 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
 
         const viewport = page.getViewport({ scale: zoom })
         const dpr = Math.min(window.devicePixelRatio || 1, 2.5)
-        const canvas = canvasRef.current
-        const textLayerEl = textLayerRef.current
-        if (!canvas || !textLayerEl) return
+        const curCanvas = canvasRef.current
+        const curTextLayerEl = textLayerRef.current
+        if (!curCanvas || !curTextLayerEl) return
 
-        canvas.width = Math.floor(viewport.width * dpr)
-        canvas.height = Math.floor(viewport.height * dpr)
-        canvas.style.width = `${viewport.width}px`
-        canvas.style.height = `${viewport.height}px`
+        curCanvas.width = Math.floor(viewport.width * dpr)
+        curCanvas.height = Math.floor(viewport.height * dpr)
+        curCanvas.style.width = `${viewport.width}px`
+        curCanvas.style.height = `${viewport.height}px`
 
-        const ctx = canvas.getContext('2d')
+        const ctx = curCanvas.getContext('2d')
         if (!ctx) return
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
 
@@ -174,14 +197,14 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
         if (cancelled) return
 
         // Render selectable transparent TextLayer aligned with viewport
-        textLayerEl.innerHTML = ''
-        textLayerEl.style.setProperty('--scale-factor', String(viewport.scale))
+        curTextLayerEl.innerHTML = ''
+        curTextLayerEl.style.setProperty('--scale-factor', String(viewport.scale))
         const textContent = await page.getTextContent()
         if (cancelled) return
 
         textLayerInstance = new TextLayer({
           textContentSource: textContent,
-          container: textLayerEl,
+          container: curTextLayerEl,
           viewport
         })
         await textLayerInstance.render()
@@ -199,6 +222,66 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
 
   const isMarqueeActive = captureMode || altHeld
 
+  const finalizeMarqueeBox = async (box: MarqueeRect): Promise<void> => {
+    const shell = shellRef.current
+    const srcCanvas = canvasRef.current
+    if (!shell || !srcCanvas || box.w < 16 || box.h < 16) return
+    const shellRect = shell.getBoundingClientRect()
+    if (shellRect.width <= 0 || shellRect.height <= 0 || srcCanvas.width <= 0 || srcCanvas.height <= 0) return
+
+    const scaleX = srcCanvas.width / shellRect.width
+    const scaleY = srcCanvas.height / shellRect.height
+
+    const cropCanvas = document.createElement('canvas')
+    cropCanvas.width = Math.max(1, Math.round(box.w * scaleX))
+    cropCanvas.height = Math.max(1, Math.round(box.h * scaleY))
+    const cropCtx = cropCanvas.getContext('2d')
+    if (!cropCtx) return
+
+    cropCtx.drawImage(
+      srcCanvas,
+      Math.round(box.x * scaleX),
+      Math.round(box.y * scaleY),
+      cropCanvas.width,
+      cropCanvas.height,
+      0,
+      0,
+      cropCanvas.width,
+      cropCanvas.height
+    )
+
+    const dataUrl = cropCanvas.toDataURL('image/png')
+    const imagePath = await window.api.saveCapture(dataUrl)
+
+    const normRect = {
+      x: Number((box.x / shellRect.width).toFixed(4)),
+      y: Number((box.y / shellRect.height).toFixed(4)),
+      w: Number((box.w / shellRect.width).toFixed(4)),
+      h: Number((box.h / shellRect.height).toFixed(4))
+    }
+
+    onSelect({
+      kind: 'capture',
+      quote: '',
+      imagePath,
+      imageDataUrl: dataUrl,
+      anchor: {
+        kind: 'pdf',
+        pageNumber: meta.pageNumber,
+        rects: [normRect],
+        imagePath
+      },
+      surroundingTranslate: '',
+      surroundingExplain: '',
+      rect: {
+        left: shellRect.left + box.x,
+        top: shellRect.top + box.y,
+        right: shellRect.left + box.x + box.w,
+        bottom: shellRect.top + box.y + box.h
+      }
+    })
+  }
+
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (panActive || e.button !== 0) return
     if (!captureMode && !e.altKey) return
@@ -207,31 +290,64 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
     e.stopPropagation()
     const shell = shellRef.current
     if (!shell) return
-    const rect = shell.getBoundingClientRect()
-    const x = Math.min(Math.max(0, e.clientX - rect.left), rect.width)
-    const y = Math.min(Math.max(0, e.clientY - rect.top), rect.height)
-    dragStartRef.current = { x, y }
-    setMarquee({ x, y, w: 0, h: 0 })
-  }
+    marqueeCleanupRef.current?.()
 
-  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>): void => {
-    if (panActive) return
-    const shell = shellRef.current
-    if (!shell) return
     const rect = shell.getBoundingClientRect()
+    const start = {
+      x: Math.min(Math.max(0, e.clientX - rect.left), rect.width),
+      y: Math.min(Math.max(0, e.clientY - rect.top), rect.height)
+    }
+    dragStartRef.current = start
+    setMarquee({ x: start.x, y: start.y, w: 0, h: 0 })
 
-    if (dragStartRef.current) {
-      const currX = Math.min(Math.max(0, e.clientX - rect.left), rect.width)
-      const currY = Math.min(Math.max(0, e.clientY - rect.top), rect.height)
-      const start = dragStartRef.current
-      setMarquee({
+    const computeBox = (clientX: number, clientY: number): MarqueeRect => {
+      const curRect = shellRef.current?.getBoundingClientRect() ?? rect
+      const currX = Math.min(Math.max(0, clientX - curRect.left), curRect.width)
+      const currY = Math.min(Math.max(0, clientY - curRect.top), curRect.height)
+      return {
         x: Math.min(start.x, currX),
         y: Math.min(start.y, currY),
         w: Math.abs(currX - start.x),
         h: Math.abs(currY - start.y)
-      })
-      return
+      }
     }
+
+    const onMove = (ev: MouseEvent): void => {
+      setMarquee(computeBox(ev.clientX, ev.clientY))
+    }
+
+    const cleanup = (): void => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onCancel)
+      marqueeCleanupRef.current = null
+    }
+
+    const onCancel = (): void => {
+      cleanup()
+      dragStartRef.current = null
+      setMarquee(null)
+    }
+
+    const onUp = (ev: MouseEvent): void => {
+      cleanup()
+      dragStartRef.current = null
+      const box = computeBox(ev.clientX, ev.clientY)
+      setMarquee(null)
+      void finalizeMarqueeBox(box).catch(() => undefined)
+    }
+
+    marqueeCleanupRef.current = cleanup
+    window.addEventListener('mousemove', onMove)
+    window.addEventListener('mouseup', onUp)
+    window.addEventListener('blur', onCancel)
+  }
+
+  const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>): void => {
+    if (panActive || dragStartRef.current) return
+    const shell = shellRef.current
+    if (!shell) return
+    const rect = shell.getBoundingClientRect()
 
     // Hit-test normalized PDF highlight rects even though TextLayer sits on top for text selection
     if (e.buttons === 0 && pageNotes.length > 0 && rect.width > 0 && rect.height > 0) {
@@ -282,82 +398,10 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
     }
   }
 
-  const finishMarqueeOrSelection = async (e: React.MouseEvent<HTMLDivElement>): Promise<void> => {
-    if (panActive) return
-    // 1. Finish marquee screenshot capture
-    if (dragStartRef.current && shellRef.current && canvasRef.current) {
-      const start = dragStartRef.current
-      dragStartRef.current = null
+  const finishMarqueeOrSelection = async (): Promise<void> => {
+    if (panActive || dragStartRef.current) return
 
-      const shellRect = shellRef.current.getBoundingClientRect()
-      const currX = Math.min(Math.max(0, e.clientX - shellRect.left), shellRect.width)
-      const currY = Math.min(Math.max(0, e.clientY - shellRect.top), shellRect.height)
-      const box = {
-        x: Math.min(start.x, currX),
-        y: Math.min(start.y, currY),
-        w: Math.abs(currX - start.x),
-        h: Math.abs(currY - start.y)
-      }
-      setMarquee(null)
-
-      if (box.w < 16 || box.h < 16) return
-
-      const srcCanvas = canvasRef.current
-      const scaleX = srcCanvas.width / shellRect.width
-      const scaleY = srcCanvas.height / shellRect.height
-
-      const cropCanvas = document.createElement('canvas')
-      cropCanvas.width = Math.max(1, Math.round(box.w * scaleX))
-      cropCanvas.height = Math.max(1, Math.round(box.h * scaleY))
-      const cropCtx = cropCanvas.getContext('2d')
-      if (!cropCtx) return
-
-      cropCtx.drawImage(
-        srcCanvas,
-        Math.round(box.x * scaleX),
-        Math.round(box.y * scaleY),
-        cropCanvas.width,
-        cropCanvas.height,
-        0,
-        0,
-        cropCanvas.width,
-        cropCanvas.height
-      )
-
-      const dataUrl = cropCanvas.toDataURL('image/png')
-      const imagePath = await window.api.saveCapture(dataUrl)
-
-      const normRect = {
-        x: Number((box.x / shellRect.width).toFixed(4)),
-        y: Number((box.y / shellRect.height).toFixed(4)),
-        w: Number((box.w / shellRect.width).toFixed(4)),
-        h: Number((box.h / shellRect.height).toFixed(4))
-      }
-
-      onSelect({
-        kind: 'capture',
-        quote: '',
-        imagePath,
-        imageDataUrl: dataUrl,
-        anchor: {
-          kind: 'pdf',
-          pageNumber: meta.pageNumber,
-          rects: [normRect],
-          imagePath
-        },
-        surroundingTranslate: '',
-        surroundingExplain: '',
-        rect: {
-          left: shellRect.left + box.x,
-          top: shellRect.top + box.y,
-          right: shellRect.left + box.x + box.w,
-          bottom: shellRect.top + box.y + box.h
-        }
-      })
-      return
-    }
-
-    // 2. Normal TextLayer text selection
+    // Normal TextLayer text selection
     const sel = window.getSelection()
     const textLayerEl = textLayerRef.current
     const shell = shellRef.current
@@ -411,7 +455,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onClick={handleShellClick}
-      onMouseUp={(e) => void finishMarqueeOrSelection(e)}
+      onMouseUp={() => void finishMarqueeOrSelection()}
     >
       <canvas ref={canvasRef} className="pdf-page-canvas" />
 
@@ -467,7 +511,9 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
       <span className="pdf-page-badge">{meta.pageNumber}</span>
     </div>
   )
-}
+})
+
+PdfPageView.displayName = 'PdfPageView'
 
 export const PdfReader: React.FC<PdfReaderProps> = ({
   docId,
@@ -497,6 +543,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const saveScroll = useScrollSave(onScrollSave)
   const scrollRatioRef = useRef(0)
   const scrollXRatioRef = useRef(0.5)
+  const lastScrollTopRef = useRef(-1)
+  const scrollRafRef = useRef<number | null>(null)
+  const panRafRef = useRef<number | null>(null)
+  const wheelGlideRafRef = useRef<number | null>(null)
+  const wheelTargetLeftRef = useRef<number | null>(null)
+  const wheelLastTimeRef = useRef<number>(0)
   const currentPageRef = useRef(initialPdfPage)
   const previousLayoutRef = useRef(layoutMode)
   const restoredRef = useRef(false)
@@ -605,23 +657,117 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
   }, [])
 
-  // Handle free panning via Space+Drag or Middle Mouse Drag
+  const cancelHorizontalWheelGlide = useCallback((): void => {
+    if (wheelGlideRafRef.current !== null) {
+      cancelAnimationFrame(wheelGlideRafRef.current)
+      wheelGlideRafRef.current = null
+    }
+    wheelTargetLeftRef.current = null
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      cancelHorizontalWheelGlide()
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
+      if (panRafRef.current !== null) cancelAnimationFrame(panRafRef.current)
+    }
+  }, [cancelHorizontalWheelGlide])
+
+  // Non-passive Shift+Wheel horizontal scroll with smooth frame-rate-independent easing
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+
+    const stepGlide = (now: number): void => {
+      const target = wheelTargetLeftRef.current
+      if (target === null) {
+        wheelGlideRafRef.current = null
+        return
+      }
+      const dt = Math.min(48, Math.max(4, now - (wheelLastTimeRef.current || now)))
+      wheelLastTimeRef.current = now
+      const diff = target - stage.scrollLeft
+      if (Math.abs(diff) <= 0.75) {
+        stage.scrollLeft = target
+        wheelTargetLeftRef.current = null
+        wheelGlideRafRef.current = null
+        return
+      }
+      const alpha = 1 - Math.exp(-dt / 45)
+      stage.scrollLeft += diff * alpha
+      wheelGlideRafRef.current = requestAnimationFrame(stepGlide)
+    }
+
+    const onWheel = (e: WheelEvent): void => {
+      if (e.ctrlKey || e.metaKey) {
+        cancelHorizontalWheelGlide()
+        return
+      }
+      if (e.deltaX !== 0) {
+        cancelHorizontalWheelGlide()
+        return
+      }
+      if (!e.shiftKey || e.deltaY === 0) return
+      const maxScrollX = stage.scrollWidth - stage.clientWidth
+      if (maxScrollX <= 0) return
+
+      e.preventDefault()
+      const deltaPx =
+        e.deltaMode === 1
+          ? e.deltaY * 32
+          : e.deltaMode === 2
+            ? e.deltaY * stage.clientWidth * 0.85
+            : e.deltaY
+      const base = wheelTargetLeftRef.current ?? stage.scrollLeft
+      wheelTargetLeftRef.current = Math.min(maxScrollX, Math.max(0, base + deltaPx))
+      if (wheelGlideRafRef.current === null) {
+        wheelLastTimeRef.current = performance.now()
+        wheelGlideRafRef.current = requestAnimationFrame(stepGlide)
+      }
+    }
+
+    stage.addEventListener('wheel', onWheel, { passive: false })
+    return () => {
+      stage.removeEventListener('wheel', onWheel)
+      cancelHorizontalWheelGlide()
+    }
+  }, [cancelHorizontalWheelGlide])
+
+  // Handle free panning via Space+Drag or Middle Mouse Drag (rAF-coalesced)
   useEffect(() => {
     if (!isPanning) return
-    const onMouseMove = (e: MouseEvent): void => {
+    let pendingCoords: { x: number; y: number } | null = null
+
+    const applyPan = (): void => {
+      panRafRef.current = null
       const start = panStartRef.current
       const stage = stageRef.current
-      if (!start || !stage) return
-      stage.scrollLeft = start.scrollLeft - (e.clientX - start.x)
-      stage.scrollTop = start.scrollTop - (e.clientY - start.y)
+      if (!start || !stage || !pendingCoords) return
+      stage.scrollLeft = start.scrollLeft - (pendingCoords.x - start.x)
+      stage.scrollTop = start.scrollTop - (pendingCoords.y - start.y)
+    }
+
+    const onMouseMove = (e: MouseEvent): void => {
+      pendingCoords = { x: e.clientX, y: e.clientY }
+      if (panRafRef.current === null) {
+        panRafRef.current = requestAnimationFrame(applyPan)
+      }
     }
     const onMouseUp = (): void => {
+      if (panRafRef.current !== null) {
+        cancelAnimationFrame(panRafRef.current)
+        panRafRef.current = null
+      }
       panStartRef.current = null
       setIsPanning(false)
     }
     window.addEventListener('mousemove', onMouseMove)
     window.addEventListener('mouseup', onMouseUp)
     return () => {
+      if (panRafRef.current !== null) {
+        cancelAnimationFrame(panRafRef.current)
+        panRafRef.current = null
+      }
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
     }
@@ -710,7 +856,22 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         setPdfDoc(loadedPdf)
         setPagesMeta(metas)
         setLoading(false)
-        onParsed(toc, [], total)
+        onParsed(toc, null, total)
+
+        // Reuse previously indexed PDF chunks if available to avoid wiping FTS5 or re-extracting
+        const cachedChunks = await window.api.getDocChunks(docId).catch(() => [])
+        if (cancelled) return
+        if (cachedChunks.length > 0) {
+          const cachedInputs: DocChunkInput[] = cachedChunks.map((c) => ({
+            chunkIndex: c.chunkIndex,
+            pageNumber: c.pageNumber,
+            headingPath: c.headingPath,
+            content: c.content
+          }))
+          chunksRef.current = cachedInputs
+          onParsed(toc, cachedInputs, total, false)
+          return
+        }
 
         // Background page-by-page text extraction for FTS5 search & AI outline
         const extractedChunks: DocChunkInput[] = []
@@ -738,7 +899,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         }
         if (!cancelled) {
           chunksRef.current = extractedChunks
-          onParsed(toc, extractedChunks, total)
+          onParsed(toc, extractedChunks, total, true)
         }
       } catch (err) {
         if (!cancelled) {
@@ -768,6 +929,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
       const maxScroll = stage.scrollHeight - stage.clientHeight
       scrollRatioRef.current = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
+      lastScrollTopRef.current = stage.scrollTop
     }
     if (initialReadingPercent === null || (layoutMode === 'scroll' && stage.scrollTop !== initialScrollPos)) {
       const readingPercent = layoutMode === 'paged'
@@ -887,22 +1049,36 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     if (!stage || loading || loadError) return
     const maxScrollX = stage.scrollWidth - stage.clientWidth
     if (maxScrollX > 0) scrollXRatioRef.current = stage.scrollLeft / maxScrollX
-    if (layoutMode === 'scroll') {
-      const page = findCurrentVisiblePage(stage)
-      const maxScroll = stage.scrollHeight - stage.clientHeight
-      if (maxScroll > 0) scrollRatioRef.current = stage.scrollTop / maxScroll
-      currentPageRef.current = page
-      setActivePagedNumber(page)
-      onCurrentPageChange(page)
+    if (layoutMode !== 'scroll') return
+
+    // Skip vertical page detection & state updates during pure horizontal scrolling
+    const currentTop = stage.scrollTop
+    if (Math.abs(currentTop - lastScrollTopRef.current) < 0.5) return
+    lastScrollTopRef.current = currentTop
+
+    if (scrollRafRef.current !== null) return
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null
+      const curStage = stageRef.current
+      if (!curStage || loading || loadError || layoutMode !== 'scroll') return
+      const page = findCurrentVisiblePage(curStage)
+      const maxScroll = curStage.scrollHeight - curStage.clientHeight
+      if (maxScroll > 0) scrollRatioRef.current = curStage.scrollTop / maxScroll
+      if (page !== currentPageRef.current) {
+        currentPageRef.current = page
+        setActivePagedNumber(page)
+        onCurrentPageChange(page)
+      }
       saveScroll({
-        scrollPos: stage.scrollTop,
+        scrollPos: curStage.scrollTop,
         pdfPage: page,
-        readingPercent: getScrollReadingPercent(stage)
+        readingPercent: getScrollReadingPercent(curStage)
       })
-    }
+    })
   }
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
+    cancelHorizontalWheelGlide()
     const stage = stageRef.current
     if (!stage) return
     const isMiddlePan = e.button === 1
@@ -918,13 +1094,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     setIsPanning(true)
   }
 
-  const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>): void => {
-    if (!e.shiftKey || e.ctrlKey || e.metaKey || e.deltaY === 0) return
-    const stage = stageRef.current
-    if (!stage || stage.scrollWidth <= stage.clientWidth) return
-    e.preventDefault()
-    stage.scrollLeft += e.deltaY
-  }
+  const notesByPage = useMemo(() => {
+    const map = new Map<number, NoteRecord[]>()
+    for (const note of notes) {
+      if (note.anchor?.kind !== 'pdf') continue
+      const list = map.get(note.anchor.pageNumber)
+      if (list) list.push(note)
+      else map.set(note.anchor.pageNumber, [note])
+    }
+    return map
+  }, [notes])
 
   const pagedMeta = pagesMeta[activePagedNumber - 1]
   const panActive = spaceHeld || isPanning
@@ -935,7 +1114,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       className={`reader-stage pdf-reader-stage ${isPanning ? 'is-panning' : spaceHeld ? 'is-pan-ready' : ''}`}
       onScroll={handleScroll}
       onMouseDown={handleStageMouseDown}
-      onWheel={handleStageWheel}
     >
       {(captureMode || altHeld) && (
         <div className="pdf-capture-hint">
@@ -964,9 +1142,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               altHeld={altHeld}
               panActive={panActive}
               forceVisible
-              pageNotes={notes.filter(
-                (n) => n.anchor?.kind === 'pdf' && n.anchor.pageNumber === pagedMeta.pageNumber
-              )}
+              pageNotes={notesByPage.get(pagedMeta.pageNumber) ?? EMPTY_PAGE_NOTES}
               activeCaptureRects={
                 activeCapture?.pageNumber === pagedMeta.pageNumber ? activeCapture.rects : undefined
               }
@@ -1012,9 +1188,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 captureMode={captureMode}
                 altHeld={altHeld}
                 panActive={panActive}
-                pageNotes={notes.filter(
-                  (n) => n.anchor?.kind === 'pdf' && n.anchor.pageNumber === meta.pageNumber
-                )}
+                pageNotes={notesByPage.get(meta.pageNumber) ?? EMPTY_PAGE_NOTES}
                 activeCaptureRects={
                   activeCapture?.pageNumber === meta.pageNumber ? activeCapture.rects : undefined
                 }

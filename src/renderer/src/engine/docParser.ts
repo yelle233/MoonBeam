@@ -1,6 +1,7 @@
 import katex from 'katex'
 import mammoth from 'mammoth'
-import { marked } from 'marked'
+import { Marked } from 'marked'
+import type { Tokens } from 'marked'
 import type { DocChunkInput, DocFormat, TocItem } from '../../../shared/types'
 import type { FlowVirtualSection } from './flowVirtualizer'
 
@@ -26,6 +27,308 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
 }
+
+const FORBIDDEN_HTML_TAGS =
+  'script, style, iframe, frame, frameset, object, embed, applet, form, base, meta, link, head, noscript, foreignobject, animate, set, animatetransform, use'
+
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i
+const DANGEROUS_STYLE_RE = /expression\s*\(|javascript\s*:|vbscript\s*:|@import|-moz-binding|behavior\s*:|url\s*\(/i
+
+function isSafeUrlAttribute(attrName: string, rawValue: string): boolean {
+  const normalized = rawValue.replace(/[\u0000-\u0020]+/g, '').trim()
+  if (!normalized) return false
+  if (attrName === 'xlink:href') return normalized.startsWith('#')
+  const lower = normalized.toLowerCase()
+  if (lower.startsWith('#') || lower.startsWith('/') || lower.startsWith('./') || lower.startsWith('../')) {
+    return !lower.startsWith('//')
+  }
+  const colonIdx = lower.indexOf(':')
+  if (colonIdx === -1) return true
+  const scheme = lower.slice(0, colonIdx + 1)
+  if (attrName === 'href') {
+    return scheme === 'http:' || scheme === 'https:' || scheme === 'mailto:'
+  }
+  if (attrName === 'src') {
+    if (scheme === 'http:' || scheme === 'https:' || scheme === 'moonbeam-asset:') return true
+    if (scheme === 'data:') return SAFE_DATA_IMAGE_RE.test(normalized)
+    return false
+  }
+  return false
+}
+
+export function sanitizeElementTree(root: Element): void {
+  root.querySelectorAll(FORBIDDEN_HTML_TAGS).forEach((el) => el.remove())
+  root.querySelectorAll('*').forEach((el) => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase()
+      if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
+        el.removeAttribute(attr.name)
+        continue
+      }
+      if (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'poster') {
+        if (!isSafeUrlAttribute(name, attr.value)) {
+          el.removeAttribute(attr.name)
+        }
+        continue
+      }
+      if (name === 'style' && DANGEROUS_STYLE_RE.test(attr.value)) {
+        el.removeAttribute(attr.name)
+      }
+    }
+  })
+}
+
+export function sanitizeHtml(rawHtml: string): string {
+  if (!rawHtml) return ''
+  if (typeof DOMParser !== 'undefined') {
+    const parser = new DOMParser()
+    const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html')
+    const root = doc.body.firstElementChild
+    if (!root) return ''
+    sanitizeElementTree(root)
+    return root.innerHTML
+  }
+
+  // Fallback sanitizer for non-DOM environments (e.g. Node unit/SSR tests)
+  return rawHtml
+    .replace(/<(script|style|iframe|object|embed|form|foreignobject|noscript)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(?:script|style|iframe|frame|frameset|object|embed|applet|form|base|meta|link|foreignobject|use)\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s+(href|src|xlink:href|formaction|srcdoc)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, attr, d, s, u) => {
+      const val = d ?? s ?? u ?? ''
+      return isSafeUrlAttribute(String(attr).toLowerCase(), val) ? match : ''
+    })
+    .replace(/\s+style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (match, d, s) => {
+      const val = d ?? s ?? ''
+      return DANGEROUS_STYLE_RE.test(val) ? '' : match
+    })
+}
+
+const CJK_CHAR_RE = /[\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF]/
+const UNICODE_PUNCT_RE = /[\p{P}\p{S}]/u
+
+/**
+ * Converts Obsidian internal heading wikilinks (`[[#Heading]]`, `[[#Heading|Alias]]`) into
+ * clean clickable internal anchor links, and gracefully unwraps cross-document `[[Doc]]` syntax.
+ * Must be called while code blocks and LaTeX math are already replaced with placeholders.
+ */
+export function normalizeObsidianWikiLinks(mdText: string): string {
+  return mdText.replace(/(?<!!)(?<!\\)\[\[([^\n\]]+?)\]\]/g, (full, rawInner: string) => {
+    const inner = rawInner.trim()
+    if (!inner) return full
+    const pipeIdx = inner.indexOf('|')
+    const rawTarget = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim()
+    const rawAlias = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : ''
+    if (!rawTarget) return full
+
+    if (rawTarget.startsWith('#')) {
+      const headingTarget = rawTarget.replace(/^#+/, '').trim()
+      if (!headingTarget) return full
+      const label = rawAlias || headingTarget
+      const encodedHref = encodeURIComponent(headingTarget)
+      return `<a class="mb-internal-link" href="#${encodedHref}" data-heading-target="${escapeHtml(headingTarget)}">${escapeHtml(label)}</a>`
+    }
+
+    const label = rawAlias || rawTarget
+    return `<span class="mb-wikilink-unresolved" title="跨文档引用：${escapeHtml(rawTarget)}">${escapeHtml(label)}</span>`
+  })
+}
+
+function normalizeHeadingExactKey(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function normalizeHeadingCompactKey(raw: string): string {
+  return raw.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+function resolveTocHeadingId(
+  rawTarget: string,
+  exactMap: Map<string, string>,
+  compactMap: Map<string, string>,
+  toc: TocItem[]
+): string | null {
+  const candidates = new Set<string>()
+  const trimmed = rawTarget.replace(/^#+/, '').trim()
+  if (!trimmed) return null
+  candidates.add(trimmed)
+  try {
+    const decoded = decodeURIComponent(trimmed)
+    if (decoded) candidates.add(decoded)
+  } catch {
+    // ignore malformed percent encoding
+  }
+
+  for (const cand of candidates) {
+    const exact = exactMap.get(normalizeHeadingExactKey(cand))
+    if (exact) return exact
+  }
+  for (const cand of candidates) {
+    const compact = normalizeHeadingCompactKey(cand)
+    if (compact) {
+      const hit = compactMap.get(compact)
+      if (hit) return hit
+    }
+  }
+  for (const cand of candidates) {
+    const compact = normalizeHeadingCompactKey(cand)
+    if (compact.length >= 4) {
+      const prefixMatches = toc.filter((t) =>
+        normalizeHeadingCompactKey(t.title).startsWith(compact)
+      )
+      if (prefixMatches.length === 1) return prefixMatches[0].id
+    }
+  }
+  return null
+}
+
+/**
+ * Resolves CommonMark flanking-delimiter failures around CJK characters and full-width/adjacent
+ * punctuation (e.g. `中文**“关键词”**`, `**（补充说明）**`, `**概念：**说明`).
+ * Must be called while code blocks and LaTeX math are already replaced with placeholders.
+ */
+export function normalizeCjkBoldEmphasis(mdText: string): string {
+  return mdText.replace(
+    /(?<!\\)(?<!\*)\*\*(?![\s*])((?:(?!\*\*)[^\n])+?)(?<![\s*\\])\*\*(?!\*)/g,
+    (full, inner: string, offset: number, source: string) => {
+      const prevChar = offset > 0 ? source[offset - 1] : ''
+      const nextChar = source[offset + full.length] ?? ''
+      const firstChar = inner[0] ?? ''
+      const lastChar = inner[inner.length - 1] ?? ''
+
+      const touchesCjk =
+        CJK_CHAR_RE.test(prevChar) ||
+        CJK_CHAR_RE.test(nextChar) ||
+        CJK_CHAR_RE.test(firstChar) ||
+        CJK_CHAR_RE.test(lastChar)
+      const openFlankIssue =
+        UNICODE_PUNCT_RE.test(firstChar) && prevChar !== '' && !/\s/.test(prevChar)
+      const closeFlankIssue =
+        UNICODE_PUNCT_RE.test(lastChar) && nextChar !== '' && !/\s/.test(nextChar)
+
+      if (!touchesCjk && !openFlankIssue && !closeFlankIssue) return full
+      return `<strong>${inner}</strong>`
+    }
+  )
+}
+
+interface CalloutDef {
+  kind: string
+  defaultTitle: string
+  iconSvg: string
+}
+
+const CALLOUT_ICONS: Record<string, string> = {
+  note: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  info: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>',
+  tip: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/></svg>',
+  example: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>',
+  warning: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>',
+  danger: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="7.86 2 16.14 2 22 7.86 22 16.14 16.14 22 7.86 22 2 16.14 2 7.86 7.86 2"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+  important: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v4"/><path d="M12 15h.01"/></svg>',
+  success: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>',
+  question: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>',
+  quote: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg>',
+  abstract: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></svg>'
+}
+
+function resolveCalloutDef(rawType: string): CalloutDef {
+  const t = rawType.trim().toLowerCase()
+  switch (t) {
+    case 'note':
+      return { kind: 'note', defaultTitle: 'Note', iconSvg: CALLOUT_ICONS.note }
+    case 'info':
+      return { kind: 'info', defaultTitle: 'Info', iconSvg: CALLOUT_ICONS.info }
+    case 'todo':
+      return { kind: 'info', defaultTitle: 'Todo', iconSvg: CALLOUT_ICONS.info }
+    case 'tip':
+    case 'hint':
+      return { kind: 'tip', defaultTitle: 'Tip', iconSvg: CALLOUT_ICONS.tip }
+    case 'success':
+    case 'check':
+    case 'done':
+      return { kind: 'success', defaultTitle: 'Success', iconSvg: CALLOUT_ICONS.success }
+    case 'example':
+      return { kind: 'example', defaultTitle: 'Example', iconSvg: CALLOUT_ICONS.example }
+    case 'important':
+      return { kind: 'important', defaultTitle: 'Important', iconSvg: CALLOUT_ICONS.important }
+    case 'warning':
+    case 'warn':
+    case 'attention':
+      return { kind: 'warning', defaultTitle: 'Warning', iconSvg: CALLOUT_ICONS.warning }
+    case 'caution':
+      return { kind: 'caution', defaultTitle: 'Caution', iconSvg: CALLOUT_ICONS.warning }
+    case 'danger':
+    case 'error':
+    case 'failure':
+    case 'fail':
+    case 'missing':
+    case 'bug':
+      return {
+        kind: 'danger',
+        defaultTitle: t === 'bug' ? 'Bug' : t === 'failure' || t === 'fail' ? 'Failure' : 'Danger',
+        iconSvg: CALLOUT_ICONS.danger
+      }
+    case 'question':
+    case 'help':
+    case 'faq':
+      return { kind: 'question', defaultTitle: 'Question', iconSvg: CALLOUT_ICONS.question }
+    case 'abstract':
+    case 'summary':
+    case 'tldr':
+      return { kind: 'abstract', defaultTitle: 'Summary', iconSvg: CALLOUT_ICONS.abstract }
+    case 'quote':
+    case 'cite':
+      return { kind: 'quote', defaultTitle: 'Quote', iconSvg: CALLOUT_ICONS.quote }
+    default:
+      return {
+        kind: 'note',
+        defaultTitle: rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase(),
+        iconSvg: CALLOUT_ICONS.note
+      }
+  }
+}
+
+const markdownEngine = new Marked({
+  gfm: true,
+  breaks: false,
+  renderer: {
+    code({ text, lang }: Tokens.Code): string {
+      const normalizedLang = (lang || '').trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+      if (normalizedLang === 'mermaid') {
+        const encoded = encodeURIComponent(text)
+        return `<div class="mb-mermaid-block" data-mermaid-source="${encoded}"><div class="mb-mermaid-loading">正在渲染 Mermaid 图表…</div><pre class="mb-mermaid-fallback"><code class="language-mermaid">${escapeHtml(text)}</code></pre></div>\n`
+      }
+      const classAttr = normalizedLang ? ` class="language-${escapeHtml(normalizedLang)}"` : ''
+      return `<pre><code${classAttr}>${escapeHtml(text)}</code></pre>\n`
+    },
+    blockquote(token: Tokens.Blockquote): string {
+      const bodyHtml = this.parser.parse(token.tokens)
+      const trimmed = bodyHtml.trimStart()
+      const calloutMatch =
+        /^<p>\[!([a-zA-Z0-9_-]+)\]([+-]?)(?:[ \t]+([^\n]*?))?(?:\r?\n|<br\s*\/?>|(<\/p>))/i.exec(
+          trimmed
+        )
+      if (!calloutMatch) {
+        return `<blockquote>\n${bodyHtml}</blockquote>\n`
+      }
+
+      const [matchedPrefix, rawType, foldMarker, customTitle, closedParagraph] = calloutMatch
+      const def = resolveCalloutDef(rawType)
+      const titleHtml = (customTitle || '').trim() || escapeHtml(def.defaultTitle)
+      const afterHeader = trimmed.slice(matchedPrefix.length)
+      const innerBody = closedParagraph ? afterHeader.trim() : `<p>${afterHeader}`
+      const contentSection = innerBody ? `<div class="mb-callout-body">${innerBody}</div>` : ''
+
+      if (foldMarker === '-' || foldMarker === '+') {
+        const openAttr = foldMarker === '+' ? ' open' : ''
+        return `<details class="mb-callout mb-callout-${def.kind}" data-callout="${def.kind}"${openAttr}><summary class="mb-callout-title"><span class="mb-callout-icon" aria-hidden="true">${def.iconSvg}</span><span class="mb-callout-title-text">${titleHtml}</span><span class="mb-callout-chevron" aria-hidden="true"></span></summary>${contentSection}</details>\n`
+      }
+
+      return `<div class="mb-callout mb-callout-${def.kind}" data-callout="${def.kind}"><div class="mb-callout-title"><span class="mb-callout-icon" aria-hidden="true">${def.iconSvg}</span><span class="mb-callout-title-text">${titleHtml}</span></div>${contentSection}</div>\n`
+    }
+  }
+})
 
 /**
  * Protects fenced code blocks, inline code, and LaTeX math ($...$, $$...$$, \(...\), \[...\])
@@ -74,12 +377,16 @@ export function renderMarkdownWithMath(mdSource: string): string {
     return placeholder
   })
 
+  // 4.5 Fix CJK / full-width punctuation bold boundaries & Obsidian [[#Heading]] internal links
+  text = normalizeCjkBoldEmphasis(text)
+  text = normalizeObsidianWikiLinks(text)
+
   // 5. Restore code tokens so marked parses code blocks natively
   for (const token of codeTokens) {
     text = text.replace(token.placeholder, () => token.raw)
   }
 
-  let html = marked.parse(text, { gfm: true, breaks: false }) as string
+  let html = markdownEngine.parse(text) as string
 
   // 6. Replace math placeholders with KaTeX rendered HTML
   for (const token of mathTokens) {
@@ -95,14 +402,14 @@ export function renderMarkdownWithMath(mdSource: string): string {
     }
     if (token.displayMode) {
       const wrapped = `<div class="bandu-math-block">${rendered}</div>`
-      html = html.replace(new RegExp(`<p>\\s*${token.placeholder}\\s*</p>`, 'g'), wrapped)
+      html = html.replace(new RegExp(`<p>\\s*${token.placeholder}\\s*</p>`, 'g'), () => wrapped)
       html = html.replace(token.placeholder, () => wrapped)
     } else {
       html = html.replace(token.placeholder, () => rendered)
     }
   }
 
-  return html
+  return sanitizeHtml(html)
 }
 
 /**
@@ -114,21 +421,14 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
   const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html')
   const root = doc.body.firstElementChild as HTMLElement
 
-  // Basic sanitization
-  root.querySelectorAll('script, iframe, object, embed, form').forEach((el) => el.remove())
-  root.querySelectorAll('*').forEach((el) => {
-    for (const attr of Array.from(el.attributes)) {
-      if (attr.name.toLowerCase().startsWith('on')) {
-        el.removeAttribute(attr.name)
-      }
-    }
-  })
+  sanitizeElementTree(root)
 
   const toc: TocItem[] = []
   let headingCounter = 0
   let blockCounter = 0
 
-  const blockSelectors = 'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, table, .bandu-math-block'
+  const blockSelectors =
+    'h1, h2, h3, h4, h5, h6, p, li, blockquote, pre, table, .bandu-math-block, .mb-callout, .mb-mermaid-block'
   const blocks: Array<{ el: HTMLElement; headingPath: string; text: string }> = []
   const headingStack: Array<{ level: number; title: string }> = []
 
@@ -173,6 +473,32 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
 
   processNodeList(root)
 
+  // Resolve internal heading links (Obsidian [[#Heading]] and standard Markdown [text](#anchor))
+  const exactHeadingMap = new Map<string, string>()
+  const compactHeadingMap = new Map<string, string>()
+  for (const item of toc) {
+    const exactKey = normalizeHeadingExactKey(item.title)
+    if (exactKey && !exactHeadingMap.has(exactKey)) exactHeadingMap.set(exactKey, item.id)
+    const compactKey = normalizeHeadingCompactKey(item.title)
+    if (compactKey && !compactHeadingMap.has(compactKey)) compactHeadingMap.set(compactKey, item.id)
+  }
+
+  root.querySelectorAll('a[data-heading-target], a[href^="#"]').forEach((anchorEl) => {
+    const rawTarget =
+      anchorEl.getAttribute('data-heading-target') ??
+      anchorEl.getAttribute('href')?.slice(1) ??
+      ''
+    const resolvedId = resolveTocHeadingId(rawTarget, exactHeadingMap, compactHeadingMap, toc)
+    anchorEl.classList.add('mb-internal-link')
+    if (resolvedId) {
+      anchorEl.setAttribute('data-toc-id', resolvedId)
+      anchorEl.setAttribute('href', `#${resolvedId}`)
+      anchorEl.classList.remove('is-unresolved')
+    } else {
+      anchorEl.classList.add('is-unresolved')
+    }
+  })
+
   // Group blocks into chunks (~600-900 chars) while preserving heading boundaries
   const chunks: DocChunkInput[] = []
   let currentText = ''
@@ -213,7 +539,6 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
   let batchEls: HTMLElement[] = []
   let batchChars = 0
   let batchHeavy = false
-  let lastSeenBlock = 0
 
   const flushBatch = (): void => {
     if (batchEls.length === 0) return
@@ -243,10 +568,8 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
     }
 
     if (maxBlock < 0) {
-      minBlock = lastSeenBlock
-      maxBlock = lastSeenBlock
-    } else {
-      lastSeenBlock = maxBlock
+      minBlock = -1
+      maxBlock = -1
     }
 
     sections.push({
@@ -283,7 +606,8 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
       tag === 'table' ||
       tag === 'img' ||
       el.classList.contains('bandu-math-block') ||
-      el.querySelector('pre, table, img, .bandu-math-block') !== null
+      el.classList.contains('mb-mermaid-block') ||
+      el.querySelector('pre, table, img, .bandu-math-block, .mb-mermaid-block') !== null
     ) {
       batchHeavy = true
     }

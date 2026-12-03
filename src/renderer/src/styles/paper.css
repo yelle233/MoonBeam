@@ -154,6 +154,36 @@
   text-underline-offset: 3px;
 }
 
+.prose-paper a.mb-internal-link,
+.prose-compact a.mb-internal-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background-color 0.14s ease;
+}
+
+.prose-paper a.mb-internal-link:hover,
+.prose-compact a.mb-internal-link:hover {
+  background: var(--accent-soft);
+  text-decoration-style: solid;
+}
+
+.prose-paper a.mb-internal-link.is-unresolved,
+.prose-compact a.mb-internal-link.is-unresolved {
+  color: var(--text-secondary);
+  text-decoration-style: dashed;
+  opacity: 0.78;
+}
+
+.mb-wikilink-unresolved {
+  color: var(--text-secondary);
+  border-bottom: 1px dashed var(--border-strong);
+  padding: 0 2px;
+}
+
 .bandu-math-block {
   margin: 1.35em 0;
   padding: 12px 14px;
@@ -296,4 +326,240 @@ mark.bandu-highlight.style-underline.hl-gray {
     background-color: transparent;
     box-shadow: 0 0 0 0 transparent;
   }
+}
+
+/* Callout / Admonition blocks (Obsidian & GitHub [!type] syntax) */
+.mb-callout {
+  --callout-color: #2f6db8;
+  --callout-bg: rgba(47, 109, 184, 0.08);
+  --callout-border: rgba(47, 109, 184, 0.28);
+  margin: 1.2em 0;
+  border-radius: 9px;
+  border: 1px solid var(--callout-border);
+  border-left: 3.5px solid var(--callout-color);
+  background: var(--callout-bg);
+  overflow: hidden;
+}
+
+.mb-callout-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 13px;
+  font-weight: 600;
+  font-size: 0.94em;
+  line-height: 1.4;
+  color: var(--callout-color);
+}
+
+details.mb-callout > summary.mb-callout-title {
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+details.mb-callout > summary.mb-callout-title::-webkit-details-marker {
+  display: none;
+}
+
+.mb-callout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.mb-callout-title-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.mb-callout-chevron {
+  width: 7px;
+  height: 7px;
+  border-right: 1.8px solid currentColor;
+  border-bottom: 1.8px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.16s ease;
+  opacity: 0.72;
+  margin-right: 2px;
+  flex-shrink: 0;
+}
+
+details.mb-callout[open] > summary .mb-callout-chevron {
+  transform: rotate(45deg);
+}
+
+.mb-callout-body {
+  padding: 2px 14px 11px;
+  color: var(--text-primary);
+}
+
+.mb-callout-body > *:first-child {
+  margin-top: 0;
+}
+
+.mb-callout-body > *:last-child {
+  margin-bottom: 0;
+}
+
+.mb-callout-note,
+.mb-callout-info {
+  --callout-color: #2f6db8;
+  --callout-bg: rgba(47, 109, 184, 0.075);
+  --callout-border: rgba(47, 109, 184, 0.24);
+}
+
+.mb-callout-tip,
+.mb-callout-success {
+  --callout-color: #267b5d;
+  --callout-bg: rgba(38, 123, 93, 0.08);
+  --callout-border: rgba(38, 123, 93, 0.25);
+}
+
+.mb-callout-example,
+.mb-callout-important {
+  --callout-color: #6c4bb0;
+  --callout-bg: rgba(108, 75, 176, 0.08);
+  --callout-border: rgba(108, 75, 176, 0.25);
+}
+
+.mb-callout-warning,
+.mb-callout-caution,
+.mb-callout-question {
+  --callout-color: #b46c15;
+  --callout-bg: rgba(180, 108, 21, 0.085);
+  --callout-border: rgba(180, 108, 21, 0.26);
+}
+
+.mb-callout-danger {
+  --callout-color: #be3e48;
+  --callout-bg: rgba(190, 62, 72, 0.085);
+  --callout-border: rgba(190, 62, 72, 0.26);
+}
+
+.mb-callout-abstract {
+  --callout-color: #247b82;
+  --callout-bg: rgba(36, 123, 130, 0.08);
+  --callout-border: rgba(36, 123, 130, 0.24);
+}
+
+.mb-callout-quote {
+  --callout-color: #6b685f;
+  --callout-bg: var(--bg-elevated);
+  --callout-border: var(--border-strong);
+}
+
+[data-theme='dark'] .mb-callout-note,
+[data-theme='dark'] .mb-callout-info {
+  --callout-color: #6daaf0;
+  --callout-bg: rgba(109, 170, 240, 0.11);
+  --callout-border: rgba(109, 170, 240, 0.26);
+}
+
+[data-theme='dark'] .mb-callout-tip,
+[data-theme='dark'] .mb-callout-success {
+  --callout-color: #65be9d;
+  --callout-bg: rgba(101, 190, 157, 0.11);
+  --callout-border: rgba(101, 190, 157, 0.26);
+}
+
+[data-theme='dark'] .mb-callout-example,
+[data-theme='dark'] .mb-callout-important {
+  --callout-color: #b093eb;
+  --callout-bg: rgba(176, 147, 235, 0.12);
+  --callout-border: rgba(176, 147, 235, 0.28);
+}
+
+[data-theme='dark'] .mb-callout-warning,
+[data-theme='dark'] .mb-callout-caution,
+[data-theme='dark'] .mb-callout-question {
+  --callout-color: #e6a84c;
+  --callout-bg: rgba(230, 168, 76, 0.12);
+  --callout-border: rgba(230, 168, 76, 0.28);
+}
+
+[data-theme='dark'] .mb-callout-danger {
+  --callout-color: #eb7a82;
+  --callout-bg: rgba(235, 122, 130, 0.12);
+  --callout-border: rgba(235, 122, 130, 0.28);
+}
+
+[data-theme='dark'] .mb-callout-abstract {
+  --callout-color: #5bc0c7;
+  --callout-bg: rgba(91, 192, 199, 0.11);
+  --callout-border: rgba(91, 192, 199, 0.26);
+}
+
+[data-theme='dark'] .mb-callout-quote {
+  --callout-color: #a8a498;
+  --callout-bg: var(--bg-elevated);
+  --callout-border: var(--border-strong);
+}
+
+.prose-compact .mb-callout {
+  margin: 0.65em 0;
+  border-radius: 7px;
+}
+
+.prose-compact .mb-callout-title {
+  padding: 6px 10px;
+  font-size: 0.92em;
+}
+
+.prose-compact .mb-callout-body {
+  padding: 2px 10px 8px;
+}
+
+/* Mermaid diagram blocks */
+.mb-mermaid-block {
+  margin: 1.35em 0;
+  padding: 14px 16px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+}
+
+.mb-mermaid-loading {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.mb-mermaid-block.is-rendered .mb-mermaid-loading,
+.mb-mermaid-block.is-rendered .mb-mermaid-fallback,
+.mb-mermaid-block.is-error .mb-mermaid-loading {
+  display: none;
+}
+
+.mb-mermaid-svg {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+}
+
+.mb-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.mb-mermaid-error {
+  font-size: 12px;
+  color: var(--danger);
+  margin-bottom: 8px;
+}
+
+.mb-mermaid-fallback {
+  margin: 0 !important;
+  border: none !important;
+  padding: 0 !important;
+  background: transparent !important;
+}
+
+.prose-compact .mb-mermaid-block {
+  margin: 0.7em 0;
+  padding: 8px 10px;
 }

@@ -1244,3 +1244,346 @@ test('Release retries reject extra, empty, or incompletely uploaded remote asset
     /Missing or incomplete upload/
   )
 })
+
+test('Markdown local image bundling (#27), strict asset path checks, and orphan capture cleanup (#38)', async () => {
+  const {
+    bundleMarkdownLocalImages,
+    isAllowedMoonbeamAssetPath,
+    isPathInsideDir
+  } = await importTypeScript('../src/main/markdownAssets.ts')
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-md-assets-'))
+  let library
+  try {
+    const srcDir = path.join(root, 'source')
+    const dataRoot = path.join(root, 'data')
+    const filesDir = path.join(dataRoot, 'files')
+    const capturesDir = path.join(dataRoot, 'captures')
+    fs.mkdirSync(path.join(srcDir, 'assets'), { recursive: true })
+    fs.mkdirSync(path.join(srcDir, 'images'), { recursive: true })
+    fs.mkdirSync(filesDir, { recursive: true })
+    fs.mkdirSync(capturesDir, { recursive: true })
+
+    fs.writeFileSync(path.join(srcDir, 'assets', 'demo.png'), Buffer.from('png-demo'))
+    fs.writeFileSync(path.join(srcDir, 'images', '中文 图.jpg'), Buffer.from('jpg-cn'))
+    fs.writeFileSync(path.join(srcDir, 'images', 'wiki.png'), Buffer.from('png-wiki'))
+
+    const mdFile = path.join(srcDir, 'note.md')
+    const rawMd = [
+      '![demo](./assets/demo.png)',
+      '![cn](./images/%E4%B8%AD%E6%96%87%20%E5%9B%BE.jpg)',
+      '![[wiki.png|320]]',
+      '<img src="./assets/demo.png" width="200">',
+      '![remote](https://example.com/a.png)',
+      '[refimg]: ./assets/demo.png',
+      '```md',
+      '![code-example](./assets/demo.png)',
+      '```'
+    ].join('\n')
+
+    const bundled = bundleMarkdownLocalImages({
+      markdown: rawMd,
+      sourceFilePath: mdFile,
+      docId: 'doc-md-1',
+      filesDir
+    })
+    assert.equal(bundled.copiedCount, 3)
+    const demoMatch = /!\[demo\]\((moonbeam-asset:\/\/files\/doc-md-1-assets\/img-\d{3}-[0-9a-f]+\.png)\)/.exec(
+      bundled.markdown
+    )
+    assert.ok(demoMatch, 'Relative markdown image should be rewritten to moonbeam-asset://')
+    const demoUrl = demoMatch[1]
+    assert.match(bundled.markdown, /!\[cn\]\(moonbeam-asset:\/\/files\/doc-md-1-assets\/img-\d{3}-[0-9a-f]+\.jpg\)/)
+    assert.match(
+      bundled.markdown,
+      /<img src="moonbeam-asset:\/\/files\/doc-md-1-assets\/img-\d{3}-[0-9a-f]+\.png" width="320" alt="" \/>/
+    )
+    assert.ok(bundled.markdown.includes(`<img src="${demoUrl}" width="200">`), 'Duplicate HTML img should share archived asset')
+    assert.ok(bundled.markdown.includes(`[refimg]: ${demoUrl}`), 'Reference definition should share archived asset')
+    assert.ok(bundled.markdown.includes('![remote](https://example.com/a.png)'))
+    assert.ok(bundled.markdown.includes('![code-example](./assets/demo.png)'), 'Code blocks must not be rewritten')
+    assert.equal(fs.readdirSync(path.join(filesDir, 'doc-md-1-assets')).length, 3)
+
+    // Strict directory boundary checks (#38)
+    assert.equal(isPathInsideDir(path.join(capturesDir, 'ok.png'), capturesDir), true)
+    assert.equal(isPathInsideDir(path.join(dataRoot, 'captures_evil', 'bad.png'), capturesDir), false)
+    assert.equal(isAllowedMoonbeamAssetPath(path.join(capturesDir, 'ok.png'), capturesDir, filesDir), true)
+    assert.equal(
+      isAllowedMoonbeamAssetPath(path.join(filesDir, 'doc-md-1-assets', 'img-001.png'), capturesDir, filesDir),
+      true
+    )
+    assert.equal(isAllowedMoonbeamAssetPath(path.join(filesDir, 'doc-md-1.md'), capturesDir, filesDir), false)
+    assert.equal(
+      isAllowedMoonbeamAssetPath(path.join(dataRoot, 'captures_evil', 'bad.png'), capturesDir, filesDir),
+      false
+    )
+
+    // Orphan capture cleanup & doc-assets deletion on deleteNote / clearChatMessages / deleteDocument
+    library = new LibraryDatabase(path.join(dataRoot, 'library.db'), dataRoot)
+    const archivedMd = path.join(filesDir, 'doc-md-1.md')
+    fs.writeFileSync(archivedMd, bundled.markdown, 'utf8')
+    library.insertDocument({
+      id: 'doc-md-1',
+      title: 'Note',
+      format: 'md',
+      filePath: path.join('files', 'doc-md-1.md'),
+      fileHash: 'hash-md-1'
+    })
+
+    const sharedCap = path.join(capturesDir, 'shared.png')
+    const noteOnlyCap = path.join(capturesDir, 'note-only.png')
+    const orphanCap = path.join(capturesDir, 'orphan.png')
+    fs.writeFileSync(sharedCap, 'x')
+    fs.writeFileSync(noteOnlyCap, 'y')
+    fs.writeFileSync(orphanCap, 'z')
+
+    const noteA = library.createNote({ docId: 'doc-md-1', imagePath: 'captures/note-only.png', contentMd: 'n1' })
+    const noteB = library.createNote({ docId: 'doc-md-1', imagePath: 'captures/shared.png', contentMd: 'n2' })
+    library.addChatMessage({ docId: 'doc-md-1', role: 'user', content: 'q', imagePath: 'captures/shared.png' })
+
+    assert.equal(library.cleanupOrphanCaptures(0), 1)
+    assert.equal(fs.existsSync(orphanCap), false)
+    assert.equal(fs.existsSync(noteOnlyCap), true)
+    assert.equal(fs.existsSync(sharedCap), true)
+
+    library.deleteNote(noteA.id)
+    assert.equal(fs.existsSync(noteOnlyCap), false)
+
+    library.deleteNote(noteB.id)
+    assert.equal(fs.existsSync(sharedCap), true, 'Shared capture still referenced by chat must remain')
+
+    library.clearChatMessages('doc-md-1')
+    assert.equal(fs.existsSync(sharedCap), false, 'Capture unreferenced after clearing chat must be removed')
+
+    library.deleteDocument('doc-md-1')
+    assert.equal(fs.existsSync(path.join(filesDir, 'doc-md-1-assets')), false, 'Bundled md assets dir must be cleaned up')
+  } finally {
+    library?.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Markdown rendering sanitizes unsafe HTML/CSS (#34), protects display math $ sequences, and matches full-text budget (#38)', async () => {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const { buildDocumentContextForTutor, getFormattedFullTextLength } = await server.ssrLoadModule(
+      '/src/renderer/src/engine/prompts.ts'
+    )
+
+    const dirty = [
+      '<style>body { background: red !important; }</style>',
+      '<script>window.pwned = 1</script>',
+      '<img src="x" onerror="alert(1)" />',
+      '<a href="javascript:alert(1)">bad</a>',
+      '<a href="https://example.com/docs">good</a>',
+      '<img src="moonbeam-asset://files/d1-assets/a.png" />',
+      '<img src="data:image/svg+xml;base64,PHN2Zz4=" />',
+      '',
+      '$$',
+      "\\text{Cost} = \\$' + \\$&",
+      '$$'
+    ].join('\n')
+
+    const rendered = renderMarkdownWithMath(dirty)
+    assert.ok(!/<style\b/i.test(rendered), '<style> must be stripped')
+    assert.ok(!/<script\b/i.test(rendered), '<script> must be stripped')
+    assert.ok(!/\bonerror\s*=/i.test(rendered), 'Event handlers must be stripped')
+    assert.ok(!/javascript:/i.test(rendered), 'javascript: URLs must be stripped')
+    assert.ok(!/data:image\/svg\+xml/i.test(rendered), 'SVG data URLs must be stripped')
+    assert.ok(rendered.includes('https://example.com/docs'), 'Safe https links must remain')
+    assert.ok(rendered.includes('moonbeam-asset://files/d1-assets/a.png'), 'Local asset images must remain')
+    assert.ok(rendered.includes('bandu-math-block') && rendered.includes('katex'), 'Display math must render cleanly')
+    assert.equal(
+      (rendered.match(/https:\/\/example\.com\/docs/g) ?? []).length,
+      1,
+      'Display math with $\x27 / $& must not duplicate surrounding HTML via String.replace'
+    )
+
+    const boundaryChunks = [
+      { id: 'c1', docId: 'd1', chunkIndex: 0, pageNumber: null, headingPath: '第一章 概述', content: 'A'.repeat(120) },
+      { id: 'c2', docId: 'd1', chunkIndex: 1, pageNumber: null, headingPath: '第二章 方法', content: 'B'.repeat(120) }
+    ]
+    const formattedLen = getFormattedFullTextLength(boundaryChunks)
+    const ctx = buildDocumentContextForTutor({
+      allChunks: boundaryChunks,
+      retrievedChunks: [],
+      outlineMd: null,
+      includeFullText: true,
+      maxFullTextChars: formattedLen
+    })
+    assert.equal(ctx.totalChars, formattedLen)
+    assert.equal(ctx.mode, 'full')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Virtualization (#29-#31, #35), streaming races (#36), PDF lifecycle (#37), and cross-block anchors (#38) are wired cleanly', async () => {
+  const { findSectionForBlockIndex } = await importTypeScript('../src/renderer/src/engine/flowVirtualizer.ts')
+  const sectionsWithGap = [
+    { index: 0, html: '<p>0</p>', minBlockIndex: 0, maxBlockIndex: 4, headingIds: [], charCount: 100, elementCount: 5, hasHeavyBlock: false },
+    { index: 1, html: '<hr>', minBlockIndex: -1, maxBlockIndex: -1, headingIds: [], charCount: 0, elementCount: 1, hasHeavyBlock: false },
+    { index: 2, html: '<p>5</p>', minBlockIndex: 5, maxBlockIndex: 9, headingIds: [], charCount: 100, elementCount: 5, hasHeavyBlock: false }
+  ]
+  assert.equal(findSectionForBlockIndex(sectionsWithGap, 7), 2)
+  assert.equal(findSectionForBlockIndex(sectionsWithGap, 2), 0)
+
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  assert.ok(flowSrc.includes('pendingScrollTopRef'), '#29 deferred virtualized scroll restore')
+  assert.ok(flowSrc.includes('jumpSeq') && flowSrc.includes('[isVirtualized, visibleRange, jumpSeq]'), '#30 jump effect triggers even within mounted range')
+  assert.ok(flowSrc.includes('EMPTY_NOTES') && flowSrc.includes('writtenHtmlRef'), '#31 stable memoized section notes')
+  assert.ok(!flowSrc.includes('stage.scrollTop += delta'), '#35 section measure scroll anchoring must use instant scrollTo')
+  assert.ok(flowSrc.includes('marqueeCleanupRef'), '#38 window-level marquee cleanup')
+
+  const globalCss = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  const readerStageBlock = /\.reader-stage\s*\{[^}]*\}/.exec(globalCss)?.[0] ?? ''
+  assert.ok(!readerStageBlock.includes('scroll-behavior: smooth'), '#35 .reader-stage must not force global smooth scrolling')
+
+  const pdfSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PdfReader.tsx'), 'utf8')
+  assert.ok(pdfSrc.includes('setIsVisible(entry.isIntersecting)') && pdfSrc.includes('canvas.width = 0'), '#37 off-screen PDF page canvas release')
+  assert.ok(pdfSrc.includes('getDocChunks(docId)') && pdfSrc.includes('onParsed(toc, null, total)'), '#37 PDF chunks reused without wiping FTS5')
+  assert.ok(
+    pdfSrc.includes("addEventListener('wheel', onWheel, { passive: false })") &&
+      !pdfSrc.includes('onWheel={') &&
+      pdfSrc.includes('lastScrollTopRef') &&
+      pdfSrc.includes('panRafRef') &&
+      pdfSrc.includes('React.memo'),
+    'PDF horizontal scrolling should use non-passive eased wheel, rAF panning, and skip vertical work on horizontal scroll'
+  )
+  assert.ok(pdfSrc.includes('marqueeCleanupRef'), '#38 PDF window-level marquee cleanup')
+
+  const rightSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
+  assert.ok(
+    rightSrc.includes('handleClearChatClick') &&
+      rightSrc.includes('sendingRef') &&
+      rightSrc.includes('streamingTextRef') &&
+      rightSrc.includes('getFormattedFullTextLength'),
+    '#36/#38 RightDrawer abort-on-clear, preserve-on-stop, send lock, and unified full-text length'
+  )
+
+  const outlineSrc = fs.readFileSync(path.resolve('src/renderer/src/components/ReaderOutline.tsx'), 'utf8')
+  assert.ok(outlineSrc.includes('AbortController') && outlineSrc.includes('abortLlmStream'), '#36 ReaderOutline aborts in-flight requests on doc switch/unmount')
+
+  const anchorSrc = fs.readFileSync(path.resolve('src/renderer/src/engine/anchorUtils.ts'), 'utf8')
+  assert.ok(anchorSrc.includes('endBlockIndex') && anchorSrc.includes('endBlockOffset'), '#38 cross-block flow anchor support')
+})
+
+test('Markdown extended syntax (#28): Callouts, CJK bold emphasis boundaries, and Mermaid diagrams', async () => {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+
+    const sample = [
+      '> [!note] 核心提示',
+      '> 这里是提示正文。',
+      '',
+      '> [!example]- 展开查看示例',
+      '> 示例内容 1',
+      '',
+      '> [!warning]+ 注意事项',
+      '> 默认展开的警告。',
+      '',
+      '中文**“关键词”**测试，这是**（补充说明）**结束，以及**概念：**解释和**“A”**与**“B”**。',
+      '',
+      '`行内**不加粗**代码` 和公式 $a * b_1$',
+      '',
+      '```mermaid',
+      'flowchart LR',
+      '  A[阅读] --> B[理解]',
+      '```'
+    ].join('\n')
+
+    const html = renderMarkdownWithMath(sample)
+    // Callouts
+    assert.ok(html.includes('mb-callout-note') && html.includes('核心提示'), 'Note callout with custom title')
+    assert.ok(!html.includes('[!note]') && !html.includes('[!example]') && !html.includes('[!warning]'), 'Raw [!type] markers must not leak')
+    assert.ok(html.includes('<details class="mb-callout mb-callout-example"') && !html.includes('<details class="mb-callout mb-callout-example" data-callout="example" open>'), 'Collapsed callout uses closed <details>')
+    assert.ok(html.includes('<details class="mb-callout mb-callout-warning" data-callout="warning" open>'), 'Expanded callout uses open <details>')
+
+    // CJK bold emphasis boundaries
+    assert.ok(html.includes('<strong>“关键词”</strong>'), 'Bold around Chinese quotes')
+    assert.ok(html.includes('<strong>（补充说明）</strong>'), 'Bold around Chinese parens')
+    assert.ok(html.includes('<strong>概念：</strong>'), 'Bold ending with Chinese colon before CJK text')
+    assert.ok(html.includes('<strong>“A”</strong>') && html.includes('<strong>“B”</strong>'), 'Adjacent CJK bolds')
+    assert.ok(html.includes('<code>行内**不加粗**代码</code>'), 'Inline code must preserve literal **')
+    assert.ok(html.includes('katex'), 'Math must still render with KaTeX')
+
+    // Mermaid placeholder
+    assert.ok(
+      html.includes('class="mb-mermaid-block"') && html.includes('data-mermaid-source='),
+      'Mermaid fenced block should produce renderable container'
+    )
+  } finally {
+    await server.close()
+  }
+
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  const mdViewSrc = fs.readFileSync(path.resolve('src/renderer/src/components/MarkdownView.tsx'), 'utf8')
+  const paperCss = fs.readFileSync(path.resolve('src/renderer/src/styles/paper.css'), 'utf8')
+  assert.ok(flowSrc.includes('renderMermaidInContainer') && mdViewSrc.includes('renderMermaidInContainer'))
+  assert.ok(paperCss.includes('.mb-callout') && paperCss.includes('.mb-mermaid-block'))
+})
+
+test('Obsidian [[#Heading]] internal heading links & standard # anchors render cleanly and wire to virtualized TOC jumps', async () => {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const md = [
+      '[[#第 1 章｜导航系统全景：机器人如何从起点走到终点]]',
+      '[[#第 1 章｜导航系统全景：机器人如何从起点走到终点|查看全景]]',
+      '[[其他文档|跨文档引用]]',
+      '`[[#代码块中不转换]]`',
+      '![[embed-not-wikilink.png]]'
+    ].join('\n\n')
+    const html = renderMarkdownWithMath(md)
+
+    assert.ok(
+      html.includes('class="mb-internal-link"') &&
+        html.includes('data-heading-target="第 1 章｜导航系统全景：机器人如何从起点走到终点"') &&
+        html.includes('>第 1 章｜导航系统全景：机器人如何从起点走到终点</a>'),
+      'Obsidian [[#Heading]] should render as clean internal link'
+    )
+    assert.ok(html.includes('>查看全景</a>'), 'Obsidian [[#Heading|Alias]] should display alias text')
+    assert.ok(!html.includes('[[#第 1 章'), 'Raw [[#...]] brackets should not leak into rendered text')
+    assert.ok(html.includes('class="mb-wikilink-unresolved"') && html.includes('>跨文档引用</span>'))
+    assert.ok(html.includes('<code>[[#代码块中不转换]]</code>'), 'Inline code must preserve literal [[#...]]')
+    assert.ok(html.includes('![[embed-not-wikilink.png]]'), 'Image embeds ![[...]] must not be matched as heading links')
+  } finally {
+    await server.close()
+  }
+
+  const parserSrc = fs.readFileSync(path.resolve('src/renderer/src/engine/docParser.ts'), 'utf8')
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  const buildYml = fs.readFileSync(path.resolve('.github/workflows/build.yml'), 'utf8')
+  assert.ok(parserSrc.includes('resolveTocHeadingId') && parserSrc.includes('data-toc-id'))
+  assert.ok(flowSrc.includes('jumpToHeadingId') && flowSrc.includes("getAttribute('data-toc-id')"))
+  assert.ok(buildYml.includes("'fix/**'") && buildYml.includes('verify_ubuntu'))
+})
+
+test('Settings modal and shared appearance controls align with desktop UI font scale (#40)', () => {
+  const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+  const globalCss = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+
+  assert.ok(settingsSrc.includes('settings-modal') && settingsSrc.includes('settings-modal-title'))
+  assert.ok(!/fontSize:\s*1[012](?:\.\d+)?/.test(settingsSrc), 'SettingsModal should avoid hardcoded small inline font sizes')
+  assert.match(globalCss, /\.settings-tab-btn\s*\{[^}]*font-size:\s*14px/)
+  assert.match(globalCss, /\.settings-modal\s+\.form-input[\s\S]*?font-size:\s*14px/)
+  assert.match(globalCss, /\.form-label\s*\{[^}]*font-size:\s*13\.5px/)
+  assert.match(globalCss, /\.preset-chip\s*\{[^}]*font-size:\s*13px/)
+  assert.match(globalCss, /\.font-tile-name\s*\{[^}]*font-size:\s*12\.5px/)
+  assert.match(globalCss, /\.paper-swatch\s*\{[^}]*font-size:\s*12\.5px/)
+})

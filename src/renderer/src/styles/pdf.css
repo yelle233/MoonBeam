@@ -1,6 +1,7 @@
 .pdf-reader-stage {
   scrollbar-gutter: stable;
   overflow-x: auto;
+  overscroll-behavior: contain;
 }
 
 .pdf-reader-stage.is-pan-ready {

@@ -373,8 +373,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }}
     >
       <div
-        className="modal-panel"
-        style={{ maxWidth: 640 }}
+        className="modal-panel settings-modal"
         onMouseDown={(e) => {
           mouseDownOnBackdropRef.current = false
           e.stopPropagation()
@@ -382,7 +381,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">
-          <strong style={{ fontSize: 15 }}>设置</strong>
+          <strong className="settings-modal-title">设置</strong>
           <button className="icon-btn" onClick={onClose}>
             <X size={16} />
           </button>
@@ -474,21 +473,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
 
               {addingPreset && (
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    marginBottom: 10,
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    background: 'var(--bg-elevated)',
-                    border: '1px solid var(--border-subtle)'
-                  }}
-                >
+                <div className="settings-inline-preset-form">
                   <input
                     className="form-input"
-                    style={{ padding: '5px 8px', fontSize: 12.5 }}
                     placeholder="输入服务商名称（如：公司网关 / 中转站）"
                     value={newPresetLabel}
                     onChange={(e) => setNewPresetLabel(e.target.value)}
@@ -507,7 +494,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
 
               <div className="provider-header-row">
-                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-primary)' }}>
+                <span className="provider-header-title">
                   当前使用：{selectedProvider.label}
                 </span>
                 <span
@@ -626,13 +613,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </button>
                 {fetchModelsMsg && (
                   <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      fontSize: 12.5,
-                      color: fetchModelsMsg.ok ? 'var(--accent)' : 'var(--danger)'
-                    }}
+                    className="settings-inline-feedback"
+                    style={{ color: fetchModelsMsg.ok ? 'var(--accent)' : 'var(--danger)' }}
                   >
                     {fetchModelsMsg.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
                     <span>{fetchModelsMsg.text}</span>
@@ -640,13 +622,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )}
                 {testResult && (
                   <span
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      fontSize: 12.5,
-                      color: testResult.ok ? 'var(--accent)' : 'var(--danger)'
-                    }}
+                    className="settings-inline-feedback"
+                    style={{ color: testResult.ok ? 'var(--accent)' : 'var(--danger)' }}
                   >
                     {testResult.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
                     <span>{testResult.message}</span>
@@ -695,7 +672,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   borderTop: '1px solid var(--border-subtle)'
                 }}
               >
-                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-secondary)' }}>
+                <span className="settings-subsection-title">
                   自定义系统提示词
                 </span>
                 <button
@@ -718,21 +695,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     <label className="form-label">
                       {item.label}
-                      <span
-                        style={{
-                          fontWeight: 400,
-                          color: 'var(--text-muted)',
-                          marginLeft: 6,
-                          fontSize: 11.5
-                        }}
-                      >
+                      <span className="form-label-hint">
                         {item.description}
                       </span>
                     </label>
                     {prompts[item.key] !== DEFAULT_PROMPTS[item.key] && (
                       <button
-                        className="icon-btn"
-                        style={{ height: 22, fontSize: 11.5, padding: '0 6px' }}
+                        className="icon-btn prompt-reset-btn"
                         onClick={() =>
                           setPrompts((prev) => ({
                             ...prev,
@@ -908,19 +877,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </div>
 
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    background: 'var(--bg-elevated)',
-                    border: '1px solid var(--border-subtle)',
-                    fontSize: 12
-                  }}
-                >
+                <div className="settings-data-dir">
                   <span
                     style={{
                       overflow: 'hidden',

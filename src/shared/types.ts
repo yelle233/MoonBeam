@@ -70,6 +70,8 @@ export type DocumentAnchor =
       blockIndex: number
       startOffset: number
       endOffset: number
+      endBlockIndex?: number
+      endBlockOffset?: number
       quote: string
       prefix?: string
       suffix?: string
@@ -324,6 +326,7 @@ export interface BanduApi {
   markDocumentOpened: (docId: string) => Promise<number>
   recordReadingInterval: (docId: string, start: number, end: number) => Promise<void>
   listReadingDays: (month: string) => Promise<ReadingDay[]>
+  getDocChunks: (docId: string) => Promise<DocChunk[]>
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) => Promise<void>
   searchDocChunks: (docId: string, query: string, limit?: number) => Promise<DocChunk[]>
   updateScrollPos: (docId: string, scrollPos: number, pdfPage?: number, readingPercent?: number) => Promise<void>

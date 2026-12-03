@@ -599,9 +599,15 @@ export const App: React.FC = () => {
   )
 
   const handleParsed = useCallback(
-    (docId: string, parsedToc: TocItem[], parsedChunks: DocChunkInput[]) => {
+    (
+      docId: string,
+      parsedToc: TocItem[],
+      parsedChunks: DocChunkInput[] | null,
+      persistChunks = true
+    ) => {
       if (activeDocIdRef.current !== docId) return
       setToc(parsedToc)
+      if (parsedChunks === null) return
       const materialized: DocChunk[] = parsedChunks.map((c, idx) => ({
         id: `${docId}-${idx}`,
         docId,
@@ -611,7 +617,9 @@ export const App: React.FC = () => {
         content: c.content
       }))
       setChunks(materialized)
-      void window.api.saveDocChunks(docId, parsedChunks)
+      if (persistChunks && parsedChunks.length > 0) {
+        void window.api.saveDocChunks(docId, parsedChunks)
+      }
     },
     []
   )
@@ -991,9 +999,9 @@ export const App: React.FC = () => {
                 jumpTarget={jumpTarget}
                 pageJumpRequest={pdfPageJump}
                 onFitZoomChange={setPdfFitZoom}
-                onParsed={(parsedToc, parsedChunks, totalPages) => {
+                onParsed={(parsedToc, parsedChunks, totalPages, persistChunks) => {
                   setPdfTotalPages(totalPages)
-                  handleParsed(activeDoc.id, parsedToc, parsedChunks)
+                  handleParsed(activeDoc.id, parsedToc, parsedChunks, persistChunks)
                 }}
                 onCurrentPageChange={setPdfPage}
                 onSelect={(payload) => {

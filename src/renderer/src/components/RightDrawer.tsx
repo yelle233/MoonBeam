@@ -34,7 +34,11 @@ import type {
   SearchSource,
   TocItem
 } from '../../../shared/types'
-import { buildTutorMessages, FULL_TEXT_CONTEXT_CHAR_LIMIT } from '../engine/prompts'
+import {
+  buildTutorMessages,
+  FULL_TEXT_CONTEXT_CHAR_LIMIT,
+  getFormattedFullTextLength
+} from '../engine/prompts'
 import {
   clampFloatingRect,
   resizeFloatingRect,
@@ -143,10 +147,19 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const [editingNoteText, setEditingNoteText] = useState('')
 
   const activeReqRef = useRef<string | null>(null)
+  const sendingRef = useRef(false)
+  const sendEpochRef = useRef(0)
+  const streamingTextRef = useRef('')
+  const streamingSourcesRef = useRef<SearchSource[]>([])
   const chatEndRef = useRef<HTMLDivElement>(null)
   const activeDocIdRef = useRef<string | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
-  const pendingSaveMetaRef = useRef<{ quoteText: string | null; imagePath: string | null }>({
+  const pendingSaveMetaRef = useRef<{
+    docId: string | null
+    quoteText: string | null
+    imagePath: string | null
+  }>({
+    docId: null,
     quoteText: null,
     imagePath: null
   })
@@ -154,15 +167,23 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   useEffect(() => {
     return () => {
       dragCleanupRef.current?.()
+      if (activeReqRef.current) {
+        void window.api.abortLlmStream(activeReqRef.current)
+        activeReqRef.current = null
+      }
     }
   }, [])
 
   useEffect(() => {
     activeDocIdRef.current = activeDoc?.id ?? null
+    sendEpochRef.current += 1
+    sendingRef.current = false
     if (activeReqRef.current) {
       void window.api.abortLlmStream(activeReqRef.current)
       activeReqRef.current = null
     }
+    streamingTextRef.current = ''
+    streamingSourcesRef.current = []
     setIsStreaming(false)
     setStreamingText('')
     setStreamingStatus('')
@@ -183,17 +204,22 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
       if (ev.type === 'status') {
         setStreamingStatus(ev.status)
       } else if (ev.type === 'sources') {
+        streamingSourcesRef.current = ev.sources
         setStreamingSources(ev.sources)
         setStreamingStatus('')
       } else if (ev.type === 'delta') {
         setStreamingStatus('')
-        setStreamingText((prev) => prev + ev.delta)
+        streamingTextRef.current += ev.delta
+        setStreamingText(streamingTextRef.current)
       } else if (ev.type === 'done') {
-        const docId = activeDocIdRef.current
-        const finalContent = ev.fullText
-        const finalSources = ev.sources ?? []
         const meta = pendingSaveMetaRef.current
+        const docId = meta.docId ?? activeDocIdRef.current
+        const finalContent = ev.fullText || streamingTextRef.current
+        const finalSources = ev.sources ?? streamingSourcesRef.current
         activeReqRef.current = null
+        sendingRef.current = false
+        streamingTextRef.current = ''
+        streamingSourcesRef.current = []
         setIsStreaming(false)
         setStreamingText('')
         setStreamingStatus('')
@@ -209,12 +235,19 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               imagePath: meta.imagePath,
               sources: finalSources
             })
-            .then((saved) => onChatSaved(saved))
+            .then((saved) => {
+              if (activeDocIdRef.current === docId) onChatSaved(saved)
+            })
         }
       } else if (ev.type === 'error') {
         activeReqRef.current = null
+        sendingRef.current = false
+        streamingTextRef.current = ''
+        streamingSourcesRef.current = []
         setIsStreaming(false)
+        setStreamingText('')
         setStreamingStatus('')
+        setStreamingSources([])
         setChatError(ev.error)
       }
     })
@@ -222,17 +255,64 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   }, [onChatSaved])
 
   const handleStop = (): void => {
+    sendEpochRef.current += 1
     if (activeReqRef.current) {
       void window.api.abortLlmStream(activeReqRef.current)
       activeReqRef.current = null
     }
+    const partial = streamingTextRef.current.trim()
+    const partialSources = streamingSourcesRef.current
+    const meta = pendingSaveMetaRef.current
+    const docId = meta.docId ?? activeDocIdRef.current
+
+    sendingRef.current = false
+    streamingTextRef.current = ''
+    streamingSourcesRef.current = []
     setIsStreaming(false)
+    setStreamingText('')
     setStreamingStatus('')
+    setStreamingSources([])
+
+    if (docId && partial) {
+      void window.api
+        .addChatMessage({
+          docId,
+          role: 'assistant',
+          content: partial,
+          quoteText: meta.quoteText,
+          imagePath: meta.imagePath,
+          sources: partialSources
+        })
+        .then((saved) => {
+          if (activeDocIdRef.current === docId) onChatSaved(saved)
+        })
+    }
+  }
+
+  const handleClearChatClick = (): void => {
+    sendEpochRef.current += 1
+    if (activeReqRef.current) {
+      void window.api.abortLlmStream(activeReqRef.current)
+      activeReqRef.current = null
+    }
+    sendingRef.current = false
+    streamingTextRef.current = ''
+    streamingSourcesRef.current = []
+    setIsStreaming(false)
+    setStreamingText('')
+    setStreamingStatus('')
+    setStreamingSources([])
+    setChatError(null)
+    onClearChat()
   }
 
   const handleSend = async (): Promise<void> => {
     const question = input.trim()
-    if (!activeDoc || !question || isStreaming) return
+    if (!activeDoc || !question || isStreaming || sendingRef.current) return
+
+    sendingRef.current = true
+    const targetDocId = activeDoc.id
+    const epoch = ++sendEpochRef.current
 
     setChatError(null)
     const attachedQuote = attachedContext?.quoteText ?? null
@@ -241,59 +321,84 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
       ? `\n\n[先前解释]\n${attachedContext.aiExplanation}`
       : ''
 
-    // Persist user message first
-    const userSaved = await window.api.addChatMessage({
-      docId: activeDoc.id,
-      role: 'user',
-      content: question,
-      quoteText: attachedQuote,
-      imagePath: attachedImage
-    })
-    onChatSaved(userSaved)
-    setInput('')
-    onClearAttachedContext()
+    try {
+      // Persist user message first
+      const userSaved = await window.api.addChatMessage({
+        docId: targetDocId,
+        role: 'user',
+        content: question,
+        quoteText: attachedQuote,
+        imagePath: attachedImage
+      })
+      if (epoch !== sendEpochRef.current || activeDocIdRef.current !== targetDocId) {
+        sendingRef.current = false
+        return
+      }
+      onChatSaved(userSaved)
+      setInput('')
+      onClearAttachedContext()
 
-    const totalDocChars = chunks.reduce((acc, c) => acc + c.content.length, 0)
-    const canUseFullTextDirect =
-      includeFullText && chunks.length > 0 && totalDocChars <= FULL_TEXT_CONTEXT_CHAR_LIMIT
+      const formattedDocChars = getFormattedFullTextLength(chunks)
+      const canUseFullTextDirect =
+        includeFullText && chunks.length > 0 && formattedDocChars <= FULL_TEXT_CONTEXT_CHAR_LIMIT
 
-    // Local FTS5 retrieval (skipped when the whole document fits cleanly into prompt context)
-    const querySeed = `${question} ${attachedQuote ?? ''}`.trim()
-    const retrievedChunks = canUseFullTextDirect
-      ? []
-      : await window.api.searchDocChunks(activeDoc.id, querySeed, 5).catch(() => [])
+      // Local FTS5 retrieval (skipped when the whole document fits cleanly into prompt context)
+      const querySeed = `${question} ${attachedQuote ?? ''}`.trim()
+      const retrievedChunks = canUseFullTextDirect
+        ? []
+        : await window.api.searchDocChunks(targetDocId, querySeed, 5).catch(() => [])
 
-    const messages = buildTutorMessages({
-      docTitle: activeDoc.title,
-      outlineMd: activeDoc.outlineMd,
-      toc,
-      allChunks: chunks,
-      currentPage: currentPdfPage,
-      includeFullText,
-      attachedQuote: attachedQuote ? `${attachedQuote}${priorExplanation}` : priorExplanation || null,
-      hasImage: Boolean(attachedImage),
-      retrievedChunks,
-      history: chatMessages,
-      userQuestion: question,
-      customPrompts
-    })
+      if (epoch !== sendEpochRef.current || activeDocIdRef.current !== targetDocId) {
+        sendingRef.current = false
+        return
+      }
 
-    const requestId = `tutor-${crypto.randomUUID()}`
-    activeReqRef.current = requestId
-    pendingSaveMetaRef.current = { quoteText: attachedQuote, imagePath: attachedImage }
-    setIsStreaming(true)
-    setStreamingText('')
-    setStreamingSources([])
-    setStreamingStatus(enableWebSearch ? '正在准备联网检索…' : '正在思考…')
+      const messages = buildTutorMessages({
+        docTitle: activeDoc.title,
+        outlineMd: activeDoc.outlineMd,
+        toc,
+        allChunks: chunks,
+        currentPage: currentPdfPage,
+        includeFullText,
+        attachedQuote: attachedQuote ? `${attachedQuote}${priorExplanation}` : priorExplanation || null,
+        hasImage: Boolean(attachedImage),
+        retrievedChunks,
+        history: chatMessages,
+        userQuestion: question,
+        customPrompts
+      })
 
-    await window.api.startLlmStream({
-      requestId,
-      messages,
-      useFastModel: false,
-      imagePath: attachedImage,
-      enableWebSearch,
-      searchQuery: `${activeDoc.title} ${question}`.slice(0, 180)
-    })
+      const requestId = `tutor-${crypto.randomUUID()}`
+      activeReqRef.current = requestId
+      pendingSaveMetaRef.current = {
+        docId: targetDocId,
+        quoteText: attachedQuote,
+        imagePath: attachedImage
+      }
+      streamingTextRef.current = ''
+      streamingSourcesRef.current = []
+      setIsStreaming(true)
+      setStreamingText('')
+      setStreamingSources([])
+      setStreamingStatus(enableWebSearch ? '正在准备联网检索…' : '正在思考…')
+
+      await window.api.startLlmStream({
+        requestId,
+        messages,
+        useFastModel: false,
+        imagePath: attachedImage,
+        enableWebSearch,
+        searchQuery: `${activeDoc.title} ${question}`.slice(0, 180)
+      })
+    } catch (err) {
+      if (epoch === sendEpochRef.current) {
+        activeReqRef.current = null
+        sendingRef.current = false
+        setIsStreaming(false)
+        setStreamingStatus('')
+        setChatError(err instanceof Error ? err.message : String(err))
+      }
+    }
   }
 
   const toggleSources = (id: string): void => {
@@ -308,10 +413,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const otherProviders = modelProviders.filter(
     (p) => !isProviderConfigured(p) && p.id !== activeProviderId
   )
-  const totalDocChars = useMemo(
-    () => chunks.reduce((acc, c) => acc + c.content.length, 0),
-    [chunks]
-  )
+  const totalDocChars = useMemo(() => getFormattedFullTextLength(chunks), [chunks])
   const isOverFullTextLimit = totalDocChars > FULL_TEXT_CONTEXT_CHAR_LIMIT
 
   const startFloatingDrag = (e: React.MouseEvent<HTMLDivElement>): void => {
@@ -529,11 +631,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               )}
             </select>
 
-            {chatMessages.length > 0 && (
+            {(chatMessages.length > 0 || isStreaming) && (
               <button
                 className="icon-btn"
                 style={{ height: 26, fontSize: 12, flexShrink: 0 }}
-                onClick={onClearChat}
+                onClick={handleClearChatClick}
                 title="清空当前文档对话历史"
               >
                 <Trash2 size={13} />

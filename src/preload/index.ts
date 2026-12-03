@@ -27,6 +27,7 @@ const api: BanduApi = {
   recordReadingInterval: (docId, start, end) =>
     ipcRenderer.invoke('reading:record-interval', docId, start, end),
   listReadingDays: (month) => ipcRenderer.invoke('reading:list-days', month),
+  getDocChunks: (docId: string) => ipcRenderer.invoke('doc:get-chunks', docId),
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) =>
     ipcRenderer.invoke('doc:save-chunks', docId, chunks),
   searchDocChunks: (docId: string, query: string, limit?: number) =>

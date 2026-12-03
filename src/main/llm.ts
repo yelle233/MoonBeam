@@ -32,6 +32,13 @@ function buildModelsUrl(baseUrl: string): string {
   return `${trimmed}/models`
 }
 
+function isPathInsideDir(targetPath: string, baseDir: string): boolean {
+  const resolvedBase = path.resolve(baseDir)
+  const resolvedTarget = path.resolve(targetPath)
+  const rel = path.relative(resolvedBase, resolvedTarget)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
 function isLocalEndpoint(baseUrl: string): boolean {
   return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])/i.test(baseUrl.trim())
 }
@@ -98,7 +105,7 @@ export class LlmGateway {
     if (req.imagePath) {
       const capturesDir = path.resolve(this.rootDir, 'captures')
       const resolved = path.resolve(this.rootDir, req.imagePath)
-      if (!resolved.startsWith(capturesDir) || !fs.existsSync(resolved)) {
+      if (!isPathInsideDir(resolved, capturesDir) || !fs.existsSync(resolved)) {
         return null
       }
       const b64 = fs.readFileSync(resolved).toString('base64')
