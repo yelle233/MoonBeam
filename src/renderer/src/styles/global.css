@@ -1831,6 +1831,16 @@ button {
   gap: 10px;
 }
 
+.plugin-card-head > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.plugin-card-head button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .plugin-badge {
   display: inline-flex;
   align-items: center;

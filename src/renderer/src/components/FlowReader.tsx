@@ -58,6 +58,7 @@ interface FlowReaderProps {
   encoding?: TextEncodingOption
   markdownHooks?: MarkdownRenderHooks
   captureMode: boolean
+  shortcutsDisabled?: boolean
   activeCaptureBox?: { left: number; top: number; width: number; height: number } | null
   initialScrollPos: number
   initialReadingPercent: number | null
@@ -156,6 +157,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   encoding = 'auto',
   markdownHooks,
   captureMode,
+  shortcutsDisabled = false,
   activeCaptureBox,
   initialScrollPos,
   initialReadingPercent,
@@ -277,6 +279,13 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   }, [])
 
   useEffect(() => {
+    if (shortcutsDisabled) {
+      setAltHeld(false)
+      marqueeCleanupRef.current?.()
+      dragStartRef.current = null
+      setMarquee(null)
+      return
+    }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Alt') setAltHeld(true)
     }
@@ -297,7 +306,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
     }
-  }, [])
+  }, [shortcutsDisabled])
 
   useEffect(() => {
     let cancelled = false
@@ -930,7 +939,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   }
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
-    if (e.button !== 0) return
+    if (shortcutsDisabled || e.button !== 0) return
     if (!captureMode && !e.altKey) return
     e.preventDefault()
     e.stopPropagation()

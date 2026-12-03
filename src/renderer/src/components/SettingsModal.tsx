@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ExternalLink,
   FolderOpen,
-  Package,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -240,7 +239,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(settings.autoCheckUpdates ?? true)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult)
-  const [pluginSafeMode, setPluginSafeMode] = useState(settings.pluginSafeMode ?? false)
   const [pluginSubTab, setPluginSubTab] = useState<'installed' | 'market'>('installed')
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginRecord[]>([])
   const [marketEntries, setMarketEntries] = useState<MarketplacePluginEntry[]>([])
@@ -251,9 +249,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [pluginOpMsg, setPluginOpMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const mouseDownOnBackdropRef = useRef(false)
+  const wasOpenRef = useRef(false)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      wasOpenRef.current = false
+      return
+    }
+    if (wasOpenRef.current) return
+    wasOpenRef.current = true
     if (initialTab) setTab(initialTab)
     setProviderDrafts(settings.modelProviders.map(toProviderDraft))
     setSelectedProviderId(settings.activeProviderId)
@@ -274,7 +278,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setTemperature(settings.temperature)
     setMaxTokensInput(settings.maxTokens ? String(settings.maxTokens) : '')
     setAutoCheckUpdates(settings.autoCheckUpdates ?? true)
-    setPluginSafeMode(settings.pluginSafeMode ?? false)
     if (initialUpdateResult) setUpdateResult(initialUpdateResult)
     setTestResult(null)
     setVisionTestResult(null)
@@ -287,6 +290,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       void window.api.listPlugins?.().then(setInstalledPlugins).catch(() => undefined)
     }
   }, [open, settings, initialTab, initialUpdateResult])
+
+  useEffect(() => {
+    if (initialUpdateResult) {
+      setUpdateResult(initialUpdateResult)
+    }
+  }, [initialUpdateResult])
 
   if (!open) return null
 
@@ -436,12 +445,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }
 
-  const handleToggleSafeMode = async (next: boolean): Promise<void> => {
-    setPluginSafeMode(next)
-    await onSave({ pluginSafeMode: next })
-    onPluginsChanged?.()
-  }
-
   const handleInstallLocalPlugin = async (): Promise<void> => {
     setPluginOpMsg(null)
     try {
@@ -511,7 +514,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         visionProviderId,
         visionModelOverride,
         autoCheckUpdates,
-        pluginSafeMode,
+        pluginSafeMode: false,
         searchProvider,
         ...(searchApiKeyInput.trim() ? { searchApiKey: searchApiKeyInput.trim() } : {}),
         searxngUrl,
@@ -1197,29 +1200,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {tab === 'plugins' && (
             <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <div
-                className="settings-card-box"
-                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <Package size={16} style={{ color: 'var(--accent)' }} />
-                  <div>
-                    <strong style={{ fontSize: 13.5 }}>跨端插件体系（SDK v1）</strong>
-                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                      一套插件代码可运行于桌面端与 Android 共享渲染层；安全模式可一键停用全部扩展
-                    </div>
-                  </div>
-                </div>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={pluginSafeMode}
-                    onChange={(e) => void handleToggleSafeMode(e.target.checked)}
-                  />
-                  <span>安全模式</span>
-                </label>
-              </div>
-
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button
@@ -1336,13 +1316,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <span className="plugin-badge">
                                   {p.manifest.isDesktopOnly ? '仅桌面端' : '全平台通用'}
                                 </span>
-                                {pluginSafeMode && <span className="plugin-badge is-warn">安全模式已暂停</span>}
                               </div>
                               <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
                                 {p.manifest.description}
                               </div>
                             </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                               <button
                                 type="button"
                                 className={p.enabled ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
@@ -1418,6 +1397,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <button
                                 type="button"
                                 className={already ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'}
+                                style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
                                 onClick={() => setPendingMarketInstall(entry)}
                               >
                                 {already ? '重新安装' : '安装'}
@@ -1579,10 +1559,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="contributor-card"
                       onClick={() => void window.api.openExternal(c.url)}
                     >
-                      <div>
-                        <div style={{ fontWeight: 600 }}>@{c.login}</div>
-                        <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{c.role}</div>
-                      </div>
+                      <span style={{ fontWeight: 600 }}>@{c.login}</span>
                       <ExternalLink size={12} style={{ color: 'var(--text-muted)' }} />
                     </button>
                   ))}

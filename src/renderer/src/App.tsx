@@ -517,12 +517,12 @@ export const App: React.FC = () => {
   }, [])
 
   const reloadPlugins = useCallback(
-    async (safeModeFlag: boolean) => {
+    async (_safeModeFlag?: boolean) => {
       if (!pluginRuntimeRef.current) {
         pluginRuntimeRef.current = new PluginRuntimeManager()
       }
       const snapshot = await pluginRuntimeRef.current.reload({
-        safeMode: safeModeFlag,
+        safeMode: false,
         showToast
       })
       setPluginSnapshot(snapshot)
@@ -531,8 +531,8 @@ export const App: React.FC = () => {
   )
 
   useEffect(() => {
-    void reloadPlugins(settings.pluginSafeMode)
-  }, [reloadPlugins, settings.pluginSafeMode])
+    void reloadPlugins(false)
+  }, [reloadPlugins])
 
   useEffect(() => {
     return () => {
@@ -928,7 +928,7 @@ export const App: React.FC = () => {
   // Ctrl + Mouse Wheel zoom in reading viewport (#11)
   useEffect(() => {
     const el = readerMainRef.current
-    if (!el || !activeDoc) return
+    if (!el || !activeDoc || settingsOpen) return
     const isPdfDoc = activeDoc.format === 'pdf'
     const minZoom = isPdfDoc ? 0.6 : 0.75
     const maxZoom = isPdfDoc ? 2.4 : 1.65
@@ -949,23 +949,30 @@ export const App: React.FC = () => {
 
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [activeDoc, applyZoom, effectiveSettings.pdfFitWidth, flowZoom, pdfFitZoom, pdfZoom])
+  }, [activeDoc, applyZoom, effectiveSettings.pdfFitWidth, flowZoom, pdfFitZoom, pdfZoom, settingsOpen])
 
   const closeSettings = useCallback(() => {
     setPreviewAppearance(null)
     setSettingsOpen(false)
   }, [])
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (disabled while Settings modal is open except Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (settingsOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          closeSettings()
+        }
+        return
+      }
       const mod = isMac ? e.metaKey : e.ctrlKey
       const key = e.key.toLowerCase()
       if (mod && key === 'b') {
         e.preventDefault()
         if (activeDoc) setLeftOpen((v) => !v)
         else setShelfSidebarExpanded((expanded) => !expanded)
-      } else if (activeDoc && !settingsOpen && mod && key === 'f') {
+      } else if (activeDoc && mod && key === 'f') {
         e.preventDefault()
         setFindOpen(true)
         setFindFocusNonce((n) => n + 1)
@@ -979,9 +986,7 @@ export const App: React.FC = () => {
         e.preventDefault()
         void window.api.toggleFullscreen()
       } else if (e.key === 'Escape') {
-        if (settingsOpen) {
-          closeSettings()
-        } else if (findOpen) {
+        if (findOpen) {
           setFindOpen(false)
         } else if (selection) {
           setSelection(null)
@@ -1254,6 +1259,7 @@ export const App: React.FC = () => {
                 fitWidth={effectiveSettings.pdfFitWidth}
                 layoutMode={effectiveSettings.pdfLayoutMode}
                 captureMode={captureMode}
+                shortcutsDisabled={settingsOpen}
                 initialScrollPos={activeDoc.lastScrollPos}
                 initialPdfPage={activeDoc.lastPdfPage}
                 initialReadingPercent={activeDoc.readingPercent}
@@ -1306,6 +1312,7 @@ export const App: React.FC = () => {
                 encoding={docEncoding}
                 markdownHooks={pluginSnapshot.markdownHooks}
                 captureMode={captureMode}
+                shortcutsDisabled={settingsOpen}
                 activeCaptureBox={
                   selection?.kind === 'capture' ? (selection.flowCaptureBox ?? null) : null
                 }

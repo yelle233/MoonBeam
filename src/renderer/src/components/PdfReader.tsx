@@ -27,6 +27,7 @@ interface PdfReaderProps {
   fitWidth: boolean
   layoutMode: PdfLayoutMode
   captureMode: boolean
+  shortcutsDisabled?: boolean
   initialScrollPos: number
   initialPdfPage: number
   initialReadingPercent: number | null
@@ -568,6 +569,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   fitWidth,
   layoutMode,
   captureMode,
+  shortcutsDisabled = false,
   initialScrollPos,
   initialPdfPage,
   initialReadingPercent,
@@ -680,6 +682,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   // Track Alt (marquee) and Space (pan) keys
   useEffect(() => {
+    if (shortcutsDisabled) {
+      setAltHeld(false)
+      setSpaceHeld(false)
+      panStartRef.current = null
+      setIsPanning(false)
+      return
+    }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Alt') setAltHeld(true)
       if (e.code === 'Space') {
@@ -707,7 +716,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
     }
-  }, [])
+  }, [shortcutsDisabled])
 
   const cancelHorizontalWheelGlide = useCallback((): void => {
     if (wheelGlideRafRef.current !== null) {
@@ -1010,7 +1019,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   )
 
   useEffect(() => {
-    if (layoutMode !== 'paged' || pagesMeta.length === 0) return
+    if (shortcutsDisabled || layoutMode !== 'paged' || pagesMeta.length === 0) return
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable]')) return
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return
@@ -1024,7 +1033,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activePagedNumber, goToPage, layoutMode, pagesMeta.length])
+  }, [activePagedNumber, goToPage, layoutMode, pagesMeta.length, shortcutsDisabled])
 
   const goToPageRef = useRef(goToPage)
   useLayoutEffect(() => {
