@@ -1932,3 +1932,511 @@ test('Desktop package dependencies stay lean: renderer-only libraries are in dev
     }
   }
 })
+
+test('Markdown upward scroll hysteresis and anchor-none stability (#49)', async () => {
+  const { computeVisibleRange } = await importTypeScript('../src/renderer/src/engine/flowVirtualizer.ts')
+  const offsets = [0, 200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800]
+  const heights = Array(10).fill(200)
+  const totalHeight = 2000
+
+  // Initially scrolled at y=1000..1500
+  const prevRange = computeVisibleRange({ offsets, heights, totalHeight, scrollTop: 1000, viewportHeight: 500, overscanPx: 300 })
+  // Simulate minor scroll shift within hysteresis band (overscan 300, hysteresis 400): edge sections stay mounted
+  const stabilized = computeVisibleRange({
+    offsets, heights, totalHeight, scrollTop: 1150, viewportHeight: 500, overscanPx: 300, hysteresisPx: 400, prevRange
+  })
+  assert.equal(stabilized.startIndex, prevRange.startIndex)
+  assert.ok(stabilized.endIndex >= prevRange.endIndex)
+
+  const paperCss = fs.readFileSync(path.resolve('src/renderer/src/styles/paper.css'), 'utf8')
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  assert.match(paperCss, /overflow-anchor:\s*none/)
+  assert.ok(flowSrc.includes('wasAboveViewport') && flowSrc.includes('compensatedScrollTopRef'))
+})
+
+test('Markdown-to-Markdown local links auto-import cleanly without cycles or blank-page navigation', async () => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const app = { getVersion: () => "1.0.4", getPath: () => "" }; export const BrowserWindow = class {}; export const dialog = {}; export const ipcMain = { handle() {} }; export const nativeImage = {}; export const shell = {}; export const safeStorage = { isEncryptionAvailable: () => false }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-md-links-'))
+  const srcDir = path.join(root, 'source')
+  const filesDir = path.join(root, 'data', 'files')
+  const capturesDir = path.join(root, 'data', 'captures')
+  const exportsDir = path.join(root, 'data', 'exports')
+  const pluginsDir = path.join(root, 'data', 'plugins')
+  fs.mkdirSync(path.join(srcDir, 'sub'), { recursive: true })
+  fs.mkdirSync(filesDir, { recursive: true })
+  fs.mkdirSync(capturesDir, { recursive: true })
+  fs.mkdirSync(exportsDir, { recursive: true })
+  fs.mkdirSync(pluginsDir, { recursive: true })
+
+  let db
+  try {
+    const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+    const { importLocalFiles } = await server.ssrLoadModule('/src/main/ipc.ts')
+    const { sanitizeHtml } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+
+    const noteA = path.join(srcDir, 'a.md')
+    const noteB = path.join(srcDir, 'sub', '笔记 B.md')
+    fs.writeFileSync(noteA, '# A\nSee [Note B](./sub/%E7%AC%94%E8%AE%B0%20B.md#核心要点)\nAnd [[sub/笔记 B|B别名]]', 'utf8')
+    fs.writeFileSync(noteB, '# B\n## 核心要点\nBack to [Note A](../a.md)', 'utf8')
+
+    db = new LibraryDatabase(path.join(root, 'data', 'library.db'), path.join(root, 'data'))
+    const result = importLocalFiles([noteA], db, {
+      rootDir: path.join(root, 'data'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      dbPath: path.join(root, 'data', 'library.db'),
+      settingsPath: path.join(root, 'data', 'settings.json')
+    })
+    assert.equal(result.imported.length, 1)
+    assert.equal(result.imported[0].title, 'a')
+
+    const allDocs = db.listDocuments()
+    assert.equal(allDocs.length, 2, 'Linked B.md must be auto-imported into library without infinite cycle')
+    const docB = allDocs.find((d) => d.title === '笔记 B')
+    assert.ok(docB)
+
+    const archivedA = fs.readFileSync(path.join(root, 'data', result.imported[0].filePath), 'utf8')
+    const archivedB = fs.readFileSync(path.join(root, 'data', docB.filePath), 'utf8')
+    assert.ok(archivedA.includes(`moonbeam-doc://${docB.id}#`))
+    assert.ok(archivedB.includes(`moonbeam-doc://${result.imported[0].id}`))
+
+    const sanitized = sanitizeHtml(`<a href="moonbeam-doc://${docB.id}#sec">Link</a>`)
+    assert.ok(sanitized.includes(`href="moonbeam-doc://${docB.id}#sec"`))
+
+    const mainIndexSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8')
+    assert.ok(mainIndexSrc.includes("on('will-navigate'") && mainIndexSrc.includes('setWindowOpenHandler'))
+  } finally {
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Character encoding detector decodes UTF-8, BOM, UTF-16LE/BE, and GB18030 Chinese TXT (#41)', async () => {
+  const { decodeTextBytes } = await importTypeScript('../src/shared/textEncoding.ts')
+
+  const utf8Bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('月光阅读器 UTF-8', 'utf8')])
+  assert.deepEqual(decodeTextBytes(utf8Bom), { text: '月光阅读器 UTF-8', encoding: 'utf-8', bomDetected: true })
+
+  const utf16le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('月光 UTF-16LE', 'utf16le')])
+  assert.deepEqual(decodeTextBytes(utf16le), { text: '月光 UTF-16LE', encoding: 'utf-16le', bomDetected: true })
+
+  // Valid GBK/GB18030 Chinese text ("中文测试内容") encoded directly without UTF-8: D6 D0 CE C4 B2 E2 CA D4 C4 DA C8 DD
+  const gbkBytes = Uint8Array.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4, 0xc4, 0xda, 0xc8, 0xdd])
+  const decodedGbk = decodeTextBytes(gbkBytes)
+  assert.equal(decodedGbk.encoding, 'gb18030')
+  assert.equal(decodedGbk.text, '中文测试内容')
+
+  const manualGbk = decodeTextBytes(gbkBytes, 'gb18030')
+  assert.equal(manualGbk.text, '中文测试内容')
+})
+
+test('In-document search engine finds matches across flow blocks and PDF pages (#42)', async () => {
+  const { findAllTextMatches, searchFlowBlockRecords, searchPdfPageTexts } = await importTypeScript('../src/renderer/src/engine/findInDocument.ts')
+
+  assert.deepEqual(findAllTextMatches('MoonBeam moonbeam', 'moon', false), [
+    { start: 0, end: 4 },
+    { start: 9, end: 13 }
+  ])
+  assert.deepEqual(findAllTextMatches('MoonBeam moonbeam', 'moon', true), [{ start: 9, end: 13 }])
+
+  const flowHits = searchFlowBlockRecords([
+    { sectionIndex: 0, blockIndex: 0, text: 'Alpha beta gamma' },
+    { sectionIndex: 5, blockIndex: 12, text: 'Delta Beta epsilon Beta' }
+  ], 'Beta', true)
+  assert.equal(flowHits.length, 2)
+  assert.equal(flowHits[0].sectionIndex, 5)
+  assert.equal(flowHits[1].globalIndex, 1)
+
+  const pdfHits = searchPdfPageTexts(['Page one', 'Page two Attention mechanism', 'Attention again'], 'attention', false)
+  assert.equal(pdfHits.length, 2)
+  assert.equal(pdfHits[0].pageNumber, 2)
+  assert.equal(pdfHits[1].pageNumber, 3)
+
+  const appSrc = fs.readFileSync(path.resolve('src/renderer/src/App.tsx'), 'utf8')
+  assert.ok(appSrc.includes("key === 'f'") && appSrc.includes('FindBar'))
+})
+
+test('Independent vision model routes image requests without disturbing text models (#43)', async () => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-safe-storage',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const safeStorage = { isEncryptionAvailable: () => false }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-vision-route-'))
+  const originalFetch = globalThis.fetch
+  const calls = []
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const store = new SettingsStore(path.join(root, 'settings.json'))
+    store.saveSettings({
+      activeProviderId: 'deepseek',
+      modelProviders: [
+        { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', fastModel: 'deepseek-chat', apiKey: 'ds-key', builtin: true },
+        { id: 'qwen', label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', fastModel: 'qwen-plus', visionModel: 'qwen-vl-max', apiKey: 'qwen-key', builtin: true }
+      ],
+      visionProviderId: 'qwen',
+      visionModelOverride: 'qwen-vl-max-latest'
+    })
+
+    const visionCfg = store.getVisionRuntimeConfig()
+    assert.equal(visionCfg.providerId, 'qwen')
+    assert.equal(visionCfg.model, 'qwen-vl-max-latest')
+    assert.equal(visionCfg.apiKey, 'qwen-key')
+
+    const gateway = new LlmGateway(store, root)
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), auth: init.headers.Authorization, body: JSON.parse(init.body) })
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    }
+
+    await gateway.streamChat({ requestId: 'txt-1', messages: [{ role: 'user', content: 'hi' }] }, () => {})
+    await gateway.streamChat({ requestId: 'img-1', messages: [{ role: 'user', content: 'explain' }], imageBase64: 'data:image/png;base64,AAAA' }, () => {})
+
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].body.model, 'deepseek-chat')
+    assert.equal(calls[0].auth, 'Bearer ds-key')
+    assert.ok(calls[0].url.includes('deepseek.com'))
+
+    assert.equal(calls[1].body.model, 'qwen-vl-max-latest')
+    assert.equal(calls[1].auth, 'Bearer qwen-key')
+    assert.ok(calls[1].url.includes('dashscope.aliyuncs.com'))
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Update checker compares semver, selects platform assets, and contributors metadata exist (#39, #51)', async () => {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { compareSemver, selectPlatformReleaseAsset, checkLatestRelease, fetchRepoContributors } = await server.ssrLoadModule('/src/main/updater.ts')
+    const { CORE_CONTRIBUTORS } = await server.ssrLoadModule('/src/shared/contributors.ts')
+
+    assert.equal(compareSemver('v1.0.5', '1.0.4'), 1)
+    assert.equal(compareSemver('1.0.4', 'v1.0.4'), 0)
+    assert.equal(compareSemver('1.0.3', '1.0.4'), -1)
+
+    const sampleAssets = [
+      { name: 'MoonBeam-1.0.5-windows-x64.exe', browser_download_url: 'https://example.com/win.exe', size: 100 },
+      { name: 'MoonBeam-1.0.5-macos-arm64.dmg', browser_download_url: 'https://example.com/mac-arm.dmg', size: 100 },
+      { name: 'MoonBeam-1.0.5-macos-x64.dmg', browser_download_url: 'https://example.com/mac-x64.dmg', size: 100 },
+      { name: 'MoonBeam-1.0.5-linux-amd64.deb', browser_download_url: 'https://example.com/linux.deb', size: 100 }
+    ]
+    assert.equal(selectPlatformReleaseAsset(sampleAssets, 'win32', 'x64')?.name, 'MoonBeam-1.0.5-windows-x64.exe')
+    assert.equal(selectPlatformReleaseAsset(sampleAssets, 'darwin', 'arm64')?.name, 'MoonBeam-1.0.5-macos-arm64.dmg')
+    assert.equal(selectPlatformReleaseAsset(sampleAssets, 'darwin', 'x64')?.name, 'MoonBeam-1.0.5-macos-x64.dmg')
+    assert.equal(selectPlatformReleaseAsset(sampleAssets, 'linux', 'x64')?.name, 'MoonBeam-1.0.5-linux-amd64.deb')
+
+    const updateRes = await checkLatestRelease({
+      currentVersion: '1.0.4',
+      platform: 'win32',
+      arch: 'x64',
+      fetchImpl: async () => new Response(JSON.stringify({
+        tag_name: 'v1.0.5',
+        name: 'v1.0.5',
+        body: 'Release notes',
+        html_url: 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.5',
+        assets: sampleAssets
+      }), { status: 200 })
+    })
+    assert.equal(updateRes.status, 'update-available')
+    assert.equal(updateRes.latestVersion, '1.0.5')
+    assert.equal(updateRes.asset?.name, 'MoonBeam-1.0.5-windows-x64.exe')
+
+    const offlineRes = await checkLatestRelease({
+      currentVersion: '1.0.4',
+      fetchImpl: async () => { throw new Error('offline') }
+    })
+    assert.equal(offlineRes.status, 'error')
+    assert.ok(CORE_CONTRIBUTORS.some((c) => c.login === 'yelle233'))
+
+    const liveContributors = await fetchRepoContributors({
+      currentVersion: '1.0.4',
+      fetchImpl: async () => new Response(JSON.stringify([
+        { login: 'yelle233', html_url: 'https://github.com/yelle233', type: 'User' },
+        { login: 'dependabot[bot]', html_url: 'https://github.com/apps/dependabot', type: 'Bot' },
+        { login: 'new-contributor', html_url: 'https://github.com/new-contributor', type: 'User' }
+      ]), { status: 200 })
+    })
+    assert.equal(liveContributors.fromNetwork, true)
+    assert.deepEqual(liveContributors.list.map((c) => c.login), ['yelle233', 'new-contributor'])
+
+    const fallbackContributors = await fetchRepoContributors({
+      currentVersion: '1.0.4',
+      fetchImpl: async () => new Response('rate limited', { status: 403 })
+    })
+    assert.equal(fallbackContributors.fromNetwork, false)
+    assert.deepEqual(fallbackContributors.list.map((c) => c.login), CORE_CONTRIBUTORS.map((c) => c.login))
+
+    const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+    assert.ok(settingsSrc.includes('segmented-control') && settingsSrc.includes('主力模型') && settingsSrc.includes('视觉模型'))
+    assert.ok(settingsSrc.includes('沿用主力模型'))
+    assert.ok(settingsSrc.includes('is-spinning') && settingsSrc.includes('正在检查') && !settingsSrc.includes('正在检查…'))
+    assert.ok(settingsSrc.includes('getContributors'))
+  } finally {
+    await server.close()
+  }
+})
+
+test('Cross-platform plugin validation, lifecycle, permissions, and official example (#52)', async () => {
+  const { validatePluginManifest } = await importTypeScript('../src/shared/plugins.ts')
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const app = { getAppPath: () => process.cwd() }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+
+  const badManifest = validatePluginManifest({ id: '../evil', name: 'Bad', version: '1.0.0', permissions: [] })
+  assert.equal(badManifest.ok, false)
+
+  const exampleManifestPath = path.resolve('examples/reading-companion-plugin/manifest.json')
+  const exampleManifest = JSON.parse(fs.readFileSync(exampleManifestPath, 'utf8'))
+  const validatedExample = validatePluginManifest(exampleManifest)
+  assert.equal(validatedExample.ok, true)
+
+  assert.ok(fs.existsSync(path.resolve('docs/plugins/SDK_REFERENCE.md')))
+  assert.ok(fs.existsSync(path.resolve('docs/plugins/TUTORIAL.md')))
+  assert.ok(fs.existsSync(path.resolve('docs/plugins/registry.json')))
+
+  const tempPluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-plugins-'))
+  try {
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    let safeMode = false
+    const mockSettings = { getPublicSettings: () => ({ pluginSafeMode: safeMode, pluginRegistryUrl: '' }) }
+    const mockLlm = { streamChat: async () => {} }
+    const manager = new PluginManager(tempPluginsDir, mockSettings, mockLlm)
+
+    const installed = manager.installFromLocalDir(path.resolve('examples/reading-companion-plugin'), 'local')
+    assert.equal(installed.manifest.id, 'moonbeam-reading-companion')
+    assert.equal(manager.listInstalled().length, 1)
+
+    const bundle = manager.readBundle('moonbeam-reading-companion')
+    assert.ok(bundle && bundle.mainCode.includes('registerPopoverAction'))
+
+    manager.saveConfig('moonbeam-reading-companion', { count: 3 })
+    assert.deepEqual(manager.getConfig('moonbeam-reading-companion'), { count: 3 })
+
+    // Permission check: example plugin does NOT declare network:fetch
+    const blockedFetch = await manager.proxyFetch('moonbeam-reading-companion', 'https://example.com')
+    assert.equal(blockedFetch.ok, false)
+    assert.equal(blockedFetch.status, 403)
+
+    // Safe mode blocks privileged proxy calls even with permission
+    safeMode = true
+    const safeBlockedAi = await manager.proxyAiComplete('moonbeam-reading-companion', 'hello')
+    assert.equal(safeBlockedAi.ok, false)
+    safeMode = false
+
+    manager.setEnabled('moonbeam-reading-companion', false)
+    assert.equal(manager.listInstalled()[0].enabled, false)
+
+    manager.uninstall('moonbeam-reading-companion')
+    assert.equal(manager.listInstalled().length, 0)
+
+    const zlib = await import('node:zlib')
+    const buildZip = (files) => {
+      const localChunks = []
+      const cdChunks = []
+      let offset = 0
+      for (const [name, content] of files) {
+        const nameBuf = Buffer.from(name, 'utf8')
+        const raw = Buffer.from(content, 'utf8')
+        const deflated = zlib.deflateRawSync(raw)
+        const lh = Buffer.alloc(30)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(8, 8)
+        lh.writeUInt32LE(deflated.length, 18)
+        lh.writeUInt32LE(raw.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        localChunks.push(lh, nameBuf, deflated)
+
+        const cd = Buffer.alloc(46)
+        cd.writeUInt32LE(0x02014b50, 0)
+        cd.writeUInt16LE(20, 4)
+        cd.writeUInt16LE(20, 6)
+        cd.writeUInt16LE(8, 10)
+        cd.writeUInt32LE(deflated.length, 20)
+        cd.writeUInt32LE(raw.length, 24)
+        cd.writeUInt16LE(nameBuf.length, 28)
+        cd.writeUInt32LE(offset, 42)
+        cdChunks.push(cd, nameBuf)
+        offset += 30 + nameBuf.length + deflated.length
+      }
+      const cdBuf = Buffer.concat(cdChunks)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(files.length, 8)
+      eocd.writeUInt16LE(files.length, 10)
+      eocd.writeUInt32LE(cdBuf.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...localChunks, cdBuf, eocd])
+    }
+
+    const zipPath = path.join(tempPluginsDir, 'sample-zip-plugin.zip')
+    fs.writeFileSync(
+      zipPath,
+      buildZip([
+        [
+          'wrapped-plugin/manifest.json',
+          JSON.stringify({
+            id: 'zip-sample-plugin',
+            name: 'ZIP 示例插件',
+            version: '1.0.0',
+            description: 'zip install check',
+            author: 'yelle233',
+            permissions: ['ui:popover']
+          })
+        ],
+        ['wrapped-plugin/main.js', 'module.exports = { onload() {} }']
+      ])
+    )
+    const zipInstalled = manager.installFromZipFile(zipPath, 'local')
+    assert.equal(zipInstalled.manifest.id, 'zip-sample-plugin')
+    assert.ok(manager.readBundle('zip-sample-plugin')?.mainCode.includes('onload'))
+    manager.uninstall('zip-sample-plugin')
+
+    const badZipPath = path.join(tempPluginsDir, 'evil.zip')
+    fs.writeFileSync(badZipPath, buildZip([['../evil.js', 'bad']]))
+    assert.throws(() => manager.installFromZipFile(badZipPath, 'local'))
+
+    // Marketplace zipUrl install + GitHub direct install + jsDelivr CDN fallback
+    const { normalizeGithubRepoInput } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    assert.equal(normalizeGithubRepoInput('https://github.com/yelle233/MoonBeam-Plugins.git'), 'yelle233/MoonBeam-Plugins')
+    assert.equal(normalizeGithubRepoInput('owner/my-plugin'), 'owner/my-plugin')
+    assert.equal(normalizeGithubRepoInput('invalid'), null)
+
+    const remoteZipBytes = fs.readFileSync(zipPath)
+    const zipMarketInstalled = await manager.installFromMarketplace(
+      {
+        id: 'zip-sample-plugin',
+        name: 'ZIP 示例插件',
+        version: '1.0.0',
+        description: 'zip url test',
+        author: 'yelle233',
+        permissions: ['ui:popover'],
+        zipUrl: 'https://github.com/yelle233/sample-plugin/releases/download/v1.0.0/plugin.zip'
+      },
+      async () => new Response(remoteZipBytes, { status: 200 })
+    )
+    assert.equal(zipMarketInstalled.manifest.id, 'zip-sample-plugin')
+    assert.equal(zipMarketInstalled.installSource, 'marketplace')
+    manager.uninstall('zip-sample-plugin')
+
+    const githubInstalled = await manager.installFromGithubRepo(
+      'https://github.com/owner/zip-demo-plugin',
+      async (url) => {
+        if (String(url).endsWith('/releases/latest')) {
+          return new Response(
+            JSON.stringify({
+              assets: [
+                {
+                  name: 'zip-demo-plugin.zip',
+                  browser_download_url: 'https://github.com/owner/zip-demo-plugin/releases/download/v1.0.0/zip-demo-plugin.zip'
+                }
+              ]
+            }),
+            { status: 200 }
+          )
+        }
+        if (String(url).endsWith('.zip')) {
+          return new Response(remoteZipBytes, { status: 200 })
+        }
+        return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 })
+      }
+    )
+    assert.equal(githubInstalled.manifest.id, 'zip-sample-plugin')
+    manager.uninstall('zip-sample-plugin')
+
+    const cdnManager = new PluginManager(
+      tempPluginsDir,
+      {
+        getPublicSettings: () => ({
+          pluginSafeMode: false,
+          pluginRegistryUrl: 'https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json'
+        })
+      },
+      mockLlm
+    )
+    const marketResult = await cdnManager.fetchMarketplaceIndex(async (url) => {
+      if (String(url).includes('raw.githubusercontent.com')) {
+        return new Response('blocked', { status: 503 })
+      }
+      return new Response(
+        JSON.stringify({
+          plugins: [
+            {
+              id: 'cdn-demo',
+              name: 'CDN Demo',
+              version: '1.0.0',
+              description: 'from jsdelivr',
+              author: 'dev',
+              permissions: []
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    })
+    assert.equal(marketResult.fromFallback, false)
+    assert.equal(marketResult.entries[0]?.id, 'cdn-demo')
+
+    const rightDrawerSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
+    assert.ok(!rightDrawerSrc.includes('window.confirm'), 'RightDrawer must not block Electron focus with window.confirm')
+    assert.ok(rightDrawerSrc.includes('confirmDeleteSession') && rightDrawerSrc.includes('is-confirming'))
+    const popoverSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
+    assert.ok(popoverSrc.includes('moonbeam:popover-action'))
+    const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+    assert.ok(settingsSrc.includes('role="switch"') && settingsSrc.includes('mb-switch') && settingsSrc.includes('pluginEnabledDraft'))
+    assert.ok(settingsSrc.includes('installGithubPlugin') && settingsSrc.includes('MoonBeam-Plugins'))
+  } finally {
+    await server.close()
+    fs.rmSync(tempPluginsDir, { recursive: true, force: true })
+  }
+})

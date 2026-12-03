@@ -41,6 +41,11 @@ import {
   type FloatingDrawerRect,
   type ResizeDirection
 } from '../engine/workspaceLayout'
+import type {
+  RegisteredNoteExporter,
+  RegisteredPluginCommand,
+  RegisteredPluginPanel
+} from '../engine/pluginRuntime'
 import { MarkdownView } from './MarkdownView'
 
 const FLOATING_RESIZE_DIRS: ResizeDirection[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
@@ -88,6 +93,10 @@ interface RightDrawerProps {
   onFloatingRectChange: (rect: FloatingDrawerRect, commit?: boolean) => void
   onResetFloating: () => void
   onCloseDrawer: () => void
+  pluginPanels?: RegisteredPluginPanel[]
+  pluginNoteExporters?: RegisteredNoteExporter[]
+  pluginCommands?: RegisteredPluginCommand[]
+  onShowToast?: (msg: string) => void
 }
 
 export const RightDrawer: React.FC<RightDrawerProps> = ({
@@ -116,8 +125,14 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   onToggleFloating,
   onFloatingRectChange,
   onResetFloating,
-  onCloseDrawer
+  onCloseDrawer,
+  pluginPanels = [],
+  pluginNoteExporters = [],
+  pluginCommands = [],
+  onShowToast
 }) => {
+  const [activePluginTabId, setActivePluginTabId] = useState<string | null>(null)
+  const pluginHostRef = useRef<HTMLDivElement>(null)
   const [input, setInput] = useState('')
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [sessionId, setSessionId] = useState('')
@@ -140,9 +155,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
   const [editingNoteText, setEditingNoteText] = useState('')
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState(false)
 
   const activeReqRef = useRef<string | null>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
+  const deleteSessionBtnRef = useRef<HTMLButtonElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const clearAttachmentRef = useRef(onClearAttachedContext)
   useEffect(() => { clearAttachmentRef.current = onClearAttachedContext }, [onClearAttachedContext])
@@ -173,6 +191,33 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     })
     return () => { disposed = true }
   }, [activeDoc?.id])
+
+  useEffect(() => {
+    setConfirmDeleteSession(false)
+  }, [sessionId, activeDoc?.id])
+
+  useEffect(() => {
+    if (!confirmDeleteSession) return
+    const timer = window.setTimeout(() => setConfirmDeleteSession(false), 4000)
+    const onPointerDown = (e: PointerEvent): void => {
+      if (e.target instanceof Node && !deleteSessionBtnRef.current?.contains(e.target)) {
+        setConfirmDeleteSession(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setConfirmDeleteSession(false)
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [confirmDeleteSession])
 
   useEffect(() => {
     if (!sessionId || sessionId === loadedSessionId) return
@@ -241,7 +286,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
   const updateSessions = async (action: 'create' | 'archive' | 'delete'): Promise<void> => {
     if (!activeDoc || sessionOpRef.current) return
-    if (action === 'delete' && !window.confirm('永久删除此会话及其聊天记录？')) return
+    setConfirmDeleteSession(false)
     handleStop()
     sessionOpRef.current = true
     setChangingSession(true)
@@ -265,7 +310,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           if (!mountedRef.current) return
           const remaining = sessions.filter((item) => item.id !== session.id)
           setSessions(remaining)
-          selectSession(remaining.find((item) => item.archivedAt == null)?.id ?? '')
+          const nextId = remaining.find((item) => item.archivedAt == null)?.id ?? ''
+          selectSession(nextId, nextId === '')
+          requestAnimationFrame(() => {
+            composerRef.current?.focus()
+          })
         }
       }
     } catch (error) {
@@ -401,6 +450,53 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     window.addEventListener('blur', finish)
   }
 
+  const activePluginPanel = activePluginTabId
+    ? pluginPanels.find((p) => p.id === activePluginTabId) ?? null
+    : null
+
+  useEffect(() => {
+    if (activePluginTabId && !activePluginPanel) {
+      setActivePluginTabId(null)
+    }
+  }, [activePluginTabId, activePluginPanel])
+
+  useEffect(() => {
+    const hostEl = pluginHostRef.current
+    if (!activePluginPanel || !hostEl) return
+    hostEl.innerHTML = ''
+    try {
+      const cleanup = activePluginPanel.render(hostEl, {
+        getActiveDoc: () => activeDoc,
+        getNotes: () => notes,
+        showToast: (msg: string) => onShowToast?.(msg)
+      })
+      return () => {
+        if (typeof cleanup === 'function') cleanup()
+      }
+    } catch (err) {
+      hostEl.textContent = `插件面板渲染异常：${err instanceof Error ? err.message : String(err)}`
+    }
+    return undefined
+  }, [activePluginPanel, activeDoc, notes, onShowToast])
+
+  const triggerCustomNoteExport = async (exporter: RegisteredNoteExporter): Promise<void> => {
+    if (!activeDoc) return
+    try {
+      const output = await exporter.format({ doc: activeDoc, notes })
+      const blob = new Blob([output], { type: 'text/plain;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      const cleanExt = exporter.extension.replace(/^\.+/, '') || 'txt'
+      a.download = `${activeDoc.title}-notes.${cleanExt}`
+      a.click()
+      URL.revokeObjectURL(url)
+      onShowToast?.(`已导出 ${exporter.label}`)
+    } catch (err) {
+      onShowToast?.(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
   return (
     <aside
       className={`drawer drawer-right ${isFloating ? 'is-floating' : ''} ${
@@ -430,17 +526,33 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           title={isFloating ? '拖动移动悬浮窗，双击空白处恢复默认位置与大小' : undefined}
         >
           <button
-            className={`drawer-tab-btn ${activeTab === 'tutor' ? 'active' : ''}`}
-            onClick={() => onTabChange('tutor')}
+            className={`drawer-tab-btn ${activeTab === 'tutor' && !activePluginPanel ? 'active' : ''}`}
+            onClick={() => {
+              setActivePluginTabId(null)
+              onTabChange('tutor')
+            }}
           >
             问答
           </button>
           <button
-            className={`drawer-tab-btn ${activeTab === 'notes' ? 'active' : ''}`}
-            onClick={() => onTabChange('notes')}
+            className={`drawer-tab-btn ${activeTab === 'notes' && !activePluginPanel ? 'active' : ''}`}
+            onClick={() => {
+              setActivePluginTabId(null)
+              onTabChange('notes')
+            }}
           >
             笔记 ({notes.length})
           </button>
+          {pluginPanels.map((panel) => (
+            <button
+              key={panel.id}
+              className={`drawer-tab-btn ${activePluginPanel?.id === panel.id ? 'active' : ''}`}
+              onClick={() => setActivePluginTabId(panel.id)}
+              title={`${panel.pluginName} · ${panel.title}`}
+            >
+              {panel.title}
+            </button>
+          ))}
           <div className="drawer-header-actions">
             {isFloating && (
               <button
@@ -477,7 +589,31 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
         </div>
 
       <div className="reader-side-split">
-      {activeTab === 'tutor' ? (
+      {activePluginPanel ? (
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
+          <div ref={pluginHostRef} className="plugin-drawer-panel" />
+          {pluginCommands.length > 0 && (
+            <div style={{ padding: '0 12px 12px', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {pluginCommands.map((cmd) => (
+                <button
+                  key={cmd.id}
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() =>
+                    void cmd.run({
+                      getActiveDoc: () => activeDoc,
+                      getNotes: () => notes,
+                      showToast: (msg) => onShowToast?.(msg)
+                    })
+                  }
+                >
+                  {cmd.title}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : activeTab === 'tutor' ? (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <div className="tutor-toolbar">
             <div className="tutor-toolbar-row">
@@ -553,9 +689,24 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                     aria-label={session.archivedAt != null ? '恢复会话' : '归档会话'}>
                     {session.archivedAt != null ? <ArchiveRestore size={13} /> : <Archive size={13} />}
                   </button>
-                  <button className="icon-btn" disabled={changingSession} onClick={() => void updateSessions('delete')}
-                    title="删除会话" aria-label="删除会话">
+                  <button
+                    ref={deleteSessionBtnRef}
+                    type="button"
+                    className={`icon-btn tutor-session-delete${confirmDeleteSession ? ' is-confirming' : ''}`}
+                    disabled={changingSession}
+                    onClick={() => {
+                      if (!confirmDeleteSession) {
+                        setConfirmDeleteSession(true)
+                        return
+                      }
+                      setConfirmDeleteSession(false)
+                      void updateSessions('delete')
+                    }}
+                    title={confirmDeleteSession ? '再次点击确认删除此会话' : '删除会话'}
+                    aria-label={confirmDeleteSession ? '确认删除会话' : '删除会话'}
+                  >
                     <Trash2 size={13} />
+                    {confirmDeleteSession && <span>确认删除</span>}
                   </button>
                 </>
               )}
@@ -828,6 +979,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
             <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end' }}>
               <textarea
+                ref={composerRef}
                 className="form-textarea"
                 rows={2}
                 placeholder={readOnly
@@ -875,14 +1027,29 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
             }}
           >
             <span style={{ color: 'var(--text-muted)' }}>文档笔记</span>
-            <button
-              className="btn-secondary btn-sm"
-              disabled={!activeDoc}
-              onClick={() => void onExportNotes()}
-            >
-              <Download size={13} />
-              <span>导出 .md</span>
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {pluginNoteExporters.map((exp) => (
+                <button
+                  key={exp.id}
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  disabled={!activeDoc}
+                  onClick={() => void triggerCustomNoteExport(exp)}
+                  title={exp.label}
+                >
+                  <Download size={12} />
+                  <span>{exp.extension.toUpperCase()}</span>
+                </button>
+              ))}
+              <button
+                className="btn-secondary btn-sm"
+                disabled={!activeDoc}
+                onClick={() => void onExportNotes()}
+              >
+                <Download size={13} />
+                <span>导出 .md</span>
+              </button>
+            </div>
           </div>
 
           <div className="drawer-content" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

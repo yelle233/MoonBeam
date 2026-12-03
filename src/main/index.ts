@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, Menu, nativeImage, net, protocol, session, Tray } from 'electron'
+import { app, BrowserWindow, Menu, nativeImage, net, protocol, session, shell, Tray } from 'electron'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getWindowBgColor } from '../shared/appearance'
 import type { CloseBehavior, PaperBgPreset } from '../shared/types'
@@ -382,6 +382,40 @@ function createWindow(): BrowserWindow {
     if (mainWindow === win) {
       mainWindow = null
       rendererReady = false
+    }
+  })
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) {
+      void shell.openExternal(url)
+    }
+    return { action: 'deny' }
+  })
+
+  const initialEntryUrl = process.env.ELECTRON_RENDERER_URL
+    ? new URL(process.env.ELECTRON_RENDERER_URL)
+    : pathToFileURL(path.join(__dirname, '../renderer/index.html'))
+
+  // Never allow document links (e.g. relative .md paths) to navigate the Electron shell to a blank file:// page
+  win.webContents.on('will-navigate', (event, targetUrl) => {
+    try {
+      const target = new URL(targetUrl)
+      if (process.env.ELECTRON_RENDERER_URL) {
+        if (target.origin === initialEntryUrl.origin && target.pathname === initialEntryUrl.pathname) {
+          return
+        }
+      } else if (
+        target.protocol === 'file:' &&
+        path.resolve(fileURLToPath(target)) === path.resolve(fileURLToPath(initialEntryUrl))
+      ) {
+        return
+      }
+    } catch {
+      // malformed URL -> block navigation below
+    }
+    event.preventDefault()
+    if (/^https?:\/\//i.test(targetUrl)) {
+      void shell.openExternal(targetUrl)
     }
   })
 

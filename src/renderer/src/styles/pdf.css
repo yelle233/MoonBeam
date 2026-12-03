@@ -87,6 +87,24 @@
   z-index: 1;
 }
 
+.pdf-find-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.pdf-find-box {
+  position: absolute;
+  background: rgba(250, 204, 21, 0.38);
+  border-radius: 2px;
+}
+
+.pdf-find-box.is-current {
+  background: rgba(249, 115, 22, 0.48);
+  outline: 2px solid rgba(234, 88, 12, 0.9);
+}
+
 .pdf-hl-box {
   position: absolute;
   border-radius: 3px;
