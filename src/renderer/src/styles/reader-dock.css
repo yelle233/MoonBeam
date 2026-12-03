@@ -232,17 +232,12 @@
   position: relative;
 }
 
-.outline-tree-nested > .outline-node::before {
+.outline-tree-nested > .outline-node:not(:last-child)::before {
   position: absolute;
   inset: 0 auto 0 0;
   width: 1px;
   background: var(--outline-line);
   content: '';
-}
-
-.outline-tree-nested > .outline-node:last-child::before {
-  bottom: auto;
-  height: calc(var(--outline-row-height) / 2);
 }
 
 .outline-connector {
@@ -252,11 +247,13 @@
 
 .outline-connector::before {
   position: absolute;
-  top: 50%;
+  top: 0;
   left: 0;
   width: 12px;
-  height: 1px;
-  background: var(--outline-line);
+  height: calc(50% + 1px);
+  border-bottom: 1px solid var(--outline-line);
+  border-left: 1px solid var(--outline-line);
+  border-bottom-left-radius: 5px;
   content: '';
 }
 
