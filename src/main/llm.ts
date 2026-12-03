@@ -6,21 +6,13 @@ import type {
   LlmStreamEvent,
   LlmStreamRequest,
   LlmUsage,
+  LlmWireMessage,
   SearchSource,
   TestConnectionResult
 } from '../shared/types'
 import { performWebSearch } from './search'
 import type { SettingsStore } from './settings'
-import { clipText } from './tutorContext'
-
-type ContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string } }
-
-interface OpenAiMessage {
-  role: 'system' | 'user' | 'assistant'
-  content: string | ContentPart[]
-}
+import { clipText, estimateMessageTokens } from './tutorContext'
 
 function buildCompletionsUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '')
@@ -125,7 +117,8 @@ export class LlmGateway {
 
   async streamChat(
     req: LlmStreamRequest,
-    emit: (ev: LlmStreamEvent) => void
+    emit: (ev: LlmStreamEvent) => void,
+    onPrepared?: (messages: LlmWireMessage[]) => void
   ): Promise<void> {
     const controller = new AbortController()
     this.activeRequests.set(req.requestId, controller)
@@ -180,7 +173,7 @@ export class LlmGateway {
 
       if (controller.signal.aborted) return
 
-      const openAiMessages: OpenAiMessage[] = req.messages.map((m) => ({
+      const openAiMessages: LlmWireMessage[] = req.messages.map((m) => ({
         role: m.role,
         content: m.content
       }))
@@ -221,6 +214,19 @@ export class LlmGateway {
           }
         }
       }
+
+      if (req.inputBudget !== undefined) {
+        const estimate = openAiMessages.reduce((sum, message) => sum + estimateMessageTokens({
+          role: message.role,
+          content: typeof message.content === 'string' ? message.content
+            : message.content.filter((part) => part.type === 'text').map((part) => part.text).join('')
+        }), 0)
+        if (estimate > req.inputBudget) {
+          emit({ requestId: req.requestId, type: 'error', error: '本轮上下文超过模型预算，请缩短问题或移除附件。' })
+          return
+        }
+      }
+      onPrepared?.(openAiMessages)
 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json'

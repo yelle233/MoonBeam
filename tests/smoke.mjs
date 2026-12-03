@@ -1262,3 +1262,132 @@ test('Legacy tutor messages migrate once and independent sessions resume after r
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+// Replay is tested at the actual HTTP boundary, not just the prompt builder.
+test('Tutor replays the exact previous request after restart and rolls over before the input cap', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-replay-'))
+  const dbPath = path.join(root, 'library.db')
+  const originalFetch = globalThis.fetch
+  let db
+  try {
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const { estimateMessageTokens, tutorBudget } = await server.ssrLoadModule('/src/main/tutorContext.ts')
+    const { DEFAULT_PROMPTS } = await server.ssrLoadModule('/src/shared/defaultPrompts.ts')
+    const config = { baseUrl: 'http://localhost:4000/v1', model: 'fixture', apiKey: '', maxTokens: null }
+    const settings = { getRuntimeConfig: () => config, getPublicSettings: () => ({ customPrompts: DEFAULT_PROMPTS }) }
+    const requests = []
+    let failNext = false
+    let waitForAbort
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body))
+      if (failNext) { failNext = false; return new Response('temporary error', { status: 503 }) }
+      if (waitForAbort) return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        waitForAbort()
+      })
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Fixture answer [原文 1]. ' + 'result '.repeat(63) }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    }
+    db = new LibraryDatabase(dbPath, root)
+    const doc = db.insertDocument({ id: 'fixture', title: 'Fixture', format: 'pdf', filePath: 'files/book.pdf', fileHash: 'v1' })
+    db.replaceChunks(doc.id, Array.from({ length: 100 }, (_, i) => ({
+      chunkIndex: i, pageNumber: i + 1, headingPath: `Page ${i + 1}`,
+      content: `chapter${i + 1} evidence phrase ` + 'repeat '.repeat(57)
+    })))
+    const session = db.createChatSession(doc.id)
+    const gateway = new LlmGateway(settings, root)
+    const ask = async (question, page = 1, error = false) => {
+      const events = []
+      await new TutorChat(db, gateway, settings).start({ requestId: crypto.randomUUID(), sessionId: session.id,
+        question, currentPage: page, includeFullText: true, enableWebSearch: false }, (event) => events.push(event))
+      assert.equal(events.at(-1).type, error ? 'error' : 'done', JSON.stringify(events.at(-1)))
+    }
+    await ask('What is chapter1?')
+    db.close()
+    db = new LibraryDatabase(dbPath, root)
+    await ask('Follow up on chapter1')
+    assert.deepEqual(requests[1].messages.slice(0, requests[0].messages.length), requests[0].messages)
+    assert.equal(requests[1].messages.at(-1).content.includes('chapter1 evidence phrase'), false)
+    assert.ok(requests[1].messages.at(-1).content.includes('[原文 1]'))
+    failNext = true
+    await ask('chapter1 temporary failure', 1, true)
+    await ask('chapter1 continue')
+    assert.deepEqual(requests[3].messages.slice(0, requests[1].messages.length), requests[1].messages,
+      JSON.stringify({ sizes: requests.map(({ messages }) => messages.map(estimateMessageTokens)),
+        budget: tutorBudget(config.model, null, false, false).inputBudget }))
+    assert.ok(!JSON.stringify(requests[3].messages).includes('temporary failure'))
+    const saved = db.getTutorReplay(session.id)
+    const tutor = new TutorChat(db, gateway, settings)
+    const started = new Promise((resolve) => { waitForAbort = resolve })
+    const canceledEvents = []
+    const pending = tutor.start({ requestId: 'cancel-this-turn', sessionId: session.id,
+      question: 'cancel marker', currentPage: 1, includeFullText: true, enableWebSearch: false },
+    (event) => canceledEvents.push(event))
+    await started
+    tutor.abort('cancel-this-turn')
+    await pending
+    waitForAbort = undefined
+    assert.ok(canceledEvents.every(({ type }) => type !== 'done'))
+    assert.deepEqual(db.getTutorReplay(session.id), saved)
+    for (let i = 0; i < 18; i++) await ask(`chapter${i + 5} ${'detail '.repeat(25)}`, i + 5)
+    const budget = tutorBudget(config.model, null, false, false).inputBudget
+    assert.ok(requests.every(({ messages }) => messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0) <= budget))
+    const firstRollover = requests.find(({ messages }) => messages.some((m) => m.content.includes('较早对话摘录')))
+    assert.ok(firstRollover)
+    assert.ok(firstRollover.messages.slice(1, -1).every((message) => !message.content.includes('[原文 1]')))
+    assert.ok(requests.slice(5).every(({ messages }) => !JSON.stringify(messages).includes('cancel marker')))
+    assert.ok(db.getTutorReplay(session.id).generation > 1)
+    assert.ok(db.listChatMessages(session.id).length > 30)
+  } finally {
+    globalThis.fetch = originalFetch
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('PDF batch index resumes, keeps page references, and never returns an oversized document as full context', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-pdf-index-'))
+  const dbPath = path.join(root, 'library.sqlite')
+  let db = new LibraryDatabase(dbPath, root)
+  try {
+    const doc = db.insertDocument({ id: 'long', title: 'Long PDF', format: 'pdf', filePath: 'files/book.pdf', fileHash: 'hash' })
+    db.replaceChunks(doc.id, [{ chunkIndex: 0, pageNumber: 1, headingPath: null, content: 'legacy text' }])
+    assert.equal(db.getPdfIndexNextPage(doc.id), 1)
+    assert.equal(db.appendPdfIndexBatch(doc.id, 1, Array(9).fill('oversized batch')), false)
+    assert.equal(db.getChunks(doc.id)[0].content, 'legacy text')
+    for (let first = 1; first <= 1200; first += 8) {
+      const batch = Array.from({ length: 8 }, (_, i) => `${'chapter text '.repeat(150)} markerpage${first + i} 超长文档索引`)
+      assert.equal(db.appendPdfIndexBatch(doc.id, first, batch, 1200), true)
+      if (first === 1) {
+        db.close()
+        db = new LibraryDatabase(dbPath, root)
+        assert.equal(db.getPdfIndexNextPage(doc.id), 9)
+        assert.equal(db.getTutorChunks(doc.id, true, 100_000).allowFullText, false)
+      }
+    }
+    assert.equal(db.getPdfIndexNextPage(doc.id), 1201)
+    assert.equal(db.appendPdfIndexBatch(doc.id, 17, ['stale batch']), false)
+    assert.equal(db.getChunks(doc.id).some((c) => c.content.includes('legacy text')), false)
+    const context = db.getTutorChunks(doc.id, true, 4200)
+    assert.equal(context.allowFullText, false)
+    assert.ok(context.chunks.length <= 14)
+    assert.ok(context.chunks.some((c) => c.pageNumber > 1100))
+    assert.ok(db.searchChunks(doc.id, 'markerpage1198', 3).some((c) => c.pageNumber === 1198))
+    assert.ok(db.getPageChunks(doc.id, 1198, 4).some((c) => c.pageNumber === 1198))
+    assert.ok(db.searchChunks(doc.id, '文档索引在哪里', 3).length > 0)
+    const short = db.insertDocument({ id: 'short', title: 'Short PDF', format: 'pdf', filePath: 'files/short.pdf', fileHash: 'short' })
+    assert.equal(db.appendPdfIndexBatch(short.id, 1, ['a short page', ''], 2), true)
+    assert.equal(db.getPdfIndexNextPage(short.id), 3)
+    assert.equal(db.getTutorChunks(short.id, true, 4200).allowFullText, true)
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

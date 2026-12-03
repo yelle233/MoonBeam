@@ -984,9 +984,10 @@ export const App: React.FC = () => {
                 jumpTarget={jumpTarget}
                 pageJumpRequest={pdfPageJump}
                 onFitZoomChange={setPdfFitZoom}
-                onParsed={(parsedToc, parsedChunks, totalPages) => {
+                onParsed={(parsedToc, totalPages) => {
+                  if (activeDocIdRef.current !== activeDoc.id) return
                   setPdfTotalPages(totalPages)
-                  handleParsed(activeDoc.id, parsedToc, parsedChunks)
+                  setToc(parsedToc)
                 }}
                 onCurrentPageChange={setPdfPage}
                 onSelect={(payload) => {

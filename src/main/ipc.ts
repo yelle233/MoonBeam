@@ -268,6 +268,13 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     db.replaceChunks(docId, chunks)
   })
 
+  ipcMain.handle('doc:pdf-index-next-page', (_e, docId: string) => db.getPdfIndexNextPage(docId))
+
+  ipcMain.handle('doc:pdf-index-append', (_e, docId: string, firstPage: number, pages: string[], totalPages: number) =>
+    db.appendPdfIndexBatch(docId, firstPage, pages, totalPages))
+
+  ipcMain.handle('doc:pdf-outline-context', (_e, docId: string) => db.getTutorChunks(docId, true, 6_000))
+
   ipcMain.handle('doc:search-chunks', (_e, docId: string, query: string, limit?: number) => {
     return db.searchChunks(docId, query, limit ?? 3)
   })

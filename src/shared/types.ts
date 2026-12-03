@@ -315,6 +315,19 @@ export interface LlmChatMessagePayload {
   content: string
 }
 
+export type LlmWireMessage = Omit<LlmChatMessagePayload, 'content'> & {
+  content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>
+}
+
+export interface TutorReplay {
+  key: string
+  messages: LlmChatMessagePayload[]
+  evidence: DocumentEvidence[]
+  throughId: string
+  mode: 'full' | 'retrieval'
+  generation: number
+}
+
 export interface LlmStreamRequest {
   requestId: string
   messages: LlmChatMessagePayload[]
@@ -327,6 +340,7 @@ export interface LlmStreamRequest {
   maxTokens?: number
   usageRequested?: boolean
   webContextBytes?: number
+  inputBudget?: number
 }
 
 export type LlmStreamEvent =
@@ -375,6 +389,9 @@ export interface BanduApi {
   recordReadingInterval: (docId: string, start: number, end: number) => Promise<void>
   listReadingDays: (month: string) => Promise<ReadingDay[]>
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) => Promise<void>
+  getPdfIndexNextPage: (docId: string) => Promise<number>
+  appendPdfIndexBatch: (docId: string, firstPage: number, pages: string[], totalPages: number) => Promise<boolean>
+  getPdfOutlineContext: (docId: string) => Promise<{ chunks: DocChunk[]; allowFullText: boolean }>
   searchDocChunks: (docId: string, query: string, limit?: number) => Promise<DocChunk[]>
   updateScrollPos: (docId: string, scrollPos: number, pdfPage?: number, readingPercent?: number) => Promise<void>
   updateOutline: (docId: string, outlineMd: string) => Promise<void>

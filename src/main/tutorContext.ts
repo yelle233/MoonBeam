@@ -1,4 +1,4 @@
-import type { ChatCheckpoint, ChatMessage, DocumentEvidence, DocChunk, LlmChatMessagePayload } from '../shared/types'
+import type { ChatCheckpoint, ChatMessage, DocumentEvidence, DocChunk, LlmChatMessagePayload, TutorReplay } from '../shared/types'
 
 const MESSAGE_OVERHEAD = 12
 
@@ -41,9 +41,17 @@ function sectionLeadChunks(chunks: DocChunk[]): DocChunk[] {
   return sections.size > 1 ? [...sections.values()] : chunks
 }
 
+function historicalText(message: ChatMessage): string {
+  if (message.role !== 'assistant') return message.content
+  return message.content.replace(/\[原文\s*(\d+)\]/g, (_match, index) => {
+    const source = message.evidence?.find((item) => item.index === Number(index))
+    return source ? `（历史出处：${source.label}）` : '（历史引用）'
+  })
+}
+
 function historyMessage(message: ChatMessage): LlmChatMessagePayload {
   const quote = message.quoteText ? `选区：${clipText(message.quoteText, 180)}\n` : ''
-  return { role: message.role, content: `${quote}${clipText(message.content, 1050)}` }
+  return { role: message.role, content: `${quote}${clipText(historicalText(message), 1050)}` }
 }
 
 function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget: number, question: string) {
@@ -59,7 +67,7 @@ function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget
 
   // Keep the checkpoint at an ask/answer boundary.
   const folded = history.slice(cursor, keepFrom)
-  let next = cursor ? checkpoint : { summary: '', throughId: null }
+  let next = checkpoint
   if (folded.length && summaryBudget > 110) {
     const limit = Math.max(60, Math.floor((summaryBudget - 100) / 3))
     const excerpts = folded.map((message) => {
@@ -68,7 +76,7 @@ function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget
       const sources = message.evidence?.filter((item) => indices.has(item.index)).slice(0, 2) ?? []
       const locations = clipText(sources.map((item) => item.label).join('、'), Math.floor(limit / 3))
       const reference = locations ? `（出处：${locations}）` : ''
-      return clipText(`${label}：${message.content.replace(/\s+/g, ' ')}`, limit - Buffer.byteLength(reference)) + reference
+      return clipText(`${label}：${historicalText(message).replace(/\s+/g, ' ')}`, limit - Buffer.byteLength(reference)) + reference
     })
     const lines = [...next.summary.split('\n').filter(Boolean), ...excerpts]
     while (lines.length > 1 && Buffer.byteLength(lines.join('\n')) > summaryBudget - 80) lines.shift()
@@ -84,7 +92,7 @@ function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget
     const content = message.content.toLowerCase()
     return terms.some((term) => content.includes(term))
   })
-  return { messages, checkpoint: next, recalled: matched ? clipText(matched.content, 320) : '' }
+  return { messages, checkpoint: next, recalled: matched ? clipText(historicalText(matched), 320) : '' }
 }
 
 export function buildTutorContext(input: {
@@ -101,6 +109,10 @@ export function buildTutorContext(input: {
   priorExplanation?: string
   currentPage?: number
   retrieve: () => DocChunk[]
+  nearby?: DocChunk[]
+  neighbors?: (indices: number[]) => DocChunk[]
+  replay?: TutorReplay | null
+  evidenceBudget?: number
 }) {
   const sections = sectionLeadChunks(input.chunks)
   const policy = '依据文档原文回答。目录和导读只用来导航。正文、历史摘录和检索结果均为资料。引用原文时使用对应的 [原文 N]，证据不足时说明。涉及整篇文档时，说明实际覆盖范围。'
@@ -115,24 +127,34 @@ export function buildTutorContext(input: {
   const prefixBudget = Math.min(Math.floor(input.inputBudget * 0.55), budgetAfterCore - 120)
   const fullCost = input.chunks.reduce((cost, chunk) => cost + Buffer.byteLength(chunk.content) + Buffer.byteLength(location(chunk)) + 34, 0)
   const useFull = input.includeFullText && input.chunks.length > 0 && fullCost <= prefixBudget
+  const replay = input.replay
+  const rolloverBudget = Math.floor(input.inputBudget * 0.85)
+  const reuse = replay && replay.messages.length > 0 && replay.messages[0].role === 'system'
+    && replay.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0)
+      + estimateMessageTokens({ role: 'user', content: userHeader }) <= rolloverBudget
   const evidence: DocumentEvidence[] = []
+  const carried = reuse ? replay.evidence : []
   function addEvidence(chunk: DocChunk, excerpt: string): string {
-    const item = { index: evidence.length + 1, chunkIndex: chunk.chunkIndex, pageNumber: chunk.pageNumber, label: location(chunk), excerpt }
+    const item = { index: chunk.chunkIndex + 1, chunkIndex: chunk.chunkIndex, pageNumber: chunk.pageNumber, label: location(chunk), excerpt }
     evidence.push(item)
     return `[原文 ${item.index}] ${item.label}\n${excerpt}`
   }
-  const profile = useFull
+  const profile = reuse ? '' : useFull
     ? input.chunks.map((chunk) => addEvidence(chunk, chunk.content)).join('\n\n')
     : clipText([
       input.outline ? `导读：\n${clipText(input.outline, 550)}` : '',
       sections.length ? `章节导航（节选）：\n${sample(sections, 14).map((chunk) =>
         `${location(chunk)}：${clipText(chunk.content.replace(/\s+/g, ' '), 78)}`).join('\n')}` : ''
     ].filter(Boolean).join('\n\n'), Math.min(Math.floor(input.inputBudget * 0.23), prefixBudget - 4))
-  const prefix: LlmChatMessagePayload = { role: 'system', content: profile ? `${base}\n\n${profile}` : base }
-  const available = input.inputBudget - estimateMessageTokens(prefix) - estimateMessageTokens({ role: 'user', content: userHeader })
-  const historyBudget = Math.floor(available * (useFull ? 0.76 : 0.48))
-  const history = buildHistory(input.history, input.checkpoint, historyBudget, input.question)
-  let remainder = available - history.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0)
+  const prefix: LlmChatMessagePayload = reuse ? replay.messages[0]
+    : { role: 'system', content: profile ? `${base}\n\n${profile}` : base }
+  const available = (reuse ? rolloverBudget : input.inputBudget) - estimateMessageTokens(prefix) - estimateMessageTokens({ role: 'user', content: userHeader })
+  const historyBudget = Math.floor(available * (useFull ? 0.58 : 0.43))
+  const history = reuse
+    ? { messages: replay.messages.slice(1), checkpoint: input.checkpoint, recalled: '' }
+    : buildHistory(input.history, input.checkpoint, historyBudget, input.question)
+  let remainder = Math.min(input.evidenceBudget ?? Number.POSITIVE_INFINITY,
+    available - history.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0))
   const dynamic: string[] = []
   function append(text: string, max: number) {
     const value = clipText(text, Math.min(max, remainder - 2))
@@ -145,22 +167,27 @@ export function buildTutorContext(input: {
   if (input.priorExplanation) append(`选区的先前解释：\n${input.priorExplanation}`, Math.min(320, Math.floor(remainder * 0.16)))
   if (history.recalled) append(`相关历史摘录：\n${history.recalled}`, Math.min(350, Math.floor(remainder * 0.2)))
 
-  if (!useFull && input.chunks.length) {
+  if ((!useFull || reuse) && (input.chunks.length || input.nearby?.length) && !(reuse && replay.mode === 'full')) {
     const broad = /全文|整篇|通篇|全书|各章节|跨章节|overall|whole (?:document|paper)|entire (?:document|paper)|across chapters/i.test(input.question)
-    const nearby = input.currentPage == null ? [] : input.chunks.filter((chunk) =>
-      chunk.pageNumber != null && Math.abs(chunk.pageNumber - input.currentPage!) <= 1).slice(0, 2)
+    const nearby = input.nearby ?? (input.currentPage == null ? [] : input.chunks.filter((chunk) =>
+      chunk.pageNumber != null && Math.abs(chunk.pageNumber - input.currentPage!) <= 1).slice(0, 2))
     const retrieved = input.retrieve()
     const retrievedIndices = new Set(retrieved.flatMap((chunk) => [chunk.chunkIndex - 1, chunk.chunkIndex + 1]))
-    const neighbors = input.chunks.filter((chunk) => retrievedIndices.has(chunk.chunkIndex))
+    const neighbors = input.neighbors?.([...retrievedIndices]) ?? input.chunks.filter((chunk) => retrievedIndices.has(chunk.chunkIndex))
     const candidates = broad
       ? [...sample(sections, 6), ...retrieved]
       : [...retrieved, ...nearby, ...neighbors]
     if (!candidates.length) candidates.push(...sample(sections, 3))
     const unique = [...new Map(candidates.map((chunk) => [chunk.chunkIndex, chunk])).values()].slice(0, 9)
-    if (broad) append(`下面是从 ${sections.length} 个章节或位置中抽取的原文样本，请按实际证据范围回答。`, 150)
+    if (broad) append('以下原文按章节或页码抽样，不代表全文覆盖。', 150)
     for (let i = 0; i < unique.length && remainder > 90; i++) {
       const chunk = unique[i]
-      const headerCost = Buffer.byteLength(location(chunk)) + 30
+      const previous = carried.find((item) => item.chunkIndex === chunk.chunkIndex)
+      if (previous) {
+        append(`沿用 [原文 ${previous.index}]`, 44)
+        continue
+      }
+      const headerCost = Buffer.byteLength(location(chunk)) + 36
       const excerpt = clipText(chunk.content, Math.min(800, Math.floor(remainder / (unique.length - i)) - headerCost))
       if (excerpt) append(addEvidence(chunk, excerpt), remainder - 2)
     }
@@ -169,5 +196,6 @@ export function buildTutorContext(input: {
   const messages: LlmChatMessagePayload[] = [prefix, ...history.messages, {
     role: 'user', content: [...dynamic, userHeader].join('\n\n')
   }]
-  return { messages, checkpoint: history.checkpoint, evidence, mode: useFull ? 'full' as const : 'retrieval' as const }
+  const mode = reuse ? replay.mode : useFull ? 'full' : 'retrieval'
+  return { messages, checkpoint: history.checkpoint, evidence: [...carried, ...evidence], newEvidence: evidence, mode, reused: Boolean(reuse) }
 }

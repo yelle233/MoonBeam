@@ -29,6 +29,10 @@ const api: BanduApi = {
   listReadingDays: (month) => ipcRenderer.invoke('reading:list-days', month),
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) =>
     ipcRenderer.invoke('doc:save-chunks', docId, chunks),
+  getPdfIndexNextPage: (docId) => ipcRenderer.invoke('doc:pdf-index-next-page', docId),
+  appendPdfIndexBatch: (docId, firstPage, pages, totalPages) =>
+    ipcRenderer.invoke('doc:pdf-index-append', docId, firstPage, pages, totalPages),
+  getPdfOutlineContext: (docId) => ipcRenderer.invoke('doc:pdf-outline-context', docId),
   searchDocChunks: (docId: string, query: string, limit?: number) =>
     ipcRenderer.invoke('doc:search-chunks', docId, query, limit),
   updateScrollPos: (docId, scrollPos, pdfPage, readingPercent) =>

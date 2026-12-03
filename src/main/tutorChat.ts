@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto'
 import { DEFAULT_PROMPTS } from '../shared/defaultPrompts'
-import type { LlmStreamEvent, TutorRequest } from '../shared/types'
+import type { LlmChatMessagePayload, LlmStreamEvent, TutorRequest } from '../shared/types'
 import type { LibraryDatabase } from './db'
 import type { LlmGateway } from './llm'
 import type { SettingsStore } from './settings'
@@ -47,38 +48,50 @@ export class TutorChat {
       }
       const config = this.settings.getRuntimeConfig()
       const budget = tutorBudget(config.model, config.maxTokens, Boolean(req.imagePath), req.enableWebSearch)
-      const history = this.db.listChatMessages(session.id)
+      const rawHistory = this.db.getTutorHistory(session.id)
+      // A canceled or failed question remains visible but is not reintroduced to the model.
+      const history = rawHistory.filter((message, i) => message.role === 'assistant' || rawHistory[i + 1]?.role === 'assistant')
       let query = `${question} ${clipText(req.quoteText ?? '', 180)}`
       if (/^(?:那|这|它|刚才|继续|what about|why\??$|continue)/i.test(question)) {
         const previous = [...history].reverse().find((message) => message.role === 'user')
         if (previous) query = `${clipText(previous.content, 140)} ${query}`
       }
-      const chunks = this.db.getChunks(doc.id)
-      const { messages, checkpoint, evidence, mode } = buildTutorContext({
+      const instruction = this.settings.getPublicSettings().customPrompts.ask.trim() || DEFAULT_PROMPTS.ask
+      const replayKey = createHash('sha256').update(JSON.stringify([
+        doc.fileHash, config.baseUrl, config.model, instruction, req.includeFullText,
+        doc.format === 'pdf' && this.db.getPdfIndexNextPage(doc.id) > 1
+      ])).digest('hex')
+      const saved = this.db.getTutorReplay(session.id)
+      const document = this.db.getTutorChunks(doc.id, req.includeFullText, Math.floor(budget.inputBudget * 0.55))
+      const { messages, checkpoint, evidence, newEvidence, mode, reused } = buildTutorContext({
         title: doc.title,
-        instruction: this.settings.getPublicSettings().customPrompts.ask.trim() || DEFAULT_PROMPTS.ask,
+        instruction,
         outline: doc.outlineMd,
-        chunks,
+        chunks: document.chunks,
         history,
-        includeFullText: req.includeFullText,
+        includeFullText: document.allowFullText,
+        replay: saved?.key === replayKey ? saved : null,
+        evidenceBudget: Math.floor(budget.inputBudget * 0.30),
         inputBudget: budget.inputBudget,
         checkpoint: session.checkpoint,
         question,
         quote: req.quoteText,
         priorExplanation: req.priorExplanation,
         currentPage: req.currentPage,
+        nearby: req.currentPage == null ? undefined : this.db.getPageChunks(doc.id, req.currentPage, 3),
+        neighbors: (indices) => this.db.getNeighborChunks(doc.id, indices),
         retrieve: () => this.db.searchChunks(doc.id, query, 5)
       })
       const user = this.db.addChatMessage({
         sessionId: session.id, role: 'user', content: question,
         quoteText: req.quoteText, imagePath: req.imagePath
       })
-      this.db.saveChatCheckpoint(session.id, checkpoint)
       emit({ requestId: req.requestId, type: 'chat-message', message: user })
       emit({
         requestId: req.requestId, type: 'status',
         status: mode === 'full' ? '正在结合全文回答…' : `正在结合 ${evidence.length} 段原文回答…`
       })
+      let prepared: LlmChatMessagePayload[] | null = null
       await this.llm.streamChat({
         requestId: req.requestId,
         messages,
@@ -87,6 +100,7 @@ export class TutorChat {
         searchQuery: clipText(`${doc.title} ${question}`, 320),
         maxTokens: budget.maxTokens,
         webContextBytes: budget.webBudget,
+        inputBudget: budget.inputBudget + budget.webBudget + (req.enableWebSearch ? 12 : 0),
         usageRequested: true
       }, (event) => {
         if (this.active.get(req.requestId) !== session.id) return
@@ -101,10 +115,17 @@ export class TutorChat {
               sessionId: session.id, role: 'assistant', content: event.fullText,
               quoteText: user.quoteText, imagePath: user.imagePath,
               sources: event.sources,
-              evidence: (mode === 'full' ? evidence.filter((item) => indices.has(item.index)) : evidence)
+              evidence: (mode === 'full' ? evidence.filter((item) => indices.has(item.index))
+                : evidence.filter((item) => indices.has(item.index) || newEvidence.includes(item)))
                 .map((item) => ({ ...item, excerpt: clipText(item.excerpt, 800) })),
               usage: event.usage ? { ...event.usage, model: config.model } : undefined
-            })
+            }, prepared ? {
+              key: replayKey,
+              mode,
+              messages: [...prepared, { role: 'assistant', content: event.fullText }],
+              evidence: evidence.map((item) => ({ ...item, excerpt: clipText(item.excerpt, 800) })),
+              generation: (saved?.generation ?? 0) + (reused ? 0 : 1)
+            } : null, checkpoint)
             emit({ requestId: req.requestId, type: 'chat-message', message: answer })
           } catch (error) {
             fail(error)
@@ -112,6 +133,11 @@ export class TutorChat {
           }
         }
         emit(event)
+      }, (wire) => {
+        // Do not persist or resend screenshot data across turns. Text and web evidence replay exactly.
+        if (!req.imagePath && wire.every((message) => typeof message.content === 'string')) {
+          prepared = wire.map((message) => ({ role: message.role, content: message.content as string }))
+        }
       })
     } catch (error) {
       if (this.active.get(req.requestId) === req.sessionId) fail(error)
