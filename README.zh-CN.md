@@ -122,10 +122,10 @@
 
 | 平台 | 安装包文件 | 安装方式 |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `MoonBeam-*-windows-x64.exe` | 双击运行安装向导即可。 |
-| **macOS Apple 芯片** | `MoonBeam-*-macos-arm64.dmg` / `.zip` | 打开 DMG（或解压 ZIP），将 `MoonBeam.app` 拖入「应用程序」。 |
-| **macOS Intel 芯片** | `MoonBeam-*-macos-x64.dmg` / `.zip` | 打开 DMG（或解压 ZIP），将 `MoonBeam.app` 拖入「应用程序」。 |
-| **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)** | `MoonBeam-*-linux-amd64.deb` | 在下载目录运行 `sudo apt install ./MoonBeam-*-linux-amd64.deb`。 |
+| **Windows 10/11 (x64)** | `MoonBeam-1.0.4-windows-x64.exe` | 双击运行安装向导即可。 |
+| **macOS Apple 芯片** | `MoonBeam-1.0.4-macos-arm64.dmg` / `.zip` | 打开 DMG（或解压 ZIP），将 `MoonBeam.app` 拖入「应用程序」。 |
+| **macOS Intel 芯片** | `MoonBeam-1.0.4-macos-x64.dmg` / `.zip` | 打开 DMG（或解压 ZIP），将 `MoonBeam.app` 拖入「应用程序」。 |
+| **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)** | `MoonBeam-1.0.4-linux-amd64.deb` | 在下载目录运行 `sudo apt install ./MoonBeam-1.0.4-linux-amd64.deb`。 |
 
 > 离线阅读、划词高亮、手写笔记、目录导航与导出 Markdown 均可直接使用，无需配置 AI 模型。
 
@@ -229,7 +229,7 @@ npm run build:linux       # 构建 Ubuntu / Debian amd64 安装包（.deb）
 <summary><strong>查看 CI 与版本发布流程</strong></summary>
 
 - 推送到 `main`、`dev` 或 `fix/**`，或向 `main` / `dev` 提交 PR 时，GitHub Actions 会自动执行类型检查、全部冒烟测试及四平台打包（Linux 端会在 Ubuntu 22.04 / 24.04 / 26.04 容器内并行验证安装、动态库、AppArmor 与 `apt purge`）。
-- 发布正式版本时，同步更新 `package.json` 与 `package-lock.json` 的 `version`，并在 `main` 推送匹配的 `v` Tag（例如 `v1.0.4`），待四端全部构建通过且 6 份安装包齐全后自动发布 GitHub Release。
+- 发布正式版本时，同步更新 `package.json` 与 `package-lock.json` 的 `version`，并在 `main` 推送匹配的 `v` Tag（例如 `v1.0.5`），待四端全部构建通过且 6 份安装包齐全后自动发布 GitHub Release。
 
 </details>
 
