@@ -108,6 +108,81 @@ const CJK_CHAR_RE = /[\u3000-\u303F\u4E00-\u9FFF\uFF00-\uFFEF]/
 const UNICODE_PUNCT_RE = /[\p{P}\p{S}]/u
 
 /**
+ * Converts Obsidian internal heading wikilinks (`[[#Heading]]`, `[[#Heading|Alias]]`) into
+ * clean clickable internal anchor links, and gracefully unwraps cross-document `[[Doc]]` syntax.
+ * Must be called while code blocks and LaTeX math are already replaced with placeholders.
+ */
+export function normalizeObsidianWikiLinks(mdText: string): string {
+  return mdText.replace(/(?<!!)(?<!\\)\[\[([^\n\]]+?)\]\]/g, (full, rawInner: string) => {
+    const inner = rawInner.trim()
+    if (!inner) return full
+    const pipeIdx = inner.indexOf('|')
+    const rawTarget = (pipeIdx >= 0 ? inner.slice(0, pipeIdx) : inner).trim()
+    const rawAlias = pipeIdx >= 0 ? inner.slice(pipeIdx + 1).trim() : ''
+    if (!rawTarget) return full
+
+    if (rawTarget.startsWith('#')) {
+      const headingTarget = rawTarget.replace(/^#+/, '').trim()
+      if (!headingTarget) return full
+      const label = rawAlias || headingTarget
+      const encodedHref = encodeURIComponent(headingTarget)
+      return `<a class="mb-internal-link" href="#${encodedHref}" data-heading-target="${escapeHtml(headingTarget)}">${escapeHtml(label)}</a>`
+    }
+
+    const label = rawAlias || rawTarget
+    return `<span class="mb-wikilink-unresolved" title="跨文档引用：${escapeHtml(rawTarget)}">${escapeHtml(label)}</span>`
+  })
+}
+
+function normalizeHeadingExactKey(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim().toLowerCase()
+}
+
+function normalizeHeadingCompactKey(raw: string): string {
+  return raw.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '')
+}
+
+function resolveTocHeadingId(
+  rawTarget: string,
+  exactMap: Map<string, string>,
+  compactMap: Map<string, string>,
+  toc: TocItem[]
+): string | null {
+  const candidates = new Set<string>()
+  const trimmed = rawTarget.replace(/^#+/, '').trim()
+  if (!trimmed) return null
+  candidates.add(trimmed)
+  try {
+    const decoded = decodeURIComponent(trimmed)
+    if (decoded) candidates.add(decoded)
+  } catch {
+    // ignore malformed percent encoding
+  }
+
+  for (const cand of candidates) {
+    const exact = exactMap.get(normalizeHeadingExactKey(cand))
+    if (exact) return exact
+  }
+  for (const cand of candidates) {
+    const compact = normalizeHeadingCompactKey(cand)
+    if (compact) {
+      const hit = compactMap.get(compact)
+      if (hit) return hit
+    }
+  }
+  for (const cand of candidates) {
+    const compact = normalizeHeadingCompactKey(cand)
+    if (compact.length >= 4) {
+      const prefixMatches = toc.filter((t) =>
+        normalizeHeadingCompactKey(t.title).startsWith(compact)
+      )
+      if (prefixMatches.length === 1) return prefixMatches[0].id
+    }
+  }
+  return null
+}
+
+/**
  * Resolves CommonMark flanking-delimiter failures around CJK characters and full-width/adjacent
  * punctuation (e.g. `中文**“关键词”**`, `**（补充说明）**`, `**概念：**说明`).
  * Must be called while code blocks and LaTeX math are already replaced with placeholders.
@@ -302,8 +377,9 @@ export function renderMarkdownWithMath(mdSource: string): string {
     return placeholder
   })
 
-  // 4.5 Fix CJK / full-width punctuation bold boundaries while code & math are still protected
+  // 4.5 Fix CJK / full-width punctuation bold boundaries & Obsidian [[#Heading]] internal links
   text = normalizeCjkBoldEmphasis(text)
+  text = normalizeObsidianWikiLinks(text)
 
   // 5. Restore code tokens so marked parses code blocks natively
   for (const token of codeTokens) {
@@ -396,6 +472,32 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
   }
 
   processNodeList(root)
+
+  // Resolve internal heading links (Obsidian [[#Heading]] and standard Markdown [text](#anchor))
+  const exactHeadingMap = new Map<string, string>()
+  const compactHeadingMap = new Map<string, string>()
+  for (const item of toc) {
+    const exactKey = normalizeHeadingExactKey(item.title)
+    if (exactKey && !exactHeadingMap.has(exactKey)) exactHeadingMap.set(exactKey, item.id)
+    const compactKey = normalizeHeadingCompactKey(item.title)
+    if (compactKey && !compactHeadingMap.has(compactKey)) compactHeadingMap.set(compactKey, item.id)
+  }
+
+  root.querySelectorAll('a[data-heading-target], a[href^="#"]').forEach((anchorEl) => {
+    const rawTarget =
+      anchorEl.getAttribute('data-heading-target') ??
+      anchorEl.getAttribute('href')?.slice(1) ??
+      ''
+    const resolvedId = resolveTocHeadingId(rawTarget, exactHeadingMap, compactHeadingMap, toc)
+    anchorEl.classList.add('mb-internal-link')
+    if (resolvedId) {
+      anchorEl.setAttribute('data-toc-id', resolvedId)
+      anchorEl.setAttribute('href', `#${resolvedId}`)
+      anchorEl.classList.remove('is-unresolved')
+    } else {
+      anchorEl.classList.add('is-unresolved')
+    }
+  })
 
   // Group blocks into chunks (~600-900 chars) while preserving heading boundaries
   const chunks: DocChunkInput[] = []

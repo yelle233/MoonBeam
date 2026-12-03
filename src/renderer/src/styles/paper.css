@@ -154,6 +154,36 @@
   text-underline-offset: 3px;
 }
 
+.prose-paper a.mb-internal-link,
+.prose-compact a.mb-internal-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background-color 0.14s ease;
+}
+
+.prose-paper a.mb-internal-link:hover,
+.prose-compact a.mb-internal-link:hover {
+  background: var(--accent-soft);
+  text-decoration-style: solid;
+}
+
+.prose-paper a.mb-internal-link.is-unresolved,
+.prose-compact a.mb-internal-link.is-unresolved {
+  color: var(--text-secondary);
+  text-decoration-style: dashed;
+  opacity: 0.78;
+}
+
+.mb-wikilink-unresolved {
+  color: var(--text-secondary);
+  border-bottom: 1px dashed var(--border-strong);
+  padding: 0 2px;
+}
+
 .bandu-math-block {
   margin: 1.35em 0;
   padding: 12px 14px;

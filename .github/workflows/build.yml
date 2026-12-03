@@ -2,11 +2,15 @@ name: Build Desktop Packages
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main, dev, 'fix/**']
     tags: ['v*']
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 permissions:
   contents: read
@@ -87,22 +91,29 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
+          set -euo pipefail
           packages=(dist/*.deb)
           test "${#packages[@]}" = 1
           test "$(dpkg-deb --field "${packages[0]}" Architecture)" = amd64
-          for ubuntu in 22.04 24.04 26.04; do
+          deb_name="$(basename "${packages[0]}")"
+
+          log_dir="$(mktemp -d)"
+          trap 'rm -rf "$log_dir"' EXIT
+
+          verify_ubuntu() {
+            local ubuntu="$1"
             echo "Testing Ubuntu $ubuntu"
             docker run --rm -i \
               -v "$GITHUB_WORKSPACE/dist:/dist:ro" \
               -v /etc/ssl/certs/ca-certificates.crt:/etc/ssl/runner-ca.crt:ro \
-              "ubuntu:$ubuntu" bash -eu -s -- "$(basename "${packages[0]}")" <<'VERIFY_DEB'
+              "ubuntu:$ubuntu" bash -eu -s -- "$deb_name" <<'VERIFY_DEB'
           export DEBIAN_FRONTEND=noninteractive
           for source in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
             if [ -f "$source" ]; then
               sed -i -E 's#https?://(archive|security)\.ubuntu\.com/ubuntu#https://azure.archive.ubuntu.com/ubuntu#g' "$source"
             fi
           done
-          printf 'Acquire::https::CaInfo "/etc/ssl/runner-ca.crt";\nAcquire::Retries "5";\nAcquire::https::Timeout "20";\n' > /etc/apt/apt.conf.d/99ci-https
+          printf 'Acquire::https::CaInfo "/etc/ssl/runner-ca.crt";\nAcquire::Retries "5";\nAcquire::https::Timeout "20";\nAcquire::Languages "none";\n' > /etc/apt/apt.conf.d/99ci-https
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends apparmor >/dev/null
           apt-get install -y -qq --no-install-recommends "/dist/$1"
@@ -127,7 +138,29 @@ jobs:
             fi
           done
           VERIFY_DEB
+          }
+
+          tags=(22.04 24.04 26.04)
+          pids=()
+          for ubuntu in "${tags[@]}"; do
+            verify_ubuntu "$ubuntu" >"$log_dir/$ubuntu.log" 2>&1 &
+            pids+=("$!")
           done
+
+          failed=0
+          for i in "${!tags[@]}"; do
+            ubuntu="${tags[$i]}"
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::Ubuntu $ubuntu (exit $status)"
+            cat "$log_dir/$ubuntu.log"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::Ubuntu $ubuntu verification failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
       - name: Stage packages
         env:

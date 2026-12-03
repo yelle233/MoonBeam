@@ -1533,3 +1533,43 @@ test('Markdown extended syntax (#28): Callouts, CJK bold emphasis boundaries, an
   assert.ok(flowSrc.includes('renderMermaidInContainer') && mdViewSrc.includes('renderMermaidInContainer'))
   assert.ok(paperCss.includes('.mb-callout') && paperCss.includes('.mb-mermaid-block'))
 })
+
+test('Obsidian [[#Heading]] internal heading links & standard # anchors render cleanly and wire to virtualized TOC jumps', async () => {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const md = [
+      '[[#第 1 章｜导航系统全景：机器人如何从起点走到终点]]',
+      '[[#第 1 章｜导航系统全景：机器人如何从起点走到终点|查看全景]]',
+      '[[其他文档|跨文档引用]]',
+      '`[[#代码块中不转换]]`',
+      '![[embed-not-wikilink.png]]'
+    ].join('\n\n')
+    const html = renderMarkdownWithMath(md)
+
+    assert.ok(
+      html.includes('class="mb-internal-link"') &&
+        html.includes('data-heading-target="第 1 章｜导航系统全景：机器人如何从起点走到终点"') &&
+        html.includes('>第 1 章｜导航系统全景：机器人如何从起点走到终点</a>'),
+      'Obsidian [[#Heading]] should render as clean internal link'
+    )
+    assert.ok(html.includes('>查看全景</a>'), 'Obsidian [[#Heading|Alias]] should display alias text')
+    assert.ok(!html.includes('[[#第 1 章'), 'Raw [[#...]] brackets should not leak into rendered text')
+    assert.ok(html.includes('class="mb-wikilink-unresolved"') && html.includes('>跨文档引用</span>'))
+    assert.ok(html.includes('<code>[[#代码块中不转换]]</code>'), 'Inline code must preserve literal [[#...]]')
+    assert.ok(html.includes('![[embed-not-wikilink.png]]'), 'Image embeds ![[...]] must not be matched as heading links')
+  } finally {
+    await server.close()
+  }
+
+  const parserSrc = fs.readFileSync(path.resolve('src/renderer/src/engine/docParser.ts'), 'utf8')
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  const buildYml = fs.readFileSync(path.resolve('.github/workflows/build.yml'), 'utf8')
+  assert.ok(parserSrc.includes('resolveTocHeadingId') && parserSrc.includes('data-toc-id'))
+  assert.ok(flowSrc.includes('jumpToHeadingId') && flowSrc.includes("getAttribute('data-toc-id')"))
+  assert.ok(buildYml.includes("'fix/**'") && buildYml.includes('verify_ubuntu'))
+})

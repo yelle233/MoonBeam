@@ -575,42 +575,50 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     setJumpSeq((n) => n + 1)
   }, [jumpTarget, isVirtualized, sections])
 
+  const jumpToHeadingId = useCallback(
+    (headingId: string, nonce = Date.now()): void => {
+      const prose = proseRef.current
+      if (!prose) return
+      if (!isVirtualized) {
+        const target = prose.querySelector(`#${CSS.escape(headingId)}`)
+        if (target) scrollToHeadingEl(target, stageRef.current)
+        return
+      }
+      const existingTarget = prose.querySelector(`#${CSS.escape(headingId)}`)
+      if (existingTarget) {
+        pendingJumpRef.current = null
+        isProgrammaticScrollRef.current = false
+        setPinnedSectionIndex(null)
+        scrollToHeadingEl(existingTarget, stageRef.current)
+        return
+      }
+
+      const secIdx = findSectionForHeadingId(sections, headingId)
+      if (secIdx < 0) return
+      const stage = stageRef.current
+      if (stage) {
+        const proseTop = prose.offsetTop
+        const approxTop = Math.max(0, proseTop + (metricsRef.current.offsets[secIdx] ?? 0) - 20)
+        isProgrammaticScrollRef.current = true
+        stage.scrollTo({ top: approxTop, behavior: 'instant' })
+      }
+      pendingJumpRef.current = {
+        kind: 'toc',
+        headingId,
+        secIdx,
+        nonce
+      }
+      setPinnedSectionIndex(secIdx)
+      setJumpSeq((n) => n + 1)
+    },
+    [isVirtualized, sections]
+  )
+
   // Handle TOC heading jump
   useEffect(() => {
-    if (!tocJumpTarget || !proseRef.current) return
-    const prose = proseRef.current
-    if (!isVirtualized) {
-      const target = prose.querySelector(`#${CSS.escape(tocJumpTarget.headingId)}`)
-      if (target) scrollToHeadingEl(target, stageRef.current)
-      return
-    }
-    const existingTarget = prose.querySelector(`#${CSS.escape(tocJumpTarget.headingId)}`)
-    if (existingTarget) {
-      pendingJumpRef.current = null
-      isProgrammaticScrollRef.current = false
-      setPinnedSectionIndex(null)
-      scrollToHeadingEl(existingTarget, stageRef.current)
-      return
-    }
-
-    const secIdx = findSectionForHeadingId(sections, tocJumpTarget.headingId)
-    if (secIdx < 0) return
-    const stage = stageRef.current
-    if (stage) {
-      const proseTop = prose.offsetTop
-      const approxTop = Math.max(0, proseTop + (metricsRef.current.offsets[secIdx] ?? 0) - 20)
-      isProgrammaticScrollRef.current = true
-      stage.scrollTo({ top: approxTop, behavior: 'instant' })
-    }
-    pendingJumpRef.current = {
-      kind: 'toc',
-      headingId: tocJumpTarget.headingId,
-      secIdx,
-      nonce: tocJumpTarget.nonce
-    }
-    setPinnedSectionIndex(secIdx)
-    setJumpSeq((n) => n + 1)
-  }, [tocJumpTarget, isVirtualized, sections])
+    if (!tocJumpTarget) return
+    jumpToHeadingId(tocJumpTarget.headingId, tocJumpTarget.nonce)
+  }, [tocJumpTarget, jumpToHeadingId])
 
   const handleScroll = (): void => {
     const stage = stageRef.current
@@ -827,10 +835,28 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       }
     }
 
-    const link = target.closest('a')
-    if (link && link.href && /^https?:\/\//i.test(link.href)) {
-      e.preventDefault()
-      void window.api.openExternal(link.href)
+    const link = target.closest('a') as HTMLAnchorElement | null
+    if (link) {
+      const tocId = link.getAttribute('data-toc-id')
+      if (tocId) {
+        e.preventDefault()
+        jumpToHeadingId(tocId)
+        return
+      }
+      const rawHref = link.getAttribute('href') ?? ''
+      if (rawHref.startsWith('#')) {
+        e.preventDefault()
+        const fragment = rawHref.slice(1)
+        if (fragment) {
+          const directTarget = proseRef.current?.querySelector(`#${CSS.escape(fragment)}`)
+          if (directTarget) scrollToHeadingEl(directTarget, stageRef.current)
+        }
+        return
+      }
+      if (link.href && /^https?:\/\//i.test(link.href)) {
+        e.preventDefault()
+        void window.api.openExternal(link.href)
+      }
     }
   }
 
