@@ -196,6 +196,17 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     setSavedNotice(false)
     setIsStreaming(true)
 
+    window.dispatchEvent(
+      new CustomEvent('moonbeam:popover-action', {
+        detail: {
+          mode: targetMode,
+          quote: selection.quote,
+          docId,
+          docTitle
+        }
+      })
+    )
+
     if (targetMode === 'translate') {
       await window.api.startLlmStream({
         requestId,

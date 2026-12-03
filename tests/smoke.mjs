@@ -2278,6 +2278,12 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
 
     manager.uninstall('moonbeam-reading-companion')
     assert.equal(manager.listInstalled().length, 0)
+
+    const rightDrawerSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
+    assert.ok(!rightDrawerSrc.includes('window.confirm'), 'RightDrawer must not block Electron focus with window.confirm')
+    assert.ok(rightDrawerSrc.includes('confirmDeleteSession') && rightDrawerSrc.includes('is-confirming'))
+    const popoverSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
+    assert.ok(popoverSrc.includes('moonbeam:popover-action'))
   } finally {
     await server.close()
     fs.rmSync(tempPluginsDir, { recursive: true, force: true })

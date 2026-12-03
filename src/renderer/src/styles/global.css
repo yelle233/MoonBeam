@@ -1894,3 +1894,22 @@ button {
   font-size: 13px;
   color: var(--text-muted);
 }
+
+.tutor-session-delete {
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.tutor-session-delete:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.tutor-session-delete.is-confirming {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, transparent);
+  font-weight: 600;
+  padding: 0 9px;
+  white-space: nowrap;
+}

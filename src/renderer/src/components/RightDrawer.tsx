@@ -155,9 +155,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
   const [editingNoteText, setEditingNoteText] = useState('')
+  const [confirmDeleteSession, setConfirmDeleteSession] = useState(false)
 
   const activeReqRef = useRef<string | null>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
+  const deleteSessionBtnRef = useRef<HTMLButtonElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const clearAttachmentRef = useRef(onClearAttachedContext)
   useEffect(() => { clearAttachmentRef.current = onClearAttachedContext }, [onClearAttachedContext])
@@ -188,6 +191,33 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     })
     return () => { disposed = true }
   }, [activeDoc?.id])
+
+  useEffect(() => {
+    setConfirmDeleteSession(false)
+  }, [sessionId, activeDoc?.id])
+
+  useEffect(() => {
+    if (!confirmDeleteSession) return
+    const timer = window.setTimeout(() => setConfirmDeleteSession(false), 4000)
+    const onPointerDown = (e: PointerEvent): void => {
+      if (e.target instanceof Node && !deleteSessionBtnRef.current?.contains(e.target)) {
+        setConfirmDeleteSession(false)
+      }
+    }
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.stopPropagation()
+        setConfirmDeleteSession(false)
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [confirmDeleteSession])
 
   useEffect(() => {
     if (!sessionId || sessionId === loadedSessionId) return
@@ -256,7 +286,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
   const updateSessions = async (action: 'create' | 'archive' | 'delete'): Promise<void> => {
     if (!activeDoc || sessionOpRef.current) return
-    if (action === 'delete' && !window.confirm('永久删除此会话及其聊天记录？')) return
+    setConfirmDeleteSession(false)
     handleStop()
     sessionOpRef.current = true
     setChangingSession(true)
@@ -280,7 +310,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           if (!mountedRef.current) return
           const remaining = sessions.filter((item) => item.id !== session.id)
           setSessions(remaining)
-          selectSession(remaining.find((item) => item.archivedAt == null)?.id ?? '')
+          const nextId = remaining.find((item) => item.archivedAt == null)?.id ?? ''
+          selectSession(nextId, nextId === '')
+          requestAnimationFrame(() => {
+            composerRef.current?.focus()
+          })
         }
       }
     } catch (error) {
@@ -655,9 +689,24 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                     aria-label={session.archivedAt != null ? '恢复会话' : '归档会话'}>
                     {session.archivedAt != null ? <ArchiveRestore size={13} /> : <Archive size={13} />}
                   </button>
-                  <button className="icon-btn" disabled={changingSession} onClick={() => void updateSessions('delete')}
-                    title="删除会话" aria-label="删除会话">
+                  <button
+                    ref={deleteSessionBtnRef}
+                    type="button"
+                    className={`icon-btn tutor-session-delete${confirmDeleteSession ? ' is-confirming' : ''}`}
+                    disabled={changingSession}
+                    onClick={() => {
+                      if (!confirmDeleteSession) {
+                        setConfirmDeleteSession(true)
+                        return
+                      }
+                      setConfirmDeleteSession(false)
+                      void updateSessions('delete')
+                    }}
+                    title={confirmDeleteSession ? '再次点击确认删除此会话' : '删除会话'}
+                    aria-label={confirmDeleteSession ? '确认删除会话' : '删除会话'}
+                  >
                     <Trash2 size={13} />
+                    {confirmDeleteSession && <span>确认删除</span>}
                   </button>
                 </>
               )}
@@ -930,6 +979,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
             <div style={{ display: 'flex', gap: 6, alignItems: 'flex-end' }}>
               <textarea
+                ref={composerRef}
                 className="form-textarea"
                 rows={2}
                 placeholder={readOnly
