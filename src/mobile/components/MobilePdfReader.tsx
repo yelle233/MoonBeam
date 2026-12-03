@@ -1,0 +1,709 @@
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { TextLayer } from 'pdfjs-dist'
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
+import type {
+  DocChunkInput,
+  DocumentAnchor,
+  NoteRecord,
+  PdfLayoutMode,
+  ReadingPosition,
+  TocItem
+} from '../../shared/types'
+import { extractSurroundingContext } from '../../renderer/src/engine/docParser'
+import { getDocument } from '../../renderer/src/engine/pdf'
+import {
+  calculateReadingPercent,
+  getRestoredScrollTop,
+  getScrollReadingPercent
+} from '../../renderer/src/engine/readingPercent'
+import { useScrollSave } from '../../renderer/src/engine/useScrollSave'
+import type { MobileTextSelection } from './MobileFlowReader'
+
+interface PageMeta {
+  pageNumber: number
+  width: number
+  height: number
+}
+
+interface MobilePdfReaderProps {
+  docId: string
+  zoom: number
+  fitWidth: boolean
+  layoutMode: PdfLayoutMode
+  initialScrollPos: number
+  initialPdfPage: number
+  initialReadingPercent: number | null
+  notes: NoteRecord[]
+  jumpTarget: { anchor: DocumentAnchor; noteId?: string; nonce: number } | null
+  pageJumpRequest: { page: number; nonce: number } | null
+  onZoomChange: (nextZoom: number) => void
+  onFitZoomChange?: (zoom: number) => void
+  onParsed: (
+    toc: TocItem[],
+    chunks: DocChunkInput[] | null,
+    totalPages: number,
+    persistChunks?: boolean
+  ) => void
+  onCurrentPageChange: (page: number) => void
+  onSelectText: (payload: MobileTextSelection | null) => void
+  onNoteTap: (noteId: string) => void
+  onCenterTap: () => void
+  onScrollSave: (position: ReadingPosition) => void
+}
+
+const EMPTY_NOTES: NoteRecord[] = []
+
+function findHitNoteRect(pageNotes: NoteRecord[], nx: number, ny: number): NoteRecord | null {
+  const pad = 0.012
+  for (const note of pageNotes) {
+    if (note.anchor?.kind !== 'pdf') continue
+    for (const r of note.anchor.rects) {
+      if (nx >= r.x - pad && nx <= r.x + r.w + pad && ny >= r.y - pad && ny <= r.y + r.h + pad) {
+        return note
+      }
+    }
+  }
+  return null
+}
+
+const MobilePdfPageView: React.FC<{
+  pdf: PDFDocumentProxy
+  meta: PageMeta
+  zoom: number
+  forceVisible?: boolean
+  pageNotes: NoteRecord[]
+  flashNoteId: string | null
+  registerShellRef: (pageNumber: number, el: HTMLDivElement | null) => void
+  onNoteTap: (noteId: string) => void
+  onCenterTap: () => void
+}> = React.memo(({
+  pdf,
+  meta,
+  zoom,
+  forceVisible,
+  pageNotes,
+  flashNoteId,
+  registerShellRef,
+  onNoteTap,
+  onCenterTap
+}) => {
+  const shellRef = useRef<HTMLDivElement>(null)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const textLayerRef = useRef<HTMLDivElement>(null)
+  const [isVisible, setIsVisible] = useState(Boolean(forceVisible) || meta.pageNumber <= 2)
+
+  const displayWidth = Math.round(meta.width * zoom)
+  const displayHeight = Math.round(meta.height * zoom)
+
+  useEffect(() => {
+    if (forceVisible) setIsVisible(true)
+  }, [forceVisible])
+
+  useLayoutEffect(() => {
+    registerShellRef(meta.pageNumber, shellRef.current)
+    return () => registerShellRef(meta.pageNumber, null)
+  }, [meta.pageNumber, registerShellRef])
+
+  useEffect(() => {
+    const el = shellRef.current
+    if (!el || forceVisible) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          setIsVisible(entry.isIntersecting)
+        }
+      },
+      { rootMargin: '700px 300px' }
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [forceVisible])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const textLayerEl = textLayerRef.current
+    if (!isVisible) {
+      if (canvas && (canvas.width > 0 || canvas.height > 0)) {
+        canvas.width = 0
+        canvas.height = 0
+      }
+      if (textLayerEl && textLayerEl.childNodes.length > 0) {
+        textLayerEl.innerHTML = ''
+      }
+      return
+    }
+
+    let cancelled = false
+    let renderTask: ReturnType<PDFPageProxy['render']> | null = null
+    let textLayerInstance: TextLayer | null = null
+
+    ;(async () => {
+      try {
+        const page = await pdf.getPage(meta.pageNumber)
+        if (cancelled) return
+        const viewport = page.getViewport({ scale: zoom })
+        const dpr = Math.min(window.devicePixelRatio || 1, 2.25)
+        const curCanvas = canvasRef.current
+        const curTextLayer = textLayerRef.current
+        if (!curCanvas || !curTextLayer) return
+
+        curCanvas.width = Math.floor(viewport.width * dpr)
+        curCanvas.height = Math.floor(viewport.height * dpr)
+        curCanvas.style.width = `${viewport.width}px`
+        curCanvas.style.height = `${viewport.height}px`
+
+        const ctx = curCanvas.getContext('2d')
+        if (!ctx) return
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        renderTask = page.render({ canvasContext: ctx, viewport })
+        await renderTask.promise
+        if (cancelled) return
+
+        curTextLayer.innerHTML = ''
+        curTextLayer.style.setProperty('--scale-factor', String(viewport.scale))
+        const textContent = await page.getTextContent()
+        if (cancelled) return
+        textLayerInstance = new TextLayer({
+          textContentSource: textContent,
+          container: curTextLayer,
+          viewport
+        })
+        await textLayerInstance.render()
+      } catch {
+        // ignore cancelled render
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      renderTask?.cancel()
+      textLayerInstance?.cancel()
+    }
+  }, [isVisible, pdf, meta.pageNumber, zoom])
+
+  const handleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed) return
+    const shell = shellRef.current
+    if (shell && pageNotes.length > 0) {
+      const rect = shell.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        const hit = findHitNoteRect(
+          pageNotes,
+          (e.clientX - rect.left) / rect.width,
+          (e.clientY - rect.top) / rect.height
+        )
+        if (hit) {
+          onNoteTap(hit.id)
+          return
+        }
+      }
+    }
+    onCenterTap()
+  }
+
+  return (
+    <div
+      ref={shellRef}
+      className="pdf-page-shell"
+      style={{ width: displayWidth, height: displayHeight }}
+      data-page-number={meta.pageNumber}
+      onClick={handleClick}
+    >
+      <canvas ref={canvasRef} className="pdf-page-canvas" />
+      <div className="pdf-highlights-layer">
+        {pageNotes.map((note) => {
+          if (note.anchor?.kind !== 'pdf') return null
+          return note.anchor.rects.map((r, idx) => (
+            <div
+              key={`${note.id}-${idx}`}
+              className={`pdf-hl-box hl-${note.highlightColor || 'amber'} style-${
+                note.markStyle || 'highlight'
+              } ${flashNoteId === note.id ? 'flash' : ''}`}
+              style={{
+                left: `${r.x * 100}%`,
+                top: `${r.y * 100}%`,
+                width: `${r.w * 100}%`,
+                height: `${r.h * 100}%`
+              }}
+            />
+          ))
+        })}
+      </div>
+      <div ref={textLayerRef} className="pdf-text-layer" />
+      <span className="pdf-page-badge">{meta.pageNumber}</span>
+    </div>
+  )
+})
+
+MobilePdfPageView.displayName = 'MobilePdfPageView'
+
+export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
+  docId,
+  zoom,
+  fitWidth,
+  layoutMode,
+  initialScrollPos,
+  initialPdfPage,
+  initialReadingPercent,
+  notes,
+  jumpTarget,
+  pageJumpRequest,
+  onZoomChange,
+  onFitZoomChange,
+  onParsed,
+  onCurrentPageChange,
+  onSelectText,
+  onNoteTap,
+  onCenterTap,
+  onScrollSave
+}) => {
+  const stageRef = useRef<HTMLDivElement>(null)
+  const pageShellsRef = useRef<Map<number, HTMLDivElement>>(new Map())
+  const chunksRef = useRef<DocChunkInput[]>([])
+  const saveScroll = useScrollSave(onScrollSave)
+  const currentPageRef = useRef(initialPdfPage)
+  const lastScrollTopRef = useRef(-1)
+  const scrollRafRef = useRef<number | null>(null)
+  const restoredRef = useRef(false)
+  const pinchStartRef = useRef<{ dist: number; startZoom: number } | null>(null)
+  const onSelectTextRef = useRef(onSelectText)
+  onSelectTextRef.current = onSelectText
+
+  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null)
+  const [pagesMeta, setPagesMeta] = useState<PageMeta[]>([])
+  const [activePagedNumber, setActivePagedNumber] = useState(1)
+  const [stageInnerWidth, setStageInnerWidth] = useState(360)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [flashNoteId, setFlashNoteId] = useState<string | null>(null)
+
+  const registerShellRef = useCallback((pageNumber: number, el: HTMLDivElement | null) => {
+    if (el) pageShellsRef.current.set(pageNumber, el)
+    else pageShellsRef.current.delete(pageNumber)
+  }, [])
+
+  useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const measure = (): void => {
+      setStageInnerWidth(Math.max(260, stage.clientWidth - 16))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(stage)
+    return () => {
+      observer.disconnect()
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
+    }
+  }, [])
+
+  const widestPage = useMemo(
+    () => pagesMeta.reduce((w, p) => Math.max(w, p.width), 0),
+    [pagesMeta]
+  )
+  const refWidth = layoutMode === 'paged' ? pagesMeta[activePagedNumber - 1]?.width ?? widestPage : widestPage
+  const effectiveZoom =
+    fitWidth && stageInnerWidth > 0 && refWidth > 0
+      ? Math.min(2.6, Math.max(0.45, stageInnerWidth / refWidth))
+      : zoom
+
+  useEffect(() => {
+    onFitZoomChange?.(effectiveZoom)
+  }, [effectiveZoom, onFitZoomChange])
+
+  // Debounced touch text selection on PDF TextLayer
+  useEffect(() => {
+    let timer: number | null = null
+    const onSelChange = (): void => {
+      if (timer !== null) window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        const sel = window.getSelection()
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+          onSelectTextRef.current(null)
+          return
+        }
+        const range = sel.getRangeAt(0)
+        const el =
+          range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+            ? (range.commonAncestorContainer as HTMLElement)
+            : range.commonAncestorContainer.parentElement
+        const shell = el?.closest('.pdf-page-shell') as HTMLElement | null
+        if (!shell) {
+          onSelectTextRef.current(null)
+          return
+        }
+        const pageNumber = Number(shell.getAttribute('data-page-number') ?? '1')
+        const quote = sel.toString().replace(/\s+/g, ' ').trim()
+        if (!quote) {
+          onSelectTextRef.current(null)
+          return
+        }
+        const shellRect = shell.getBoundingClientRect()
+        const normRects = Array.from(range.getClientRects())
+          .filter((r) => r.width > 1 && r.height > 1)
+          .map((r) => ({
+            x: Number(((r.left - shellRect.left) / shellRect.width).toFixed(4)),
+            y: Number(((r.top - shellRect.top) / shellRect.height).toFixed(4)),
+            w: Number((r.width / shellRect.width).toFixed(4)),
+            h: Number((r.height / shellRect.height).toFixed(4))
+          }))
+        const chunks = chunksRef.current
+        onSelectTextRef.current({
+          quote,
+          anchor: { kind: 'pdf', pageNumber, rects: normRects, quote },
+          surroundingTranslate: extractSurroundingContext(chunks, quote, 'translate', pageNumber),
+          surroundingExplain: extractSurroundingContext(chunks, quote, 'explain', pageNumber)
+        })
+      }, 250)
+    }
+    document.addEventListener('selectionchange', onSelChange)
+    return () => {
+      if (timer !== null) window.clearTimeout(timer)
+      document.removeEventListener('selectionchange', onSelChange)
+    }
+  }, [])
+
+  // Load PDF document & reuse cached FTS5 chunks
+  useEffect(() => {
+    let cancelled = false
+    let task: ReturnType<typeof getDocument> | undefined
+    setLoading(true)
+    setLoadError(null)
+    setPagesMeta([])
+    setPdfDoc(null)
+    restoredRef.current = false
+
+    ;(async () => {
+      try {
+        const bytes = await window.api.readDocumentBytes(docId)
+        if (cancelled) return
+        task = getDocument({ data: bytes })
+        const loadedPdf = await task.promise
+        if (cancelled) return
+
+        const total = loadedPdf.numPages
+        const metas: PageMeta[] = []
+        for (let p = 1; p <= total; p++) {
+          const page = await loadedPdf.getPage(p)
+          const vp = page.getViewport({ scale: 1 })
+          metas.push({ pageNumber: p, width: vp.width, height: vp.height })
+        }
+        if (cancelled) return
+
+        const toc: TocItem[] = []
+        try {
+          const rawOutline = await loadedPdf.getOutline()
+          const flatten = async (
+            items: Awaited<ReturnType<PDFDocumentProxy['getOutline']>>,
+            level: number
+          ): Promise<void> => {
+            if (!items) return
+            for (const item of items) {
+              let pageNumber: number | undefined
+              if (item.dest) {
+                try {
+                  const destArray =
+                    typeof item.dest === 'string'
+                      ? await loadedPdf.getDestination(item.dest)
+                      : item.dest
+                  if (Array.isArray(destArray) && destArray[0]) {
+                    pageNumber = (await loadedPdf.getPageIndex(destArray[0])) + 1
+                  }
+                } catch {
+                  // ignore
+                }
+              }
+              toc.push({ id: `pdf-toc-${toc.length + 1}`, title: item.title || '未命名章节', level, pageNumber })
+              if (item.items?.length && level < 4) await flatten(item.items, level + 1)
+            }
+          }
+          await flatten(rawOutline, 1)
+        } catch {
+          // ignore
+        }
+
+        if (toc.length === 0) {
+          for (let p = 1; p <= Math.min(total, 60); p++) {
+            toc.push({ id: `pdf-page-${p}`, title: `第 ${p} 页`, level: 1, pageNumber: p })
+          }
+        }
+
+        if (cancelled) return
+        const startPage = Math.min(total, Math.max(1, initialPdfPage))
+        currentPageRef.current = startPage
+        setActivePagedNumber(startPage)
+        onCurrentPageChange(startPage)
+        setPdfDoc(loadedPdf)
+        setPagesMeta(metas)
+        setLoading(false)
+        onParsed(toc, null, total)
+
+        const cached = await window.api.getDocChunks(docId).catch(() => [])
+        if (cancelled) return
+        if (cached.length > 0) {
+          const mapped = cached.map((c) => ({
+            chunkIndex: c.chunkIndex,
+            pageNumber: c.pageNumber,
+            headingPath: c.headingPath,
+            content: c.content
+          }))
+          chunksRef.current = mapped
+          onParsed(toc, mapped, total, false)
+          return
+        }
+
+        const extracted: DocChunkInput[] = []
+        for (let p = 1; p <= total; p++) {
+          if (cancelled) return
+          try {
+            const page = await loadedPdf.getPage(p)
+            const tc = await page.getTextContent()
+            const text = tc.items
+              .map((it) => ('str' in it ? it.str : ''))
+              .join(' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+            if (text) {
+              extracted.push({
+                chunkIndex: extracted.length,
+                pageNumber: p,
+                headingPath: `第 ${p} 页`,
+                content: text
+              })
+            }
+          } catch {
+            // continue
+          }
+        }
+        if (!cancelled) {
+          chunksRef.current = extracted
+          onParsed(toc, extracted, total, true)
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : String(err))
+          setLoading(false)
+        }
+      }
+    })()
+
+    return () => {
+      cancelled = true
+      void task?.destroy().catch(() => undefined)
+    }
+  }, [docId])
+
+  useLayoutEffect(() => {
+    const stage = stageRef.current
+    if (!stage || !pagesMeta.length || restoredRef.current) return
+    restoredRef.current = true
+    if (layoutMode === 'scroll') {
+      const top = getRestoredScrollTop(stage, initialScrollPos, initialReadingPercent)
+      stage.scrollTo({ top, behavior: 'instant' })
+      lastScrollTopRef.current = stage.scrollTop
+    }
+  }, [initialReadingPercent, initialScrollPos, layoutMode, pagesMeta.length])
+
+  const goToPage = useCallback(
+    (pageNum: number) => {
+      if (!pagesMeta.length) return
+      const clamped = Math.min(Math.max(1, pageNum), pagesMeta.length)
+      if (layoutMode === 'paged') {
+        currentPageRef.current = clamped
+        setActivePagedNumber(clamped)
+        onCurrentPageChange(clamped)
+        stageRef.current?.scrollTo({ top: 0, behavior: 'instant' })
+        saveScroll(
+          { scrollPos: 0, pdfPage: clamped, readingPercent: calculateReadingPercent(clamped, pagesMeta.length) },
+          true
+        )
+        return
+      }
+      const shell = pageShellsRef.current.get(clamped)
+      const stage = stageRef.current
+      if (shell && stage) {
+        const sr = stage.getBoundingClientRect()
+        const pr = shell.getBoundingClientRect()
+        stage.scrollTo({ top: Math.max(0, pr.top - sr.top + stage.scrollTop - 60), behavior: 'smooth' })
+      }
+    },
+    [layoutMode, onCurrentPageChange, pagesMeta.length, saveScroll]
+  )
+
+  useEffect(() => {
+    if (pagesMeta.length > 0 && pageJumpRequest) goToPage(pageJumpRequest.page)
+  }, [pageJumpRequest, pagesMeta.length, goToPage])
+
+  useEffect(() => {
+    if (!pagesMeta.length || !jumpTarget || jumpTarget.anchor.kind !== 'pdf') return
+    goToPage(jumpTarget.anchor.pageNumber)
+    if (jumpTarget.noteId) {
+      setFlashNoteId(jumpTarget.noteId)
+      const t = window.setTimeout(() => setFlashNoteId(null), 1800)
+      return () => window.clearTimeout(t)
+    }
+    return undefined
+  }, [jumpTarget, pagesMeta.length, goToPage])
+
+  const findVisiblePage = (stage: HTMLDivElement): number => {
+    if (stage.scrollTop <= 0) return 1
+    const sr = stage.getBoundingClientRect()
+    const centerY = sr.top + sr.height * 0.35
+    let best = 1
+    let bestDist = Number.POSITIVE_INFINITY
+    for (const [num, el] of pageShellsRef.current.entries()) {
+      const r = el.getBoundingClientRect()
+      const dist = Math.abs(r.top + r.height * 0.5 - centerY)
+      if (dist < bestDist) {
+        bestDist = dist
+        best = num
+      }
+    }
+    return best
+  }
+
+  const handleScroll = (): void => {
+    const stage = stageRef.current
+    if (!stage || loading || loadError || layoutMode !== 'scroll') return
+    if (Math.abs(stage.scrollTop - lastScrollTopRef.current) < 1) return
+    lastScrollTopRef.current = stage.scrollTop
+    if (scrollRafRef.current !== null) return
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null
+      const cur = stageRef.current
+      if (!cur) return
+      const page = findVisiblePage(cur)
+      if (page !== currentPageRef.current) {
+        currentPageRef.current = page
+        setActivePagedNumber(page)
+        onCurrentPageChange(page)
+      }
+      saveScroll({
+        scrollPos: cur.scrollTop,
+        pdfPage: page,
+        readingPercent: getScrollReadingPercent(cur)
+      })
+    })
+  }
+
+  // Two-finger pinch zoom gesture
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>): void => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX
+      const dy = e.touches[0].clientY - e.touches[1].clientY
+      pinchStartRef.current = { dist: Math.hypot(dx, dy), startZoom: effectiveZoom }
+    }
+  }
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>): void => {
+    if (e.touches.length === 2 && pinchStartRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX
+      const dy = e.touches[0].clientY - e.touches[1].clientY
+      const dist = Math.hypot(dx, dy)
+      if (pinchStartRef.current.dist > 10) {
+        const next = Math.min(
+          2.6,
+          Math.max(0.5, Number((pinchStartRef.current.startZoom * (dist / pinchStartRef.current.dist)).toFixed(2)))
+        )
+        if (Math.abs(next - effectiveZoom) >= 0.06) {
+          onZoomChange(next)
+        }
+      }
+    }
+  }
+
+  const handleTouchEnd = (): void => {
+    pinchStartRef.current = null
+  }
+
+  const notesByPage = useMemo(() => {
+    const map = new Map<number, NoteRecord[]>()
+    for (const n of notes) {
+      if (n.anchor?.kind !== 'pdf') continue
+      const list = map.get(n.anchor.pageNumber)
+      if (list) list.push(n)
+      else map.set(n.anchor.pageNumber, [n])
+    }
+    return map
+  }, [notes])
+
+  const pagedMeta = pagesMeta[activePagedNumber - 1]
+
+  return (
+    <div
+      ref={stageRef}
+      className="m-pdf-stage"
+      onScroll={handleScroll}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+    >
+      {loading ? (
+        <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
+          正在加载 PDF 文档…
+        </div>
+      ) : loadError ? (
+        <div style={{ color: 'var(--danger)', padding: 24 }}>PDF 加载失败：{loadError}</div>
+      ) : (
+        pdfDoc &&
+        (layoutMode === 'paged' && pagedMeta ? (
+          <div className="m-pdf-paged">
+            <MobilePdfPageView
+              key={pagedMeta.pageNumber}
+              pdf={pdfDoc}
+              meta={pagedMeta}
+              zoom={effectiveZoom}
+              forceVisible
+              pageNotes={notesByPage.get(pagedMeta.pageNumber) ?? EMPTY_NOTES}
+              flashNoteId={flashNoteId}
+              registerShellRef={registerShellRef}
+              onNoteTap={onNoteTap}
+              onCenterTap={onCenterTap}
+            />
+            <div className="m-pdf-pager">
+              <button
+                type="button"
+                className="m-btn m-btn-secondary m-btn-sm"
+                disabled={activePagedNumber <= 1}
+                onClick={() => goToPage(activePagedNumber - 1)}
+              >
+                <ChevronLeft size={16} />
+                上一页
+              </button>
+              <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                {activePagedNumber} / {pagesMeta.length}
+              </span>
+              <button
+                type="button"
+                className="m-btn m-btn-secondary m-btn-sm"
+                disabled={activePagedNumber >= pagesMeta.length}
+                onClick={() => goToPage(activePagedNumber + 1)}
+              >
+                下一页
+                <ChevronRight size={16} />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="m-pdf-stack">
+            {pagesMeta.map((meta) => (
+              <MobilePdfPageView
+                key={meta.pageNumber}
+                pdf={pdfDoc}
+                meta={meta}
+                zoom={effectiveZoom}
+                pageNotes={notesByPage.get(meta.pageNumber) ?? EMPTY_NOTES}
+                flashNoteId={flashNoteId}
+                registerShellRef={registerShellRef}
+                onNoteTap={onNoteTap}
+                onCenterTap={onCenterTap}
+              />
+            ))}
+          </div>
+        ))
+      )}
+    </div>
+  )
+}
