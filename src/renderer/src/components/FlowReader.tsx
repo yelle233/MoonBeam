@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { DetectedTextEncoding, TextEncodingOption } from '../../../shared/textEncoding'
 import type {
   DocChunkInput,
   DocFormat,
@@ -8,7 +9,17 @@ import type {
   TocItem
 } from '../../../shared/types'
 import { applyFlowHighlights, buildFlowAnchor, jumpToFlowAnchor } from '../engine/anchorUtils'
-import { extractSurroundingContext, parseFlowDocument } from '../engine/docParser'
+import {
+  extractSurroundingContext,
+  parseFlowDocument,
+  type MarkdownRenderHooks
+} from '../engine/docParser'
+import {
+  applyFindHighlights,
+  clearFindHighlights,
+  searchFlowSections,
+  type FlowFindMatch
+} from '../engine/findInDocument'
 import {
   buildHeightMetrics,
   computeVisibleRange,
@@ -28,6 +39,14 @@ import { getRestoredScrollTop, getScrollReadingPercent } from '../engine/reading
 import { useScrollSave } from '../engine/useScrollSave'
 import type { PopoverSelectionPayload } from './SelectionPopover'
 
+export interface FlowFindState {
+  open: boolean
+  query: string
+  caseSensitive: boolean
+  activeIndex: number
+  navNonce: number
+}
+
 interface FlowReaderProps {
   docId: string
   format: Exclude<DocFormat, 'pdf'>
@@ -36,6 +55,8 @@ interface FlowReaderProps {
   paperMarginX: number
   fontSize: number
   readerFontFamily: string
+  encoding?: TextEncodingOption
+  markdownHooks?: MarkdownRenderHooks
   captureMode: boolean
   activeCaptureBox?: { left: number; top: number; width: number; height: number } | null
   initialScrollPos: number
@@ -43,6 +64,10 @@ interface FlowReaderProps {
   notes: NoteRecord[]
   jumpTarget: { anchor: DocumentAnchor; noteId?: string; nonce: number } | null
   tocJumpTarget: { headingId: string; nonce: number } | null
+  findState?: FlowFindState
+  onFindMatchCount?: (count: number) => void
+  onEncodingDetected?: (encoding: DetectedTextEncoding) => void
+  onOpenLinkedDoc?: (req: { docId?: string; headingTarget?: string; rawHref?: string }) => void
   onParsed: (toc: TocItem[], chunks: DocChunkInput[]) => void
   onSelect: (payload: PopoverSelectionPayload) => void
   onNoteClick: (noteId: string) => void
@@ -61,15 +86,18 @@ interface MarqueeBox {
 interface VirtualSectionViewProps {
   section: FlowVirtualSection
   notes: NoteRecord[]
+  sectionMatches: FlowFindMatch[]
+  activeFindIndex: number
   layoutKey: string
   theme: DocumentTheme
-  onMeasure: (index: number, height: number) => void
+  onMeasure: (index: number, height: number, el: HTMLDivElement) => void
 }
 
 const EMPTY_NOTES: NoteRecord[] = []
+const EMPTY_FIND_MATCHES: FlowFindMatch[] = []
 
 const VirtualSectionView: React.FC<VirtualSectionViewProps> = React.memo(
-  ({ section, notes, layoutKey, theme, onMeasure }) => {
+  ({ section, notes, sectionMatches, activeFindIndex, layoutKey, theme, onMeasure }) => {
     const elRef = useRef<HTMLDivElement>(null)
     const writtenHtmlRef = useRef<string | null>(null)
     const onMeasureRef = useRef(onMeasure)
@@ -83,8 +111,12 @@ const VirtualSectionView: React.FC<VirtualSectionViewProps> = React.memo(
         el.innerHTML = section.html
         writtenHtmlRef.current = section.html
       }
+      clearFindHighlights(el)
       applyFlowHighlights(el, notes)
-    }, [section.html, notes])
+      if (sectionMatches.length > 0) {
+        applyFindHighlights(el, sectionMatches, activeFindIndex)
+      }
+    }, [section.html, notes, sectionMatches, activeFindIndex])
 
     useEffect(() => {
       let cancelled = false
@@ -99,7 +131,7 @@ const VirtualSectionView: React.FC<VirtualSectionViewProps> = React.memo(
       if (!el) return
       const measure = (): void => {
         const h = Math.round(el.getBoundingClientRect().height || el.offsetHeight)
-        if (h > 0) onMeasureRef.current(section.index, h)
+        if (h > 0) onMeasureRef.current(section.index, h, el)
       }
       measure()
       const observer = new ResizeObserver(measure)
@@ -121,6 +153,8 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   paperMarginX,
   fontSize,
   readerFontFamily,
+  encoding = 'auto',
+  markdownHooks,
   captureMode,
   activeCaptureBox,
   initialScrollPos,
@@ -128,6 +162,10 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   notes,
   jumpTarget,
   tocJumpTarget,
+  findState,
+  onFindMatchCount,
+  onEncodingDetected,
+  onOpenLinkedDoc,
   onParsed,
   onSelect,
   onNoteClick,
@@ -166,6 +204,10 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   const notesRef = useRef(notes)
   const measuredHeightsRef = useRef<Map<number, number>>(new Map())
   const metricsRef = useRef<FlowHeightMetrics>({ heights: [], offsets: [], totalHeight: 0 })
+  const sectionsRef = useRef<FlowVirtualSection[]>([])
+  const visibleRangeRef = useRef<FlowVisibleRange>(visibleRange)
+  const layoutMetricsInputRef = useRef({ fontSize: 16.5, contentWidth: 640 })
+  const compensatedScrollTopRef = useRef<number | null>(null)
   const measureRafRef = useRef<number | null>(null)
   const scrollRafRef = useRef<number | null>(null)
   const isProgrammaticScrollRef = useRef(false)
@@ -176,8 +218,10 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     expectedRange: FlowVisibleRange
   } | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
+  const pendingFindGlobalIndexRef = useRef<number | null>(null)
   const pendingJumpRef = useRef<
     | { kind: 'toc'; headingId: string; secIdx: number; nonce: number }
+    | { kind: 'find'; globalIndex: number; secIdx: number; nonce: number }
     | {
         kind: 'note'
         anchor: Extract<DocumentAnchor, { kind: 'flow' }>
@@ -192,6 +236,8 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   initialReadingPercentRef.current = initialReadingPercent
   saveScrollRef.current = saveScroll
   notesRef.current = notes
+  sectionsRef.current = sections
+  visibleRangeRef.current = visibleRange
 
   const isVirtualized = sections.length > VIRTUALIZE_MIN_SECTIONS
   const theme = useDocumentTheme()
@@ -199,6 +245,10 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   const effectiveFontSize = fontSize * zoom
   const effectiveContentWidth = Math.max(240, Math.round(paperWidth * clampedWidthScale) - paperMarginX * 2)
   const layoutKey = `${zoom}|${fontSize}|${paperWidth}|${paperMarginX}|${readerFontFamily}`
+  layoutMetricsInputRef.current = {
+    fontSize: effectiveFontSize,
+    contentWidth: effectiveContentWidth
+  }
 
   const metrics = useMemo(() => {
     void metricsVersion
@@ -274,11 +324,12 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       try {
         const bytes = await window.api.readDocumentBytes(docId)
         if (cancelled) return
-        const parsed = await parseFlowDocument(format, bytes)
+        const parsed = await parseFlowDocument(format, bytes, { encoding, markdownHooks })
         if (cancelled) return
         chunksRef.current = parsed.chunks
         setHtml(parsed.html)
         setSections(parsed.sections)
+        if (parsed.detectedEncoding) onEncodingDetected?.(parsed.detectedEncoding)
         onParsed(parsed.toc, parsed.chunks)
         setLoading(false)
       } catch (err) {
@@ -292,7 +343,34 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     return () => {
       cancelled = true
     }
-  }, [docId, format])
+  }, [docId, format, encoding, markdownHooks])
+
+  const activeFindQuery = findState?.open ? findState.query : ''
+  const findMatches = useMemo(() => {
+    if (!activeFindQuery.trim() || loading || loadError || sections.length === 0) {
+      return EMPTY_FIND_MATCHES
+    }
+    return searchFlowSections(sections, activeFindQuery, Boolean(findState?.caseSensitive))
+  }, [sections, activeFindQuery, findState?.caseSensitive, loading, loadError])
+
+  useEffect(() => {
+    onFindMatchCount?.(findMatches.length)
+  }, [findMatches.length, onFindMatchCount])
+
+  const activeFindGlobalIndex =
+    findState?.open && findMatches.length > 0
+      ? ((findState.activeIndex % findMatches.length) + findMatches.length) % findMatches.length
+      : -1
+
+  const findMatchesBySection = useMemo(() => {
+    const map = new Map<number, FlowFindMatch[]>()
+    for (const m of findMatches) {
+      const list = map.get(m.sectionIndex)
+      if (list) list.push(m)
+      else map.set(m.sectionIndex, [m])
+    }
+    return map
+  }, [findMatches])
 
   // Non-virtualized path: write rendered HTML once per parsed document so scroll saves never wipe <mark>
   useLayoutEffect(() => {
@@ -300,7 +378,11 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     const stage = stageRef.current
     if (!el || !stage || loading || loadError || !html || isVirtualized) return
     el.innerHTML = html
+    clearFindHighlights(el)
     applyFlowHighlights(el, notesRef.current)
+    if (findMatches.length > 0) {
+      applyFindHighlights(el, findMatches, activeFindGlobalIndex)
+    }
     const top = getRestoredScrollTop(
       stage,
       initialScrollPosRef.current,
@@ -318,12 +400,16 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     }
   }, [html, loading, loadError, isVirtualized])
 
-  // Non-virtualized path: re-apply persistent highlights whenever notes change
+  // Non-virtualized path: re-apply persistent note highlights and find highlights without resetting scroll
   useLayoutEffect(() => {
     const el = proseRef.current
     if (!el || loading || loadError || !html || isVirtualized) return
+    clearFindHighlights(el)
     applyFlowHighlights(el, notes)
-  }, [html, notes, loading, loadError, isVirtualized])
+    if (findMatches.length > 0) {
+      applyFindHighlights(el, findMatches, activeFindGlobalIndex)
+    }
+  }, [html, notes, findMatches, activeFindGlobalIndex, loading, loadError, isVirtualized])
 
   // Non-virtualized path: render Mermaid diagrams lazily and re-theme on Light/Dark switch
   useEffect(() => {
@@ -388,6 +474,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       totalHeight: metrics.totalHeight,
       scrollTop: localScrollTop,
       viewportHeight,
+      prevRange: hasRestoredInitialScrollRef.current ? visibleRangeRef.current : null,
       pinnedSectionIndex
     })
 
@@ -456,36 +543,64 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     }
   }, [paperWidth, paperMarginX, fontSize, readerFontFamily, zoom, loading, loadError, isVirtualized])
 
-  const handleSectionMeasure = useCallback((index: number, height: number): void => {
-    const prevMeasured = measuredHeightsRef.current.get(index)
-    if (prevMeasured !== undefined && Math.abs(prevMeasured - height) < 1) return
+  const handleSectionMeasure = useCallback(
+    (index: number, height: number, el: HTMLDivElement): void => {
+      const prevMeasured = measuredHeightsRef.current.get(index)
+      if (prevMeasured !== undefined && Math.abs(prevMeasured - height) < 2) return
 
-    const curMetrics = metricsRef.current
-    const prevEffective = prevMeasured ?? curMetrics.heights[index] ?? height
-    measuredHeightsRef.current.set(index, height)
-    const delta = height - prevEffective
-    const stage = stageRef.current
-    const secBottom = (curMetrics.offsets[index] ?? 0) + prevEffective
+      const curMetrics = metricsRef.current
+      const prevEffective = prevMeasured ?? curMetrics.heights[index] ?? height
+      measuredHeightsRef.current.set(index, height)
 
-    if (
-      stage &&
-      hasRestoredInitialScrollRef.current &&
-      !isProgrammaticScrollRef.current &&
-      Math.abs(delta) >= 1 &&
-      secBottom <= stage.scrollTop + 40
-    ) {
-      stage.scrollTo({ top: Math.max(0, stage.scrollTop + delta), behavior: 'instant' })
-    }
+      // Synchronously refresh metrics so subsequent handleScroll calls never see stale offsets
+      metricsRef.current = buildHeightMetrics(
+        sectionsRef.current,
+        measuredHeightsRef.current,
+        layoutMetricsInputRef.current
+      )
 
-    if (measureRafRef.current === null) {
-      measureRafRef.current = requestAnimationFrame(() => {
-        measureRafRef.current = null
-        setMetricsVersion((v) => v + 1)
-      })
-    }
-  }, [])
+      const delta = height - prevEffective
+      const stage = stageRef.current
+      if (
+        stage &&
+        stage.scrollTop > 2 &&
+        hasRestoredInitialScrollRef.current &&
+        !isProgrammaticScrollRef.current &&
+        pendingScrollTopRef.current === null &&
+        Math.abs(delta) >= 2
+      ) {
+        const elRect = el.getBoundingClientRect()
+        const stageRect = stage.getBoundingClientRect()
+        const wasAboveViewport = elRect.bottom - delta <= stageRect.top + 2
+        if (wasAboveViewport) {
+          const nextTop = Math.max(0, stage.scrollTop + delta)
+          compensatedScrollTopRef.current = nextTop
+          stage.scrollTop = nextTop
+        }
+      }
 
-  // Execute pending TOC / note jump once the target virtualized section has mounted
+      if (measureRafRef.current === null) {
+        measureRafRef.current = requestAnimationFrame(() => {
+          measureRafRef.current = null
+          setMetricsVersion((v) => v + 1)
+        })
+      }
+    },
+    []
+  )
+
+  const scrollToFindMark = (target: Element, stage: HTMLDivElement | null): void => {
+    if (!stage) return
+    const stageRect = stage.getBoundingClientRect()
+    const targetRect = target.getBoundingClientRect()
+    const desiredTop = Math.max(
+      0,
+      targetRect.top - stageRect.top + stage.scrollTop - stage.clientHeight * 0.42
+    )
+    stage.scrollTo({ top: desiredTop, behavior: 'smooth' })
+  }
+
+  // Execute pending TOC / note / find jump once the target virtualized section has mounted
   useLayoutEffect(() => {
     const pending = pendingJumpRef.current
     const prose = proseRef.current
@@ -511,6 +626,20 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       scrollToHeadingEl(target, stage)
       isProgrammaticScrollRef.current = false
       setPinnedSectionIndex(null)
+    } else if (pending.kind === 'find') {
+      const markTarget = prose.querySelector(`mark.mb-find-hit[data-find-index="${pending.globalIndex}"]`)
+      if (!markTarget) {
+        if (targetSectionMounted) {
+          pendingJumpRef.current = null
+          isProgrammaticScrollRef.current = false
+          setPinnedSectionIndex(null)
+        }
+        return
+      }
+      pendingJumpRef.current = null
+      scrollToFindMark(markTarget, stage)
+      isProgrammaticScrollRef.current = false
+      setPinnedSectionIndex(null)
     } else {
       const hasMark = pending.noteId
         ? prose.querySelector(`mark[data-note-id="${pending.noteId}"]`)
@@ -530,6 +659,55 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       setPinnedSectionIndex(null)
     }
   }, [isVirtualized, visibleRange, jumpSeq])
+
+  // Navigate to active Ctrl+F match (including unmounted virtualized sections)
+  useEffect(() => {
+    if (!findState?.open || findMatches.length === 0 || activeFindGlobalIndex < 0) {
+      pendingFindGlobalIndexRef.current = null
+      return
+    }
+    const prose = proseRef.current
+    const stage = stageRef.current
+    if (!prose || !stage) return
+    const activeMatch = findMatches[activeFindGlobalIndex]
+    if (!activeMatch) return
+
+    pendingFindGlobalIndexRef.current = activeMatch.globalIndex
+    if (!isVirtualized) {
+      const hitEl = prose.querySelector(`mark.mb-find-hit[data-find-index="${activeMatch.globalIndex}"]`)
+      if (hitEl) scrollToFindMark(hitEl, stage)
+      return
+    }
+
+    const mountedHit = prose.querySelector(`mark.mb-find-hit[data-find-index="${activeMatch.globalIndex}"]`)
+    if (mountedHit) {
+      pendingJumpRef.current = null
+      isProgrammaticScrollRef.current = false
+      setPinnedSectionIndex(null)
+      scrollToFindMark(mountedHit, stage)
+      return
+    }
+
+    const secIdx = activeMatch.sectionIndex
+    const proseTop = prose.offsetTop
+    const approxTop = Math.max(0, proseTop + (metricsRef.current.offsets[secIdx] ?? 0) - 120)
+    isProgrammaticScrollRef.current = true
+    stage.scrollTo({ top: approxTop, behavior: 'instant' })
+    pendingJumpRef.current = {
+      kind: 'find',
+      globalIndex: activeMatch.globalIndex,
+      secIdx,
+      nonce: findState.navNonce
+    }
+    setPinnedSectionIndex(secIdx)
+    setJumpSeq((n) => n + 1)
+  }, [
+    findState?.open,
+    findState?.navNonce,
+    activeFindGlobalIndex,
+    findMatches,
+    isVirtualized
+  ])
 
   // Handle jump-to-note anchor
   useEffect(() => {
@@ -626,6 +804,14 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       const maxScroll = stage.scrollHeight - stage.clientHeight
       if (maxScroll > 0) scrollRatioRef.current = stage.scrollTop / maxScroll
       saveScroll({ scrollPos: stage.scrollTop, readingPercent: getScrollReadingPercent(stage) })
+      if (
+        compensatedScrollTopRef.current !== null &&
+        Math.abs(stage.scrollTop - compensatedScrollTopRef.current) <= 2
+      ) {
+        compensatedScrollTopRef.current = null
+        return
+      }
+      compensatedScrollTopRef.current = null
       if (isVirtualized && scrollRafRef.current === null) {
         scrollRafRef.current = requestAnimationFrame(() => {
           scrollRafRef.current = null
@@ -640,6 +826,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
             totalHeight: curMetrics.totalHeight,
             scrollTop: localScrollTop,
             viewportHeight: curStage.clientHeight || viewportHeight,
+            prevRange: visibleRangeRef.current,
             pinnedSectionIndex
           })
           setVisibleRange((prev) => (isSameVisibleRange(prev, nextRange) ? prev : nextRange))
@@ -837,15 +1024,20 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
 
     const link = target.closest('a') as HTMLAnchorElement | null
     if (link) {
+      e.preventDefault()
       const tocId = link.getAttribute('data-toc-id')
       if (tocId) {
-        e.preventDefault()
         jumpToHeadingId(tocId)
         return
       }
-      const rawHref = link.getAttribute('href') ?? ''
+      const linkedDocId = link.getAttribute('data-linked-doc-id')
+      if (linkedDocId) {
+        const headingTarget = link.getAttribute('data-linked-heading') || undefined
+        onOpenLinkedDoc?.({ docId: linkedDocId, headingTarget })
+        return
+      }
+      const rawHref = (link.getAttribute('href') ?? '').trim()
       if (rawHref.startsWith('#')) {
-        e.preventDefault()
         const fragment = rawHref.slice(1)
         if (fragment) {
           const directTarget = proseRef.current?.querySelector(`#${CSS.escape(fragment)}`)
@@ -853,9 +1045,12 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
         }
         return
       }
-      if (link.href && /^https?:\/\//i.test(link.href)) {
-        e.preventDefault()
-        void window.api.openExternal(link.href)
+      if (/^https?:\/\//i.test(rawHref) || /^mailto:/i.test(rawHref)) {
+        void window.api.openExternal(rawHref)
+        return
+      }
+      if (rawHref) {
+        onOpenLinkedDoc?.({ rawHref })
       }
     }
   }
@@ -965,6 +1160,8 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
                     key={sec.index}
                     section={sec}
                     notes={notesBySection.get(sec.index) ?? EMPTY_NOTES}
+                    sectionMatches={findMatchesBySection.get(sec.index) ?? EMPTY_FIND_MATCHES}
+                    activeFindIndex={activeFindGlobalIndex}
                     layoutKey={layoutKey}
                     theme={theme}
                     onMeasure={handleSectionMeasure}

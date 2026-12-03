@@ -1,0 +1,332 @@
+import type {
+  DocumentRecord,
+  InstalledPluginRecord,
+  NoteRecord,
+  PluginManifest,
+  PluginPermission
+} from '../../../shared/types'
+import type { MarkdownRenderHooks } from './docParser'
+
+export interface PopoverPluginActionInput {
+  kind: 'text' | 'capture'
+  quote: string
+  docId: string
+  docTitle: string
+  surroundingText: string
+}
+
+export interface PopoverPluginActionResult {
+  title?: string
+  markdown?: string
+}
+
+export interface RegisteredPopoverAction {
+  pluginId: string
+  id: string
+  label: string
+  badge?: string
+  when?: (input: PopoverPluginActionInput) => boolean
+  onTrigger: (
+    input: PopoverPluginActionInput
+  ) => Promise<PopoverPluginActionResult | string | void> | PopoverPluginActionResult | string | void
+}
+
+export interface PluginPanelHostApi {
+  getActiveDoc: () => DocumentRecord | null
+  getNotes: () => NoteRecord[]
+  showToast: (msg: string) => void
+}
+
+export interface RegisteredPluginPanel {
+  pluginId: string
+  pluginName: string
+  id: string
+  title: string
+  placement: 'right-drawer' | 'settings'
+  render: (container: HTMLElement, host: PluginPanelHostApi) => void | (() => void)
+}
+
+export interface RegisteredNoteExporter {
+  pluginId: string
+  id: string
+  label: string
+  extension: string
+  format: (ctx: { doc: DocumentRecord; notes: NoteRecord[] }) => Promise<string> | string
+}
+
+export interface RegisteredPluginCommand {
+  pluginId: string
+  id: string
+  title: string
+  run: (host: PluginPanelHostApi) => Promise<void> | void
+}
+
+export interface LoadedPluginSnapshot {
+  safeMode: boolean
+  installed: InstalledPluginRecord[]
+  errors: Record<string, string>
+  popoverActions: RegisteredPopoverAction[]
+  drawerPanels: RegisteredPluginPanel[]
+  settingsPanels: RegisteredPluginPanel[]
+  noteExporters: RegisteredNoteExporter[]
+  commands: RegisteredPluginCommand[]
+  markdownHooks: MarkdownRenderHooks
+}
+
+interface PluginInstanceHandle {
+  pluginId: string
+  onunload?: () => void
+  styleEl?: HTMLStyleElement | null
+}
+
+function escapePluginHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+export class PluginRuntimeManager {
+  private handles: PluginInstanceHandle[] = []
+  private snapshot: LoadedPluginSnapshot = {
+    safeMode: false,
+    installed: [],
+    errors: {},
+    popoverActions: [],
+    drawerPanels: [],
+    settingsPanels: [],
+    noteExporters: [],
+    commands: [],
+    markdownHooks: {}
+  }
+
+  getSnapshot(): LoadedPluginSnapshot {
+    return this.snapshot
+  }
+
+  unloadAll(): void {
+    for (const h of this.handles) {
+      try {
+        h.onunload?.()
+      } catch {
+        // ignore plugin unload errors
+      }
+      if (h.styleEl && h.styleEl.parentNode) {
+        h.styleEl.parentNode.removeChild(h.styleEl)
+      }
+    }
+    this.handles = []
+  }
+
+  async reload(params: {
+    safeMode: boolean
+    showToast: (msg: string) => void
+  }): Promise<LoadedPluginSnapshot> {
+    this.unloadAll()
+
+    const installed = await window.api.listPlugins().catch(() => [])
+    const errors: Record<string, string> = {}
+    const popoverActions: RegisteredPopoverAction[] = []
+    const drawerPanels: RegisteredPluginPanel[] = []
+    const settingsPanels: RegisteredPluginPanel[] = []
+    const noteExporters: RegisteredNoteExporter[] = []
+    const commands: RegisteredPluginCommand[] = []
+    const preprocessors: Array<(markdown: string) => string> = []
+    const codeBlockRenderers: Array<
+      (input: { lang: string; code: string }) => string | null | undefined
+    > = []
+    const htmlPostprocessors: Array<(html: string) => string> = []
+
+    if (!params.safeMode) {
+      for (const rec of installed) {
+        if (!rec.enabled) continue
+        const manifest = rec.manifest
+        try {
+          const bundle = await window.api.readPluginBundle(manifest.id)
+          if (!bundle) {
+            errors[manifest.id] = '未能读取插件入口脚本或清单文件'
+            continue
+          }
+
+          const hasPerm = (perm: PluginPermission): boolean =>
+            manifest.permissions.includes(perm)
+          const requirePerm = (perm: PluginPermission): void => {
+            if (!hasPerm(perm)) {
+              throw new Error(`插件「${manifest.name}」未声明权限 "${perm}"`)
+            }
+          }
+
+          let styleEl: HTMLStyleElement | null = null
+          if (bundle.stylesCss && hasPerm('ui:styles') && typeof document !== 'undefined') {
+            styleEl = document.createElement('style')
+            styleEl.setAttribute('data-moonbeam-plugin-style', manifest.id)
+            styleEl.textContent = bundle.stylesCss
+            document.head.appendChild(styleEl)
+          }
+
+          const mod: { exports: Record<string, unknown> | ((...args: unknown[]) => unknown) } = {
+            exports: {}
+          }
+          const loader = new Function('module', 'exports', bundle.mainCode)
+          loader(mod, mod.exports)
+          const entry =
+            (mod.exports as { default?: unknown }).default ?? mod.exports
+
+          const ctx = {
+            manifest: { ...manifest } as PluginManifest,
+            utils: { escapeHtml: escapePluginHtml },
+            ui: {
+              showToast: (msg: string) => params.showToast(`[${manifest.name}] ${String(msg)}`)
+            },
+            storage: {
+              get: () => window.api.getPluginConfig(manifest.id),
+              set: (data: Record<string, unknown>) => window.api.savePluginConfig(manifest.id, data)
+            },
+            http: {
+              fetch: (
+                url: string,
+                init?: { method?: string; headers?: Record<string, string>; body?: string }
+              ) => {
+                requirePerm('network:fetch')
+                return window.api.pluginHttpFetch(manifest.id, url, init)
+              }
+            },
+            ai: {
+              complete: (
+                prompt: string,
+                options?: { systemPrompt?: string; useFastModel?: boolean }
+              ) => {
+                requirePerm('ai:chat')
+                return window.api.pluginAiComplete(manifest.id, prompt, options)
+              }
+            },
+            registerPopoverAction: (def: {
+              id: string
+              label: string
+              badge?: string
+              when?: (input: PopoverPluginActionInput) => boolean
+              onTrigger: RegisteredPopoverAction['onTrigger']
+            }) => {
+              requirePerm('ui:popover')
+              popoverActions.push({
+                pluginId: manifest.id,
+                id: `${manifest.id}:${def.id}`,
+                label: def.label,
+                badge: def.badge,
+                when: def.when,
+                onTrigger: def.onTrigger
+              })
+            },
+            registerPanel: (def: {
+              id: string
+              title: string
+              placement?: 'right-drawer' | 'settings'
+              render: RegisteredPluginPanel['render']
+            }) => {
+              requirePerm('ui:panel')
+              const panel: RegisteredPluginPanel = {
+                pluginId: manifest.id,
+                pluginName: manifest.name,
+                id: `${manifest.id}:${def.id}`,
+                title: def.title,
+                placement: def.placement === 'settings' ? 'settings' : 'right-drawer',
+                render: def.render
+              }
+              if (panel.placement === 'settings') settingsPanels.push(panel)
+              else drawerPanels.push(panel)
+            },
+            registerMarkdownPreprocessor: (fn: (markdown: string) => string) => {
+              requirePerm('markdown:transform')
+              preprocessors.push(fn)
+            },
+            registerCodeBlockRenderer: (def: {
+              lang: string
+              render: (code: string) => string | null | undefined
+            }) => {
+              requirePerm('markdown:transform')
+              const targetLang = def.lang.trim().toLowerCase()
+              codeBlockRenderers.push(({ lang, code }) =>
+                lang === targetLang ? def.render(code) : null
+              )
+            },
+            registerHtmlPostprocessor: (fn: (html: string) => string) => {
+              requirePerm('markdown:transform')
+              htmlPostprocessors.push(fn)
+            },
+            registerNoteExporter: (def: {
+              id: string
+              label: string
+              extension: string
+              format: RegisteredNoteExporter['format']
+            }) => {
+              requirePerm('notes:export')
+              noteExporters.push({
+                pluginId: manifest.id,
+                id: `${manifest.id}:${def.id}`,
+                label: def.label,
+                extension: def.extension || 'txt',
+                format: def.format
+              })
+            },
+            registerCommand: (def: {
+              id: string
+              title: string
+              run: RegisteredPluginCommand['run']
+            }) => {
+              requirePerm('ui:commands')
+              commands.push({
+                pluginId: manifest.id,
+                id: `${manifest.id}:${def.id}`,
+                title: def.title,
+                run: def.run
+              })
+            }
+          }
+
+          let onunload: (() => void) | undefined
+          if (typeof entry === 'function') {
+            const ret = await (entry as (c: typeof ctx) => unknown)(ctx)
+            if (typeof ret === 'function') onunload = ret as () => void
+          } else if (entry && typeof entry === 'object') {
+            const obj = entry as {
+              onload?: (c: typeof ctx) => unknown
+              activate?: (c: typeof ctx) => unknown
+              onunload?: () => void
+            }
+            const hook = obj.onload ?? obj.activate
+            if (typeof hook !== 'function') {
+              throw new Error('插件入口必须导出 onload(ctx) 方法或函数')
+            }
+            await hook(ctx)
+            if (typeof obj.onunload === 'function') onunload = () => obj.onunload?.()
+          } else {
+            throw new Error('无效的插件入口导出对象')
+          }
+
+          this.handles.push({ pluginId: manifest.id, onunload, styleEl })
+        } catch (err) {
+          errors[manifest.id] = err instanceof Error ? err.message : String(err)
+        }
+      }
+    }
+
+    this.snapshot = {
+      safeMode: params.safeMode,
+      installed,
+      errors,
+      popoverActions,
+      drawerPanels,
+      settingsPanels,
+      noteExporters,
+      commands,
+      markdownHooks: {
+        preprocessors,
+        codeBlockRenderers,
+        htmlPostprocessors
+      }
+    }
+    return this.snapshot
+  }
+}

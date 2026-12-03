@@ -1,25 +1,59 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { CheckCircle2, ChevronDown, FolderOpen, Plus, RefreshCw, RotateCcw, X, XCircle } from 'lucide-react'
+import {
+  ArrowUpCircle,
+  CheckCircle2,
+  ChevronDown,
+  ExternalLink,
+  FolderOpen,
+  Package,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  Trash2,
+  X,
+  XCircle
+} from 'lucide-react'
+import {
+  CONTRIBUTORS_URL,
+  CORE_CONTRIBUTORS,
+  ISSUES_URL,
+  LICENSE_URL,
+  RELEASES_URL,
+  REPO_URL
+} from '../../../shared/contributors'
 import { DEFAULT_PROMPTS, PROMPT_META } from '../../../shared/defaultPrompts'
 import { isLocalModelEndpoint } from '../../../shared/modelProviders'
+import { PLUGIN_PERMISSION_META } from '../../../shared/plugins'
 import type {
   AppSettings,
   AppSettingsUpdate,
   CloseBehavior,
   CustomPrompts,
+  InstalledPluginRecord,
+  MarketplacePluginEntry,
   ModelProviderProfile,
   SearchProvider,
-  TestConnectionResult
+  TestConnectionResult,
+  UpdateCheckResult
 } from '../../../shared/types'
 import { AppearanceControls } from './AppearanceControls'
 import type { AppearanceSettings } from './AppearanceControls'
+import { BrandLogo } from './BrandLogo'
+
+export type SettingsTab = 'model' | 'prompts' | 'appearance' | 'general' | 'plugins' | 'about'
 
 interface SettingsModalProps {
   open: boolean
   settings: AppSettings
+  initialTab?: SettingsTab
+  initialUpdateResult?: UpdateCheckResult | null
+  pluginErrors?: Record<string, string>
   onClose: () => void
   onSave: (patch: AppSettingsUpdate) => Promise<void>
   onPreviewChange?: (patch: Partial<AppearanceSettings> | null) => void
+  onPluginsChanged?: () => void
+  onUpdateResultChange?: (result: UpdateCheckResult) => void
 }
 
 interface ProviderDraft {
@@ -28,6 +62,7 @@ interface ProviderDraft {
   baseUrl: string
   model: string
   fastModel: string
+  visionModel: string
   hasApiKey: boolean
   apiKeyPreview: string
   builtin?: boolean
@@ -42,6 +77,7 @@ function toProviderDraft(p: ModelProviderProfile): ProviderDraft {
     baseUrl: p.baseUrl,
     model: p.model,
     fastModel: p.fastModel,
+    visionModel: p.visionModel ?? '',
     hasApiKey: p.hasApiKey,
     apiKeyPreview: p.apiKeyPreview,
     builtin: p.builtin,
@@ -152,21 +188,26 @@ const ModelComboInput: React.FC<ModelComboInputProps> = ({ value, models, placeh
   )
 }
 
-type SettingsTab = 'model' | 'prompts' | 'appearance' | 'general'
-
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   open,
   settings,
+  initialTab,
+  initialUpdateResult = null,
+  pluginErrors = {},
   onClose,
   onSave,
-  onPreviewChange
+  onPreviewChange,
+  onPluginsChanged,
+  onUpdateResultChange
 }) => {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
-  const [tab, setTab] = useState<SettingsTab>('model')
+  const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'model')
   const [providerDrafts, setProviderDrafts] = useState<ProviderDraft[]>(() =>
     settings.modelProviders.map(toProviderDraft)
   )
   const [selectedProviderId, setSelectedProviderId] = useState(settings.activeProviderId)
+  const [visionProviderId, setVisionProviderId] = useState(settings.visionProviderId ?? '')
+  const [visionModelOverride, setVisionModelOverride] = useState(settings.visionModel ?? '')
   const [addingPreset, setAddingPreset] = useState(false)
   const [newPresetLabel, setNewPresetLabel] = useState('')
 
@@ -191,16 +232,33 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null)
+  const [testingVision, setTestingVision] = useState(false)
+  const [visionTestResult, setVisionTestResult] = useState<TestConnectionResult | null>(null)
   const [fetchedModelsMap, setFetchedModelsMap] = useState<Record<string, string[]>>({})
   const [fetchingModels, setFetchingModels] = useState(false)
   const [fetchModelsMsg, setFetchModelsMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState(settings.autoCheckUpdates ?? true)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult)
+  const [pluginSafeMode, setPluginSafeMode] = useState(settings.pluginSafeMode ?? false)
+  const [pluginSubTab, setPluginSubTab] = useState<'installed' | 'market'>('installed')
+  const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginRecord[]>([])
+  const [marketEntries, setMarketEntries] = useState<MarketplacePluginEntry[]>([])
+  const [marketNotice, setMarketNotice] = useState<string | null>(null)
+  const [loadingMarket, setLoadingMarket] = useState(false)
+  const [pluginSearch, setPluginSearch] = useState('')
+  const [pendingMarketInstall, setPendingMarketInstall] = useState<MarketplacePluginEntry | null>(null)
+  const [pluginOpMsg, setPluginOpMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const mouseDownOnBackdropRef = useRef(false)
 
   useEffect(() => {
     if (!open) return
+    if (initialTab) setTab(initialTab)
     setProviderDrafts(settings.modelProviders.map(toProviderDraft))
     setSelectedProviderId(settings.activeProviderId)
+    setVisionProviderId(settings.visionProviderId ?? '')
+    setVisionModelOverride(settings.visionModel ?? '')
     setAddingPreset(false)
     setNewPresetLabel('')
     setSearchProvider(settings.searchProvider)
@@ -215,11 +273,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setPrompts({ ...DEFAULT_PROMPTS, ...settings.customPrompts })
     setTemperature(settings.temperature)
     setMaxTokensInput(settings.maxTokens ? String(settings.maxTokens) : '')
+    setAutoCheckUpdates(settings.autoCheckUpdates ?? true)
+    setPluginSafeMode(settings.pluginSafeMode ?? false)
+    if (initialUpdateResult) setUpdateResult(initialUpdateResult)
     setTestResult(null)
+    setVisionTestResult(null)
     setFetchModelsMsg(null)
-    void window.api.getDataDir().then(setDataDir)
-    void window.api.getAppVersion().then(setAppVersion)
-  }, [open, settings])
+    setPluginOpMsg(null)
+    setPendingMarketInstall(null)
+    if (typeof window !== 'undefined' && window.api) {
+      void window.api.getDataDir().then(setDataDir)
+      void window.api.getAppVersion().then(setAppVersion)
+      void window.api.listPlugins?.().then(setInstalledPlugins).catch(() => undefined)
+    }
+  }, [open, settings, initialTab, initialUpdateResult])
 
   if (!open) return null
 
@@ -243,6 +310,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       baseUrl: 'https://api.openai.com/v1',
       model: '',
       fastModel: '',
+      visionModel: '',
       hasApiKey: false,
       apiKeyPreview: '',
       builtin: false,
@@ -289,23 +357,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }
 
-  const handleFetchModels = async (): Promise<void> => {
-    if (!selectedProvider) return
+  const handleFetchModels = async (targetProviderArg?: ProviderDraft): Promise<void> => {
+    const target = targetProviderArg ?? selectedProvider
+    if (!target) return
     setFetchingModels(true)
     setFetchModelsMsg(null)
     try {
       const res = await window.api.fetchLlmModels({
-        providerId: selectedProvider.id,
-        baseUrl: selectedProvider.baseUrl,
-        ...(selectedProvider.apiKeyInput.trim()
-          ? { apiKey: selectedProvider.apiKeyInput.trim() }
+        providerId: target.id,
+        baseUrl: target.baseUrl,
+        ...(target.apiKeyInput.trim()
+          ? { apiKey: target.apiKeyInput.trim() }
           : {}),
-        ...(selectedProvider.clearApiKey || (!selectedProvider.hasApiKey && !selectedProvider.apiKeyInput.trim())
+        ...(target.clearApiKey || (!target.hasApiKey && !target.apiKeyInput.trim())
           ? { clearApiKey: true }
           : {})
       })
       if (res.ok && res.models.length > 0) {
-        setFetchedModelsMap((prev) => ({ ...prev, [selectedProvider.id]: res.models }))
+        setFetchedModelsMap((prev) => ({ ...prev, [target.id]: res.models }))
       }
       setFetchModelsMsg({ ok: res.ok, text: res.message })
     } catch {
@@ -313,6 +382,105 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     } finally {
       setFetchingModels(false)
     }
+  }
+
+  const visionTargetProvider = visionProviderId
+    ? providerDrafts.find((p) => p.id === visionProviderId) ?? null
+    : null
+
+  const handleTestVision = async (): Promise<void> => {
+    const target = visionTargetProvider ?? selectedProvider
+    if (!target) return
+    const testModel =
+      (visionTargetProvider ? visionModelOverride.trim() : '') ||
+      target.visionModel.trim() ||
+      target.model.trim()
+    setTestingVision(true)
+    setVisionTestResult(null)
+    try {
+      const res = await window.api.testLlmConnection({
+        providerId: target.id,
+        baseUrl: target.baseUrl,
+        model: testModel,
+        ...(target.apiKeyInput.trim() ? { apiKey: target.apiKeyInput.trim() } : {}),
+        ...(target.clearApiKey || (!target.hasApiKey && !target.apiKeyInput.trim())
+          ? { clearApiKey: true }
+          : {})
+      })
+      setVisionTestResult(res)
+    } finally {
+      setTestingVision(false)
+    }
+  }
+
+  const handleCheckUpdates = async (): Promise<void> => {
+    setCheckingUpdates(true)
+    try {
+      const res = await window.api.checkForUpdates(true)
+      setUpdateResult(res)
+      onUpdateResultChange?.(res)
+    } finally {
+      setCheckingUpdates(false)
+    }
+  }
+
+  const loadMarketplace = async (): Promise<void> => {
+    setLoadingMarket(true)
+    setMarketNotice(null)
+    try {
+      const res = await window.api.fetchPluginMarketplace()
+      setMarketEntries(res.entries)
+      if (res.error) setMarketNotice(res.error)
+    } finally {
+      setLoadingMarket(false)
+    }
+  }
+
+  const handleToggleSafeMode = async (next: boolean): Promise<void> => {
+    setPluginSafeMode(next)
+    await onSave({ pluginSafeMode: next })
+    onPluginsChanged?.()
+  }
+
+  const handleInstallLocalPlugin = async (): Promise<void> => {
+    setPluginOpMsg(null)
+    try {
+      const rec = await window.api.installLocalPluginDialog()
+      if (!rec) return
+      const list = await window.api.listPlugins()
+      setInstalledPlugins(list)
+      setPluginOpMsg({ ok: true, text: `已安装本地插件「${rec.manifest.name}」v${rec.manifest.version}` })
+      onPluginsChanged?.()
+    } catch (err) {
+      setPluginOpMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  const handleConfirmMarketInstall = async (entry: MarketplacePluginEntry): Promise<void> => {
+    setPendingMarketInstall(null)
+    setPluginOpMsg(null)
+    try {
+      const rec = await window.api.installMarketplacePlugin(entry)
+      const list = await window.api.listPlugins()
+      setInstalledPlugins(list)
+      setPluginOpMsg({ ok: true, text: `已安装「${rec.manifest.name}」v${rec.manifest.version}` })
+      onPluginsChanged?.()
+    } catch (err) {
+      setPluginOpMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  const handleTogglePlugin = async (pluginId: string, enabled: boolean): Promise<void> => {
+    const nextList = await window.api.setPluginEnabled(pluginId, enabled)
+    setInstalledPlugins(nextList)
+    onPluginsChanged?.()
+  }
+
+  const handleUninstallPlugin = async (pluginId: string): Promise<void> => {
+    const nextList = await window.api.uninstallPlugin(pluginId)
+    setInstalledPlugins(nextList)
+    setPluginOpMsg({ ok: true, text: '已卸载插件' })
+    onPluginsChanged?.()
   }
 
   const changeAppearance = (patch: Partial<AppearanceSettings>): void => {
@@ -335,10 +503,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           baseUrl: p.baseUrl,
           model: p.model,
           fastModel: p.fastModel,
+          visionModel: p.visionModel,
           builtin: p.builtin,
           ...(p.apiKeyInput.trim() ? { apiKey: p.apiKeyInput.trim() } : {}),
           ...(p.clearApiKey ? { clearApiKey: true } : {})
         })),
+        visionProviderId,
+        visionModelOverride,
+        autoCheckUpdates,
+        pluginSafeMode,
         searchProvider,
         ...(searchApiKeyInput.trim() ? { searchApiKey: searchApiKeyInput.trim() } : {}),
         searxngUrl,
@@ -411,6 +584,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             onClick={() => setTab('general')}
           >
             联网与窗口
+          </button>
+          <button
+            className={`settings-tab-btn ${tab === 'plugins' ? 'active' : ''}`}
+            onClick={() => {
+              setTab('plugins')
+              if (marketEntries.length === 0) void loadMarketplace()
+            }}
+          >
+            插件市场
+          </button>
+          <button
+            className={`settings-tab-btn ${tab === 'about' ? 'active' : ''}`}
+            onClick={() => setTab('about')}
+          >
+            关于月光
           </button>
         </div>
 
@@ -592,6 +780,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
+              <div className="form-field">
+                <label className="form-label">
+                  当前服务商视觉模型（可选，框选识图优先使用；留空沿用主力模型）
+                </label>
+                <ModelComboInput
+                  value={selectedProvider.visionModel}
+                  models={fetchedModelsMap[selectedProvider.id] ?? []}
+                  onChange={(next) => updateSelectedProvider({ visionModel: next })}
+                  placeholder="例如：qwen-vl-max / gpt-4o / gemini-2.5-flash"
+                />
+              </div>
+
               <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
                 <button
                   type="button"
@@ -628,6 +828,81 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     {testResult.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
                     <span>{testResult.message}</span>
                   </span>
+                )}
+              </div>
+
+              <div className="settings-card-box" style={{ marginTop: 14 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <strong style={{ fontSize: 13.5 }}>框选识图自动路由（独立视觉模型）</strong>
+                  <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                    主力模型不支持多模态时，可跨服务商指定识图通道
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: visionTargetProvider ? '1fr 1fr' : '1fr', gap: 10 }}>
+                  <div className="form-field" style={{ marginBottom: 0 }}>
+                    <label className="form-label">视觉服务商</label>
+                    <select
+                      className="form-select"
+                      value={visionProviderId}
+                      onChange={(e) => {
+                        setVisionProviderId(e.target.value)
+                        setVisionTestResult(null)
+                      }}
+                    >
+                      <option value="">跟随当前服务商（优先其视觉模型 / 主力模型）</option>
+                      {providerDrafts.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label}
+                          {isProviderReady(p) ? '' : '（需配置密钥）'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {visionTargetProvider && (
+                    <div className="form-field" style={{ marginBottom: 0 }}>
+                      <label className="form-label">独立视觉模型（留空用该服务商视觉/主力模型）</label>
+                      <ModelComboInput
+                        value={visionModelOverride}
+                        models={fetchedModelsMap[visionTargetProvider.id] ?? []}
+                        onChange={setVisionModelOverride}
+                        placeholder={
+                          visionTargetProvider.visionModel ||
+                          visionTargetProvider.model ||
+                          'qwen-vl-max / gemini-2.5-flash'
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+                {visionTargetProvider && (
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      disabled={fetchingModels}
+                      onClick={() => void handleFetchModels(visionTargetProvider)}
+                    >
+                      <RefreshCw size={12} />
+                      <span>拉取视觉服务商模型</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      disabled={testingVision}
+                      onClick={() => void handleTestVision()}
+                    >
+                      {testingVision ? '正在测试…' : '测试视觉连接'}
+                    </button>
+                    {visionTestResult && (
+                      <span
+                        className="settings-inline-feedback"
+                        style={{ color: visionTestResult.ok ? 'var(--accent)' : 'var(--danger)' }}
+                      >
+                        {visionTestResult.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                        <span>{visionTestResult.message}</span>
+                      </span>
+                    )}
+                  </div>
                 )}
               </div>
             </section>
@@ -898,8 +1173,457 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <span>打开目录</span>
                   </button>
                 </div>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    marginTop: 12,
+                    fontSize: 13.5,
+                    cursor: 'pointer'
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={autoCheckUpdates}
+                    onChange={(e) => setAutoCheckUpdates(e.target.checked)}
+                  />
+                  <span>启动时自动检查 GitHub Releases 新版本通知</span>
+                </label>
               </section>
             </>
+          )}
+
+          {tab === 'plugins' && (
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div
+                className="settings-card-box"
+                style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <Package size={16} style={{ color: 'var(--accent)' }} />
+                  <div>
+                    <strong style={{ fontSize: 13.5 }}>跨端插件体系（SDK v1）</strong>
+                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                      一套插件代码可运行于桌面端与 Android 共享渲染层；安全模式可一键停用全部扩展
+                    </div>
+                  </div>
+                </div>
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={pluginSafeMode}
+                    onChange={(e) => void handleToggleSafeMode(e.target.checked)}
+                  />
+                  <span>安全模式</span>
+                </label>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    type="button"
+                    className={`preset-chip ${pluginSubTab === 'installed' ? 'active' : ''}`}
+                    onClick={() => setPluginSubTab('installed')}
+                  >
+                    已安装 ({installedPlugins.length})
+                  </button>
+                  <button
+                    type="button"
+                    className={`preset-chip ${pluginSubTab === 'market' ? 'active' : ''}`}
+                    onClick={() => {
+                      setPluginSubTab('market')
+                      void loadMarketplace()
+                    }}
+                  >
+                    社区市场
+                  </button>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <input
+                    className="form-input"
+                    style={{ width: 170, height: 30, fontSize: 13 }}
+                    placeholder="搜索插件…"
+                    value={pluginSearch}
+                    onChange={(e) => setPluginSearch(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => void handleInstallLocalPlugin()}
+                  >
+                    <FolderOpen size={13} />
+                    <span>本地安装</span>
+                  </button>
+                </div>
+              </div>
+
+              {pluginOpMsg && (
+                <div
+                  className="settings-inline-feedback"
+                  style={{ color: pluginOpMsg.ok ? 'var(--accent)' : 'var(--danger)' }}
+                >
+                  {pluginOpMsg.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                  <span>{pluginOpMsg.text}</span>
+                </div>
+              )}
+
+              {pendingMarketInstall && (
+                <div className="settings-card-box" style={{ borderColor: 'var(--accent)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldAlert size={15} style={{ color: 'var(--accent)' }} />
+                    <strong style={{ fontSize: 13.5 }}>
+                      确认安装「{pendingMarketInstall.name}」并授予以下权限：
+                    </strong>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {pendingMarketInstall.permissions.map((perm) => (
+                      <span
+                        key={perm}
+                        className="plugin-badge is-accent"
+                        title={PLUGIN_PERMISSION_META[perm]?.description}
+                      >
+                        {PLUGIN_PERMISSION_META[perm]?.label ?? perm}
+                      </span>
+                    ))}
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() => setPendingMarketInstall(null)}
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-primary btn-sm"
+                      onClick={() => void handleConfirmMarketInstall(pendingMarketInstall)}
+                    >
+                      确认安装
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {pluginSubTab === 'installed' ? (
+                installedPlugins.length === 0 ? (
+                  <div className="settings-card-box" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                    <span>
+                      暂未安装任何插件。可切换至「社区市场」一键安装官方示例插件，或点击「本地安装」加载本地插件目录。
+                    </span>
+                  </div>
+                ) : (
+                  <div className="plugin-list">
+                    {installedPlugins
+                      .filter((p) => {
+                        const q = pluginSearch.trim().toLowerCase()
+                        if (!q) return true
+                        return (
+                          p.manifest.name.toLowerCase().includes(q) ||
+                          p.manifest.description.toLowerCase().includes(q)
+                        )
+                      })
+                      .map((p) => (
+                        <div key={p.manifest.id} className="plugin-card">
+                          <div className="plugin-card-head">
+                            <div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                <strong>{p.manifest.name}</strong>
+                                <span className="plugin-badge">v{p.manifest.version}</span>
+                                <span className="plugin-badge">
+                                  {p.manifest.isDesktopOnly ? '仅桌面端' : '全平台通用'}
+                                </span>
+                                {pluginSafeMode && <span className="plugin-badge is-warn">安全模式已暂停</span>}
+                              </div>
+                              <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+                                {p.manifest.description}
+                              </div>
+                            </div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                              <button
+                                type="button"
+                                className={p.enabled ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+                                onClick={() => void handleTogglePlugin(p.manifest.id, !p.enabled)}
+                              >
+                                {p.enabled ? '已启用' : '已禁用'}
+                              </button>
+                              <button
+                                type="button"
+                                className="icon-btn"
+                                onClick={() => void handleUninstallPlugin(p.manifest.id)}
+                                title="卸载插件"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                            {p.manifest.permissions.map((perm) => (
+                              <span key={perm} className="plugin-badge">
+                                {PLUGIN_PERMISSION_META[perm]?.label ?? perm}
+                              </span>
+                            ))}
+                          </div>
+                          {pluginErrors[p.manifest.id] && (
+                            <div style={{ fontSize: 13, color: 'var(--danger)' }}>
+                              加载失败：{pluginErrors[p.manifest.id]}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                  </div>
+                )
+              ) : (
+                <div className="plugin-list">
+                  {marketNotice && (
+                    <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{marketNotice}</div>
+                  )}
+                  {loadingMarket ? (
+                    <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>正在获取插件索引…</div>
+                  ) : (
+                    marketEntries
+                      .filter((item) => {
+                        const q = pluginSearch.trim().toLowerCase()
+                        if (!q) return true
+                        return (
+                          item.name.toLowerCase().includes(q) ||
+                          item.description.toLowerCase().includes(q)
+                        )
+                      })
+                      .map((entry) => {
+                        const already = installedPlugins.find((p) => p.manifest.id === entry.id)
+                        return (
+                          <div key={entry.id} className="plugin-card">
+                            <div className="plugin-card-head">
+                              <div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                                  <strong>{entry.name}</strong>
+                                  <span className="plugin-badge">v{entry.version}</span>
+                                  <span className="plugin-badge">
+                                    {entry.isDesktopOnly ? '仅桌面端' : '全平台通用'}
+                                  </span>
+                                  {entry.tags?.map((tag) => (
+                                    <span key={tag} className="plugin-badge is-accent">
+                                      {tag}
+                                    </span>
+                                  ))}
+                                </div>
+                                <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+                                  {entry.description}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className={already ? 'btn-secondary btn-sm' : 'btn-primary btn-sm'}
+                                onClick={() => setPendingMarketInstall(entry)}
+                              >
+                                {already ? '重新安装' : '安装'}
+                              </button>
+                            </div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                              {entry.permissions.map((perm) => (
+                                <span key={perm} className="plugin-badge">
+                                  {PLUGIN_PERMISSION_META[perm]?.label ?? perm}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        )
+                      })
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+
+          {tab === 'about' && (
+            <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              <div className="about-hero-card">
+                <BrandLogo size={42} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 16 }}>MoonBeam 月光阅读器</strong>
+                    <span className="plugin-badge is-accent">
+                      {appVersion ? `v${appVersion}` : '桌面版'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+                    专注离线阅读、批注摘录与大模型伴读的开源跨端学习工作台
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  disabled={checkingUpdates}
+                  onClick={() => void handleCheckUpdates()}
+                >
+                  <RefreshCw size={13} />
+                  <span>{checkingUpdates ? '正在检查…' : '检查更新'}</span>
+                </button>
+              </div>
+
+              <div className="settings-card-box">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <strong style={{ fontSize: 13.5 }}>版本更新状态</strong>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={autoCheckUpdates}
+                      onChange={(e) => setAutoCheckUpdates(e.target.checked)}
+                    />
+                    <span>启动时自动检查</span>
+                  </label>
+                </div>
+
+                {!updateResult ? (
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                    点击右上角「检查更新」，向 GitHub Releases 查询最新版本与更新日志。
+                  </div>
+                ) : updateResult.status === 'up-to-date' ? (
+                  <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
+                    <CheckCircle2 size={15} />
+                    <span>
+                      当前已是最新版本
+                      {updateResult.latestVersion ? `（v${updateResult.latestVersion}）` : ''}
+                    </span>
+                  </div>
+                ) : updateResult.status === 'update-available' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
+                      <ArrowUpCircle size={15} />
+                      <span>
+                        发现新版本 v{updateResult.latestVersion}
+                        {updateResult.releaseName ? ` · ${updateResult.releaseName}` : ''}
+                      </span>
+                    </div>
+                    {updateResult.releaseNotes && (
+                      <pre
+                        style={{
+                          margin: 0,
+                          padding: 10,
+                          maxHeight: 140,
+                          overflowY: 'auto',
+                          borderRadius: 8,
+                          background: 'var(--bg-paper)',
+                          border: '1px solid var(--border-subtle)',
+                          fontSize: 13,
+                          whiteSpace: 'pre-wrap',
+                          fontFamily: 'inherit'
+                        }}
+                      >
+                        {updateResult.releaseNotes}
+                      </pre>
+                    )}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                      {updateResult.asset && (
+                        <button
+                          type="button"
+                          className="btn-primary btn-sm"
+                          onClick={() => void window.api.openExternal(updateResult.asset!.url)}
+                        >
+                          <ExternalLink size={12} />
+                          <span>下载本机安装包 ({updateResult.asset.name})</span>
+                        </button>
+                      )}
+                      {updateResult.htmlUrl && (
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() => void window.api.openExternal(updateResult.htmlUrl!)}
+                        >
+                          <ExternalLink size={12} />
+                          <span>查看 Release 详情</span>
+                        </button>
+                      )}
+                      {updateResult.latestVersion && (
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() =>
+                            void onSave({ ignoredUpdateVersion: updateResult.latestVersion })
+                          }
+                        >
+                          忽略此版本
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="settings-inline-feedback" style={{ color: 'var(--danger)' }}>
+                    <XCircle size={15} />
+                    <span>{updateResult.error || '检查更新失败，请检查网络连接。'}</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="settings-card-box">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <strong style={{ fontSize: 13.5 }}>核心维护与社区贡献者</strong>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    onClick={() => void window.api.openExternal(CONTRIBUTORS_URL)}
+                  >
+                    <ExternalLink size={12} />
+                    <span>全部贡献者</span>
+                  </button>
+                </div>
+                <div className="contributor-grid">
+                  {CORE_CONTRIBUTORS.map((c) => (
+                    <button
+                      key={c.login}
+                      type="button"
+                      className="contributor-card"
+                      onClick={() => void window.api.openExternal(c.url)}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 600 }}>@{c.login}</div>
+                        <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{c.role}</div>
+                      </div>
+                      <ExternalLink size={12} style={{ color: 'var(--text-muted)' }} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => void window.api.openExternal(REPO_URL)}
+                >
+                  <ExternalLink size={12} />
+                  <span>GitHub 仓库</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => void window.api.openExternal(RELEASES_URL)}
+                >
+                  <ExternalLink size={12} />
+                  <span>历史发布版本</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => void window.api.openExternal(ISSUES_URL)}
+                >
+                  <ExternalLink size={12} />
+                  <span>问题反馈 (Issues)</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() => void window.api.openExternal(LICENSE_URL)}
+                >
+                  <ExternalLink size={12} />
+                  <span>MIT 开源协议</span>
+                </button>
+              </div>
+            </section>
           )}
         </div>
 

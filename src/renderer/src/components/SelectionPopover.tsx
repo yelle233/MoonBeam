@@ -9,6 +9,7 @@ import {
   buildVisionFormulaMessages,
   buildVisionTranslateMessages
 } from '../engine/prompts'
+import type { RegisteredPopoverAction } from '../engine/pluginRuntime'
 import { MarkdownView } from './MarkdownView'
 
 export interface PopoverSelectionPayload {
@@ -35,6 +36,7 @@ interface SelectionPopoverProps {
   customPrompts: CustomPrompts
   defaultMarkStyle: NoteMarkStyle
   selection: PopoverSelectionPayload
+  pluginActions?: RegisteredPopoverAction[]
   onClose: () => void
   onSaveNote: (params: {
     anchor: DocumentAnchor
@@ -51,7 +53,7 @@ interface SelectionPopoverProps {
   }) => void
 }
 
-type PopoverMode = 'idle' | 'translate' | 'explain' | 'vision' | 'vision-translate' | 'ask' | 'note'
+type PopoverMode = 'idle' | 'translate' | 'explain' | 'vision' | 'vision-translate' | 'ask' | 'note' | 'plugin'
 
 export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   docId,
@@ -60,6 +62,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   customPrompts,
   defaultMarkStyle,
   selection,
+  pluginActions = [],
   onClose,
   onSaveNote,
   onMoveToSidebar
@@ -70,6 +73,8 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   const streamingAccRef = useRef('')
 
   const [mode, setMode] = useState<PopoverMode>('idle')
+  const [activePluginActionId, setActivePluginActionId] = useState<string | null>(null)
+  const [pluginRunning, setPluginRunning] = useState(false)
   const [turns, setTurns] = useState<PopoverTurn[]>([])
   const [streamingReply, setStreamingReply] = useState('')
   const [isStreaming, setIsStreaming] = useState(false)
@@ -87,6 +92,8 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   // Abort active stream if selection changes or unmounts
   useEffect(() => {
     setMode('idle')
+    setActivePluginActionId(null)
+    setPluginRunning(false)
     setTurns([])
     setStreamingReply('')
     streamingAccRef.current = ''
@@ -321,12 +328,58 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     onClose()
   }
 
+  const runPluginAction = async (action: RegisteredPopoverAction): Promise<void> => {
+    stopActiveStream()
+    setMode('plugin')
+    setActivePluginActionId(action.id)
+    setTurns([])
+    setStreamingReply('')
+    setErrorMsg(null)
+    setSavedNotice(false)
+    setPluginRunning(true)
+    try {
+      const result = await action.onTrigger({
+        kind: selection.kind,
+        quote: selection.quote,
+        docId,
+        docTitle,
+        surroundingText: selection.surroundingExplain || selection.surroundingTranslate
+      })
+      if (typeof result === 'string' && result.trim()) {
+        setTurns([{ role: 'assistant', content: result }])
+      } else if (result && typeof result === 'object' && result.markdown?.trim()) {
+        const heading = result.title ? `**${result.title}**\n\n` : ''
+        setTurns([{ role: 'assistant', content: `${heading}${result.markdown}` }])
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPluginRunning(false)
+    }
+  }
+
+  const visiblePluginActions = pluginActions.filter((act) => {
+    if (!act.when) return true
+    try {
+      return act.when({
+        kind: selection.kind,
+        quote: selection.quote,
+        docId,
+        docTitle,
+        surroundingText: selection.surroundingExplain || selection.surroundingTranslate
+      })
+    } catch {
+      return false
+    }
+  })
+
   const isAiPanelOpen =
     mode === 'translate' ||
     mode === 'explain' ||
     mode === 'vision' ||
     mode === 'vision-translate' ||
-    mode === 'ask'
+    mode === 'ask' ||
+    mode === 'plugin'
 
   return (
     <div
@@ -402,6 +455,20 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
           <span className="popover-action-badge">问</span>
           <span>追问</span>
         </button>
+
+        {visiblePluginActions.map((act) => (
+          <button
+            key={act.id}
+            className={`popover-action-btn ${
+              mode === 'plugin' && activePluginActionId === act.id ? 'active' : ''
+            }`}
+            onClick={() => void runPluginAction(act)}
+            title={act.label}
+          >
+            <span className="popover-action-badge">{act.badge || '插'}</span>
+            <span>{act.label}</span>
+          </button>
+        ))}
       </div>
 
       {isAiPanelOpen && (
@@ -415,7 +482,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
             />
           )}
 
-          {(turns.length > 0 || isStreaming || errorMsg) && (
+          {(turns.length > 0 || isStreaming || pluginRunning || errorMsg) && (
             <div ref={bodyRef} className="popover-card-body">
               <div className="popover-thread">
                 {turns.map((turn, idx) =>
@@ -430,7 +497,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
                   )
                 )}
 
-                {isStreaming && (
+                {(isStreaming || pluginRunning) && (
                   <div className="popover-msg-assistant">
                     {streamingReply ? (
                       <MarkdownView content={streamingReply} />

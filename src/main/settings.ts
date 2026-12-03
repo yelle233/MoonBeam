@@ -59,6 +59,13 @@ interface StoredSettings {
   maxTokens: number | null
   closeBehavior: CloseBehavior
   pdfLayoutMode: PdfLayoutMode
+  visionProviderId: string
+  visionModel: string
+  autoCheckUpdates: boolean
+  ignoredUpdateVersion: string
+  lastUpdateCheckAt: number
+  pluginSafeMode: boolean
+  pluginRegistryUrl: string
 }
 
 const DEFAULT_SETTINGS: StoredSettings = {
@@ -87,7 +94,15 @@ const DEFAULT_SETTINGS: StoredSettings = {
   temperature: 0.35,
   maxTokens: null,
   closeBehavior: process.platform === 'linux' ? 'quit' : 'tray',
-  pdfLayoutMode: 'scroll'
+  pdfLayoutMode: 'scroll',
+  visionProviderId: '',
+  visionModel: '',
+  autoCheckUpdates: true,
+  ignoredUpdateVersion: '',
+  lastUpdateCheckAt: 0,
+  pluginSafeMode: false,
+  pluginRegistryUrl:
+    'https://raw.githubusercontent.com/yelle233/MoonBeam/main/docs/plugins/registry.json'
 }
 
 function encryptSecret(plain: string): string {
@@ -235,7 +250,28 @@ export class SettingsStore {
           raw.closeBehavior === 'quit' || raw.closeBehavior === 'tray'
             ? raw.closeBehavior
             : DEFAULT_SETTINGS.closeBehavior,
-        pdfLayoutMode: raw.pdfLayoutMode === 'paged' ? 'paged' : 'scroll'
+        pdfLayoutMode: raw.pdfLayoutMode === 'paged' ? 'paged' : 'scroll',
+        visionProviderId:
+          typeof raw.visionProviderId === 'string' &&
+          modelProviders.some((p) => p.id === raw.visionProviderId)
+            ? raw.visionProviderId
+            : '',
+        visionModel: typeof raw.visionModel === 'string' ? raw.visionModel.trim() : '',
+        autoCheckUpdates:
+          typeof raw.autoCheckUpdates === 'boolean'
+            ? raw.autoCheckUpdates
+            : DEFAULT_SETTINGS.autoCheckUpdates,
+        ignoredUpdateVersion:
+          typeof raw.ignoredUpdateVersion === 'string' ? raw.ignoredUpdateVersion.trim() : '',
+        lastUpdateCheckAt:
+          typeof raw.lastUpdateCheckAt === 'number' && Number.isFinite(raw.lastUpdateCheckAt)
+            ? raw.lastUpdateCheckAt
+            : 0,
+        pluginSafeMode: Boolean(raw.pluginSafeMode),
+        pluginRegistryUrl:
+          typeof raw.pluginRegistryUrl === 'string' && raw.pluginRegistryUrl.trim()
+            ? raw.pluginRegistryUrl.trim()
+            : DEFAULT_SETTINGS.pluginRegistryUrl
       }
     } catch {
       return { ...DEFAULT_SETTINGS, customPrompts: { ...DEFAULT_PROMPTS } }
@@ -255,6 +291,7 @@ export class SettingsStore {
         baseUrl: p.baseUrl,
         model: p.model,
         fastModel: p.fastModel,
+        ...(p.visionModel ? { visionModel: p.visionModel } : {}),
         hasApiKey: key.length > 0,
         apiKeyPreview: maskKey(key),
         builtin: p.builtin
@@ -296,7 +333,59 @@ export class SettingsStore {
       temperature: this.state.temperature,
       maxTokens: this.state.maxTokens,
       closeBehavior: this.state.closeBehavior,
-      pdfLayoutMode: this.state.pdfLayoutMode
+      pdfLayoutMode: this.state.pdfLayoutMode,
+      visionProviderId: this.state.visionProviderId,
+      visionModel: this.state.visionModel,
+      autoCheckUpdates: this.state.autoCheckUpdates,
+      ignoredUpdateVersion: this.state.ignoredUpdateVersion,
+      lastUpdateCheckAt: this.state.lastUpdateCheckAt,
+      pluginSafeMode: this.state.pluginSafeMode,
+      pluginRegistryUrl: this.state.pluginRegistryUrl
+    }
+  }
+
+  /**
+   * Resolves the effective provider endpoint, credentials, and model for multimodal image requests:
+   * prefers explicit global `visionProviderId` (+ optional `visionModel`), then active provider's
+   * `visionModel`, and falls back seamlessly to the active provider's primary `model`.
+   */
+  getVisionRuntimeConfig(): {
+    providerId: string
+    providerLabel: string
+    baseUrl: string
+    model: string
+    apiKey: string
+    isDedicatedVision: boolean
+  } {
+    const active = resolveActiveProvider(this.state.modelProviders, this.state.activeProviderId)
+    const explicitProviderId = this.state.visionProviderId.trim()
+    const explicitProvider = explicitProviderId
+      ? this.state.modelProviders.find((p) => p.id === explicitProviderId)
+      : undefined
+
+    if (explicitProvider) {
+      const chosenModel =
+        this.state.visionModel.trim() ||
+        explicitProvider.visionModel?.trim() ||
+        explicitProvider.model
+      return {
+        providerId: explicitProvider.id,
+        providerLabel: explicitProvider.label,
+        baseUrl: explicitProvider.baseUrl,
+        model: chosenModel,
+        apiKey: decryptSecret(explicitProvider.encryptedApiKey),
+        isDedicatedVision: true
+      }
+    }
+
+    const activeVisionModel = active.visionModel?.trim() || ''
+    return {
+      providerId: active.id,
+      providerLabel: active.label,
+      baseUrl: active.baseUrl,
+      model: activeVisionModel || active.model,
+      apiKey: decryptSecret(active.encryptedApiKey),
+      isDedicatedVision: Boolean(activeVisionModel)
     }
   }
 
@@ -359,6 +448,11 @@ export class SettingsStore {
       }
       if (patch.fastModel !== undefined) {
         active.fastModel = patch.fastModel.trim() || active.model
+      }
+      if (patch.visionModel !== undefined) {
+        const trimmedVision = patch.visionModel.trim()
+        if (trimmedVision) active.visionModel = trimmedVision
+        else delete active.visionModel
       }
       if (patch.clearApiKey) {
         delete active.encryptedApiKey
@@ -446,6 +540,30 @@ export class SettingsStore {
     }
     if (patch.pdfLayoutMode !== undefined) {
       this.state.pdfLayoutMode = patch.pdfLayoutMode === 'paged' ? 'paged' : 'scroll'
+    }
+    if (patch.visionProviderId !== undefined) {
+      const vp = patch.visionProviderId.trim()
+      this.state.visionProviderId =
+        vp && this.state.modelProviders.some((p) => p.id === vp) ? vp : ''
+    }
+    if (patch.visionModelOverride !== undefined) {
+      this.state.visionModel = patch.visionModelOverride.trim()
+    }
+    if (patch.autoCheckUpdates !== undefined) {
+      this.state.autoCheckUpdates = Boolean(patch.autoCheckUpdates)
+    }
+    if (patch.ignoredUpdateVersion !== undefined) {
+      this.state.ignoredUpdateVersion = patch.ignoredUpdateVersion.trim()
+    }
+    if (patch.lastUpdateCheckAt !== undefined && Number.isFinite(patch.lastUpdateCheckAt)) {
+      this.state.lastUpdateCheckAt = patch.lastUpdateCheckAt
+    }
+    if (patch.pluginSafeMode !== undefined) {
+      this.state.pluginSafeMode = Boolean(patch.pluginSafeMode)
+    }
+    if (patch.pluginRegistryUrl !== undefined) {
+      this.state.pluginRegistryUrl =
+        patch.pluginRegistryUrl.trim() || DEFAULT_SETTINGS.pluginRegistryUrl
     }
     this.persist()
     return this.getPublicSettings()

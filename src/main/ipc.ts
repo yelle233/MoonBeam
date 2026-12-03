@@ -12,18 +12,22 @@ import type {
   DocumentRecord,
   ImportResult,
   LlmStreamRequest,
+  MarketplacePluginEntry,
   PageRegionRect,
   TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
+import { decodeTextBytes } from '../shared/textEncoding'
 import type { LibraryDatabase } from './db'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
-import { bundleMarkdownLocalImages } from './markdownAssets'
+import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markdownAssets'
 import type { AppPaths } from './paths'
+import { PluginManager } from './pluginManager'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
 import { TutorChat } from './tutorChat'
+import { checkLatestRelease } from './updater'
 
 const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt'])
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
@@ -83,66 +87,122 @@ export function importLocalFiles(
     return { imported, skipped }
   }
 
-  for (const filePath of files) {
-    try {
-      const ext = path.extname(filePath).toLowerCase()
-      const format = extToFormat(ext)
-      if (!format) {
-        skipped.push({ filePath, reason: '不支持的文件格式' })
-        continue
-      }
+  const visitedByPath = new Map<string, string>()
+  const MAX_LINKED_DOCS = 50
+  let totalProcessedCount = 0
 
-      const buf = fs.readFileSync(filePath)
-      const fileHash = crypto.createHash('sha256').update(buf).digest('hex')
-      const existing = db.findDocumentByHash(fileHash)
-      if (existing) {
-        if (format === 'md' && existing.filePath) {
-          const existingAssetsDir = path.join(paths.filesDir, `${existing.id}-assets`)
-          if (!fs.existsSync(existingAssetsDir)) {
-            const bundled = bundleMarkdownLocalImages({
-              markdown: buf.toString('utf8'),
-              sourceFilePath: filePath,
-              docId: existing.id,
-              filesDir: paths.filesDir
-            })
-            if (bundled.copiedCount > 0) {
-              const existingArchiveAbs = path.isAbsolute(existing.filePath)
-                ? existing.filePath
-                : path.join(paths.rootDir, existing.filePath)
-              fs.writeFileSync(existingArchiveAbs, bundled.markdown, 'utf8')
-            }
+  const importSingleFile = (filePath: string, isPrimary: boolean): DocumentRecord | null => {
+    const canonicalPath = path.resolve(filePath)
+    const cachedDocId = visitedByPath.get(canonicalPath)
+    if (cachedDocId) {
+      return db.getDocument(cachedDocId)
+    }
+
+    if (!isPrimary && totalProcessedCount >= MAX_LINKED_DOCS) {
+      return null
+    }
+    totalProcessedCount += 1
+
+    const ext = path.extname(filePath).toLowerCase()
+    const format = extToFormat(ext)
+    if (!format) {
+      if (isPrimary) skipped.push({ filePath, reason: '不支持的文件格式' })
+      return null
+    }
+
+    const buf = fs.readFileSync(filePath)
+    const fileHash = crypto.createHash('sha256').update(buf).digest('hex')
+    const existing = db.findDocumentByHash(fileHash)
+
+    if (existing) {
+      visitedByPath.set(canonicalPath, existing.id)
+      if (format === 'md' && existing.filePath) {
+        const existingArchiveAbs = path.isAbsolute(existing.filePath)
+          ? existing.filePath
+          : path.join(paths.rootDir, existing.filePath)
+        const existingAssetsDir = path.join(paths.filesDir, `${existing.id}-assets`)
+        const currentArchiveText = fs.existsSync(existingArchiveAbs)
+          ? fs.readFileSync(existingArchiveAbs, 'utf8')
+          : decodeTextBytes(buf).text
+        let nextArchiveText = currentArchiveText
+        let changed = false
+
+        if (!currentArchiveText.includes('moonbeam-doc://')) {
+          const rewritten = rewriteMarkdownLocalDocLinks({
+            markdown: nextArchiveText,
+            sourceFilePath: canonicalPath,
+            resolveDocId: (targetPath) => importSingleFile(targetPath, false)?.id ?? null
+          })
+          if (rewritten.linkedCount > 0) {
+            nextArchiveText = rewritten.markdown
+            changed = true
           }
         }
-        db.touchDocument(existing.id)
-        imported.push(db.getDocument(existing.id) ?? existing)
-        continue
-      }
 
-      const docId = crypto.randomUUID()
-      const archiveExt = ext === '.markdown' ? '.md' : ext
-      const relArchivePath = path.join('files', `${docId}${archiveExt}`)
-      const absArchivePath = path.join(paths.rootDir, relArchivePath)
-      if (format === 'md') {
-        const bundled = bundleMarkdownLocalImages({
-          markdown: buf.toString('utf8'),
-          sourceFilePath: filePath,
-          docId,
-          filesDir: paths.filesDir
-        })
-        fs.writeFileSync(absArchivePath, bundled.markdown, 'utf8')
-      } else {
-        fs.writeFileSync(absArchivePath, buf)
-      }
+        if (!fs.existsSync(existingAssetsDir)) {
+          const bundled = bundleMarkdownLocalImages({
+            markdown: nextArchiveText,
+            sourceFilePath: canonicalPath,
+            docId: existing.id,
+            filesDir: paths.filesDir
+          })
+          if (bundled.copiedCount > 0) {
+            nextArchiveText = bundled.markdown
+            changed = true
+          }
+        }
 
-      const title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
-      const record = db.insertDocument({
-        id: docId,
-        title,
-        format,
-        filePath: relArchivePath,
-        fileHash
+        if (changed) {
+          fs.writeFileSync(existingArchiveAbs, nextArchiveText, 'utf8')
+        }
+      }
+      db.touchDocument(existing.id)
+      return db.getDocument(existing.id) ?? existing
+    }
+
+    const docId = crypto.randomUUID()
+    visitedByPath.set(canonicalPath, docId)
+
+    const archiveExt = ext === '.markdown' ? '.md' : ext
+    const relArchivePath = path.join('files', `${docId}${archiveExt}`)
+    const absArchivePath = path.join(paths.rootDir, relArchivePath)
+    if (format === 'md') {
+      const sourceText = decodeTextBytes(buf).text
+      const linked = rewriteMarkdownLocalDocLinks({
+        markdown: sourceText,
+        sourceFilePath: canonicalPath,
+        resolveDocId: (targetPath) => {
+          const canonTarget = path.resolve(targetPath)
+          const cycleHit = visitedByPath.get(canonTarget)
+          if (cycleHit) return cycleHit
+          return importSingleFile(targetPath, false)?.id ?? null
+        }
       })
-      imported.push(record)
+      const bundled = bundleMarkdownLocalImages({
+        markdown: linked.markdown,
+        sourceFilePath: canonicalPath,
+        docId,
+        filesDir: paths.filesDir
+      })
+      fs.writeFileSync(absArchivePath, bundled.markdown, 'utf8')
+    } else {
+      fs.writeFileSync(absArchivePath, buf)
+    }
+
+    const title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
+    return db.insertDocument({
+      id: docId,
+      title,
+      format,
+      filePath: relArchivePath,
+      fileHash
+    })
+  }
+
+  for (const filePath of files) {
+    try {
+      const record = importSingleFile(filePath, true)
+      if (record) imported.push(record)
     } catch (err) {
       skipped.push({
         filePath,
@@ -426,6 +486,91 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
   ipcMain.handle('settings:get-data-dir', () => paths.rootDir)
   ipcMain.handle('app:get-version', () => app.getVersion())
+
+  const UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000
+  ipcMain.handle('app:check-updates', async (_e, force = false) => {
+    const currentVersion = app.getVersion()
+    const currentSettings = settingsStore.getPublicSettings()
+    if (!force) {
+      if (!currentSettings.autoCheckUpdates) {
+        return {
+          status: 'up-to-date',
+          currentVersion,
+          checkedAt: currentSettings.lastUpdateCheckAt,
+          skippedByCooldown: true
+        }
+      }
+      if (
+        currentSettings.lastUpdateCheckAt > 0 &&
+        Date.now() - currentSettings.lastUpdateCheckAt < UPDATE_COOLDOWN_MS
+      ) {
+        return {
+          status: 'up-to-date',
+          currentVersion,
+          checkedAt: currentSettings.lastUpdateCheckAt,
+          skippedByCooldown: true
+        }
+      }
+    }
+    const result = await checkLatestRelease({
+      currentVersion,
+      platform: process.platform,
+      arch: process.arch
+    })
+    if (result.status !== 'error') {
+      settingsStore.saveSettings({ lastUpdateCheckAt: result.checkedAt })
+    }
+    return result
+  })
+
+  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
+  ipcMain.handle('plugin:list', () => pluginManager.listInstalled())
+  ipcMain.handle('plugin:read-bundle', (_e, pluginId: string) =>
+    pluginManager.readBundle(pluginId)
+  )
+  ipcMain.handle('plugin:marketplace-index', () => pluginManager.fetchMarketplaceIndex())
+  ipcMain.handle('plugin:install-marketplace', (_e, entry: MarketplacePluginEntry) =>
+    pluginManager.installFromMarketplace(entry)
+  )
+  ipcMain.handle('plugin:install-local-dialog', async () => {
+    const win = getMainWindow()
+    const res = await dialog.showOpenDialog(win ?? undefined!, {
+      title: '选择本地插件文件夹（需包含 manifest.json）',
+      properties: ['openDirectory']
+    })
+    if (res.canceled || res.filePaths.length === 0) return null
+    return pluginManager.installFromLocalDir(res.filePaths[0], 'local')
+  })
+  ipcMain.handle('plugin:set-enabled', (_e, pluginId: string, enabled: boolean) =>
+    pluginManager.setEnabled(pluginId, enabled)
+  )
+  ipcMain.handle('plugin:uninstall', (_e, pluginId: string) =>
+    pluginManager.uninstall(pluginId)
+  )
+  ipcMain.handle('plugin:get-config', (_e, pluginId: string) =>
+    pluginManager.getConfig(pluginId)
+  )
+  ipcMain.handle('plugin:save-config', (_e, pluginId: string, data: Record<string, unknown>) => {
+    pluginManager.saveConfig(pluginId, data)
+  })
+  ipcMain.handle(
+    'plugin:http-fetch',
+    (
+      _e,
+      pluginId: string,
+      url: string,
+      init?: { method?: string; headers?: Record<string, string>; body?: string }
+    ) => pluginManager.proxyFetch(pluginId, url, init)
+  )
+  ipcMain.handle(
+    'plugin:ai-complete',
+    (
+      _e,
+      pluginId: string,
+      prompt: string,
+      options?: { systemPrompt?: string; useFastModel?: boolean }
+    ) => pluginManager.proxyAiComplete(pluginId, prompt, options)
+  )
 
   ipcMain.handle('llm:stream-start', (event, req: LlmStreamRequest) => {
     void llm.streamChat(req, (ev) => {

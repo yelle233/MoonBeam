@@ -41,6 +41,11 @@ import {
   type FloatingDrawerRect,
   type ResizeDirection
 } from '../engine/workspaceLayout'
+import type {
+  RegisteredNoteExporter,
+  RegisteredPluginCommand,
+  RegisteredPluginPanel
+} from '../engine/pluginRuntime'
 import { MarkdownView } from './MarkdownView'
 
 const FLOATING_RESIZE_DIRS: ResizeDirection[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
@@ -88,6 +93,10 @@ interface RightDrawerProps {
   onFloatingRectChange: (rect: FloatingDrawerRect, commit?: boolean) => void
   onResetFloating: () => void
   onCloseDrawer: () => void
+  pluginPanels?: RegisteredPluginPanel[]
+  pluginNoteExporters?: RegisteredNoteExporter[]
+  pluginCommands?: RegisteredPluginCommand[]
+  onShowToast?: (msg: string) => void
 }
 
 export const RightDrawer: React.FC<RightDrawerProps> = ({
@@ -116,8 +125,14 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   onToggleFloating,
   onFloatingRectChange,
   onResetFloating,
-  onCloseDrawer
+  onCloseDrawer,
+  pluginPanels = [],
+  pluginNoteExporters = [],
+  pluginCommands = [],
+  onShowToast
 }) => {
+  const [activePluginTabId, setActivePluginTabId] = useState<string | null>(null)
+  const pluginHostRef = useRef<HTMLDivElement>(null)
   const [input, setInput] = useState('')
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [sessionId, setSessionId] = useState('')
@@ -401,6 +416,53 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     window.addEventListener('blur', finish)
   }
 
+  const activePluginPanel = activePluginTabId
+    ? pluginPanels.find((p) => p.id === activePluginTabId) ?? null
+    : null
+
+  useEffect(() => {
+    if (activePluginTabId && !activePluginPanel) {
+      setActivePluginTabId(null)
+    }
+  }, [activePluginTabId, activePluginPanel])
+
+  useEffect(() => {
+    const hostEl = pluginHostRef.current
+    if (!activePluginPanel || !hostEl) return
+    hostEl.innerHTML = ''
+    try {
+      const cleanup = activePluginPanel.render(hostEl, {
+        getActiveDoc: () => activeDoc,
+        getNotes: () => notes,
+        showToast: (msg: string) => onShowToast?.(msg)
+      })
+      return () => {
+        if (typeof cleanup === 'function') cleanup()
+      }
+    } catch (err) {
+      hostEl.textContent = `插件面板渲染异常：${err instanceof Error ? err.message : String(err)}`
+    }
+    return undefined
+  }, [activePluginPanel, activeDoc, notes, onShowToast])
+
+  const triggerCustomNoteExport = async (exporter: RegisteredNoteExporter): Promise<void> => {
+    if (!activeDoc) return
+    try {
+      const output = await exporter.format({ doc: activeDoc, notes })
+      const blob = new Blob([output], { type: 'text/plain;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      const cleanExt = exporter.extension.replace(/^\.+/, '') || 'txt'
+      a.download = `${activeDoc.title}-notes.${cleanExt}`
+      a.click()
+      URL.revokeObjectURL(url)
+      onShowToast?.(`已导出 ${exporter.label}`)
+    } catch (err) {
+      onShowToast?.(`导出失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
   return (
     <aside
       className={`drawer drawer-right ${isFloating ? 'is-floating' : ''} ${
@@ -430,17 +492,33 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           title={isFloating ? '拖动移动悬浮窗，双击空白处恢复默认位置与大小' : undefined}
         >
           <button
-            className={`drawer-tab-btn ${activeTab === 'tutor' ? 'active' : ''}`}
-            onClick={() => onTabChange('tutor')}
+            className={`drawer-tab-btn ${activeTab === 'tutor' && !activePluginPanel ? 'active' : ''}`}
+            onClick={() => {
+              setActivePluginTabId(null)
+              onTabChange('tutor')
+            }}
           >
             问答
           </button>
           <button
-            className={`drawer-tab-btn ${activeTab === 'notes' ? 'active' : ''}`}
-            onClick={() => onTabChange('notes')}
+            className={`drawer-tab-btn ${activeTab === 'notes' && !activePluginPanel ? 'active' : ''}`}
+            onClick={() => {
+              setActivePluginTabId(null)
+              onTabChange('notes')
+            }}
           >
             笔记 ({notes.length})
           </button>
+          {pluginPanels.map((panel) => (
+            <button
+              key={panel.id}
+              className={`drawer-tab-btn ${activePluginPanel?.id === panel.id ? 'active' : ''}`}
+              onClick={() => setActivePluginTabId(panel.id)}
+              title={`${panel.pluginName} · ${panel.title}`}
+            >
+              {panel.title}
+            </button>
+          ))}
           <div className="drawer-header-actions">
             {isFloating && (
               <button
@@ -477,7 +555,31 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
         </div>
 
       <div className="reader-side-split">
-      {activeTab === 'tutor' ? (
+      {activePluginPanel ? (
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
+          <div ref={pluginHostRef} className="plugin-drawer-panel" />
+          {pluginCommands.length > 0 && (
+            <div style={{ padding: '0 12px 12px', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {pluginCommands.map((cmd) => (
+                <button
+                  key={cmd.id}
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  onClick={() =>
+                    void cmd.run({
+                      getActiveDoc: () => activeDoc,
+                      getNotes: () => notes,
+                      showToast: (msg) => onShowToast?.(msg)
+                    })
+                  }
+                >
+                  {cmd.title}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : activeTab === 'tutor' ? (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <div className="tutor-toolbar">
             <div className="tutor-toolbar-row">
@@ -875,14 +977,29 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
             }}
           >
             <span style={{ color: 'var(--text-muted)' }}>文档笔记</span>
-            <button
-              className="btn-secondary btn-sm"
-              disabled={!activeDoc}
-              onClick={() => void onExportNotes()}
-            >
-              <Download size={13} />
-              <span>导出 .md</span>
-            </button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+              {pluginNoteExporters.map((exp) => (
+                <button
+                  key={exp.id}
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  disabled={!activeDoc}
+                  onClick={() => void triggerCustomNoteExport(exp)}
+                  title={exp.label}
+                >
+                  <Download size={12} />
+                  <span>{exp.extension.toUpperCase()}</span>
+                </button>
+              ))}
+              <button
+                className="btn-secondary btn-sm"
+                disabled={!activeDoc}
+                onClick={() => void onExportNotes()}
+              >
+                <Download size={13} />
+                <span>导出 .md</span>
+              </button>
+            </div>
           </div>
 
           <div className="drawer-content" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

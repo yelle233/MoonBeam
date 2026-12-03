@@ -47,7 +47,12 @@ export class TutorChat {
         throw new Error('文档版本已变化，请开启新会话。')
       }
       const config = this.settings.getRuntimeConfig()
-      const budget = tutorBudget(config.model, config.maxTokens, Boolean(req.imagePath), req.enableWebSearch)
+      const hasImage = Boolean(req.imagePath)
+      const activeRuntimeModel =
+        hasImage && typeof this.settings.getVisionRuntimeConfig === 'function'
+          ? this.settings.getVisionRuntimeConfig().model
+          : config.model
+      const budget = tutorBudget(activeRuntimeModel, config.maxTokens, hasImage, req.enableWebSearch)
       const rawHistory = this.db.getTutorHistory(session.id)
       // A canceled or failed question remains visible but is not reintroduced to the model.
       const history = rawHistory.filter((message, i) => message.role === 'assistant' || rawHistory[i + 1]?.role === 'assistant')
@@ -118,7 +123,7 @@ export class TutorChat {
               evidence: (mode === 'full' ? evidence.filter((item) => indices.has(item.index))
                 : evidence.filter((item) => indices.has(item.index) || newEvidence.includes(item)))
                 .map((item) => ({ ...item, excerpt: clipText(item.excerpt, 800) })),
-              usage: event.usage ? { ...event.usage, model: config.model } : undefined
+              usage: event.usage ? { ...event.usage, model: activeRuntimeModel } : undefined
             }, prepared ? {
               key: replayKey,
               mode,
