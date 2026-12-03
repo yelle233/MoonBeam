@@ -1130,9 +1130,16 @@ test('macOS port preserves its assets, entitlements, and both architecture build
   }
 
   const builderYml = fs.readFileSync(path.resolve('electron-builder.yml'), 'utf8')
-  for (const token of ['mac:', 'dmg:', 'icon.icns', 'trayTemplate*.png', 'entitlements.mac.plist', 'arm64', 'x64', '${arch}']) {
+  for (const token of ['mac:', 'dmg:', 'icon.icns', 'trayTemplate*.png', 'entitlements.mac.plist', '${arch}']) {
     assert.ok(builderYml.includes(token), `electron-builder.yml missing macOS token: ${token}`)
   }
+
+  const macConfig = builderYml.match(/^mac:\r?\n((?: +.*\r?\n)+)/m)?.[1] ?? ''
+  assert.match(
+    macConfig,
+    /^  target:\r?\n    - dmg\r?\n    - zip\r?\n?$/m,
+    'macOS targets should use the architecture selected by the CLI'
+  )
 
   const pkgJson = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'))
   assert.ok(

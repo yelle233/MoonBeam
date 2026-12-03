@@ -20,14 +20,8 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   artifactName: ${productName}-${version}-macos-${arch}.${ext}
   target:
-    - target: dmg
-      arch:
-        - x64
-        - arm64
-    - target: zip
-      arch:
-        - x64
-        - arm64
+    - dmg
+    - zip
 dmg:
   title: MoonBeam ${version}
   contents:
