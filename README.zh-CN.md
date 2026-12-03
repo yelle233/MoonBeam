@@ -18,7 +18,9 @@
   </p>
 
   <p>
+    <a href="https://yelle233.github.io/"><strong>官网与使用文档</strong></a> ·
     <a href="https://github.com/yelle233/MoonBeam/releases"><strong>下载安装包</strong></a> ·
+    <a href="https://github.com/yelle233/MoonBeam-Plugins"><strong>插件市场索引</strong></a> ·
     <a href="#features">核心特性</a> ·
     <a href="#quick-start">快速上手</a> ·
     <a href="#shortcuts">快捷键</a> ·
@@ -63,6 +65,7 @@
 ### 知识沉淀与阅读习惯追踪
 - **双向锚定笔记**：8 种高亮配色、荧光高亮与下划线双样式、悬停预览编辑卡片、跨虚拟分段精准跳回原文并闪烁定位，支持一键导出标准 Markdown（自动携带截图资源）。
 - **书架、脉络与阅读日历**：支持自定义封面、收藏、搜索与格式/排序筛选的精装书架；可折叠层级目录树与 AI 全文架构导读；内置阅读日历按天统计每份文档的阅读时长。
+- **独立插件扩展与中央社区市场**：支持通过 `.zip` 插件包本地安装、输入 `owner/repo` 从 GitHub 仓库直接安装测试，或从 [MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins) 社区市场一键下载安装。市场索引由 Issue 自动校验生成 PR 并每 6 小时同步版本、Release 资产与 Star 数（含 jsDelivr CDN 回退）。开发者可查阅 [插件开发教程](./docs/plugins/TUTORIAL.md) 与 [官方使用文档](https://yelle233.github.io/)。
 - **本地优先与安全存储**：文档、检索索引、笔记、对话与阅读记录全部本地存储于 SQLite；API Key 通过操作系统级密钥库（`safeStorage`）加密保存。
 
 ---

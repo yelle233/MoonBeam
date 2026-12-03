@@ -553,6 +553,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('plugin:install-marketplace', (_e, entry: MarketplacePluginEntry) =>
     pluginManager.installFromMarketplace(entry)
   )
+  ipcMain.handle('plugin:install-github', (_e, repoInput: string) =>
+    pluginManager.installFromGithubRepo(repoInput)
+  )
   ipcMain.handle('plugin:install-local-dialog', async () => {
     const win = getMainWindow()
     const res = await dialog.showOpenDialog(win ?? undefined!, {

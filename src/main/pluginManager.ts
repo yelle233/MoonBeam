@@ -151,6 +151,26 @@ export function extractPluginZipEntries(zipBuffer: Buffer): Map<string, Buffer> 
   return rawEntries
 }
 
+const DEFAULT_PLUGIN_REGISTRY_URL =
+  'https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json'
+const CDN_PLUGIN_REGISTRY_URL =
+  'https://cdn.jsdelivr.net/gh/yelle233/MoonBeam-Plugins@main/registry.json'
+
+export function normalizeGithubRepoInput(raw: string): string | null {
+  if (typeof raw !== 'string') return null
+  let text = raw.trim()
+  if (!text) return null
+  text = text.replace(/^https?:\/\/(www\.)?github\.com\//i, '')
+  text = text.replace(/\.git$/i, '').replace(/\/+$/, '')
+  const parts = text.split('/').filter(Boolean)
+  if (parts.length < 2) return null
+  const [owner, repo] = parts
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) {
+    return null
+  }
+  return `${owner}/${repo}`
+}
+
 export const BUILTIN_FALLBACK_MARKETPLACE: MarketplacePluginEntry[] = [
   {
     id: 'moonbeam-reading-companion',
@@ -159,6 +179,7 @@ export const BUILTIN_FALLBACK_MARKETPLACE: MarketplacePluginEntry[] = [
     description:
       '官方示例插件：展示划词浮窗词汇卡片、:::tip 自定义语法预处理、:::flashcard 代码块渲染、右栏阅读统计面板与 JSON/Anki 笔记导出扩展。',
     author: 'MoonBeam Team',
+    repo: 'yelle233/MoonBeam',
     minAppVersion: '1.0.4',
     isDesktopOnly: false,
     permissions: [
@@ -353,6 +374,16 @@ export class PluginManager {
       throw new Error('未找到所选插件压缩包文件')
     }
     const zipBuffer = fs.readFileSync(resolvedZip)
+    return this.installFromZipBuffer(zipBuffer, installSource)
+  }
+
+  installFromZipBuffer(
+    zipBuffer: Buffer,
+    installSource: 'local' | 'marketplace' = 'local'
+  ): InstalledPluginRecord {
+    if (zipBuffer.length > MAX_PLUGIN_ZIP_BYTES) {
+      throw new Error('插件压缩包超过 2MB 安全限制')
+    }
     const entries = extractPluginZipEntries(zipBuffer)
 
     const manifestBuf = entries.get('manifest.json')
@@ -428,8 +459,26 @@ export class PluginManager {
       }
     }
 
+    if (entry.zipUrl) {
+      if (!/^https:\/\//i.test(entry.zipUrl)) {
+        throw new Error('插件市场仅允许通过 HTTPS 下载扩展包')
+      }
+      try {
+        const zipResp = await fetchImpl(entry.zipUrl, { method: 'GET' })
+        if (!zipResp.ok) {
+          throw new Error(`下载插件压缩包失败 (${zipResp.status})`)
+        }
+        const zipBuf = Buffer.from(await zipResp.arrayBuffer())
+        return this.installFromZipBuffer(zipBuf, 'marketplace')
+      } catch (zipErr) {
+        if (!entry.manifestUrl || !entry.mainUrl) {
+          throw zipErr
+        }
+      }
+    }
+
     if (!entry.manifestUrl || !entry.mainUrl) {
-      throw new Error('该市场插件缺少有效的 manifestUrl 或 mainUrl 下载地址')
+      throw new Error('该市场插件缺少有效的 zipUrl 或 manifestUrl/mainUrl 下载地址')
     }
 
     const fetchText = async (url: string): Promise<string> => {
@@ -484,6 +533,116 @@ export class PluginManager {
     return installed
   }
 
+  async installFromGithubRepo(
+    repoInput: string,
+    fetchImpl: typeof fetch = fetch
+  ): Promise<InstalledPluginRecord> {
+    const repo = normalizeGithubRepoInput(repoInput)
+    if (!repo) {
+      throw new Error('请输入有效的 GitHub 仓库（格式如 owner/repo 或完整仓库链接）')
+    }
+
+    let branch = 'main'
+    try {
+      const repoRes = await fetchImpl(`https://api.github.com/repos/${repo}`, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MoonBeam-Desktop' }
+      })
+      if (repoRes.ok) {
+        const info = (await repoRes.json().catch(() => null)) as { default_branch?: string } | null
+        if (info?.default_branch) branch = info.default_branch
+      }
+    } catch {
+      // Fallback to common branch names below
+    }
+
+    // Prefer latest Release .zip asset if available
+    try {
+      const relRes = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, {
+        headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MoonBeam-Desktop' }
+      })
+      if (relRes.ok) {
+        const rel = (await relRes.json().catch(() => null)) as {
+          assets?: Array<{ name?: string; browser_download_url?: string }>
+        } | null
+        const zipAsset = rel?.assets?.find(
+          (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.zip') && a.browser_download_url
+        )
+        if (zipAsset?.browser_download_url) {
+          return await this.installFromMarketplace(
+            {
+              id: repo.split('/')[1].toLowerCase(),
+              name: repo,
+              version: '0.0.0',
+              description: '',
+              author: repo.split('/')[0],
+              permissions: [],
+              zipUrl: zipAsset.browser_download_url
+            },
+            fetchImpl
+          )
+        }
+      }
+    } catch {
+      // Fall back to raw files in repo root
+    }
+
+    const candidateBranches = Array.from(new Set([branch, 'main', 'master']))
+    let manifestRaw: unknown = null
+    let resolvedBranch = branch
+    for (const candidate of candidateBranches) {
+      const rawUrl = `https://raw.githubusercontent.com/${repo}/${candidate}/manifest.json`
+      try {
+        const res = await fetchImpl(rawUrl, { method: 'GET' })
+        if (res.ok) {
+          manifestRaw = await res.json()
+          resolvedBranch = candidate
+          break
+        }
+      } catch {
+        // try next branch
+      }
+    }
+
+    if (!manifestRaw) {
+      throw new Error(`未能在仓库 ${repo} 根目录找到 manifest.json（已检查分支：${candidateBranches.join(', ')}）`)
+    }
+
+    const validated = validatePluginManifest(manifestRaw)
+    if (!validated.ok) throw new Error(validated.error)
+    const { manifest } = validated
+    const mainRel = (manifest.main || 'main.js').replace(/^\/+/, '')
+    const manifestUrl = `https://raw.githubusercontent.com/${repo}/${resolvedBranch}/manifest.json`
+    const mainUrl = `https://raw.githubusercontent.com/${repo}/${resolvedBranch}/${mainRel}`
+    let stylesUrl: string | undefined
+    if (manifest.styles) {
+      const candidateStyles = `https://raw.githubusercontent.com/${repo}/${resolvedBranch}/${manifest.styles.replace(/^\/+/, '')}`
+      try {
+        const check = await fetchImpl(candidateStyles, { method: 'HEAD' })
+        if (check.ok) stylesUrl = candidateStyles
+      } catch {
+        // ignore optional styles
+      }
+    }
+
+    return await this.installFromMarketplace(
+      {
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        description: manifest.description,
+        author: manifest.author,
+        minAppVersion: manifest.minAppVersion,
+        isDesktopOnly: manifest.isDesktopOnly,
+        permissions: manifest.permissions,
+        homepage: manifest.homepage || `https://github.com/${repo}`,
+        manifestUrl,
+        mainUrl,
+        ...(stylesUrl ? { stylesUrl } : {})
+      },
+      fetchImpl
+    )
+  }
+
   setEnabled(pluginId: string, enabled: boolean): InstalledPluginRecord[] {
     const metaMap = this.readMetaMap()
     const existing = this.listInstalled().find((p) => p.manifest.id === pluginId)
@@ -536,42 +695,49 @@ export class PluginManager {
   async fetchMarketplaceIndex(
     fetchImpl: typeof fetch = fetch
   ): Promise<{ entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }> {
-    const url = this.settingsStore.getPublicSettings().pluginRegistryUrl
-    if (!url || !/^https?:\/\//i.test(url)) {
+    const primaryUrl = this.settingsStore.getPublicSettings().pluginRegistryUrl
+    if (!primaryUrl || !/^https?:\/\//i.test(primaryUrl)) {
       return { entries: BUILTIN_FALLBACK_MARKETPLACE, fromFallback: true }
     }
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 8_000)
-    try {
-      const resp = await fetchImpl(url, { method: 'GET', signal: controller.signal })
-      if (!resp.ok) {
-        return {
-          entries: BUILTIN_FALLBACK_MARKETPLACE,
-          fromFallback: true,
-          error: `远程插件索引返回 (${resp.status})，已显示内置官方插件目录。`
+    const candidates =
+      primaryUrl === DEFAULT_PLUGIN_REGISTRY_URL
+        ? [primaryUrl, CDN_PLUGIN_REGISTRY_URL]
+        : [primaryUrl]
+
+    let lastError = ''
+    for (const url of candidates) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 8_000)
+      try {
+        const resp = await fetchImpl(url, { method: 'GET', signal: controller.signal })
+        if (!resp.ok) {
+          lastError = `远程插件索引返回 (${resp.status})`
+          continue
         }
+        const data = (await resp.json().catch(() => null)) as
+          | { plugins?: MarketplacePluginEntry[] }
+          | MarketplacePluginEntry[]
+          | null
+        const rawList = Array.isArray(data)
+          ? data
+          : data && Array.isArray(data.plugins)
+            ? data.plugins
+            : []
+        if (rawList.length > 0) {
+          return { entries: rawList, fromFallback: false }
+        }
+        lastError = '远程插件索引为空'
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err)
+      } finally {
+        clearTimeout(timer)
       }
-      const data = (await resp.json().catch(() => null)) as
-        | { plugins?: MarketplacePluginEntry[] }
-        | MarketplacePluginEntry[]
-        | null
-      const rawList = Array.isArray(data)
-        ? data
-        : data && Array.isArray(data.plugins)
-          ? data.plugins
-          : []
-      if (rawList.length === 0) {
-        return { entries: BUILTIN_FALLBACK_MARKETPLACE, fromFallback: true }
-      }
-      return { entries: rawList, fromFallback: false }
-    } catch (err) {
-      return {
-        entries: BUILTIN_FALLBACK_MARKETPLACE,
-        fromFallback: true,
-        error: `离线展示内置插件目录（${err instanceof Error ? err.message : String(err)}）`
-      }
-    } finally {
-      clearTimeout(timer)
+    }
+
+    return {
+      entries: BUILTIN_FALLBACK_MARKETPLACE,
+      fromFallback: true,
+      error: `离线展示内置插件目录（${lastError || '无法连接索引仓库'}）`
     }
   }
 

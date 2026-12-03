@@ -102,8 +102,12 @@ const DEFAULT_SETTINGS: StoredSettings = {
   lastUpdateCheckAt: 0,
   pluginSafeMode: false,
   pluginRegistryUrl:
-    'https://raw.githubusercontent.com/yelle233/MoonBeam/main/docs/plugins/registry.json'
+    'https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json'
 }
+
+const LEGACY_PLUGIN_REGISTRY_URLS = new Set([
+  'https://raw.githubusercontent.com/yelle233/MoonBeam/main/docs/plugins/registry.json'
+])
 
 function encryptSecret(plain: string): string {
   if (!plain) return ''
@@ -269,7 +273,9 @@ export class SettingsStore {
             : 0,
         pluginSafeMode: Boolean(raw.pluginSafeMode),
         pluginRegistryUrl:
-          typeof raw.pluginRegistryUrl === 'string' && raw.pluginRegistryUrl.trim()
+          typeof raw.pluginRegistryUrl === 'string' &&
+          raw.pluginRegistryUrl.trim() &&
+          !LEGACY_PLUGIN_REGISTRY_URLS.has(raw.pluginRegistryUrl.trim())
             ? raw.pluginRegistryUrl.trim()
             : DEFAULT_SETTINGS.pluginRegistryUrl
       }

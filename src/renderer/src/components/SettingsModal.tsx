@@ -253,6 +253,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [loadingMarket, setLoadingMarket] = useState(false)
   const [pluginSearch, setPluginSearch] = useState('')
   const [pendingMarketInstall, setPendingMarketInstall] = useState<MarketplacePluginEntry | null>(null)
+  const [githubRepoInput, setGithubRepoInput] = useState('')
+  const [installingGithub, setInstallingGithub] = useState(false)
   const [pluginOpMsg, setPluginOpMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const mouseDownOnBackdropRef = useRef(false)
@@ -305,6 +307,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setFetchModelsMsg(null)
     setPluginOpMsg(null)
     setPendingMarketInstall(null)
+    setGithubRepoInput('')
     setPluginsDirty(false)
     if (typeof window !== 'undefined' && window.api) {
       void window.api.getDataDir().then(setDataDir)
@@ -555,6 +558,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     })
     setPluginsDirty(true)
     setPluginOpMsg({ ok: true, text: '已卸载插件，点击「保存」后生效' })
+  }
+
+  const handleInstallGithubPlugin = async (): Promise<void> => {
+    const target = githubRepoInput.trim()
+    if (!target || installingGithub) return
+    setInstallingGithub(true)
+    setPluginOpMsg(null)
+    try {
+      const rec = await window.api.installGithubPlugin(target)
+      const list = await window.api.listPlugins()
+      setInstalledPlugins(list)
+      setPluginEnabledDraft((prev) => ({ ...prev, [rec.manifest.id]: rec.enabled }))
+      setPluginsDirty(true)
+      setGithubRepoInput('')
+      setPluginOpMsg({
+        ok: true,
+        text: `已从 GitHub 安装「${rec.manifest.name}」v${rec.manifest.version}，点击「保存」后生效`
+      })
+    } catch (err) {
+      setPluginOpMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setInstallingGithub(false)
+    }
   }
 
   const changeAppearance = (patch: Partial<AppearanceSettings>): void => {
@@ -1576,6 +1602,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 )
               ) : (
                 <div className="plugin-list">
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 8,
+                      flexWrap: 'wrap'
+                    }}
+                  >
+                    <input
+                      className="form-input"
+                      style={{ flex: 1, minWidth: 200, height: 30, fontSize: 13 }}
+                      placeholder="从 GitHub 直装：输入 owner/repo 或仓库链接"
+                      value={githubRepoInput}
+                      onChange={(e) => setGithubRepoInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          void handleInstallGithubPlugin()
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      disabled={installingGithub || !githubRepoInput.trim()}
+                      onClick={() => void handleInstallGithubPlugin()}
+                      style={{ flexShrink: 0 }}
+                    >
+                      <span>{installingGithub ? '安装中' : '仓库安装'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      onClick={() =>
+                        void window.api.openExternal(
+                          'https://github.com/yelle233/MoonBeam-Plugins/issues/new?template=submit-plugin.yml'
+                        )
+                      }
+                      style={{ flexShrink: 0 }}
+                    >
+                      <ExternalLink size={13} />
+                      <span>提交插件</span>
+                    </button>
+                  </div>
                   {marketNotice && (
                     <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{marketNotice}</div>
                   )}
@@ -1600,6 +1670,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                                   <strong>{entry.name}</strong>
                                   <span className="plugin-badge">v{entry.version}</span>
+                                  {typeof entry.stars === 'number' && entry.stars > 0 && (
+                                    <span className="plugin-badge">★ {entry.stars}</span>
+                                  )}
                                   <span className="plugin-badge">
                                     {entry.isDesktopOnly ? '仅桌面端' : '全平台通用'}
                                   </span>

@@ -89,6 +89,8 @@ const api: BanduApi = {
   fetchPluginMarketplace: () => ipcRenderer.invoke('plugin:marketplace-index'),
   installMarketplacePlugin: (entry: MarketplacePluginEntry) =>
     ipcRenderer.invoke('plugin:install-marketplace', entry),
+  installGithubPlugin: (repoInput: string) =>
+    ipcRenderer.invoke('plugin:install-github', repoInput),
   installLocalPluginDialog: () => ipcRenderer.invoke('plugin:install-local-dialog'),
   setPluginEnabled: (pluginId: string, enabled: boolean) =>
     ipcRenderer.invoke('plugin:set-enabled', pluginId, enabled),

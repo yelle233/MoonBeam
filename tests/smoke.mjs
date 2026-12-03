@@ -2346,6 +2346,87 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
     fs.writeFileSync(badZipPath, buildZip([['../evil.js', 'bad']]))
     assert.throws(() => manager.installFromZipFile(badZipPath, 'local'))
 
+    // Marketplace zipUrl install + GitHub direct install + jsDelivr CDN fallback
+    const { normalizeGithubRepoInput } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    assert.equal(normalizeGithubRepoInput('https://github.com/yelle233/MoonBeam-Plugins.git'), 'yelle233/MoonBeam-Plugins')
+    assert.equal(normalizeGithubRepoInput('owner/my-plugin'), 'owner/my-plugin')
+    assert.equal(normalizeGithubRepoInput('invalid'), null)
+
+    const remoteZipBytes = fs.readFileSync(zipPath)
+    const zipMarketInstalled = await manager.installFromMarketplace(
+      {
+        id: 'zip-sample-plugin',
+        name: 'ZIP 示例插件',
+        version: '1.0.0',
+        description: 'zip url test',
+        author: 'yelle233',
+        permissions: ['ui:popover'],
+        zipUrl: 'https://github.com/yelle233/sample-plugin/releases/download/v1.0.0/plugin.zip'
+      },
+      async () => new Response(remoteZipBytes, { status: 200 })
+    )
+    assert.equal(zipMarketInstalled.manifest.id, 'zip-sample-plugin')
+    assert.equal(zipMarketInstalled.installSource, 'marketplace')
+    manager.uninstall('zip-sample-plugin')
+
+    const githubInstalled = await manager.installFromGithubRepo(
+      'https://github.com/owner/zip-demo-plugin',
+      async (url) => {
+        if (String(url).endsWith('/releases/latest')) {
+          return new Response(
+            JSON.stringify({
+              assets: [
+                {
+                  name: 'zip-demo-plugin.zip',
+                  browser_download_url: 'https://github.com/owner/zip-demo-plugin/releases/download/v1.0.0/zip-demo-plugin.zip'
+                }
+              ]
+            }),
+            { status: 200 }
+          )
+        }
+        if (String(url).endsWith('.zip')) {
+          return new Response(remoteZipBytes, { status: 200 })
+        }
+        return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 })
+      }
+    )
+    assert.equal(githubInstalled.manifest.id, 'zip-sample-plugin')
+    manager.uninstall('zip-sample-plugin')
+
+    const cdnManager = new PluginManager(
+      tempPluginsDir,
+      {
+        getPublicSettings: () => ({
+          pluginSafeMode: false,
+          pluginRegistryUrl: 'https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json'
+        })
+      },
+      mockLlm
+    )
+    const marketResult = await cdnManager.fetchMarketplaceIndex(async (url) => {
+      if (String(url).includes('raw.githubusercontent.com')) {
+        return new Response('blocked', { status: 503 })
+      }
+      return new Response(
+        JSON.stringify({
+          plugins: [
+            {
+              id: 'cdn-demo',
+              name: 'CDN Demo',
+              version: '1.0.0',
+              description: 'from jsdelivr',
+              author: 'dev',
+              permissions: []
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    })
+    assert.equal(marketResult.fromFallback, false)
+    assert.equal(marketResult.entries[0]?.id, 'cdn-demo')
+
     const rightDrawerSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
     assert.ok(!rightDrawerSrc.includes('window.confirm'), 'RightDrawer must not block Electron focus with window.confirm')
     assert.ok(rightDrawerSrc.includes('confirmDeleteSession') && rightDrawerSrc.includes('is-confirming'))
@@ -2353,6 +2434,7 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
     assert.ok(popoverSrc.includes('moonbeam:popover-action'))
     const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
     assert.ok(settingsSrc.includes('role="switch"') && settingsSrc.includes('mb-switch') && settingsSrc.includes('pluginEnabledDraft'))
+    assert.ok(settingsSrc.includes('installGithubPlugin') && settingsSrc.includes('MoonBeam-Plugins'))
   } finally {
     await server.close()
     fs.rmSync(tempPluginsDir, { recursive: true, force: true })

@@ -69,29 +69,16 @@ module.exports = {
 
 ---
 
-## 第四步：发布与提交至社区插件市场
+## 第四步：测试 GitHub 直装并提交至社区插件市场
 
-1. 将插件源码托管至公开的 GitHub 仓库，并在 GitHub Release 或固定分支暴露以下静态文件直链（HTTPS）：
-   - `manifest.json`
-   - `main.js`
-   - `styles.css`（若有）
-2. 向 MoonBeam 仓库的 `docs/plugins/registry.json` 提交 Pull Request，在 `plugins` 数组追加你的插件索引条目：
+社区插件采用「开发者独立仓库 + 中央索引聚合（[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)）」模式，**无需向 MoonBeam 主仓库提交代码或 PR**：
 
-```json
-{
-  "id": "my-vocab-helper",
-  "name": "英文生词速查助手",
-  "version": "1.0.0",
-  "description": "划词点击“速查”即可生成释义与例句卡片。",
-  "author": "your-github-id",
-  "minAppVersion": "1.0.4",
-  "isDesktopOnly": false,
-  "permissions": ["ui:popover", "ui:styles", "ai:chat"],
-  "homepage": "https://github.com/your-id/my-vocab-helper",
-  "manifestUrl": "https://github.com/your-id/my-vocab-helper/releases/download/v1.0.0/manifest.json",
-  "mainUrl": "https://github.com/your-id/my-vocab-helper/releases/download/v1.0.0/main.js",
-  "stylesUrl": "https://github.com/your-id/my-vocab-helper/releases/download/v1.0.0/styles.css"
-}
-```
-
-合入后，所有 MoonBeam 用户即可在应用内「插件市场」浏览、检索并一键安装你的插件。
+1. 将插件源码托管至公开的 GitHub 仓库（仓库根目录包含 `manifest.json` 与入口文件 `main.js`，可选 `styles.css`）：
+   - **推荐**：在 GitHub Releases 上传包含上述文件的 `.zip` 压缩包，客户端与索引脚本将优先拉取 Release `.zip` 进行整包安装；
+   - 未发布 Release 时，客户端与索引同步脚本也会自动读取仓库默认分支的 `manifest.json` / `main.js` / `styles.css`。
+2. **免审直装自测**：打开 MoonBeam → 「设置 → 插件市场 → 社区市场」，在顶部输入框粘贴你的 `owner/repo` 或完整 GitHub 仓库链接，点击 **「仓库安装」** 即可直接从仓库安装测试。
+3. **提交收录至社区市场**：
+   - 在 MoonBeam 「社区市场」点击 **「提交插件」**，或直接打开 [MoonBeam-Plugins 提交表单](https://github.com/yelle233/MoonBeam-Plugins/issues/new?template=submit-plugin.yml)；
+   - 仅需填写你的 `owner/repo` 与可选标签，无需手写完整配置；
+   - GitHub Actions 会自动拉取你仓库中的 `manifest.json` 与入口脚本进行校验，生成收录 PR；
+   - 合并后，索引工作流每 6 小时自动同步各插件的版本号、Release `.zip` 链接与 Star 数至 `registry.json`（客户端内置 jsDelivr CDN 回退），所有用户即可在应用内一键搜索并安装你的插件。

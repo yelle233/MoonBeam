@@ -85,14 +85,18 @@ export interface MarketplacePluginEntry {
   version: string
   description: string
   author: string
+  repo?: string
   minAppVersion?: string
   isDesktopOnly?: boolean
   permissions: PluginPermission[]
   homepage?: string
+  zipUrl?: string
   manifestUrl?: string
   mainUrl?: string
   stylesUrl?: string
   bundledExampleId?: string
+  stars?: number
+  updatedAt?: string
   tags?: string[]
 }
 
