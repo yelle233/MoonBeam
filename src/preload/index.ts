@@ -1,6 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
-  AddChatMessageInput,
   AppSettingsUpdate,
   BanduApi,
   CreateNoteInput,
@@ -9,6 +8,7 @@ import type {
   LlmStreamEvent,
   LlmStreamRequest,
   PageRegionRect,
+  TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
 
@@ -30,6 +30,10 @@ const api: BanduApi = {
   getDocChunks: (docId: string) => ipcRenderer.invoke('doc:get-chunks', docId),
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) =>
     ipcRenderer.invoke('doc:save-chunks', docId, chunks),
+  getPdfIndexNextPage: (docId) => ipcRenderer.invoke('doc:pdf-index-next-page', docId),
+  appendPdfIndexBatch: (docId, firstPage, pages, totalPages) =>
+    ipcRenderer.invoke('doc:pdf-index-append', docId, firstPage, pages, totalPages),
+  getPdfOutlineContext: (docId) => ipcRenderer.invoke('doc:pdf-outline-context', docId),
   searchDocChunks: (docId: string, query: string, limit?: number) =>
     ipcRenderer.invoke('doc:search-chunks', docId, query, limit),
   updateScrollPos: (docId, scrollPos, pdfPage, readingPercent) =>
@@ -50,9 +54,12 @@ const api: BanduApi = {
   exportNotes: (docId: string) => ipcRenderer.invoke('note:export', docId),
 
   // Chat
-  listChatMessages: (docId: string) => ipcRenderer.invoke('chat:list', docId),
-  addChatMessage: (input: AddChatMessageInput) => ipcRenderer.invoke('chat:add', input),
-  clearChatMessages: (docId: string) => ipcRenderer.invoke('chat:clear', docId),
+  listChatSessions: (docId: string) => ipcRenderer.invoke('chat:sessions', docId),
+  createChatSession: (docId: string) => ipcRenderer.invoke('chat:create', docId),
+  setChatSessionArchived: (sessionId, archived) => ipcRenderer.invoke('chat:archive', sessionId, archived),
+  deleteChatSession: (sessionId) => ipcRenderer.invoke('chat:delete', sessionId),
+  listChatMessages: (sessionId) => ipcRenderer.invoke('chat:list', sessionId),
+  startTutorChat: (req: TutorRequest) => ipcRenderer.invoke('chat:start', req),
 
   // Settings & System
   platform: process.platform,

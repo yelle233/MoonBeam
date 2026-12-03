@@ -741,7 +741,7 @@ test('Linux packaging config, AppArmor/purge maintainer scripts, and cross-platf
   )
 })
 
-test('PDF horizontal pan (#22), /models fetch (#19), active capture box (#18), and tutor full-text context (#20)', async () => {
+test('PDF horizontal pan (#22), /models fetch (#19), and active capture box (#18)', () => {
   // #22: PDF horizontal scroll & panning
   const pdfCss = fs.readFileSync(path.resolve('src/renderer/src/styles/pdf.css'), 'utf8')
   const pdfReaderSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PdfReader.tsx'), 'utf8')
@@ -770,66 +770,6 @@ test('PDF horizontal pan (#22), /models fetch (#19), active capture box (#18), a
   assert.ok(pdfReaderSrc.includes('pdf-active-capture') && pdfReaderSrc.includes('activeCaptureRects'))
   assert.ok(flowReaderSrc.includes('flowCaptureBox') && flowReaderSrc.includes('flow-active-capture'))
   assert.ok(appSrc.includes('activeCapture={') && appSrc.includes('activeCaptureBox={'))
-
-  // #20: Tutor full-text context, long-doc degradation, and zero-recall fallback
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
-  try {
-    const { buildDocumentContextForTutor, buildTutorMessages } = await server.ssrLoadModule(
-      '/src/renderer/src/engine/prompts.ts'
-    )
-    const shortChunks = [
-      { id: 'c1', docId: 'd1', chunkIndex: 0, pageNumber: 1, headingPath: '第 1 页', content: 'Attention is all you need.' },
-      { id: 'c2', docId: 'd1', chunkIndex: 1, pageNumber: 2, headingPath: '第 2 页', content: 'Self-attention connects all positions.' }
-    ]
-    const toc = [{ id: 't1', title: 'Introduction', level: 1, pageNumber: 1 }]
-
-    const fullCtx = buildDocumentContextForTutor({
-      toc,
-      allChunks: shortChunks,
-      retrievedChunks: [],
-      outlineMd: null,
-      includeFullText: true,
-      maxFullTextChars: 500
-    })
-    assert.equal(fullCtx.mode, 'full')
-    const fullJoined = fullCtx.sections.join('\n')
-    assert.ok(fullJoined.includes('【文档全文】') && fullJoined.includes('Attention is all you need.'))
-
-    const longCtx = buildDocumentContextForTutor({
-      toc,
-      allChunks: [
-        ...shortChunks,
-        { id: 'c3', docId: 'd1', chunkIndex: 2, pageNumber: 3, headingPath: '第 3 页', content: 'A'.repeat(600) }
-      ],
-      retrievedChunks: [shortChunks[1]],
-      outlineMd: '论文概要',
-      currentPage: 2,
-      includeFullText: true,
-      maxFullTextChars: 300
-    })
-    assert.equal(longCtx.mode, 'degraded')
-    const longJoined = longCtx.sections.join('\n')
-    assert.ok(longJoined.includes('【当前阅读周边正文】') && longJoined.includes('【本地全文检索召回的相关原文】'))
-
-    const fallbackMessages = buildTutorMessages({
-      docTitle: 'Paper',
-      outlineMd: null,
-      toc,
-      allChunks: shortChunks,
-      currentPage: 1,
-      includeFullText: false,
-      retrievedChunks: [],
-      history: [],
-      userQuestion: '这篇论文讲什么'
-    })
-    assert.ok(fallbackMessages[0].content.includes('【文档节选参考】') && fallbackMessages[0].content.includes('Attention is all you need.'))
-  } finally {
-    await server.close()
-  }
 })
 
 test('Resizable drawers (#24) and draggable/resizable floating right drawer (#23)', async () => {
@@ -1319,7 +1259,7 @@ test('Markdown local image bundling (#27), strict asset path checks, and orphan 
       false
     )
 
-    // Orphan capture cleanup & doc-assets deletion on deleteNote / clearChatMessages / deleteDocument
+    // Orphan capture cleanup & doc-assets deletion on deleteNote / deleteChatSession / deleteDocument
     library = new LibraryDatabase(path.join(dataRoot, 'library.db'), dataRoot)
     const archivedMd = path.join(filesDir, 'doc-md-1.md')
     fs.writeFileSync(archivedMd, bundled.markdown, 'utf8')
@@ -1340,7 +1280,8 @@ test('Markdown local image bundling (#27), strict asset path checks, and orphan 
 
     const noteA = library.createNote({ docId: 'doc-md-1', imagePath: 'captures/note-only.png', contentMd: 'n1' })
     const noteB = library.createNote({ docId: 'doc-md-1', imagePath: 'captures/shared.png', contentMd: 'n2' })
-    library.addChatMessage({ docId: 'doc-md-1', role: 'user', content: 'q', imagePath: 'captures/shared.png' })
+    const session = library.createChatSession('doc-md-1')
+    library.addChatMessage({ sessionId: session.id, role: 'user', content: 'q', imagePath: 'captures/shared.png' })
 
     assert.equal(library.cleanupOrphanCaptures(0), 1)
     assert.equal(fs.existsSync(orphanCap), false)
@@ -1353,12 +1294,90 @@ test('Markdown local image bundling (#27), strict asset path checks, and orphan 
     library.deleteNote(noteB.id)
     assert.equal(fs.existsSync(sharedCap), true, 'Shared capture still referenced by chat must remain')
 
-    library.clearChatMessages('doc-md-1')
-    assert.equal(fs.existsSync(sharedCap), false, 'Capture unreferenced after clearing chat must be removed')
+    library.deleteChatSession(session.id)
+    assert.equal(fs.existsSync(sharedCap), false, 'Capture unreferenced after deleting chat session must be removed')
 
     library.deleteDocument('doc-md-1')
     assert.equal(fs.existsSync(path.join(filesDir, 'doc-md-1-assets')), false, 'Bundled md assets dir must be cleaned up')
   } finally {
+    library?.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor keeps a stable document prefix and budgets long documents and conversations', async () => {
+  const { buildTutorContext, estimateMessageTokens } = await importTypeScript('../src/main/tutorContext.ts')
+  const chunks = Array.from({ length: 50 }, (_, chunkIndex) => ({
+    chunkIndex, pageNumber: chunkIndex + 1, headingPath: `Chapter ${Math.floor(chunkIndex / 5) + 1}`,
+    content: `Evidence ${chunkIndex} ` + '内容'.repeat(420)
+  }))
+  const history = Array.from({ length: 22 }, (_, i) => ({
+    id: `${i}`, role: i % 2 ? 'assistant' : 'user', content: `Turn ${i} ` + 'word '.repeat(85), quoteText: null
+  }))
+  const common = {
+    title: 'Long paper', instruction: 'Read carefully', chunks, history, includeFullText: true,
+    inputBudget: 6200, checkpoint: { summary: '', throughId: null }
+  }
+  const first = buildTutorContext({ ...common, question: 'Compare results', currentPage: 1, retrieve: () => [chunks[10]] })
+  const second = buildTutorContext({ ...common, question: 'Explain evidence', currentPage: 32, retrieve: () => [chunks[33]] })
+  assert.equal(first.mode, 'retrieval')
+  assert.equal(first.messages[0].content, second.messages[0].content)
+  assert.notEqual(first.messages.at(-1).content, second.messages.at(-1).content)
+  assert.ok(first.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) <= common.inputBudget)
+  assert.ok(first.checkpoint.throughId)
+  assert.ok(first.evidence.some((item) => item.pageNumber === 11))
+  assert.ok(second.evidence.some((item) => item.pageNumber === 34))
+  const resumed = buildTutorContext({ ...common, checkpoint: first.checkpoint, question: 'Continue', retrieve: () => [] })
+  assert.deepEqual(resumed.checkpoint, first.checkpoint)
+  const short = buildTutorContext({ ...common, chunks: chunks.slice(0, 1), history: [], question: 'Why?', retrieve: () => [] })
+  assert.equal(short.mode, 'full')
+  assert.ok(short.messages[0].content.includes(chunks[0].content))
+  const broad = buildTutorContext({ ...common, history: [], question: '概括全文', retrieve: () => [] })
+  assert.ok(broad.evidence.some((item) => item.pageNumber >= 40))
+  const noRecall = buildTutorContext({ ...common, history: [], question: 'Zebras?', currentPage: 31, retrieve: () => [] })
+  assert.ok(noRecall.evidence.some((item) => item.pageNumber === 31))
+})
+
+test('Legacy tutor messages migrate once and independent sessions resume after reopening SQLite', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const legacy = new DatabaseSync(':memory:')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-tutor-'))
+  const dbPath = path.join(root, 'library.db')
+  let library
+  try {
+    legacy.exec(`ATTACH DATABASE '${dbPath.replaceAll("'", "''")}' AS fixture;
+      CREATE TABLE fixture.documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, format TEXT NOT NULL,
+        file_path TEXT, file_hash TEXT NOT NULL, outline_md TEXT, last_scroll_pos REAL DEFAULT 0,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO fixture.documents VALUES ('doc', 'Legacy', 'pdf', 'files/doc.pdf', 'revision', NULL, 0, 1, 1);
+      CREATE TABLE fixture.chat_messages (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        role TEXT NOT NULL, content TEXT NOT NULL, quote_text TEXT, image_path TEXT, sources_json TEXT, created_at INTEGER NOT NULL);
+      INSERT INTO fixture.chat_messages VALUES ('legacy', 'doc', 'user', 'Original question', NULL, NULL, NULL, 2);`)
+    legacy.exec('DETACH DATABASE fixture')
+    library = new LibraryDatabase(dbPath, root)
+    const [imported] = library.listChatSessions('doc')
+    assert.equal(imported.documentVersion, 'revision')
+    assert.equal(library.listChatMessages(imported.id)[0].id, 'legacy')
+    const fresh = library.createChatSession('doc')
+    assert.deepEqual(library.listChatMessages(fresh.id), [])
+    const question = library.addChatMessage({ sessionId: fresh.id, role: 'user', content: 'New question' })
+    const answer = library.addChatMessage({ sessionId: fresh.id, role: 'assistant', content: 'New answer' })
+    assert.equal(question.docId, 'doc')
+    library.saveChatCheckpoint(fresh.id, { summary: 'Prior discussion', throughId: answer.id })
+    library.setChatSessionArchived(imported.id, true)
+    library.close()
+    library = new LibraryDatabase(dbPath, root)
+    assert.equal(library.listChatSessions('doc').length, 2)
+    assert.ok(library.getChatSession(imported.id).archivedAt)
+    assert.equal(library.getChatSession(fresh.id).checkpoint.summary, 'Prior discussion')
+    assert.equal(library.listChatMessages(fresh.id).length, 2)
+    assert.throws(() => library.addChatMessage({ sessionId: imported.id, role: 'user', content: 'Archived' }), /归档/)
+    library.setChatSessionArchived(imported.id, false)
+    library.deleteChatSession(imported.id)
+    assert.deepEqual(library.listChatMessages(imported.id), [])
+    assert.equal(library.listChatMessages(fresh.id).length, 2)
+  } finally {
+    legacy.close()
     library?.close()
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -1372,9 +1391,7 @@ test('Markdown rendering sanitizes unsafe HTML/CSS (#34), protects display math 
   })
   try {
     const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
-    const { buildDocumentContextForTutor, getFormattedFullTextLength } = await server.ssrLoadModule(
-      '/src/renderer/src/engine/prompts.ts'
-    )
+    const { buildTutorContext, estimateTextTokens } = await server.ssrLoadModule('/src/main/tutorContext.ts')
 
     const dirty = [
       '<style>body { background: red !important; }</style>',
@@ -1409,15 +1426,18 @@ test('Markdown rendering sanitizes unsafe HTML/CSS (#34), protects display math 
       { id: 'c1', docId: 'd1', chunkIndex: 0, pageNumber: null, headingPath: '第一章 概述', content: 'A'.repeat(120) },
       { id: 'c2', docId: 'd1', chunkIndex: 1, pageNumber: null, headingPath: '第二章 方法', content: 'B'.repeat(120) }
     ]
-    const formattedLen = getFormattedFullTextLength(boundaryChunks)
-    const ctx = buildDocumentContextForTutor({
-      allChunks: boundaryChunks,
-      retrievedChunks: [],
-      outlineMd: null,
+    const chunkTokens = boundaryChunks.reduce((sum, c) => sum + estimateTextTokens(c.content) + 20, 0)
+    const ctx = buildTutorContext({
+      title: 'Boundary',
+      instruction: 'Read carefully',
+      chunks: boundaryChunks,
+      history: [],
       includeFullText: true,
-      maxFullTextChars: formattedLen
+      inputBudget: Math.max(1200, chunkTokens * 3),
+      checkpoint: { summary: '', throughId: null },
+      question: 'Overview?',
+      retrieve: () => []
     })
-    assert.equal(ctx.totalChars, formattedLen)
     assert.equal(ctx.mode, 'full')
   } finally {
     await server.close()
@@ -1447,7 +1467,10 @@ test('Virtualization (#29-#31, #35), streaming races (#36), PDF lifecycle (#37),
 
   const pdfSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PdfReader.tsx'), 'utf8')
   assert.ok(pdfSrc.includes('setIsVisible(entry.isIntersecting)') && pdfSrc.includes('canvas.width = 0'), '#37 off-screen PDF page canvas release')
-  assert.ok(pdfSrc.includes('getDocChunks(docId)') && pdfSrc.includes('onParsed(toc, null, total)'), '#37 PDF chunks reused without wiping FTS5')
+  assert.ok(
+    pdfSrc.includes('getPdfIndexNextPage(docId)') && pdfSrc.includes('appendPdfIndexBatch') && pdfSrc.includes('onParsed(toc, total)'),
+    '#37 PDF uses incremental resumable batch indexing without wiping FTS5'
+  )
   assert.ok(
     pdfSrc.includes("addEventListener('wheel', onWheel, { passive: false })") &&
       !pdfSrc.includes('onWheel={') &&
@@ -1460,11 +1483,11 @@ test('Virtualization (#29-#31, #35), streaming races (#36), PDF lifecycle (#37),
 
   const rightSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
   assert.ok(
-    rightSrc.includes('handleClearChatClick') &&
-      rightSrc.includes('sendingRef') &&
-      rightSrc.includes('streamingTextRef') &&
-      rightSrc.includes('getFormattedFullTextLength'),
-    '#36/#38 RightDrawer abort-on-clear, preserve-on-stop, send lock, and unified full-text length'
+    rightSrc.includes('abortLlmStream') &&
+      rightSrc.includes('sessionOpRef') &&
+      rightSrc.includes('activeReqRef') &&
+      rightSrc.includes('startTutorChat'),
+    '#36/#38 RightDrawer uses main-process TutorChat with session locking and unmount abort'
   )
 
   const outlineSrc = fs.readFileSync(path.resolve('src/renderer/src/components/ReaderOutline.tsx'), 'utf8')
@@ -1586,4 +1609,299 @@ test('Settings modal and shared appearance controls align with desktop UI font s
   assert.match(globalCss, /\.preset-chip\s*\{[^}]*font-size:\s*13px/)
   assert.match(globalCss, /\.font-tile-name\s*\{[^}]*font-size:\s*12\.5px/)
   assert.match(globalCss, /\.paper-swatch\s*\{[^}]*font-size:\s*12\.5px/)
+})
+
+// Replay is tested at the actual HTTP boundary, not just the prompt builder.
+test('Tutor replays the exact previous request after restart and rolls over before the input cap', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-replay-'))
+  const dbPath = path.join(root, 'library.db')
+  const originalFetch = globalThis.fetch
+  let db
+  try {
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const { estimateMessageTokens, tutorBudget } = await server.ssrLoadModule('/src/main/tutorContext.ts')
+    const { DEFAULT_PROMPTS } = await server.ssrLoadModule('/src/shared/defaultPrompts.ts')
+    const config = { baseUrl: 'http://localhost:4000/v1', model: 'fixture', apiKey: '', maxTokens: null }
+    const settings = { getRuntimeConfig: () => config, getPublicSettings: () => ({ customPrompts: DEFAULT_PROMPTS }) }
+    const requests = []
+    let failNext = false
+    let waitForAbort
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body))
+      if (failNext) { failNext = false; return new Response('temporary error', { status: 503 }) }
+      if (waitForAbort) return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        waitForAbort()
+      })
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Fixture answer [原文 1]. ' + 'result '.repeat(63) }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    }
+    db = new LibraryDatabase(dbPath, root)
+    const doc = db.insertDocument({ id: 'fixture', title: 'Fixture', format: 'pdf', filePath: 'files/book.pdf', fileHash: 'v1' })
+    db.replaceChunks(doc.id, Array.from({ length: 100 }, (_, i) => ({
+      chunkIndex: i, pageNumber: i + 1, headingPath: `Page ${i + 1}`,
+      content: `chapter${i + 1} evidence phrase ` + 'repeat '.repeat(57)
+    })))
+    const session = db.createChatSession(doc.id)
+    const gateway = new LlmGateway(settings, root)
+    const ask = async (question, page = 1, error = false) => {
+      const events = []
+      await new TutorChat(db, gateway, settings).start({ requestId: crypto.randomUUID(), sessionId: session.id,
+        question, currentPage: page, includeFullText: true, enableWebSearch: false }, (event) => events.push(event))
+      assert.equal(events.at(-1).type, error ? 'error' : 'done', JSON.stringify(events.at(-1)))
+    }
+    await ask('What is chapter1?')
+    db.close()
+    db = new LibraryDatabase(dbPath, root)
+    await ask('Follow up on chapter1')
+    assert.deepEqual(requests[1].messages.slice(0, requests[0].messages.length), requests[0].messages)
+    assert.equal(requests[1].messages.at(-1).content.includes('chapter1 evidence phrase'), false)
+    assert.ok(requests[1].messages.at(-1).content.includes('[原文 1]'))
+    failNext = true
+    await ask('chapter1 temporary failure', 1, true)
+    await ask('chapter1 continue')
+    assert.deepEqual(requests[3].messages.slice(0, requests[1].messages.length), requests[1].messages,
+      JSON.stringify({ sizes: requests.map(({ messages }) => messages.map(estimateMessageTokens)),
+        budget: tutorBudget(config.model, null, false, false).inputBudget }))
+    assert.ok(!JSON.stringify(requests[3].messages).includes('temporary failure'))
+    const saved = db.getTutorReplay(session.id)
+    const tutor = new TutorChat(db, gateway, settings)
+    const started = new Promise((resolve) => { waitForAbort = resolve })
+    const canceledEvents = []
+    const pending = tutor.start({ requestId: 'cancel-this-turn', sessionId: session.id,
+      question: 'cancel marker', currentPage: 1, includeFullText: true, enableWebSearch: false },
+    (event) => canceledEvents.push(event))
+    await started
+    tutor.abort('cancel-this-turn')
+    await pending
+    waitForAbort = undefined
+    assert.ok(canceledEvents.every(({ type }) => type !== 'done'))
+    assert.deepEqual(db.getTutorReplay(session.id), saved)
+    for (let i = 0; i < 18; i++) await ask(`chapter${i + 5} ${'detail '.repeat(25)}`, i + 5)
+    const budget = tutorBudget(config.model, null, false, false).inputBudget
+    assert.ok(requests.every(({ messages }) => messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0) <= budget))
+    const firstRollover = requests.find(({ messages }) => messages.some((m) => m.content.includes('较早对话摘录')))
+    assert.ok(firstRollover)
+    assert.ok(firstRollover.messages.slice(1, -1).every((message) => !message.content.includes('[原文 1]')))
+    assert.ok(requests.slice(5).every(({ messages }) => !JSON.stringify(messages).includes('cancel marker')))
+    assert.ok(db.getTutorReplay(session.id).generation > 1)
+    assert.ok(db.listChatMessages(session.id).length > 30)
+  } finally {
+    globalThis.fetch = originalFetch
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('PDF batch index resumes, keeps page references, and never returns an oversized document as full context', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-pdf-index-'))
+  const dbPath = path.join(root, 'library.sqlite')
+  let db = new LibraryDatabase(dbPath, root)
+  try {
+    const doc = db.insertDocument({ id: 'long', title: 'Long PDF', format: 'pdf', filePath: 'files/book.pdf', fileHash: 'hash' })
+    db.replaceChunks(doc.id, [{ chunkIndex: 0, pageNumber: 1, headingPath: null, content: 'legacy text' }])
+    assert.equal(db.getPdfIndexNextPage(doc.id), 1)
+    assert.equal(db.appendPdfIndexBatch(doc.id, 1, Array(9).fill('oversized batch')), false)
+    assert.equal(db.getChunks(doc.id)[0].content, 'legacy text')
+    for (let first = 1; first <= 1200; first += 8) {
+      const batch = Array.from({ length: 8 }, (_, i) => `${'chapter text '.repeat(150)} markerpage${first + i} 超长文档索引`)
+      assert.equal(db.appendPdfIndexBatch(doc.id, first, batch, 1200), true)
+      if (first === 1) {
+        db.close()
+        db = new LibraryDatabase(dbPath, root)
+        assert.equal(db.getPdfIndexNextPage(doc.id), 9)
+        assert.equal(db.getTutorChunks(doc.id, true, 100_000).allowFullText, false)
+      }
+    }
+    assert.equal(db.getPdfIndexNextPage(doc.id), 1201)
+    assert.equal(db.appendPdfIndexBatch(doc.id, 17, ['stale batch']), false)
+    assert.equal(db.getChunks(doc.id).some((c) => c.content.includes('legacy text')), false)
+    const context = db.getTutorChunks(doc.id, true, 4200)
+    assert.equal(context.allowFullText, false)
+    assert.ok(context.chunks.length <= 14)
+    assert.ok(context.chunks.some((c) => c.pageNumber > 1100))
+    assert.ok(db.searchChunks(doc.id, 'markerpage1198', 3).some((c) => c.pageNumber === 1198))
+    assert.ok(db.getPageChunks(doc.id, 1198, 4).some((c) => c.pageNumber === 1198))
+    assert.ok(db.searchChunks(doc.id, '文档索引在哪里', 3).length > 0)
+    const short = db.insertDocument({ id: 'short', title: 'Short PDF', format: 'pdf', filePath: 'files/short.pdf', fileHash: 'short' })
+    assert.equal(db.appendPdfIndexBatch(short.id, 1, ['a short page', ''], 2), true)
+    assert.equal(db.getPdfIndexNextPage(short.id), 3)
+    assert.equal(db.getTutorChunks(short.id, true, 4200).allowFullText, true)
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor estimates tokens without UTF-8 byte inflation and keeps 20KB multi-chunk docs in full-text mode', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { buildTutorContext, clipTokens, estimateTextTokens, tutorBudget } = await importTypeScript('../src/main/tutorContext.ts')
+  assert.ok(tutorBudget('deepseek-flash', null, false, false).inputBudget > 40_000)
+  assert.ok(tutorBudget('openai/gpt-4o', null, false, false).inputBudget > 40_000)
+  assert.ok(tutorBudget('fixture', null, false, false).inputBudget < 8_000)
+
+  const chineseSample = '深度缓存与上下文窗口预算测试。'.repeat(440) // ~20KB UTF-8, ~6.6K chars
+  assert.ok(Buffer.byteLength(chineseSample, 'utf8') > 18_000)
+  assert.ok(estimateTextTokens(chineseSample) < 8_000)
+  assert.ok(estimateTextTokens(clipTokens(chineseSample, 120)) <= 120)
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-fulltext-budget-'))
+  const dbPath = path.join(root, 'library.sqlite')
+  const db = new LibraryDatabase(dbPath, root)
+  try {
+    const doc = db.insertDocument({ id: 'md-60', title: 'Large Markdown', format: 'markdown', filePath: 'files/doc.md', fileHash: 'm1' })
+    const chunks = Array.from({ length: 60 }, (_, chunkIndex) => ({
+      chunkIndex, pageNumber: null, headingPath: `Section ${Math.floor(chunkIndex / 5) + 1}`,
+      content: `第 ${chunkIndex + 1} 段：` + '文档正文内容验证前缀缓存命中。'.repeat(8)
+    }))
+    db.replaceChunks(doc.id, chunks)
+    const budget = tutorBudget('deepseek-flash', null, false, false)
+    const fetched = db.getTutorChunks(doc.id, true, Math.floor(budget.inputBudget * 0.55) * 4)
+    assert.equal(fetched.allowFullText, true)
+    assert.equal(fetched.chunks.length, 60)
+
+    const result = buildTutorContext({
+      title: doc.title, instruction: 'Read carefully', chunks: fetched.chunks, history: [],
+      includeFullText: fetched.allowFullText, inputBudget: budget.inputBudget,
+      checkpoint: { summary: '', throughId: null }, question: '总结全篇要点', retrieve: () => []
+    })
+    assert.equal(result.mode, 'full')
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Screenshot turns preserve TutorReplay text prefix without persisting base64 image payloads', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-image-replay-'))
+  const dbPath = path.join(root, 'library.db')
+  const originalFetch = globalThis.fetch
+  let db
+  try {
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const { DEFAULT_PROMPTS } = await server.ssrLoadModule('/src/shared/defaultPrompts.ts')
+    const capturesDir = path.join(root, 'captures')
+    fs.mkdirSync(capturesDir, { recursive: true })
+    fs.writeFileSync(path.join(capturesDir, 'crop.png'), Buffer.from('fake-png-binary-payload'))
+
+    const config = { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', apiKey: 'test-key', maxTokens: null }
+    const settings = { getRuntimeConfig: () => config, getPublicSettings: () => ({ customPrompts: DEFAULT_PROMPTS }) }
+    const requests = []
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body))
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: `Answer ${requests.length}` }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    }
+
+    db = new LibraryDatabase(dbPath, root)
+    const doc = db.insertDocument({ id: 'img-doc', title: 'Formula Doc', format: 'markdown', filePath: 'files/doc.md', fileHash: 'v1' })
+    db.replaceChunks(doc.id, [{ chunkIndex: 0, pageNumber: 1, headingPath: 'Sec 1', content: 'Core equation E = mc^2.' }])
+    const session = db.createChatSession(doc.id)
+    const gateway = new LlmGateway(settings, root)
+    const ask = async (question, imagePath = null) => {
+      const events = []
+      await new TutorChat(db, gateway, settings).start({
+        requestId: crypto.randomUUID(), sessionId: session.id, question,
+        imagePath, currentPage: 1, includeFullText: true, enableWebSearch: false
+      }, (event) => events.push(event))
+      assert.equal(events.at(-1).type, 'done', JSON.stringify(events.at(-1)))
+    }
+
+    await ask('Turn 1 text question')
+    await ask('Turn 2 explain this screenshot', 'captures/crop.png')
+    await ask('Turn 3 follow up')
+
+    assert.equal(requests.length, 3)
+    assert.ok(Array.isArray(requests[1].messages.at(-1).content))
+    assert.ok(requests[1].messages.at(-1).content.some((part) => part.type === 'image_url'))
+
+    const replay = db.getTutorReplay(session.id)
+    assert.ok(replay)
+    assert.equal(replay.generation, 1)
+    assert.ok(!JSON.stringify(replay).includes('data:image'))
+    assert.ok(!JSON.stringify(replay).includes(Buffer.from('fake-png-binary-payload').toString('base64')))
+    assert.ok(JSON.stringify(replay).includes('本轮曾附带框选截图'))
+    assert.ok(JSON.stringify(replay).includes('Answer 2'))
+
+    assert.deepEqual(requests[2].messages.slice(0, requests[0].messages.length), requests[0].messages)
+    assert.ok(requests[2].messages.every((m) => typeof m.content === 'string'))
+    assert.ok(requests[2].messages.some((m) => m.role === 'assistant' && m.content === 'Answer 2'))
+  } finally {
+    globalThis.fetch = originalFetch
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('LlmGateway sends stream_options.include_usage for OpenAI-compatible endpoints and falls back on 400', async () => {
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-usage-stream-'))
+  const originalFetch = globalThis.fetch
+  try {
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    let runtimeConfig = { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'test-key', maxTokens: null }
+    const gateway = new LlmGateway({ getRuntimeConfig: () => runtimeConfig }, root)
+    const calls = []
+
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body)
+      calls.push({ url, body })
+      if (String(url).includes('strict-proxy.example') && body.stream_options) {
+        return new Response('unknown field: stream_options', { status: 400 })
+      }
+      return new Response(
+        'data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 15, prompt_cache_hit_tokens: 96 } }) + '\n\ndata: [DONE]\n\n'
+      )
+    }
+
+    const runOne = async (requestId) => {
+      const events = []
+      await gateway.streamChat({
+        requestId,
+        messages: [{ role: 'user', content: 'hi' }],
+        usageRequested: true
+      }, (ev) => events.push(ev))
+      return events
+    }
+
+    // Case A: Non-OpenAI compatible provider (DeepSeek) receives stream_options and parses cache hit usage
+    const dsEvents = await runOne('req-ds')
+    const dsDone = dsEvents.find((e) => e.type === 'done')
+    assert.ok(dsDone)
+    assert.deepEqual(calls[0].body.stream_options, { include_usage: true })
+    assert.deepEqual(dsDone.usage, { inputTokens: 120, cachedInputTokens: 96, outputTokens: 15 })
+
+    // Case B: Strict endpoint rejecting stream_options retries automatically and remembers URL
+    runtimeConfig = { baseUrl: 'https://strict-proxy.example/v1', model: 'custom-model', apiKey: 'test-key', maxTokens: null }
+    const strict1 = await runOne('req-strict-1')
+    assert.equal(strict1.at(-1).type, 'done')
+    assert.equal(calls.length, 3)
+    assert.deepEqual(calls[1].body.stream_options, { include_usage: true })
+    assert.equal(calls[2].body.stream_options, undefined)
+
+    const strict2 = await runOne('req-strict-2')
+    assert.equal(strict2.at(-1).type, 'done')
+    assert.equal(calls.length, 4)
+    assert.equal(calls[3].body.stream_options, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

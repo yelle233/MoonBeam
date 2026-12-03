@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
+  Archive,
+  ArchiveRestore,
   BookmarkPlus,
   BookOpen,
   ChevronDown,
@@ -12,6 +14,7 @@ import {
   MapPin,
   Move,
   PanelRight,
+  Plus,
   RotateCcw,
   Send,
   Square,
@@ -23,22 +26,15 @@ import { HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_MAP } from '../../../shared/highlight
 import { isLocalModelEndpoint } from '../../../shared/modelProviders'
 import type {
   ChatMessage,
-  CustomPrompts,
-  DocChunk,
+  ChatSession,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
   ModelProviderProfile,
   NoteMarkStyle,
   NoteRecord,
-  SearchSource,
-  TocItem
+  SearchSource
 } from '../../../shared/types'
-import {
-  buildTutorMessages,
-  FULL_TEXT_CONTEXT_CHAR_LIMIT,
-  getFormattedFullTextLength
-} from '../engine/prompts'
 import {
   clampFloatingRect,
   resizeFloatingRect,
@@ -60,20 +56,15 @@ interface RightDrawerProps {
   activeTab: 'tutor' | 'notes'
   onTabChange: (tab: 'tutor' | 'notes') => void
   activeDoc: DocumentRecord | null
-  toc: TocItem[]
-  chunks: DocChunk[]
   currentPdfPage?: number
-  customPrompts: CustomPrompts
+  onJumpToPage: (page: number) => void
   activeProviderId: string
   modelProviders: ModelProviderProfile[]
   onSwitchProvider: (providerId: string) => void
   notes: NoteRecord[]
   focusedNoteId: string | null
-  chatMessages: ChatMessage[]
   attachedContext: AttachedTutorContext | null
   onClearAttachedContext: () => void
-  onChatSaved: (msg: ChatMessage) => void
-  onClearChat: () => void
   onSaveNote: (params: {
     anchor: DocumentAnchor | null
     quoteText: string | null
@@ -104,20 +95,15 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   activeTab,
   onTabChange,
   activeDoc,
-  toc,
-  chunks,
   currentPdfPage,
-  customPrompts,
+  onJumpToPage,
   activeProviderId,
   modelProviders,
   onSwitchProvider,
   notes,
   focusedNoteId,
-  chatMessages,
   attachedContext,
   onClearAttachedContext,
-  onChatSaved,
-  onClearChat,
   onSaveNote,
   onUpdateNote,
   onDeleteNote,
@@ -133,6 +119,15 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   onCloseDrawer
 }) => {
   const [input, setInput] = useState('')
+  const [sessions, setSessions] = useState<ChatSession[]>([])
+  const [sessionId, setSessionId] = useState('')
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
+  const [loadingSessions, setLoadingSessions] = useState(true)
+  const [changingSession, setChangingSession] = useState(false)
+  const [loadedSessionId, setLoadedSessionId] = useState('')
+  const session = sessions.find((item) => item.id === sessionId)
+  const chatReady = !loadingSessions && !changingSession && sessionId === loadedSessionId
+  const readOnly = session?.archivedAt != null || Boolean(session && session.documentVersion !== activeDoc?.fileHash)
   const [enableWebSearch, setEnableWebSearch] = useState(false)
   const [includeFullText, setIncludeFullText] = useState(true)
   const [isInteracting, setIsInteracting] = useState(false)
@@ -147,257 +142,174 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const [editingNoteText, setEditingNoteText] = useState('')
 
   const activeReqRef = useRef<string | null>(null)
-  const sendingRef = useRef(false)
-  const sendEpochRef = useRef(0)
-  const streamingTextRef = useRef('')
-  const streamingSourcesRef = useRef<SearchSource[]>([])
   const chatEndRef = useRef<HTMLDivElement>(null)
-  const activeDocIdRef = useRef<string | null>(null)
   const dragCleanupRef = useRef<(() => void) | null>(null)
-  const pendingSaveMetaRef = useRef<{
-    docId: string | null
-    quoteText: string | null
-    imagePath: string | null
-  }>({
-    docId: null,
-    quoteText: null,
-    imagePath: null
-  })
+  const clearAttachmentRef = useRef(onClearAttachedContext)
+  useEffect(() => { clearAttachmentRef.current = onClearAttachedContext }, [onClearAttachedContext])
+  const mountedRef = useRef(false)
+  const sessionOpRef = useRef(false)
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       dragCleanupRef.current?.()
-      if (activeReqRef.current) {
-        void window.api.abortLlmStream(activeReqRef.current)
-        activeReqRef.current = null
-      }
+      if (activeReqRef.current) void window.api.abortLlmStream(activeReqRef.current)
+      activeReqRef.current = null
     }
   }, [])
 
   useEffect(() => {
-    activeDocIdRef.current = activeDoc?.id ?? null
-    sendEpochRef.current += 1
-    sendingRef.current = false
-    if (activeReqRef.current) {
-      void window.api.abortLlmStream(activeReqRef.current)
-      activeReqRef.current = null
-    }
-    streamingTextRef.current = ''
-    streamingSourcesRef.current = []
-    setIsStreaming(false)
-    setStreamingText('')
-    setStreamingStatus('')
-    setStreamingSources([])
-    setChatError(null)
+    const docId = activeDoc?.id
+    if (!docId) return
+    let disposed = false
+    void window.api.listChatSessions(docId).then((items) => {
+      if (disposed) return
+      setSessions(items)
+      setSessionId(items.find((item) => item.archivedAt == null)?.id ?? '')
+      setLoadingSessions(false)
+    }).catch(() => {
+      if (!disposed) setChatError('无法加载伴读会话。')
+    })
+    return () => { disposed = true }
   }, [activeDoc?.id])
 
   useEffect(() => {
-    const scroller = chatEndRef.current?.closest('.drawer-content') as HTMLElement | null
-    if (scroller) {
-      scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
-    }
-  }, [chatMessages, streamingText])
+    if (!sessionId || sessionId === loadedSessionId) return
+    let disposed = false
+    void window.api.listChatMessages(sessionId).then((messages) => {
+      if (disposed) return
+      setChatMessages(messages)
+      setLoadedSessionId(sessionId)
+    }).catch(() => {
+      if (!disposed) setChatError('无法加载会话记录。')
+    })
+    return () => { disposed = true }
+  }, [sessionId, loadedSessionId])
 
   useEffect(() => {
-    const unsub = window.api.onLlmEvent((ev) => {
-      if (ev.requestId !== activeReqRef.current) return
-      if (ev.type === 'status') {
-        setStreamingStatus(ev.status)
-      } else if (ev.type === 'sources') {
-        streamingSourcesRef.current = ev.sources
-        setStreamingSources(ev.sources)
-        setStreamingStatus('')
-      } else if (ev.type === 'delta') {
-        setStreamingStatus('')
-        streamingTextRef.current += ev.delta
-        setStreamingText(streamingTextRef.current)
-      } else if (ev.type === 'done') {
-        const meta = pendingSaveMetaRef.current
-        const docId = meta.docId ?? activeDocIdRef.current
-        const finalContent = ev.fullText || streamingTextRef.current
-        const finalSources = ev.sources ?? streamingSourcesRef.current
-        activeReqRef.current = null
-        sendingRef.current = false
-        streamingTextRef.current = ''
-        streamingSourcesRef.current = []
-        setIsStreaming(false)
-        setStreamingText('')
-        setStreamingStatus('')
-        setStreamingSources([])
+    const scroller = chatEndRef.current?.closest('.drawer-content') as HTMLElement | null
+    if (scroller) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
+  }, [chatMessages, streamingText])
 
-        if (docId && finalContent.trim()) {
-          void window.api
-            .addChatMessage({
-              docId,
-              role: 'assistant',
-              content: finalContent,
-              quoteText: meta.quoteText,
-              imagePath: meta.imagePath,
-              sources: finalSources
-            })
-            .then((saved) => {
-              if (activeDocIdRef.current === docId) onChatSaved(saved)
-            })
-        }
-      } else if (ev.type === 'error') {
-        activeReqRef.current = null
-        sendingRef.current = false
-        streamingTextRef.current = ''
-        streamingSourcesRef.current = []
-        setIsStreaming(false)
-        setStreamingText('')
-        setStreamingStatus('')
-        setStreamingSources([])
-        setChatError(ev.error)
-      }
-    })
-    return unsub
-  }, [onChatSaved])
-
-  const handleStop = (): void => {
-    sendEpochRef.current += 1
-    if (activeReqRef.current) {
-      void window.api.abortLlmStream(activeReqRef.current)
-      activeReqRef.current = null
-    }
-    const partial = streamingTextRef.current.trim()
-    const partialSources = streamingSourcesRef.current
-    const meta = pendingSaveMetaRef.current
-    const docId = meta.docId ?? activeDocIdRef.current
-
-    sendingRef.current = false
-    streamingTextRef.current = ''
-    streamingSourcesRef.current = []
+  function resetStream(): void {
+    activeReqRef.current = null
     setIsStreaming(false)
     setStreamingText('')
     setStreamingStatus('')
     setStreamingSources([])
-
-    if (docId && partial) {
-      void window.api
-        .addChatMessage({
-          docId,
-          role: 'assistant',
-          content: partial,
-          quoteText: meta.quoteText,
-          imagePath: meta.imagePath,
-          sources: partialSources
-        })
-        .then((saved) => {
-          if (activeDocIdRef.current === docId) onChatSaved(saved)
-        })
-    }
   }
 
-  const handleClearChatClick = (): void => {
-    sendEpochRef.current += 1
-    if (activeReqRef.current) {
-      void window.api.abortLlmStream(activeReqRef.current)
-      activeReqRef.current = null
+  useEffect(() => window.api.onLlmEvent((ev) => {
+    if (ev.requestId !== activeReqRef.current) return
+    if (ev.type === 'status') {
+      setStreamingStatus(ev.status)
+    } else if (ev.type === 'sources') {
+      setStreamingSources(ev.sources)
+    } else if (ev.type === 'delta') {
+      setStreamingStatus('')
+      setStreamingText((prev) => prev + ev.delta)
+    } else if (ev.type === 'chat-message') {
+      const message = ev.message
+      setChatMessages((prev) => [...prev, message])
+      if (message.role === 'user') {
+        setInput('')
+        clearAttachmentRef.current()
+        setSessions((prev) => prev.map((item) => item.id === message.sessionId
+          ? { ...item, title: item.title || Array.from(message.content.replace(/\s+/g, ' ')).slice(0, 32).join('') }
+          : item))
+      }
+    } else if (ev.type === 'done' || ev.type === 'error') {
+      resetStream()
+      if (ev.type === 'error') setChatError(ev.error)
     }
-    sendingRef.current = false
-    streamingTextRef.current = ''
-    streamingSourcesRef.current = []
-    setIsStreaming(false)
-    setStreamingText('')
-    setStreamingStatus('')
-    setStreamingSources([])
+  }), [])
+
+  function handleStop(): void {
+    if (activeReqRef.current) void window.api.abortLlmStream(activeReqRef.current)
+    resetStream()
+  }
+
+  function selectSession(id: string, alreadyLoaded = false): void {
+    if (id === sessionId) return
+    handleStop()
     setChatError(null)
-    onClearChat()
+    setChatMessages([])
+    setLoadedSessionId(alreadyLoaded ? id : '')
+    setSessionId(id)
+  }
+
+  const updateSessions = async (action: 'create' | 'archive' | 'delete'): Promise<void> => {
+    if (!activeDoc || sessionOpRef.current) return
+    if (action === 'delete' && !window.confirm('永久删除此会话及其聊天记录？')) return
+    handleStop()
+    sessionOpRef.current = true
+    setChangingSession(true)
+    setChatError(null)
+    try {
+      if (action === 'create') {
+        const created = await window.api.createChatSession(activeDoc.id)
+        if (!mountedRef.current) return
+        setSessions((prev) => [created, ...prev])
+        selectSession(created.id, true)
+      } else if (session) {
+        if (action === 'archive') {
+          const archived = session.archivedAt == null
+          await window.api.setChatSessionArchived(session.id, archived)
+          if (!mountedRef.current) return
+          setSessions((prev) => prev.map((item) => item.id === session.id
+            ? { ...item, archivedAt: archived ? Date.now() : null }
+            : item))
+        } else {
+          await window.api.deleteChatSession(session.id)
+          if (!mountedRef.current) return
+          const remaining = sessions.filter((item) => item.id !== session.id)
+          setSessions(remaining)
+          selectSession(remaining.find((item) => item.archivedAt == null)?.id ?? '')
+        }
+      }
+    } catch (error) {
+      if (mountedRef.current) setChatError(String(error))
+    } finally {
+      sessionOpRef.current = false
+      if (mountedRef.current) setChangingSession(false)
+    }
   }
 
   const handleSend = async (): Promise<void> => {
     const question = input.trim()
-    if (!activeDoc || !question || isStreaming || sendingRef.current) return
-
-    sendingRef.current = true
-    const targetDocId = activeDoc.id
-    const epoch = ++sendEpochRef.current
-
+    if (!activeDoc || !question || activeReqRef.current || sessionOpRef.current || !chatReady || readOnly) return
+    const requestId = `tutor-${crypto.randomUUID()}`
+    activeReqRef.current = requestId
+    setIsStreaming(true)
     setChatError(null)
-    const attachedQuote = attachedContext?.quoteText ?? null
-    const attachedImage = attachedContext?.imagePath ?? null
-    const priorExplanation = attachedContext?.aiExplanation
-      ? `\n\n[先前解释]\n${attachedContext.aiExplanation}`
-      : ''
-
+    setStreamingStatus('正在准备文档上下文…')
     try {
-      // Persist user message first
-      const userSaved = await window.api.addChatMessage({
-        docId: targetDocId,
-        role: 'user',
-        content: question,
-        quoteText: attachedQuote,
-        imagePath: attachedImage
-      })
-      if (epoch !== sendEpochRef.current || activeDocIdRef.current !== targetDocId) {
-        sendingRef.current = false
-        return
+      let target = sessionId
+      if (!target) {
+        const created = await window.api.createChatSession(activeDoc.id)
+        if (!mountedRef.current) return
+        setSessions((prev) => [created, ...prev])
+        if (activeReqRef.current !== requestId) return
+        setSessionId(created.id)
+        setLoadedSessionId(created.id)
+        target = created.id
       }
-      onChatSaved(userSaved)
-      setInput('')
-      onClearAttachedContext()
-
-      const formattedDocChars = getFormattedFullTextLength(chunks)
-      const canUseFullTextDirect =
-        includeFullText && chunks.length > 0 && formattedDocChars <= FULL_TEXT_CONTEXT_CHAR_LIMIT
-
-      // Local FTS5 retrieval (skipped when the whole document fits cleanly into prompt context)
-      const querySeed = `${question} ${attachedQuote ?? ''}`.trim()
-      const retrievedChunks = canUseFullTextDirect
-        ? []
-        : await window.api.searchDocChunks(targetDocId, querySeed, 5).catch(() => [])
-
-      if (epoch !== sendEpochRef.current || activeDocIdRef.current !== targetDocId) {
-        sendingRef.current = false
-        return
-      }
-
-      const messages = buildTutorMessages({
-        docTitle: activeDoc.title,
-        outlineMd: activeDoc.outlineMd,
-        toc,
-        allChunks: chunks,
+      await window.api.startTutorChat({
+        requestId,
+        sessionId: target,
+        question,
+        quoteText: attachedContext?.quoteText,
+        priorExplanation: attachedContext?.aiExplanation,
+        imagePath: attachedContext?.imagePath,
         currentPage: currentPdfPage,
         includeFullText,
-        attachedQuote: attachedQuote ? `${attachedQuote}${priorExplanation}` : priorExplanation || null,
-        hasImage: Boolean(attachedImage),
-        retrievedChunks,
-        history: chatMessages,
-        userQuestion: question,
-        customPrompts
+        enableWebSearch
       })
-
-      const requestId = `tutor-${crypto.randomUUID()}`
-      activeReqRef.current = requestId
-      pendingSaveMetaRef.current = {
-        docId: targetDocId,
-        quoteText: attachedQuote,
-        imagePath: attachedImage
-      }
-      streamingTextRef.current = ''
-      streamingSourcesRef.current = []
-      setIsStreaming(true)
-      setStreamingText('')
-      setStreamingSources([])
-      setStreamingStatus(enableWebSearch ? '正在准备联网检索…' : '正在思考…')
-
-      await window.api.startLlmStream({
-        requestId,
-        messages,
-        useFastModel: false,
-        imagePath: attachedImage,
-        enableWebSearch,
-        searchQuery: `${activeDoc.title} ${question}`.slice(0, 180)
-      })
-    } catch (err) {
-      if (epoch === sendEpochRef.current) {
-        activeReqRef.current = null
-        sendingRef.current = false
-        setIsStreaming(false)
-        setStreamingStatus('')
-        setChatError(err instanceof Error ? err.message : String(err))
-      }
+    } catch (error) {
+      if (activeReqRef.current !== requestId) return
+      resetStream()
+      setChatError(String(error))
     }
   }
 
@@ -413,8 +325,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const otherProviders = modelProviders.filter(
     (p) => !isProviderConfigured(p) && p.id !== activeProviderId
   )
-  const totalDocChars = useMemo(() => getFormattedFullTextLength(chunks), [chunks])
-  const isOverFullTextLimit = totalDocChars > FULL_TEXT_CONTEXT_CHAR_LIMIT
+
 
   const startFloatingDrag = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (!isFloating || e.button !== 0) return
@@ -568,80 +479,87 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
       <div className="reader-side-split">
       {activeTab === 'tutor' ? (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
-          {/* Chat Header Toolbar */}
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              flexWrap: 'wrap',
-              gap: 6,
-              padding: '8px 12px',
-              borderBottom: '1px solid var(--border-subtle)',
-              fontSize: 12
-            }}
-          >
-            <button
-              className={`icon-btn ${includeFullText ? 'active' : ''}`}
-              style={{ height: 26, fontSize: 12, flexShrink: 0 }}
-              onClick={() => setIncludeFullText((v) => !v)}
-              title={
-                includeFullText
-                  ? isOverFullTextLimit
-                    ? '文档较长，当前自动降级为「目录 + 导读 + 当前页周边 + 检索片段」'
-                    : '已开启：将完整文档作为上下文发送给模型（短中篇可完整理解全文）'
-                  : '当前仅使用导读与本地关键词检索片段，点击开启全文上下文'
-              }
-            >
-              <BookOpen size={13} />
-              <span>{includeFullText ? (isOverFullTextLimit ? '分段' : '全文') : '仅检索'}</span>
-            </button>
+          <div className="tutor-toolbar">
+            <div className="tutor-toolbar-row">
+              <button
+                className={`icon-btn ${includeFullText ? 'active' : ''}`}
+                style={{ height: 26, fontSize: 12, flexShrink: 0 }}
+                onClick={() => setIncludeFullText((v) => !v)}
+                title={includeFullText ? '短文档可使用全文，长文档自动检索原文' : '使用目录、导读和相关原文片段'}
+              >
+                <BookOpen size={13} />
+                <span>{includeFullText ? '自动上下文' : '仅检索'}</span>
+              </button>
 
-            <button
-              className={`icon-btn ${enableWebSearch ? 'active' : ''}`}
-              style={{ height: 26, fontSize: 12, flexShrink: 0 }}
-              onClick={() => setEnableWebSearch((v) => !v)}
-              title="开启后将结合网络资料回答并附带来源"
-            >
-              <Globe size={13} />
-              <span>{enableWebSearch ? '联网' : '联网搜索'}</span>
-            </button>
+              <button
+                className={`icon-btn ${enableWebSearch ? 'active' : ''}`}
+                style={{ height: 26, fontSize: 12, flexShrink: 0 }}
+                onClick={() => setEnableWebSearch((v) => !v)}
+                title="开启后将结合网络资料回答并附带来源"
+              >
+                <Globe size={13} />
+                <span>{enableWebSearch ? '联网' : '联网搜索'}</span>
+              </button>
 
-            <select
-              className="tutor-provider-select"
-              value={activeProviderId}
-              onChange={(e) => onSwitchProvider(e.target.value)}
-              aria-label="切换模型服务商"
-              title="切换当前回答使用的模型服务商"
-            >
-              <optgroup label="可用服务商">
-                {configuredProviders.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label} · {p.model || '未填模型'}
-                  </option>
-                ))}
-              </optgroup>
-              {otherProviders.length > 0 && (
-                <optgroup label="未配置密钥">
-                  {otherProviders.map((p) => (
+              <select
+                className="tutor-provider-select"
+                value={activeProviderId}
+                onChange={(e) => onSwitchProvider(e.target.value)}
+                aria-label="切换模型服务商"
+                title="切换当前回答使用的模型服务商"
+              >
+                <optgroup label="可用服务商">
+                  {configuredProviders.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.label} · {p.model || '未填模型'}
                     </option>
                   ))}
                 </optgroup>
-              )}
-            </select>
-
-            {(chatMessages.length > 0 || isStreaming) && (
-              <button
-                className="icon-btn"
-                style={{ height: 26, fontSize: 12, flexShrink: 0 }}
-                onClick={handleClearChatClick}
-                title="清空当前文档对话历史"
+                {otherProviders.length > 0 && (
+                  <optgroup label="未配置密钥">
+                    {otherProviders.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.label} · {p.model || '未填模型'}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+            </div>
+            <div className="tutor-toolbar-row">
+              <select
+                className="tutor-provider-select"
+                value={sessionId}
+                disabled={loadingSessions || changingSession}
+                title={session?.title || '伴读会话'}
+                aria-label="伴读会话"
+                onChange={(event) => selectSession(event.target.value)}
               >
-                <Trash2 size={13} />
-                <span>清空</span>
+                <option value="" disabled>{loadingSessions ? '正在加载会话…' : '未开始会话'}</option>
+                {sessions.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.archivedAt != null ? '已归档 · ' : ''}{item.title || '新会话'}
+                  </option>
+                ))}
+              </select>
+              <button className="icon-btn" disabled={loadingSessions || changingSession} onClick={() => void updateSessions('create')}
+                title="新建会话" aria-label="新建会话">
+                <Plus size={13} />
               </button>
-            )}
+              {session && (
+                <>
+                  <button className="icon-btn" disabled={changingSession} onClick={() => void updateSessions('archive')}
+                    title={session.archivedAt != null ? '恢复会话' : '归档会话'}
+                    aria-label={session.archivedAt != null ? '恢复会话' : '归档会话'}>
+                    {session.archivedAt != null ? <ArchiveRestore size={13} /> : <Archive size={13} />}
+                  </button>
+                  <button className="icon-btn" disabled={changingSession} onClick={() => void updateSessions('delete')}
+                    title="删除会话" aria-label="删除会话">
+                    <Trash2 size={13} />
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {/* Messages */}
@@ -766,6 +684,27 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                       )}
 
                       <MarkdownView content={msg.content} />
+                      {msg.evidence.length > 0 && (
+                        <details className="tutor-evidence">
+                          <summary>原文依据 · {msg.evidence.length} 段</summary>
+                          {msg.evidence.map((item) => (
+                            <div key={item.index}>
+                              {item.pageNumber != null && session?.documentVersion === activeDoc?.fileHash ? (
+                                <button className="btn-secondary btn-sm" onClick={() => onJumpToPage(item.pageNumber!)}>
+                                  原文 {item.index} · {item.label}
+                                </button>
+                              ) : <strong>原文 {item.index} · {item.label}</strong>}
+                              <p>{item.excerpt}</p>
+                            </div>
+                          ))}
+                        </details>
+                      )}
+                      {msg.usage && (
+                        <div className="tutor-usage" title={msg.usage.model}>
+                          输入 {msg.usage.inputTokens.toLocaleString()} token · 缓存 {msg.usage.cachedInputTokens?.toLocaleString() ?? '服务商未报告'}
+                          {msg.usage.outputTokens != null && ` · 输出 ${msg.usage.outputTokens.toLocaleString()}`}
+                        </div>
+                      )}
 
                       <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
                         <button
@@ -891,8 +830,10 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               <textarea
                 className="form-textarea"
                 rows={2}
-                placeholder={activeDoc ? '输入问题…' : '请先打开文档'}
-                disabled={!activeDoc}
+                placeholder={readOnly
+                  ? session?.archivedAt != null ? '会话已归档，恢复后可继续' : '文档版本已变化，请开启新会话'
+                  : '输入问题…'}
+                disabled={!activeDoc || !chatReady || readOnly || isStreaming}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={(e) => {
@@ -904,15 +845,16 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 style={{ resize: 'none', padding: '7px 9px' }}
               />
               {isStreaming ? (
-                <button className="btn-secondary" style={{ height: 36, padding: '0 12px' }} onClick={handleStop}>
+                <button className="btn-secondary" style={{ height: 36, padding: '0 12px' }} onClick={handleStop} aria-label="停止回答">
                   <Square size={14} />
                 </button>
               ) : (
                 <button
                   className="btn-primary"
                   style={{ height: 36, padding: '0 12px' }}
-                  disabled={!activeDoc || !input.trim()}
+                  disabled={!activeDoc || !chatReady || readOnly || !input.trim()}
                   onClick={() => void handleSend()}
+                  aria-label="发送问题"
                 >
                   <Send size={14} />
                 </button>

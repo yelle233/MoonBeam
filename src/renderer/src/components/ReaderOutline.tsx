@@ -10,6 +10,8 @@ import {
 } from '../engine/prompts'
 import { MarkdownView } from './MarkdownView'
 
+const SAMPLED_PDF_NOTICE = '**覆盖范围：** 仅依据当前索引中的部分页面，不代表全文。'
+
 interface ReaderOutlineProps {
   activeDoc: DocumentRecord
   toc: TocItem[]
@@ -76,6 +78,7 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
   const abortControllerRef = useRef<AbortController | null>(null)
   const runEpochRef = useRef(0)
   const tree = useMemo(() => buildOutlineTree(toc), [toc])
+  const isPdf = activeDoc.format === 'pdf'
 
   useEffect(() => {
     runEpochRef.current += 1
@@ -94,11 +97,6 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
 
   const handleGenerateOutline = async (): Promise<void> => {
     if (generating) return
-    if (chunks.length === 0) {
-      setOutlineError('文档正在解析中，请稍候。')
-      return
-    }
-
     abortControllerRef.current?.abort()
     const controller = new AbortController()
     abortControllerRef.current = controller
@@ -111,8 +109,42 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
     setOutlineCollapsed(false)
 
     try {
-      const totalChars = chunks.reduce((sum, c) => sum + c.content.length, 0)
+      const context = isPdf ? await window.api.getPdfOutlineContext(targetDocId) : null
+      if (epoch !== runEpochRef.current || controller.signal.aborted) return
+      const outlineChunks = context?.chunks ?? chunks
+      if (!outlineChunks.length) {
+        setOutlineError(isPdf ? '暂未索引到文本，请稍候；扫描版 PDF 可能没有可提取文字。' : '文档正在解析中，请稍候。')
+        return
+      }
+      if (context) {
+        const sampled = !context.allowFullText
+        const limitedToc = toc.slice(0, 16).map((item) => ({ ...item, title: item.title.slice(0, 40) }))
+        const evidence = sampled ? outlineChunks.map((chunk) => ({ ...chunk, content: chunk.content.slice(0, 140) })) : outlineChunks
+        const messages = buildSinglePassOutlineMessages(activeDoc.title.slice(0, 80), limitedToc, evidence, customPrompts)
+        if (sampled) {
+          messages[0].content += '\n只根据抽样原文写导读，不能声称覆盖全文或推断未提供页面。'
+        }
+        const withNotice = (text: string): string => sampled ? SAMPLED_PDF_NOTICE + '\n\n' + text : text
+        setProgressLabel(sampled ? '正在生成抽样导读…' : '正在生成 PDF 导读…')
+        const result = await runLlmOnce(
+          'outline-' + crypto.randomUUID(),
+          messages,
+          false,
+          controller.signal,
+          (text) => {
+            if (epoch === runEpochRef.current) setStreamingOutline(withNotice(text))
+          }
+        )
+        if (epoch !== runEpochRef.current || controller.signal.aborted) return
+        if (!result.trim()) throw new Error('模型未返回导读，请重试。')
+        const outline = withNotice(result)
+        await window.api.updateOutline(targetDocId, outline)
+        if (epoch !== runEpochRef.current || controller.signal.aborted) return
+        onOutlineSaved(targetDocId, outline)
+        return
+      }
 
+      const totalChars = outlineChunks.reduce((sum, c) => sum + c.content.length, 0)
       if (totalChars <= 14000) {
         setProgressLabel('正在提炼全文架构导读…')
         const reqId = `outline-${crypto.randomUUID()}`
@@ -251,9 +283,9 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
             {displayedOutline ? (
               <button type="button" className="outline-summary-toggle" aria-expanded={!outlineCollapsed} onClick={() => setOutlineCollapsed((current) => !current)}>
                 <ChevronRight size={14} />
-                全文导读
+                {isPdf ? 'PDF 导读' : '全文导读'}
               </button>
-            ) : <span>全文导读</span>}
+            ) : <span>{isPdf ? 'PDF 导读' : '全文导读'}</span>}
             <button className="btn-secondary btn-sm" type="button" onClick={() => void handleGenerateOutline()} disabled={generating}>
               {generating ? <RefreshCw size={12} /> : <Sparkles size={12} />}
               {displayedOutline ? '重新生成' : '生成脉络'}

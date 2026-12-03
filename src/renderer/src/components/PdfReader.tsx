@@ -3,7 +3,6 @@ import { TextLayer } from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type {
-  DocChunkInput,
   DocumentAnchor,
   NoteRecord,
   PdfLayoutMode,
@@ -30,12 +29,7 @@ interface PdfReaderProps {
   jumpTarget: { anchor: DocumentAnchor; noteId?: string; nonce: number } | null
   pageJumpRequest: { page: number; nonce: number } | null
   onFitZoomChange?: (zoom: number) => void
-  onParsed: (
-    toc: TocItem[],
-    chunks: DocChunkInput[] | null,
-    totalPages: number,
-    persistChunks?: boolean
-  ) => void
+  onParsed: (toc: TocItem[], totalPages: number) => void
   onCurrentPageChange: (page: number) => void
   onSelect: (payload: PopoverSelectionPayload) => void
   onNoteClick: (noteId: string) => void
@@ -68,7 +62,6 @@ interface PdfPageViewProps {
   pageNotes: NoteRecord[]
   activeCaptureRects?: Array<{ x: number; y: number; w: number; h: number }>
   flashNoteId: string | null
-  chunksRef: React.MutableRefObject<DocChunkInput[]>
   registerShellRef: (pageNumber: number, el: HTMLDivElement | null) => void
   onSelect: (payload: PopoverSelectionPayload) => void
   onNoteClick: (noteId: string) => void
@@ -106,7 +99,6 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   pageNotes,
   activeCaptureRects,
   flashNoteId,
-  chunksRef,
   registerShellRef,
   onSelect,
   onNoteClick,
@@ -116,6 +108,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   const shellRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
+  const pageTextRef = useRef('')
   const [isVisible, setIsVisible] = useState(Boolean(forceVisible) || meta.pageNumber <= 3)
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null)
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
@@ -202,6 +195,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
         const textContent = await page.getTextContent()
         if (cancelled) return
 
+        pageTextRef.current = textContent.items.map((item) => ('str' in item ? item.str : '')).join(' ').replace(/\s+/g, ' ')
         textLayerInstance = new TextLayer({
           textContentSource: textContent,
           container: curTextLayerEl,
@@ -424,7 +418,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
     }))
 
     const bounding = range.getBoundingClientRect()
-    const chunks = chunksRef.current
+    const chunks = [{ content: pageTextRef.current, pageNumber: meta.pageNumber }]
     onSelect({
       kind: 'text',
       quote,
@@ -539,7 +533,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 }) => {
   const stageRef = useRef<HTMLDivElement>(null)
   const pageShellsRef = useRef<Map<number, HTMLDivElement>>(new Map())
-  const chunksRef = useRef<DocChunkInput[]>([])
   const saveScroll = useScrollSave(onScrollSave)
   const scrollRatioRef = useRef(0)
   const scrollXRatioRef = useRef(0.5)
@@ -560,6 +553,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const [stageInnerWidth, setStageInnerWidth] = useState(0)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [indexError, setIndexError] = useState(false)
+  const [indexAttempt, setIndexAttempt] = useState(0)
   const [altHeld, setAltHeld] = useState(false)
   const [spaceHeld, setSpaceHeld] = useState(false)
   const [isPanning, setIsPanning] = useState(false)
@@ -795,6 +790,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         const total = loadedPdf.numPages
         const metas: PageMeta[] = []
         for (let p = 1; p <= total; p++) {
+          if (cancelled) return
           const page = await loadedPdf.getPage(p)
           const vp = page.getViewport({ scale: 1 })
           metas.push({ pageNumber: p, width: vp.width, height: vp.height })
@@ -856,51 +852,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         setPdfDoc(loadedPdf)
         setPagesMeta(metas)
         setLoading(false)
-        onParsed(toc, null, total)
-
-        // Reuse previously indexed PDF chunks if available to avoid wiping FTS5 or re-extracting
-        const cachedChunks = await window.api.getDocChunks(docId).catch(() => [])
-        if (cancelled) return
-        if (cachedChunks.length > 0) {
-          const cachedInputs: DocChunkInput[] = cachedChunks.map((c) => ({
-            chunkIndex: c.chunkIndex,
-            pageNumber: c.pageNumber,
-            headingPath: c.headingPath,
-            content: c.content
-          }))
-          chunksRef.current = cachedInputs
-          onParsed(toc, cachedInputs, total, false)
-          return
-        }
-
-        // Background page-by-page text extraction for FTS5 search & AI outline
-        const extractedChunks: DocChunkInput[] = []
-        for (let p = 1; p <= total; p++) {
-          if (cancelled) return
-          try {
-            const page = await loadedPdf.getPage(p)
-            const tc = await page.getTextContent()
-            const pageText = tc.items
-              .map((it) => ('str' in it ? it.str : ''))
-              .join(' ')
-              .replace(/\s+/g, ' ')
-              .trim()
-            if (pageText) {
-              extractedChunks.push({
-                chunkIndex: extractedChunks.length,
-                pageNumber: p,
-                headingPath: `第 ${p} 页`,
-                content: pageText
-              })
-            }
-          } catch {
-            // continue on page error
-          }
-        }
-        if (!cancelled) {
-          chunksRef.current = extractedChunks
-          onParsed(toc, extractedChunks, total, true)
-        }
+        onParsed(toc, total)
       } catch (err) {
         if (!cancelled) {
           setLoadError(err instanceof Error ? err.message : String(err))
@@ -914,6 +866,37 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       void task?.destroy().catch(() => undefined)
     }
   }, [docId])
+
+  useEffect(() => {
+    if (!pdfDoc) return
+    let cancelled = false
+    setIndexError(false)
+    void (async () => {
+      try {
+        let first = await window.api.getPdfIndexNextPage(docId)
+        while (!cancelled && first <= pdfDoc.numPages) {
+          const pages: string[] = []
+          for (let p = first; p < first + 8 && p <= pdfDoc.numPages; p++) {
+            if (cancelled) return
+            const page = await pdfDoc.getPage(p)
+            const text = await page.getTextContent()
+            pages.push(text.items.map((item) => ('str' in item ? item.str : '')).join(' ').replace(/\s+/g, ' ').trim())
+          }
+          if (cancelled) return
+          if (await window.api.appendPdfIndexBatch(docId, first, pages, pdfDoc.numPages)) {
+            first += pages.length
+          } else {
+            const next = await window.api.getPdfIndexNextPage(docId)
+            if (next <= first) throw new Error('PDF index batch rejected')
+            first = next
+          }
+        }
+      } catch {
+        if (!cancelled) setIndexError(true)
+      }
+    })()
+    return () => { cancelled = true }
+  }, [docId, indexAttempt, pdfDoc])
 
   useLayoutEffect(() => {
     const stage = stageRef.current
@@ -1121,6 +1104,15 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         </div>
       )}
 
+      {indexError && !loading && !loadError && (
+        <div className="pdf-capture-hint" role="status">
+          文本索引已暂停，PDF 仍可阅读。
+          <button type="button" className="btn-secondary btn-sm" onClick={() => setIndexAttempt((value) => value + 1)}>
+            继续索引
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
           正在渲染 PDF 文档…
@@ -1147,7 +1139,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 activeCapture?.pageNumber === pagedMeta.pageNumber ? activeCapture.rects : undefined
               }
               flashNoteId={flashNoteId}
-              chunksRef={chunksRef}
               registerShellRef={registerShellRef}
               onSelect={onSelect}
               onNoteClick={onNoteClick}
@@ -1193,7 +1184,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   activeCapture?.pageNumber === meta.pageNumber ? activeCapture.rects : undefined
                 }
                 flashNoteId={flashNoteId}
-                chunksRef={chunksRef}
                 registerShellRef={registerShellRef}
                 onSelect={onSelect}
                 onNoteClick={onNoteClick}

@@ -174,7 +174,50 @@ export interface SearchSource {
   snippet: string
 }
 
+export interface ChatCheckpoint {
+  summary: string
+  throughId: string | null
+}
+
+export interface ChatSession {
+  id: string
+  docId: string
+  documentVersion: string
+  title: string
+  updatedAt: number
+  archivedAt: number | null
+  checkpoint: ChatCheckpoint
+}
+
+export interface DocumentEvidence {
+  index: number
+  chunkIndex: number
+  pageNumber: number | null
+  label: string
+  excerpt: string
+}
+
+export interface LlmUsage {
+  model?: string
+  inputTokens: number
+  cachedInputTokens: number | null
+  outputTokens: number | null
+}
+
+export interface TutorRequest {
+  requestId: string
+  sessionId: string
+  question: string
+  quoteText?: string | null
+  priorExplanation?: string
+  imagePath?: string | null
+  currentPage?: number
+  includeFullText: boolean
+  enableWebSearch: boolean
+}
+
 export interface ChatMessage {
+  sessionId: string
   id: string
   docId: string
   role: 'user' | 'assistant'
@@ -182,16 +225,20 @@ export interface ChatMessage {
   quoteText: string | null
   imagePath: string | null
   sources: SearchSource[]
+  evidence: DocumentEvidence[]
+  usage: LlmUsage | null
   createdAt: number
 }
 
 export interface AddChatMessageInput {
-  docId: string
+  sessionId: string
   role: 'user' | 'assistant'
   content: string
   quoteText?: string | null
   imagePath?: string | null
   sources?: SearchSource[]
+  evidence?: DocumentEvidence[]
+  usage?: LlmUsage
 }
 
 export interface AppSettings {
@@ -270,6 +317,19 @@ export interface LlmChatMessagePayload {
   content: string
 }
 
+export type LlmWireMessage = Omit<LlmChatMessagePayload, 'content'> & {
+  content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>
+}
+
+export interface TutorReplay {
+  key: string
+  messages: LlmChatMessagePayload[]
+  evidence: DocumentEvidence[]
+  throughId: string
+  mode: 'full' | 'retrieval'
+  generation: number
+}
+
 export interface LlmStreamRequest {
   requestId: string
   messages: LlmChatMessagePayload[]
@@ -280,13 +340,17 @@ export interface LlmStreamRequest {
   searchQuery?: string
   temperature?: number
   maxTokens?: number
+  usageRequested?: boolean
+  webContextBytes?: number
+  inputBudget?: number
 }
 
 export type LlmStreamEvent =
   | { requestId: string; type: 'delta'; delta: string }
   | { requestId: string; type: 'sources'; sources: SearchSource[] }
   | { requestId: string; type: 'status'; status: string }
-  | { requestId: string; type: 'done'; fullText: string; sources?: SearchSource[] }
+  | { requestId: string; type: 'done'; fullText: string; sources?: SearchSource[]; usage?: LlmUsage }
+  | { requestId: string; type: 'chat-message'; message: ChatMessage }
   | { requestId: string; type: 'error'; error: string }
 
 export interface ImportResult {
@@ -328,6 +392,9 @@ export interface BanduApi {
   listReadingDays: (month: string) => Promise<ReadingDay[]>
   getDocChunks: (docId: string) => Promise<DocChunk[]>
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) => Promise<void>
+  getPdfIndexNextPage: (docId: string) => Promise<number>
+  appendPdfIndexBatch: (docId: string, firstPage: number, pages: string[], totalPages: number) => Promise<boolean>
+  getPdfOutlineContext: (docId: string) => Promise<{ chunks: DocChunk[]; allowFullText: boolean }>
   searchDocChunks: (docId: string, query: string, limit?: number) => Promise<DocChunk[]>
   updateScrollPos: (docId: string, scrollPos: number, pdfPage?: number, readingPercent?: number) => Promise<void>
   updateOutline: (docId: string, outlineMd: string) => Promise<void>
@@ -345,9 +412,12 @@ export interface BanduApi {
   exportNotes: (docId: string) => Promise<ExportNotesResult>
 
   // Chat
-  listChatMessages: (docId: string) => Promise<ChatMessage[]>
-  addChatMessage: (input: AddChatMessageInput) => Promise<ChatMessage>
-  clearChatMessages: (docId: string) => Promise<void>
+  listChatSessions: (docId: string) => Promise<ChatSession[]>
+  createChatSession: (docId: string) => Promise<ChatSession>
+  setChatSessionArchived: (sessionId: string, archived: boolean) => Promise<void>
+  deleteChatSession: (sessionId: string) => Promise<void>
+  listChatMessages: (sessionId: string) => Promise<ChatMessage[]>
+  startTutorChat: (req: TutorRequest) => Promise<void>
 
   // Settings & System
   platform: AppPlatform

@@ -4,7 +4,12 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
   AddChatMessageInput,
+  ChatCheckpoint,
   ChatMessage,
+  ChatSession,
+  TutorReplay,
+  DocumentEvidence,
+  LlmUsage,
   CreateNoteInput,
   DocChunk,
   DocChunkInput,
@@ -61,7 +66,21 @@ interface RawNoteRow {
   updated_at: number
 }
 
+interface RawSessionRow {
+  id: string
+  doc_id: string
+  document_version: string
+  title: string
+  updated_at: number
+  archived_at: number | null
+  summary: string
+  through_id: string | null
+}
+
 interface RawChatRow {
+  session_id: string
+  evidence_json: string | null
+  usage_json: string | null
   id: string
   doc_id: string
   role: string
@@ -136,10 +155,25 @@ function mapNote(row: RawNoteRow): NoteRecord {
   }
 }
 
+function mapSession(row: RawSessionRow): ChatSession {
+  return {
+    id: row.id,
+    docId: row.doc_id,
+    documentVersion: row.document_version,
+    title: row.title,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
+    checkpoint: { summary: row.summary, throughId: row.through_id }
+  }
+}
+
 function mapChat(row: RawChatRow): ChatMessage {
   return {
     id: row.id,
     docId: row.doc_id,
+    sessionId: row.session_id,
+    evidence: safeJsonParse<DocumentEvidence[]>(row.evidence_json, []),
+    usage: safeJsonParse<LlmUsage | null>(row.usage_json, null),
     role: row.role === 'assistant' ? 'assistant' : 'user',
     content: row.content,
     quoteText: row.quote_text,
@@ -207,6 +241,12 @@ export class LibraryDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_doc_chunks_doc ON doc_chunks(doc_id, chunk_index);
+      CREATE INDEX IF NOT EXISTS idx_doc_chunks_page ON doc_chunks(doc_id, page_number, chunk_index);
+      CREATE TABLE IF NOT EXISTS pdf_index_progress (
+        doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+        next_page INTEGER NOT NULL,
+        total_pages INTEGER
+      );
 
       CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(
         content,
@@ -242,6 +282,23 @@ export class LibraryDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_notes_doc ON notes(doc_id, created_at);
 
+      CREATE TABLE IF NOT EXISTS chat_sessions (
+        id TEXT PRIMARY KEY,
+        doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        document_version TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL,
+        archived_at INTEGER,
+        summary TEXT NOT NULL DEFAULT '',
+        through_id TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_chat_sessions_doc ON chat_sessions(doc_id, updated_at);
+
+      CREATE TABLE IF NOT EXISTS tutor_replays (
+        session_id TEXT PRIMARY KEY REFERENCES chat_sessions(id) ON DELETE CASCADE,
+        payload TEXT NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS chat_messages (
         id TEXT PRIMARY KEY,
         doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -271,6 +328,32 @@ export class LibraryDatabase {
     const noteColumns = this.db.prepare('PRAGMA table_info(notes)').all()
     if (!noteColumns.some((column) => column.name === 'mark_style')) {
       this.db.exec("ALTER TABLE notes ADD COLUMN mark_style TEXT NOT NULL DEFAULT 'highlight'")
+    }
+    this.db.exec('BEGIN')
+    try {
+      const chatColumns = this.db.prepare('PRAGMA table_info(chat_messages)').all()
+      if (!chatColumns.some((column) => column.name === 'session_id')) {
+        this.db.exec(`
+          ALTER TABLE chat_messages ADD COLUMN session_id TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE;
+          INSERT INTO chat_sessions (id, doc_id, document_version, title, updated_at)
+            SELECT 'legacy:' || chat_messages.doc_id, chat_messages.doc_id, COALESCE(documents.file_hash, ''),
+              '原有对话', MAX(chat_messages.created_at)
+            FROM chat_messages JOIN documents ON documents.id = chat_messages.doc_id
+            GROUP BY chat_messages.doc_id;
+          UPDATE chat_messages SET session_id = 'legacy:' || doc_id;
+        `)
+      }
+      if (!chatColumns.some((column) => column.name === 'evidence_json')) {
+        this.db.exec('ALTER TABLE chat_messages ADD COLUMN evidence_json TEXT')
+      }
+      if (!chatColumns.some((column) => column.name === 'usage_json')) {
+        this.db.exec('ALTER TABLE chat_messages ADD COLUMN usage_json TEXT')
+      }
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)')
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
     }
   }
 
@@ -525,6 +608,90 @@ export class LibraryDatabase {
     }
   }
 
+  getPdfIndexNextPage(docId: string): number {
+    const row = this.db.prepare('SELECT next_page FROM pdf_index_progress WHERE doc_id = ?').get(docId)
+    return Number(row?.next_page ?? 1)
+  }
+
+  appendPdfIndexBatch(docId: string, firstPage: number, pages: string[], totalPages?: number): boolean {
+    if (!Number.isSafeInteger(firstPage) || firstPage < 1 || !Array.isArray(pages) || pages.length < 1
+      || pages.length > 8 || pages.some((text) => typeof text !== 'string' || text.length > 256_000)
+      || (totalPages !== undefined && (!Number.isSafeInteger(totalPages) || firstPage + pages.length - 1 > totalPages))) return false
+    const doc = this.db.prepare("SELECT 1 FROM documents WHERE id = ? AND format = 'pdf'").get(docId)
+    if (!doc || this.getPdfIndexNextPage(docId) !== firstPage) return false
+    this.db.exec('BEGIN')
+    try {
+      if (firstPage === 1) this.db.prepare('DELETE FROM doc_chunks WHERE doc_id = ?').run(docId)
+      const last = this.db.prepare('SELECT MAX(chunk_index) AS idx FROM doc_chunks WHERE doc_id = ?').get(docId)
+      let chunkIndex = Number(last?.idx ?? -1) + 1
+      const insert = this.db.prepare(`INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content)
+        VALUES (?, ?, ?, ?, NULL, ?)`)
+      for (const [offset, text] of pages.entries()) {
+        // Keep chunks small enough for retrieval while indexing the whole page.
+        for (let start = 0; start < text.length;) {
+          let end = Math.min(start + 1800, text.length)
+          if (end < text.length) {
+            const boundary = text.lastIndexOf(' ', end)
+            if (boundary > start + 1200) end = boundary + 1
+            if (/[\uD800-\uDBFF]/.test(text[end - 1])) end++
+          }
+          const content = text.slice(start, end).trim()
+          if (content) insert.run(crypto.randomUUID(), docId, chunkIndex++, firstPage + offset, content)
+          start = end
+        }
+      }
+      this.db.prepare(`INSERT INTO pdf_index_progress (doc_id, next_page, total_pages) VALUES (?, ?, ?)
+        ON CONFLICT(doc_id) DO UPDATE SET next_page = excluded.next_page,
+          total_pages = COALESCE(excluded.total_pages, pdf_index_progress.total_pages)`)
+        .run(docId, firstPage + pages.length, totalPages ?? null)
+      this.db.exec('COMMIT')
+      return true
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  getTutorChunks(docId: string, requestFullText: boolean, maxBytes: number): { chunks: DocChunk[]; allowFullText: boolean } {
+    const progress = this.db.prepare('SELECT next_page, total_pages FROM pdf_index_progress WHERE doc_id = ?').get(docId)
+    const complete = !progress || (progress.total_pages != null && Number(progress.next_page) > Number(progress.total_pages))
+    const large = this.db.prepare('SELECT 1 FROM doc_chunks WHERE doc_id = ? LIMIT 1 OFFSET 240').get(docId)
+    if (requestFullText && complete && !large) {
+      const size = this.db.prepare(`SELECT COALESCE(sum(length(CAST(content AS BLOB)) +
+        COALESCE(length(CAST(heading_path AS BLOB)), 0) + 48), 0) AS bytes FROM doc_chunks WHERE doc_id = ?`).get(docId)
+      if (Number(size?.bytes) <= maxBytes) return { chunks: this.getChunks(docId), allowFullText: true }
+    }
+    const bounds = this.db.prepare('SELECT MIN(chunk_index) AS first, MAX(chunk_index) AS last FROM doc_chunks WHERE doc_id = ?').get(docId)
+    if (bounds?.first == null) return { chunks: [], allowFullText: false }
+    const first = Number(bounds.first)
+    const last = Number(bounds.last)
+    const query = this.db.prepare(`SELECT id, doc_id, chunk_index, page_number, heading_path, substr(content, 1, 1800) AS content
+      FROM doc_chunks WHERE doc_id = ? AND chunk_index >= ? ORDER BY chunk_index LIMIT 1`)
+    const rows = new Map<number, DocChunk>()
+    for (let i = 0; i < 14; i++) {
+      const row = query.get(docId, Math.round(first + (last - first) * i / 13)) as unknown as RawChunkRow
+      if (row) rows.set(row.chunk_index, mapChunk(row))
+    }
+    return { chunks: [...rows.values()], allowFullText: false }
+  }
+
+  getPageChunks(docId: string, page: number, limit = 4): DocChunk[] {
+    if (!Number.isSafeInteger(page) || page < 1) return []
+    const query = this.db.prepare(`SELECT id, doc_id, chunk_index, page_number, heading_path, substr(content, 1, 2400) AS content
+      FROM doc_chunks WHERE doc_id = ? AND page_number = ? ORDER BY chunk_index LIMIT ?`)
+    return [page, page - 1, page + 1].flatMap((number) =>
+      (query.all(docId, number, Math.max(1, Math.min(8, limit))) as unknown as RawChunkRow[]).map(mapChunk)).slice(0, limit)
+  }
+
+  getNeighborChunks(docId: string, indices: number[]): DocChunk[] {
+    const query = this.db.prepare(`SELECT id, doc_id, chunk_index, page_number, heading_path, substr(content, 1, 2400) AS content
+      FROM doc_chunks WHERE doc_id = ? AND chunk_index = ? LIMIT 1`)
+    return [...new Set(indices)].slice(0, 12).flatMap((index) => {
+      const row = query.get(docId, index) as unknown as RawChunkRow | undefined
+      return row ? [mapChunk(row)] : []
+    })
+  }
+
   getChunks(docId: string): DocChunk[] {
     const rows = this.db
       .prepare('SELECT * FROM doc_chunks WHERE doc_id = ? ORDER BY chunk_index ASC')
@@ -537,7 +704,8 @@ export class LibraryDatabase {
    * keyword/bigram scoring so both English terms and Chinese queries recall accurately.
    */
   searchChunks(docId: string, query: string, limit = 3): DocChunk[] {
-    const trimmed = query.trim()
+    limit = Number.isSafeInteger(limit) ? Math.max(1, Math.min(20, limit)) : 3
+    const trimmed = query.trim().slice(0, 240)
     if (!trimmed) return []
 
     const results: DocChunk[] = []
@@ -556,7 +724,8 @@ export class LibraryDatabase {
       try {
         const rows = this.db
           .prepare(
-            `SELECT dc.* FROM doc_chunks_fts fts
+            `SELECT dc.id, dc.doc_id, dc.chunk_index, dc.page_number, dc.heading_path,
+                    substr(dc.content, 1, 2400) AS content FROM doc_chunks_fts fts
              JOIN doc_chunks dc ON dc.rowid = fts.rowid
              WHERE dc.doc_id = ? AND doc_chunks_fts MATCH ?
              ORDER BY bm25(doc_chunks_fts) ASC
@@ -576,43 +745,21 @@ export class LibraryDatabase {
       return results.slice(0, limit)
     }
 
-    // 2. CJK-friendly bigram & keyword overlap fallback
-    const allChunks = this.getChunks(docId)
-    if (allChunks.length === 0) return results
-
-    const searchTerms = new Set<string>()
-    for (const t of tokens) {
-      searchTerms.add(t.toLowerCase())
-      if (/[\u4e00-\u9fff]/.test(t) && t.length >= 2) {
-        for (let i = 0; i < t.length - 1; i++) {
-          searchTerms.add(t.slice(i, i + 2))
-        }
-      }
-    }
-
-    if (searchTerms.size === 0) {
-      searchTerms.add(trimmed.toLowerCase())
-    }
-
-    const scored = allChunks
-      .filter((c) => !seen.has(c.id))
-      .map((chunk) => {
-        const hay = `${chunk.headingPath ?? ''} ${chunk.content}`.toLowerCase()
-        let score = 0
-        for (const term of searchTerms) {
-          if (hay.includes(term)) {
-            score += term.length >= 3 ? 3 : 1
-          }
-        }
-        return { chunk, score }
-      })
-      .filter((x) => x.score > 0)
-      .sort((a, b) => b.score - a.score)
-
-    for (const item of scored) {
-      if (results.length >= limit) break
-      results.push(item.chunk)
-    }
+    // SQLite computes the bounded fallback result instead of loading every page into JS.
+    const terms = [...new Set(tokens.flatMap((token) => {
+      const lower = token.toLowerCase()
+      return /[\u4e00-\u9fff]/.test(lower)
+        ? [lower, ...Array.from({ length: Math.min(lower.length - 1, 12) }, (_, i) => lower.slice(i, i + 2))]
+        : [lower]
+    }))].slice(0, 20)
+    if (!terms.length) return results
+    const score = terms.map(() => 'CASE WHEN instr(lower(coalesce(heading_path, \'\') || \' \' || content), ?) > 0 THEN 1 ELSE 0 END').join(' + ')
+    const excluded = seen.size ? `AND id NOT IN (${[...seen].map(() => '?').join(', ')})` : ''
+    const rows = this.db.prepare(`SELECT id, doc_id, chunk_index, page_number, heading_path,
+      substr(content, 1, 2400) AS content, (${score}) AS score
+      FROM doc_chunks WHERE doc_id = ? ${excluded}
+      ORDER BY score DESC, chunk_index LIMIT ?`).all(...terms, docId, ...seen, limit - results.length) as unknown as RawChunkRow[]
+    results.push(...rows.filter((row) => Number((row as RawChunkRow & { score: number }).score) > 0).map(mapChunk))
 
     return results.slice(0, limit)
   }
@@ -688,42 +835,95 @@ export class LibraryDatabase {
     }
   }
 
-  listChatMessages(docId: string): ChatMessage[] {
+  listChatSessions(docId: string): ChatSession[] {
+    const rows = this.db.prepare(`SELECT * FROM chat_sessions WHERE doc_id = ?
+      ORDER BY archived_at IS NOT NULL, updated_at DESC, rowid DESC`).all(docId) as unknown as RawSessionRow[]
+    return rows.map(mapSession)
+  }
+
+  getChatSession(sessionId: string): ChatSession | null {
+    const row = this.db.prepare('SELECT * FROM chat_sessions WHERE id = ?')
+      .get(sessionId) as unknown as RawSessionRow | undefined
+    return row ? mapSession(row) : null
+  }
+
+  createChatSession(docId: string): ChatSession {
+    const doc = this.getDocument(docId)
+    if (!doc) throw new Error('找不到会话对应的文档。')
+    const id = crypto.randomUUID()
+    this.db.prepare('INSERT INTO chat_sessions (id, doc_id, document_version, updated_at) VALUES (?, ?, ?, ?)')
+      .run(id, docId, doc.fileHash, Date.now())
+    return this.getChatSession(id)!
+  }
+
+  setChatSessionArchived(sessionId: string, archived: boolean): void {
+    this.db.prepare('UPDATE chat_sessions SET archived_at = ?, updated_at = ? WHERE id = ?')
+      .run(archived ? Date.now() : null, Date.now(), sessionId)
+  }
+
+  deleteChatSession(sessionId: string): void {
+    const captures = this.db.prepare(`SELECT DISTINCT image_path FROM chat_messages
+      WHERE session_id = ? AND image_path IS NOT NULL`).all(sessionId) as Array<{ image_path: string }>
+    this.db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(sessionId)
+    this.removeUnreferencedCaptures(captures.map((r) => r.image_path))
+  }
+
+  listChatMessages(sessionId: string): ChatMessage[] {
     const rows = this.db
-      .prepare('SELECT * FROM chat_messages WHERE doc_id = ? ORDER BY created_at ASC')
-      .all(docId) as unknown as RawChatRow[]
+      .prepare('SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC')
+      .all(sessionId) as unknown as RawChatRow[]
     return rows.map(mapChat)
   }
 
-  addChatMessage(input: AddChatMessageInput): ChatMessage {
+  getTutorReplay(sessionId: string): TutorReplay | null {
+    const row = this.db.prepare('SELECT payload FROM tutor_replays WHERE session_id = ?').get(sessionId)
+    return safeJsonParse(typeof row?.payload === 'string' ? row.payload : null, null)
+  }
+
+  getTutorHistory(sessionId: string): ChatMessage[] {
+    const rows = this.db.prepare(`SELECT * FROM chat_messages WHERE session_id = ?
+      ORDER BY created_at DESC, rowid DESC LIMIT 40`).all(sessionId) as unknown as RawChatRow[]
+    return rows.reverse().map(mapChat)
+  }
+
+  addChatMessage(input: AddChatMessageInput, replay?: Omit<TutorReplay, 'throughId'> | null, checkpoint?: ChatCheckpoint): ChatMessage {
+    const session = this.getChatSession(input.sessionId)
+    if (!session || session.archivedAt != null) throw new Error('会话已归档或删除。')
     const id = crypto.randomUUID()
     const now = Date.now()
-    this.db
-      .prepare(
-        `INSERT INTO chat_messages (id, doc_id, role, content, quote_text, image_path, sources_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        input.docId,
-        input.role,
-        input.content,
-        input.quoteText ?? null,
-        input.imagePath ?? null,
-        input.sources && input.sources.length > 0 ? JSON.stringify(input.sources) : null,
+    const title = input.role === 'user' ? Array.from(input.content.replace(/\s+/g, ' ')).slice(0, 32).join('') : ''
+    this.db.exec('BEGIN')
+    try {
+      this.db.prepare(`INSERT INTO chat_messages
+        (id, doc_id, session_id, role, content, quote_text, image_path, sources_json, evidence_json, usage_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        id, session.docId, session.id, input.role, input.content, input.quoteText ?? null, input.imagePath ?? null,
+        input.sources?.length ? JSON.stringify(input.sources) : null,
+        input.evidence?.length ? JSON.stringify(input.evidence) : null,
+        input.usage ? JSON.stringify(input.usage) : null,
         now
       )
-    const row = this.db
-      .prepare('SELECT * FROM chat_messages WHERE id = ?')
-      .get(id) as unknown as RawChatRow
+      this.db.prepare("UPDATE chat_sessions SET updated_at = ?, title = COALESCE(NULLIF(title, ''), ?) WHERE id = ?")
+        .run(now, title, session.id)
+      if (checkpoint) this.saveChatCheckpoint(session.id, checkpoint)
+      if (replay) {
+        this.db.prepare(`INSERT INTO tutor_replays (session_id, payload) VALUES (?, ?)
+          ON CONFLICT(session_id) DO UPDATE SET payload = excluded.payload`)
+          .run(session.id, JSON.stringify({ ...replay, throughId: id }))
+      } else if (replay === null) {
+        this.db.prepare('DELETE FROM tutor_replays WHERE session_id = ?').run(session.id)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    const row = this.db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id) as unknown as RawChatRow
     return mapChat(row)
   }
 
-  clearChatMessages(docId: string): void {
-    const chatImages = this.db
-      .prepare('SELECT DISTINCT image_path FROM chat_messages WHERE doc_id = ? AND image_path IS NOT NULL')
-      .all(docId) as Array<{ image_path: string }>
-    this.db.prepare('DELETE FROM chat_messages WHERE doc_id = ?').run(docId)
-    this.removeUnreferencedCaptures(chatImages.map((r) => r.image_path))
+  saveChatCheckpoint(sessionId: string, checkpoint: ChatCheckpoint): void {
+    this.db.prepare('UPDATE chat_sessions SET summary = ?, through_id = ? WHERE id = ? AND archived_at IS NULL')
+      .run(checkpoint.summary, checkpoint.throughId, sessionId)
   }
 }
