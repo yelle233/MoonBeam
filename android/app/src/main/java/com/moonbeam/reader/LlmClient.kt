@@ -1,8 +1,10 @@
 package com.moonbeam.reader
 
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -11,9 +13,34 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-class LlmClient(private val settingsStore: SettingsStore) {
+class LlmClient(
+    private val settingsStore: SettingsStore,
+    private val rootDir: File
+) {
     private val executor = Executors.newCachedThreadPool()
     private val activeControllers = ConcurrentHashMap<String, Pair<AtomicBoolean, HttpURLConnection?>>()
+
+    private fun resolveImageDataUrl(req: JSONObject): String? {
+        if (!req.isNull("imageBase64")) {
+            val b64 = req.optString("imageBase64", "").trim()
+            if (b64.isNotEmpty()) {
+                return if (b64.startsWith("data:")) b64 else "data:image/png;base64,$b64"
+            }
+        }
+        if (!req.isNull("imagePath")) {
+            val rel = req.optString("imagePath", "").trim()
+            if (rel.isNotEmpty()) {
+                val capturesDir = File(rootDir, "captures").canonicalFile.toPath()
+                val target = File(rootDir, rel).canonicalFile
+                val tPath = target.toPath()
+                if (tPath != capturesDir && tPath.startsWith(capturesDir) && target.exists() && target.isFile) {
+                    val b64 = Base64.encodeToString(target.readBytes(), Base64.NO_WRAP)
+                    return "data:image/png;base64,$b64"
+                }
+            }
+        }
+        return null
+    }
 
     private fun isLocalEndpoint(baseUrl: String): Boolean {
         return Regex("^https?://(localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0|\\[::1])", RegexOption.IGNORE_CASE)
@@ -30,7 +57,13 @@ class LlmClient(private val settingsStore: SettingsStore) {
         return if (trimmed.endsWith("/models")) trimmed else "$trimmed/models"
     }
 
-    private fun formatHttpError(status: Int, body: String): String {
+    private fun formatHttpError(status: Int, body: String, hasImage: Boolean = false): String {
+        val lower = body.lowercase()
+        if (hasImage && (status == 400 || status == 422) &&
+            (lower.contains("image") || lower.contains("vision") || lower.contains("multimodal") || lower.contains("content"))
+        ) {
+            return "当前主力模型不支持图片输入，请在「设置」中切换为支持视觉的模型（如 gpt-4o、gemini-2.5-flash、claude-3-5-sonnet、qwen-vl-max）。"
+        }
         return when (status) {
             401 -> "鉴权失败 (401)：请检查设置中的 API Key 是否正确或已过期。"
             403 -> "访问被拒绝 (403)：当前 API Key 权限不足或被服务商拦截。"
@@ -80,6 +113,62 @@ class LlmClient(private val settingsStore: SettingsStore) {
                                     put("title", r.optString("title"))
                                     put("url", r.optString("url"))
                                     put("snippet", r.optString("content").take(300))
+                                }
+                            )
+                        }
+                    }
+                    conn.disconnect()
+                }
+                "serper" -> {
+                    if (cfg.searchApiKey.isEmpty()) return results
+                    val conn = (URL("https://google.serper.dev/search").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 12000
+                        readTimeout = 15000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("X-API-KEY", cfg.searchApiKey)
+                    }
+                    val body = JSONObject().apply { put("q", query); put("num", 5) }
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode in 200..299) {
+                        val json = JSONObject(conn.inputStream.bufferedReader().readText())
+                        val arr = json.optJSONArray("organic") ?: JSONArray()
+                        for (i in 0 until minOf(5, arr.length())) {
+                            val r = arr.getJSONObject(i)
+                            results.put(
+                                JSONObject().apply {
+                                    put("title", r.optString("title"))
+                                    put("url", r.optString("link"))
+                                    put("snippet", r.optString("snippet").take(300))
+                                }
+                            )
+                        }
+                    }
+                    conn.disconnect()
+                }
+                "bocha" -> {
+                    if (cfg.searchApiKey.isEmpty()) return results
+                    val conn = (URL("https://api.bochaai.com/v1/web-search").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 12000
+                        readTimeout = 15000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("Authorization", "Bearer ${cfg.searchApiKey}")
+                    }
+                    val body = JSONObject().apply { put("query", query); put("count", 5); put("summary", true) }
+                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode in 200..299) {
+                        val json = JSONObject(conn.inputStream.bufferedReader().readText())
+                        val arr = json.optJSONObject("data")?.optJSONObject("webPages")?.optJSONArray("value") ?: JSONArray()
+                        for (i in 0 until minOf(5, arr.length())) {
+                            val r = arr.getJSONObject(i)
+                            results.put(
+                                JSONObject().apply {
+                                    put("title", r.optString("name"))
+                                    put("url", r.optString("url"))
+                                    put("snippet", r.optString("summary", r.optString("snippet")).take(300))
                                 }
                             )
                         }
@@ -182,25 +271,43 @@ class LlmClient(private val settingsStore: SettingsStore) {
                     }
                 }
 
+                val imageDataUrl = resolveImageDataUrl(req)
+                val hasImage = !imageDataUrl.isNullOrEmpty()
                 val incomingMsgs = req.getJSONArray("messages")
                 val messages = JSONArray()
+                var lastUserIndex = -1
                 for (i in 0 until incomingMsgs.length()) {
                     val m = incomingMsgs.getJSONObject(i)
                     if (i == incomingMsgs.length() - 1 && sources.length() > 0 && m.optString("role") == "user") {
-                        val sb = StringBuilder("以下是联网检索到的外部参考资料，请结合补充说明：\n\n")
+                        val sb = StringBuilder("以下是联网检索到的外部参考资料，请结合这些资料补充说明，并在回答末尾用 Markdown 列出可点击引用 [来源标题](URL)：\n\n")
                         for (sIdx in 0 until sources.length()) {
                             val s = sources.getJSONObject(sIdx)
-                            sb.append("[${sIdx + 1}] ${s.optString("title")}\nURL: ${s.optString("url")}\n${s.optString("snippet")}\n\n")
+                            sb.append("[${sIdx + 1}] ${s.optString("title")}\nURL: ${s.optString("url")}\n摘要: ${s.optString("snippet").ifEmpty { "（无摘要）" }}\n\n")
                         }
                         messages.put(JSONObject().apply {
                             put("role", "system")
                             put("content", sb.toString())
                         })
                     }
+                    val role = m.optString("role")
+                    if (role == "user") lastUserIndex = messages.length()
                     messages.put(JSONObject().apply {
-                        put("role", m.optString("role"))
+                        put("role", role)
                         put("content", m.optString("content"))
                     })
+                }
+
+                if (hasImage && lastUserIndex >= 0) {
+                    val userMsg = messages.getJSONObject(lastUserIndex)
+                    val textPart = userMsg.optString("content", "")
+                    val contentParts = JSONArray().apply {
+                        put(JSONObject().apply { put("type", "text"); put("text", textPart) })
+                        put(JSONObject().apply {
+                            put("type", "image_url")
+                            put("image_url", JSONObject().apply { put("url", imageDataUrl) })
+                        })
+                    }
+                    userMsg.put("content", contentParts)
                 }
 
                 val payload = JSONObject().apply {
@@ -228,7 +335,7 @@ class LlmClient(private val settingsStore: SettingsStore) {
                 val code = conn.responseCode
                 if (code !in 200..299) {
                     val errText = try { conn.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
-                    if (!cancelled.get()) emit(errorEvent(requestId, formatHttpError(code, errText)))
+                    if (!cancelled.get()) emit(errorEvent(requestId, formatHttpError(code, errText, hasImage)))
                     return@execute
                 }
 

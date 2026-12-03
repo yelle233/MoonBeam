@@ -6,11 +6,17 @@ import {
   Loader2,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Trash2,
   XCircle
 } from 'lucide-react'
-import { ACCENT_PRESETS, PAPER_BG_PRESETS } from '../../shared/appearance'
+import {
+  ACCENT_PRESETS,
+  DEFAULT_APPEARANCE,
+  PAPER_BG_PRESETS,
+  resolveFontStack
+} from '../../shared/appearance'
 import { DEFAULT_PROMPTS } from '../../shared/defaultPrompts'
 import { isLocalModelEndpoint } from '../../shared/modelProviders'
 import type {
@@ -52,9 +58,21 @@ interface MobileSettingsProps {
   onNotice: (msg: string) => void
 }
 
+const READER_FONTS = [
+  { id: '', label: '无衬线' },
+  { id: 'serif', label: '衬线' },
+  { id: 'kaiti', label: '楷体' }
+] as const
+
+const UI_FONTS = [
+  { id: '', label: '系统' },
+  { id: 'serif', label: '衬线' }
+] as const
+
 const PROMPT_FIELDS: Array<{ key: keyof CustomPrompts; label: string }> = [
   { key: 'translate', label: '划词翻译' },
   { key: 'explain', label: '划词解释' },
+  { key: 'vision', label: '公式/图表识图' },
   { key: 'ask', label: '问答' },
   { key: 'outline', label: '全文脉络导读' }
 ]
@@ -92,6 +110,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   const [searxngUrl, setSearxngUrl] = useState(settings.searxngUrl)
   const [prompts, setPrompts] = useState<CustomPrompts>({ ...DEFAULT_PROMPTS, ...settings.customPrompts })
   const [temperature, setTemperature] = useState(settings.temperature)
+  const [maxTokensInput, setMaxTokensInput] = useState(settings.maxTokens ? String(settings.maxTokens) : '')
   const [showPrompts, setShowPrompts] = useState(false)
   const [appVersion, setAppVersion] = useState('1.0.3')
 
@@ -102,6 +121,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
     setSearxngUrl(settings.searxngUrl)
     setPrompts({ ...DEFAULT_PROMPTS, ...settings.customPrompts })
     setTemperature(settings.temperature)
+    setMaxTokensInput(settings.maxTokens ? String(settings.maxTokens) : '')
   }, [settings])
 
   useEffect(() => {
@@ -196,6 +216,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   const handleSaveAll = async (): Promise<void> => {
     setSaving(true)
     try {
+      const parsedMaxTokens = maxTokensInput.trim() ? Number(maxTokensInput.trim()) : null
       await onSave({
         activeProviderId,
         modelProviders: providers.map((p) => ({
@@ -213,7 +234,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         clearSearchApiKey: clearSearchKey,
         searxngUrl: searxngUrl.trim(),
         customPrompts: prompts,
-        temperature
+        temperature,
+        maxTokens: parsedMaxTokens && Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? Math.round(parsedMaxTokens) : null
       })
       setSearchApiKey('')
       setClearSearchKey(false)
@@ -448,7 +470,27 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
 
       {/* Appearance & Reading Preferences */}
       <section className="m-card">
-        <div className="m-section-label">外观</div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+          <div className="m-section-label" style={{ margin: 0 }}>外观</div>
+          <button
+            type="button"
+            className="m-pill"
+            onClick={() =>
+              onQuickAppearance({
+                theme: 'light',
+                paperBgPreset: DEFAULT_APPEARANCE.paperBgPreset,
+                accentColor: DEFAULT_APPEARANCE.accentColor,
+                fontSize: DEFAULT_APPEARANCE.fontSize,
+                readerFontFamily: DEFAULT_APPEARANCE.readerFontFamily,
+                uiFontFamily: DEFAULT_APPEARANCE.uiFontFamily,
+                defaultMarkStyle: DEFAULT_APPEARANCE.defaultMarkStyle
+              })
+            }
+          >
+            <RotateCcw size={13} />
+            恢复默认
+          </button>
+        </div>
 
         <div className="m-field">
           <label className="m-label">主题</label>
@@ -504,6 +546,40 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 aria-label={c.label}
                 onClick={() => onQuickAppearance({ accentColor: c.id })}
               />
+            ))}
+          </div>
+        </div>
+
+        <div className="m-field">
+          <label className="m-label">正文字体</label>
+          <div className="m-font-grid">
+            {READER_FONTS.map((f) => (
+              <button
+                key={f.id || 'default'}
+                type="button"
+                className={`m-font-tile ${settings.readerFontFamily === f.id ? 'active' : ''}`}
+                onClick={() => onQuickAppearance({ readerFontFamily: f.id })}
+              >
+                <span style={{ fontSize: 17, fontWeight: 600, fontFamily: resolveFontStack(f.id, 'reader') }}>Aa</span>
+                <span style={{ fontSize: 12 }}>{f.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="m-field">
+          <label className="m-label">界面字体</label>
+          <div className="m-font-grid cols-2">
+            {UI_FONTS.map((f) => (
+              <button
+                key={f.id || 'default'}
+                type="button"
+                className={`m-font-tile ${settings.uiFontFamily === f.id ? 'active' : ''}`}
+                onClick={() => onQuickAppearance({ uiFontFamily: f.id })}
+              >
+                <span style={{ fontSize: 17, fontWeight: 600, fontFamily: resolveFontStack(f.id, 'ui') }}>Aa</span>
+                <span style={{ fontSize: 12 }}>{f.label}</span>
+              </button>
             ))}
           </div>
         </div>
@@ -582,7 +658,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           </div>
         )}
 
-        <div className="m-field" style={{ marginBottom: 0 }}>
+        <div className="m-field">
           <label className="m-label">生成温度 (Temperature)：{temperature.toFixed(2)}</label>
           <input
             type="range"
@@ -591,6 +667,19 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             step={0.05}
             value={temperature}
             onChange={(e) => setTemperature(Number(e.target.value))}
+          />
+        </div>
+
+        <div className="m-field" style={{ marginBottom: 0 }}>
+          <label className="m-label">最大输出 Token（留空为模型默认）</label>
+          <input
+            className="m-input"
+            type="number"
+            min={128}
+            max={65536}
+            value={maxTokensInput}
+            onChange={(e) => setMaxTokensInput(e.target.value)}
+            placeholder="例如：4096"
           />
         </div>
       </section>
@@ -615,7 +704,20 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           <div style={{ marginTop: 12 }}>
             {PROMPT_FIELDS.map((item) => (
               <div key={item.key} className="m-field">
-                <label className="m-label">{item.label}</label>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <label className="m-label">{item.label}</label>
+                  {prompts[item.key] !== DEFAULT_PROMPTS[item.key] && (
+                    <button
+                      type="button"
+                      style={{ fontSize: 12, color: 'var(--accent)' }}
+                      onClick={() =>
+                        setPrompts((prev) => ({ ...prev, [item.key]: DEFAULT_PROMPTS[item.key] }))
+                      }
+                    >
+                      重置
+                    </button>
+                  )}
+                </div>
                 <textarea
                   className="m-textarea"
                   value={prompts[item.key]}

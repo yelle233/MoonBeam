@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   BookOpen,
+  ChevronDown,
   ChevronRight,
+  Download,
+  ExternalLink,
   Globe,
   Heart,
   Highlighter,
@@ -11,6 +14,8 @@ import {
   MessageSquare,
   Minus,
   Plus,
+  RotateCcw,
+  ScanSearch,
   Send,
   SlidersHorizontal,
   Sparkles,
@@ -20,7 +25,12 @@ import {
   Underline,
   X
 } from 'lucide-react'
-import { ACCENT_PRESETS, PAPER_BG_PRESETS } from '../../shared/appearance'
+import {
+  ACCENT_PRESETS,
+  DEFAULT_APPEARANCE,
+  PAPER_BG_PRESETS,
+  resolveFontStack
+} from '../../shared/appearance'
 import { HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_MAP } from '../../shared/highlightColors'
 import { isLocalModelEndpoint } from '../../shared/modelProviders'
 import type {
@@ -52,20 +62,33 @@ import {
 import { useReadingHistory } from '../../renderer/src/engine/useReadingHistory'
 import { registerMobileBackHandler, resolveMobileAssetUrl } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileFlowReader, type MobileTextSelection } from './MobileFlowReader'
+import { MobileFlowReader } from './MobileFlowReader'
 import { MobilePdfReader } from './MobilePdfReader'
 import { MobileSelect } from './MobileSelect'
-import { MobileSelectionBar } from './MobileSelectionBar'
+import { MobileSelectionBar, type MobileSelectionPayload } from './MobileSelectionBar'
 
 type ActiveSheet = null | 'outline' | 'tutor' | 'notes' | 'appearance'
 
+const READER_FONT_TILES = [
+  { id: '', label: '无衬线' },
+  { id: 'serif', label: '衬线' },
+  { id: 'kaiti', label: '楷体' }
+] as const
+
+const UI_FONT_TILES = [
+  { id: '', label: '系统' },
+  { id: 'serif', label: '衬线' }
+] as const
+
 interface MobileReaderProps {
   doc: DocumentRecord
+  docs: DocumentRecord[]
   settings: AppSettings
   readerFontFamily: string
   notes: NoteRecord[]
   chatMessages: ChatMessage[]
   onBack: () => void
+  onSwitchDoc: (doc: DocumentRecord) => void
   onToggleFavorite: () => void
   onSavePosition: (pos: ReadingPosition) => void
   onOutlineSaved: (docId: string, outlineMd: string) => void
@@ -82,6 +105,7 @@ interface MobileReaderProps {
     patch: { contentMd?: string; highlightColor?: HighlightColor; markStyle?: NoteMarkStyle }
   ) => Promise<void>
   onDeleteNote: (id: string) => Promise<void>
+  onExportNotes: () => Promise<void>
   onChatSaved: (msg: ChatMessage) => void
   onClearChat: () => void
   onQuickAppearance: (patch: Partial<AppSettingsUpdate>) => void
@@ -132,17 +156,20 @@ function runLlmOnce(
 
 export const MobileReader: React.FC<MobileReaderProps> = ({
   doc,
+  docs,
   settings,
   readerFontFamily,
   notes,
   chatMessages,
   onBack,
+  onSwitchDoc,
   onToggleFavorite,
   onSavePosition,
   onOutlineSaved,
   onSaveNote,
   onUpdateNote,
   onDeleteNote,
+  onExportNotes,
   onChatSaved,
   onClearChat,
   onQuickAppearance,
@@ -153,15 +180,22 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
 
   const [chromeVisible, setChromeVisible] = useState(true)
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null)
+  const [outlineTab, setOutlineTab] = useState<'toc' | 'library'>('toc')
   const [toc, setToc] = useState<TocItem[]>([])
   const [chunks, setChunks] = useState<DocChunk[]>([])
   const [pdfPage, setPdfPage] = useState(doc.lastPdfPage || 1)
   const [pdfTotalPages, setPdfTotalPages] = useState(0)
   const [pdfZoom, setPdfZoom] = useState(1.0)
   const [pdfFitZoom, setPdfFitZoom] = useState<number | null>(null)
-  const [selection, setSelection] = useState<MobileTextSelection | null>(null)
+  const [pdfPageInput, setPdfPageInput] = useState('')
+  const [pageJumpOpen, setPageJumpOpen] = useState(false)
+  const [captureMode, setCaptureMode] = useState(false)
+  const [captureMarquee, setCaptureMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
+  const captureStartRef = useRef<{ x: number; y: number } | null>(null)
+  const [selection, setSelection] = useState<MobileSelectionPayload | null>(null)
   const [inspectNoteId, setInspectNoteId] = useState<string | null>(null)
   const [editingNoteText, setEditingNoteText] = useState('')
+  const [expandedSourcesMap, setExpandedSourcesMap] = useState<Record<string, boolean>>({})
   const [jumpTarget, setJumpTarget] = useState<{
     anchor: DocumentAnchor
     noteId?: string
@@ -180,6 +214,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   // Tutor chat state
   const [chatInput, setChatInput] = useState('')
   const [attachedQuote, setAttachedQuote] = useState<string | null>(null)
+  const [attachedImage, setAttachedImage] = useState<string | null>(null)
   const [attachedExplanation, setAttachedExplanation] = useState<string | undefined>(undefined)
   const [includeFullText, setIncludeFullText] = useState(true)
   const [enableWebSearch, setEnableWebSearch] = useState(false)
@@ -201,6 +236,16 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   // Hardware/Gesture back stack inside Reader
   useEffect(() => {
     return registerMobileBackHandler(() => {
+      if (captureMode) {
+        setCaptureMode(false)
+        setCaptureMarquee(null)
+        captureStartRef.current = null
+        return true
+      }
+      if (pageJumpOpen) {
+        setPageJumpOpen(false)
+        return true
+      }
       if (inspectNoteId) {
         setInspectNoteId(null)
         return true
@@ -217,7 +262,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       onBack()
       return true
     })
-  }, [inspectNoteId, activeSheet, selection, onBack])
+  }, [captureMode, pageJumpOpen, inspectNoteId, activeSheet, selection, onBack])
 
   // Abort active streams on unmount or doc change
   useEffect(() => {
@@ -364,6 +409,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
     setChatError(null)
 
     const quote = attachedQuote
+    const imgPath = attachedImage
     const prior = attachedExplanation ? `\n\n[先前解释]\n${attachedExplanation}` : ''
 
     try {
@@ -371,7 +417,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         docId: targetId,
         role: 'user',
         content: question,
-        quoteText: quote
+        quoteText: quote,
+        imagePath: imgPath
       })
       if (epoch !== sendEpochRef.current || docIdRef.current !== targetId) {
         sendingRef.current = false
@@ -380,6 +427,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       onChatSaved(userSaved)
       setChatInput('')
       setAttachedQuote(null)
+      setAttachedImage(null)
       setAttachedExplanation(undefined)
 
       const formattedLen = getFormattedFullTextLength(chunks)
@@ -402,6 +450,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         currentPage: doc.format === 'pdf' ? pdfPage : undefined,
         includeFullText,
         attachedQuote: quote ? `${quote}${prior}` : prior || null,
+        hasImage: Boolean(imgPath),
         retrievedChunks: retrieved,
         history: chatMessages,
         userQuestion: question,
@@ -415,12 +464,13 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       setIsStreaming(true)
       setStreamingText('')
       setStreamingSources([])
-      setStreamingStatus(enableWebSearch ? '正在联网检索…' : '正在思考…')
+      setStreamingStatus(enableWebSearch ? '正在准备联网检索…' : '正在思考…')
 
       await window.api.startLlmStream({
         requestId,
         messages,
         useFastModel: false,
+        imagePath: imgPath,
         enableWebSearch,
         searchQuery: `${doc.title} ${question}`.slice(0, 180)
       })
@@ -432,6 +482,50 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         setStreamingStatus('')
         setChatError(err instanceof Error ? err.message : String(err))
       }
+    }
+  }
+
+  const finishCaptureMarquee = async (box: { x: number; y: number; w: number; h: number }): Promise<void> => {
+    setCaptureMode(false)
+    setCaptureMarquee(null)
+    if (box.w < 20 || box.h < 20) return
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    )
+    try {
+      const captured = await window.api.capturePageRegion({
+        x: box.x,
+        y: box.y,
+        width: box.w,
+        height: box.h
+      })
+      const anchor: DocumentAnchor =
+        doc.format === 'pdf'
+          ? {
+              kind: 'pdf',
+              pageNumber: pdfPage,
+              rects: [{ x: 0.05, y: 0.05, w: 0.9, h: 0.2 }],
+              imagePath: captured.imagePath
+            }
+          : {
+              kind: 'flow',
+              blockIndex: 0,
+              startOffset: 0,
+              endOffset: 0,
+              quote: '',
+              imagePath: captured.imagePath
+            }
+      setSelection({
+        kind: 'capture',
+        quote: '',
+        imagePath: captured.imagePath,
+        imageDataUrl: captured.dataUrl,
+        anchor,
+        surroundingTranslate: '',
+        surroundingExplain: ''
+      })
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : '截取画面失败')
     }
   }
 
@@ -564,10 +658,30 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <button type="button" className="m-icon-btn" onClick={onBack} aria-label="返回书架">
             <ArrowLeft size={21} />
           </button>
-          <div className="m-reader-title-wrap">
+          <div
+            className="m-reader-title-wrap"
+            onClick={() => {
+              if (doc.format === 'pdf' && pdfTotalPages > 1) {
+                setPdfPageInput(String(pdfPage))
+                setPageJumpOpen(true)
+              }
+            }}
+          >
             <span className="m-reader-title">{doc.title}</span>
             <span className="m-reader-subtitle">{subtitleText}</span>
           </div>
+          <button
+            type="button"
+            className={`m-icon-btn ${captureMode ? 'active' : ''}`}
+            onClick={() => {
+              setSelection(null)
+              setActiveSheet(null)
+              setCaptureMode((v) => !v)
+            }}
+            aria-label="框选识别"
+          >
+            <ScanSearch size={19} />
+          </button>
           <button
             type="button"
             className={`m-icon-btn ${doc.isFavorite ? 'active' : ''}`}
@@ -578,6 +692,71 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           </button>
         </div>
       </header>
+
+      {/* Touch Capture Overlay for Formulas / Diagrams */}
+      {captureMode && (
+        <>
+          <div className="m-capture-hint">
+            <span>拖拽框选区域以识别或翻译公式与图表</span>
+            <button
+              type="button"
+              style={{ color: 'inherit', fontWeight: 700 }}
+              onClick={() => {
+                setCaptureMode(false)
+                setCaptureMarquee(null)
+              }}
+            >
+              取消
+            </button>
+          </div>
+          <div
+            className="m-capture-overlay"
+            onTouchStart={(e) => {
+              const t = e.touches[0]
+              if (!t) return
+              captureStartRef.current = { x: t.clientX, y: t.clientY }
+              setCaptureMarquee({ x: t.clientX, y: t.clientY, w: 0, h: 0 })
+            }}
+            onTouchMove={(e) => {
+              const start = captureStartRef.current
+              const t = e.touches[0]
+              if (!start || !t) return
+              setCaptureMarquee({
+                x: Math.min(start.x, t.clientX),
+                y: Math.min(start.y, t.clientY),
+                w: Math.abs(t.clientX - start.x),
+                h: Math.abs(t.clientY - start.y)
+              })
+            }}
+            onTouchEnd={(e) => {
+              const start = captureStartRef.current
+              captureStartRef.current = null
+              const t = e.changedTouches[0]
+              if (!start || !t) {
+                setCaptureMarquee(null)
+                return
+              }
+              void finishCaptureMarquee({
+                x: Math.min(start.x, t.clientX),
+                y: Math.min(start.y, t.clientY),
+                w: Math.abs(t.clientX - start.x),
+                h: Math.abs(t.clientY - start.y)
+              })
+            }}
+          />
+          {captureMarquee && (
+            <div
+              className="m-capture-marquee"
+              style={{
+                left: captureMarquee.x,
+                top: captureMarquee.y,
+                width: captureMarquee.w,
+                height: captureMarquee.h
+              }}
+            />
+          )}
+        </>
+      )}
 
       {/* Document Viewport */}
       {doc.format === 'pdf' ? (
@@ -678,52 +857,102 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           onSaveNote={onSaveNote}
           onMoveToTutor={(ctx) => {
             setAttachedQuote(ctx.quoteText)
+            setAttachedImage(ctx.imagePath ?? null)
             setAttachedExplanation(ctx.aiExplanation)
             setActiveSheet('tutor')
           }}
+          onNotice={onNotice}
         />
       )}
 
-      {/* Sheet 1: Outline & AI Architecture Summary */}
+      {/* Sheet 1: Outline & Library Quick Switch */}
       <MobileBottomSheet
         open={activeSheet === 'outline'}
         title="目录与导读"
         tall
-        onClose={() => setActiveSheet(null)}
-      >
-        <div className="m-card-elevated" style={{ marginBottom: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-            <strong style={{ fontSize: 14 }}>AI 全文架构导读</strong>
+        headerExtra={
+          <div style={{ display: 'flex', gap: 6 }}>
             <button
               type="button"
-              className="m-btn m-btn-primary m-btn-sm"
-              disabled={outlineGenerating}
-              onClick={() => void handleGenerateOutline()}
+              className={`m-pill ${outlineTab === 'toc' ? 'active' : ''}`}
+              style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+              onClick={() => setOutlineTab('toc')}
             >
-              <Sparkles size={14} />
-              <span>{outlineGenerating ? '生成中…' : doc.outlineMd ? '重新生成' : '生成导读'}</span>
+              目录
+            </button>
+            <button
+              type="button"
+              className={`m-pill ${outlineTab === 'library' ? 'active' : ''}`}
+              style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+              onClick={() => setOutlineTab('library')}
+            >
+              文档 ({docs.length})
             </button>
           </div>
-          {outlineProgress && (
-            <div style={{ fontSize: 12.5, color: 'var(--accent)', marginBottom: 6 }}>{outlineProgress}</div>
-          )}
-          {outlineError && (
-            <div style={{ fontSize: 12.5, color: 'var(--danger)', marginBottom: 6 }}>{outlineError}</div>
-          )}
-          {outlineStream || doc.outlineMd ? (
-            <MarkdownView content={outlineStream || doc.outlineMd || ''} />
-          ) : (
-            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-              点击上方按钮可基于全文生成核心脉络导读，并同步增强 AI 问答理解。
-            </div>
-          )}
-        </div>
-
-        <div className="m-section-label">文档目录 ({toc.length})</div>
-        {outlineTree.length === 0 ? (
-          <div style={{ fontSize: 13.5, color: 'var(--text-muted)' }}>本文档未检测到章节标题</div>
+        }
+        onClose={() => setActiveSheet(null)}
+      >
+        {outlineTab === 'library' ? (
+          <div className="m-select-list">
+            {docs.map((item) => {
+              const active = item.id === doc.id
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`m-select-option ${active ? 'active' : ''}`}
+                  onClick={() => {
+                    setActiveSheet(null)
+                    if (!active) onSwitchDoc(item)
+                  }}
+                >
+                  <div className="m-select-option-text">
+                    <span className="m-select-option-label">{item.title}</span>
+                    <span className="m-select-option-sub">
+                      {item.format.toUpperCase()} · 已阅读 {item.readingPercent ?? 0}%
+                    </span>
+                  </div>
+                </button>
+              )
+            })}
+          </div>
         ) : (
-          <div>{renderTocNodes(outlineTree)}</div>
+          <>
+            <div className="m-card-elevated" style={{ marginBottom: 14 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                <strong style={{ fontSize: 14 }}>AI 全文架构导读</strong>
+                <button
+                  type="button"
+                  className="m-btn m-btn-primary m-btn-sm"
+                  disabled={outlineGenerating}
+                  onClick={() => void handleGenerateOutline()}
+                >
+                  <Sparkles size={14} />
+                  <span>{outlineGenerating ? '生成中…' : doc.outlineMd ? '重新生成' : '生成导读'}</span>
+                </button>
+              </div>
+              {outlineProgress && (
+                <div style={{ fontSize: 12.5, color: 'var(--accent)', marginBottom: 6 }}>{outlineProgress}</div>
+              )}
+              {outlineError && (
+                <div style={{ fontSize: 12.5, color: 'var(--danger)', marginBottom: 6 }}>{outlineError}</div>
+              )}
+              {outlineStream || doc.outlineMd ? (
+                <MarkdownView content={outlineStream || doc.outlineMd || ''} />
+              ) : (
+                <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                  点击上方按钮可基于全文生成核心脉络导读，并同步增强 AI 问答理解。
+                </div>
+              )}
+            </div>
+
+            <div className="m-section-label">文档目录 ({toc.length})</div>
+            {outlineTree.length === 0 ? (
+              <div style={{ fontSize: 13.5, color: 'var(--text-muted)' }}>本文档未检测到章节标题</div>
+            ) : (
+              <div>{renderTocNodes(outlineTree)}</div>
+            )}
+          </>
         )}
       </MobileBottomSheet>
 
@@ -818,12 +1047,49 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 {msg.imagePath && (
                   <img
                     src={resolveMobileAssetUrl(msg.imagePath)}
-                    alt="截图"
-                    style={{ maxWidth: '100%', maxHeight: 140, borderRadius: 8, marginBottom: 6 }}
+                    alt="截图上下文"
+                    style={{ maxWidth: '100%', maxHeight: 140, borderRadius: 8, marginBottom: 6, display: 'block' }}
                   />
                 )}
                 {msg.role === 'assistant' ? (
-                  <MarkdownView content={msg.content} />
+                  <>
+                    {msg.sources && msg.sources.length > 0 && (
+                      <div>
+                        <button
+                          type="button"
+                          className="m-sources-toggle"
+                          onClick={() =>
+                            setExpandedSourcesMap((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                          }
+                        >
+                          {expandedSourcesMap[msg.id] ? (
+                            <ChevronDown size={13} />
+                          ) : (
+                            <ChevronRight size={13} />
+                          )}
+                          <span>已检索 {msg.sources.length} 条外部资料</span>
+                        </button>
+                        {expandedSourcesMap[msg.id] && (
+                          <div className="m-sources-list">
+                            {msg.sources.map((src, sIdx) => (
+                              <button
+                                key={`${msg.id}-src-${sIdx}`}
+                                type="button"
+                                className="m-source-item"
+                                onClick={() => void window.api.openExternal(src.url)}
+                              >
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  [{sIdx + 1}] {src.title || src.url}
+                                </span>
+                                <ExternalLink size={13} style={{ flexShrink: 0 }} />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <MarkdownView content={msg.content} />
+                  </>
                 ) : (
                   <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
                 )}
@@ -852,7 +1118,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             <div ref={chatEndRef} />
           </div>
 
-          {attachedQuote && (
+          {(attachedQuote || attachedImage) && (
             <div
               style={{
                 padding: '6px 12px',
@@ -865,13 +1131,21 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 color: 'var(--text-secondary)'
               }}
             >
+              {attachedImage && (
+                <img
+                  src={resolveMobileAssetUrl(attachedImage)}
+                  alt="截图"
+                  style={{ height: 34, width: 46, objectFit: 'cover', borderRadius: 5, flexShrink: 0 }}
+                />
+              )}
               <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                引用：{attachedQuote}
+                {attachedQuote ? `引用：${attachedQuote}` : '已附带框选截图'}
               </span>
               <button
                 type="button"
                 onClick={() => {
                   setAttachedQuote(null)
+                  setAttachedImage(null)
                   setAttachedExplanation(undefined)
                 }}
               >
@@ -910,6 +1184,16 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         open={activeSheet === 'notes'}
         title={`笔记 (${notes.length})`}
         tall
+        headerExtra={
+          <button
+            type="button"
+            className="m-btn m-btn-secondary m-btn-sm"
+            onClick={() => void onExportNotes()}
+          >
+            <Download size={14} />
+            <span>导出 Markdown</span>
+          </button>
+        }
         onClose={() => setActiveSheet(null)}
       >
         {notes.length === 0 ? (
@@ -927,6 +1211,13 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                   style={{ borderLeft: `3.5px solid ${colorMeta.swatch}` }}
                   onClick={() => setInspectNoteId(note.id)}
                 >
+                  {note.imagePath && (
+                    <img
+                      src={resolveMobileAssetUrl(note.imagePath)}
+                      alt="笔记截图"
+                      style={{ maxWidth: '100%', maxHeight: 140, borderRadius: 6, marginBottom: 8, display: 'block' }}
+                    />
+                  )}
                   {note.quoteText && (
                     <div
                       style={{
@@ -967,6 +1258,26 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       <MobileBottomSheet
         open={activeSheet === 'appearance'}
         title="外观"
+        headerExtra={
+          <button
+            type="button"
+            className="m-btn m-btn-secondary m-btn-sm"
+            onClick={() =>
+              onQuickAppearance({
+                theme: 'light',
+                paperBgPreset: DEFAULT_APPEARANCE.paperBgPreset,
+                accentColor: DEFAULT_APPEARANCE.accentColor,
+                fontSize: DEFAULT_APPEARANCE.fontSize,
+                readerFontFamily: DEFAULT_APPEARANCE.readerFontFamily,
+                uiFontFamily: DEFAULT_APPEARANCE.uiFontFamily,
+                pdfFitWidth: true
+              })
+            }
+          >
+            <RotateCcw size={13} />
+            恢复默认
+          </button>
+        }
         onClose={() => setActiveSheet(null)}
       >
         <div className="m-field">
@@ -1072,36 +1383,84 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 </button>
               </div>
             </div>
+            {pdfTotalPages > 1 && (
+              <div className="m-field">
+                <label className="m-label">快速跳页：第 {pdfPage} / {pdfTotalPages} 页</label>
+                <input
+                  type="range"
+                  min={1}
+                  max={pdfTotalPages}
+                  value={pdfPage}
+                  onChange={(e) => setPdfPageJump({ page: Number(e.target.value), nonce: Date.now() })}
+                />
+              </div>
+            )}
           </>
         ) : (
-          <div className="m-field">
-            <label className="m-label">字号：{settings.fontSize}px</label>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <button
-                type="button"
-                className="m-btn m-btn-secondary m-btn-sm"
-                onClick={() => onQuickAppearance({ fontSize: Math.max(13, settings.fontSize - 1) })}
-              >
-                A-
-              </button>
-              <input
-                type="range"
-                style={{ flex: 1 }}
-                min={13}
-                max={24}
-                step={0.5}
-                value={settings.fontSize}
-                onChange={(e) => onQuickAppearance({ fontSize: Number(e.target.value) })}
-              />
-              <button
-                type="button"
-                className="m-btn m-btn-secondary m-btn-sm"
-                onClick={() => onQuickAppearance({ fontSize: Math.min(24, settings.fontSize + 1) })}
-              >
-                A+
-              </button>
+          <>
+            <div className="m-field">
+              <label className="m-label">正文字体</label>
+              <div className="m-font-grid">
+                {READER_FONT_TILES.map((f) => (
+                  <button
+                    key={f.id || 'default'}
+                    type="button"
+                    className={`m-font-tile ${settings.readerFontFamily === f.id ? 'active' : ''}`}
+                    onClick={() => onQuickAppearance({ readerFontFamily: f.id })}
+                  >
+                    <span style={{ fontSize: 17, fontWeight: 600, fontFamily: resolveFontStack(f.id, 'reader') }}>Aa</span>
+                    <span style={{ fontSize: 12 }}>{f.label}</span>
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
+
+            <div className="m-field">
+              <label className="m-label">界面字体</label>
+              <div className="m-font-grid cols-2">
+                {UI_FONT_TILES.map((f) => (
+                  <button
+                    key={f.id || 'default'}
+                    type="button"
+                    className={`m-font-tile ${settings.uiFontFamily === f.id ? 'active' : ''}`}
+                    onClick={() => onQuickAppearance({ uiFontFamily: f.id })}
+                  >
+                    <span style={{ fontSize: 17, fontWeight: 600, fontFamily: resolveFontStack(f.id, 'ui') }}>Aa</span>
+                    <span style={{ fontSize: 12 }}>{f.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="m-field">
+              <label className="m-label">字号：{settings.fontSize}px</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  onClick={() => onQuickAppearance({ fontSize: Math.max(13, settings.fontSize - 1) })}
+                >
+                  A-
+                </button>
+                <input
+                  type="range"
+                  style={{ flex: 1 }}
+                  min={13}
+                  max={24}
+                  step={0.5}
+                  value={settings.fontSize}
+                  onChange={(e) => onQuickAppearance({ fontSize: Number(e.target.value) })}
+                />
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  onClick={() => onQuickAppearance({ fontSize: Math.min(24, settings.fontSize + 1) })}
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+          </>
         )}
 
         <div className="m-field" style={{ marginBottom: 0 }}>
@@ -1118,6 +1477,45 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
               />
             ))}
           </div>
+        </div>
+      </MobileBottomSheet>
+
+      {/* PDF Quick Jump-To-Page Sheet */}
+      <MobileBottomSheet
+        open={pageJumpOpen && doc.format === 'pdf' && pdfTotalPages > 1}
+        title={`跳转页码（共 ${pdfTotalPages} 页）`}
+        onClose={() => setPageJumpOpen(false)}
+      >
+        <div className="m-field">
+          <input
+            type="range"
+            min={1}
+            max={pdfTotalPages}
+            value={Math.min(pdfTotalPages, Math.max(1, Number(pdfPageInput) || pdfPage))}
+            onChange={(e) => setPdfPageInput(e.target.value)}
+          />
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <input
+            className="m-input"
+            type="number"
+            min={1}
+            max={pdfTotalPages}
+            value={pdfPageInput}
+            onChange={(e) => setPdfPageInput(e.target.value)}
+            placeholder={`1 - ${pdfTotalPages}`}
+          />
+          <button
+            type="button"
+            className="m-btn m-btn-primary"
+            onClick={() => {
+              const target = Math.min(pdfTotalPages, Math.max(1, Number(pdfPageInput) || pdfPage))
+              setPageJumpOpen(false)
+              setPdfPageJump({ page: target, nonce: Date.now() })
+            }}
+          >
+            跳转
+          </button>
         </div>
       </MobileBottomSheet>
 

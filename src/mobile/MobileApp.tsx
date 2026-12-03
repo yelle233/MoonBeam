@@ -247,6 +247,47 @@ export const MobileApp: React.FC = () => {
     [activeDoc?.id, refreshLibrary, showToast]
   )
 
+  const handleChooseCover = useCallback(
+    async (docId: string) => {
+      try {
+        const coverId = await window.api.chooseDocumentCover(docId)
+        if (!coverId) return
+        setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId } : d)))
+        setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId } : cur))
+        showToast('封面已更新')
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '更换封面失败')
+      }
+    },
+    [showToast]
+  )
+
+  const handleResetCover = useCallback(
+    async (docId: string) => {
+      try {
+        await window.api.resetDocumentCover(docId)
+        setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId: null } : d)))
+        setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId: null } : cur))
+        showToast('已恢复默认封面')
+      } catch {
+        showToast('恢复默认封面失败')
+      }
+    },
+    [showToast]
+  )
+
+  const handleExportNotes = useCallback(async () => {
+    if (!activeDoc) return
+    try {
+      const res = await window.api.exportNotes(activeDoc.id)
+      if (!res.canceled && res.filePath) {
+        showToast(`笔记已导出至 ${res.filePath}`)
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导出笔记失败')
+    }
+  }, [activeDoc, showToast])
+
   const handleSavePosition = useCallback(
     ({ scrollPos, pdfPage, readingPercent }: ReadingPosition) => {
       if (!activeDoc) return
@@ -343,6 +384,7 @@ export const MobileApp: React.FC = () => {
       {activeDoc ? (
         <MobileReader
           doc={activeDoc}
+          docs={docs}
           settings={settings}
           readerFontFamily={readerStack}
           notes={notes}
@@ -352,6 +394,7 @@ export const MobileApp: React.FC = () => {
             setActiveDoc(null)
             void refreshLibrary()
           }}
+          onSwitchDoc={(nextDoc) => void openDoc(nextDoc)}
           onToggleFavorite={() => void handleToggleFavorite(activeDoc.id, !activeDoc.isFavorite)}
           onSavePosition={handleSavePosition}
           onOutlineSaved={(docId, outlineMd) => {
@@ -361,6 +404,7 @@ export const MobileApp: React.FC = () => {
           onSaveNote={handleSaveNote}
           onUpdateNote={handleUpdateNote}
           onDeleteNote={handleDeleteNote}
+          onExportNotes={handleExportNotes}
           onChatSaved={(msg) => setChatMessages((prev) => [...prev, msg])}
           onClearChat={() => {
             void window.api.clearChatMessages(activeDoc.id).then(() => setChatMessages([]))
@@ -384,6 +428,8 @@ export const MobileApp: React.FC = () => {
                 onImport={() => void handleImport()}
                 onOpenSample={() => void handleImportSample()}
                 onToggleFavorite={(id, fav) => void handleToggleFavorite(id, fav)}
+                onChooseCover={handleChooseCover}
+                onResetCover={handleResetCover}
                 onDeleteDoc={(id) => void handleDeleteDoc(id)}
               />
             ) : homeTab === 'calendar' ? (

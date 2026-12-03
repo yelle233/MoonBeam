@@ -2,6 +2,9 @@ package com.moonbeam.reader
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -27,12 +30,17 @@ import androidx.webkit.WebViewAssetLoader
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
@@ -44,6 +52,8 @@ class MainActivity : AppCompatActivity() {
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
     private var pendingImportCallId: String? = null
+    private var pendingCoverCall: Pair<String, String>? = null
+    private var pendingExportCall: Pair<String, String>? = null
     private var pendingExternalUri: Uri? = null
     private var rendererReady = false
     private var lastBackPressMs = 0L
@@ -60,6 +70,82 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val chooseCoverLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val pending = pendingCoverCall
+        pendingCoverCall = null
+        if (pending == null) return@registerForActivityResult
+        val (callId, docId) = pending
+        if (uri == null) {
+            sendNativeResponse(callId, true, "null")
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法读取图片，请选择有效的 PNG 或 JPEG 文件")
+                if (bytes.size > 20 * 1024 * 1024) {
+                    throw IllegalArgumentException("封面图片不能超过 20 MB")
+                }
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: throw IllegalArgumentException("无法读取图片，请选择有效的 PNG 或 JPEG 文件")
+                val scale = min(1f, min(540f / decoded.width, 800f / decoded.height))
+                val resized = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        decoded,
+                        maxOf(1, (decoded.width * scale).roundToInt()),
+                        maxOf(1, (decoded.height * scale).roundToInt()),
+                        true
+                    )
+                } else decoded
+                val out = ByteArrayOutputStream()
+                resized.compress(Bitmap.CompressFormat.PNG, 100, out)
+                if (resized !== decoded) resized.recycle()
+                decoded.recycle()
+                val coverId = db.setDocumentCover(docId, out.toByteArray())
+                sendNativeResponse(callId, true, JSONObject.quote(coverId))
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "更换封面失败") }
+                sendNativeResponse(callId, false, err.toString())
+            }
+        }
+    }
+
+    private val exportNotesLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        val pending = pendingExportCall
+        pendingExportCall = null
+        if (pending == null) return@registerForActivityResult
+        val (callId, docId) = pending
+        if (uri == null) {
+            sendNativeResponse(callId, true, JSONObject().apply { put("canceled", true) }.toString())
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            try {
+                val doc = db.getDocument(docId) ?: throw IllegalStateException("未找到文档")
+                val notes = db.listNotes(docId)
+                val md = buildNotesExportMarkdown(doc, notes)
+                contentResolver.openOutputStream(uri)?.use { it.write(md.toByteArray(Charsets.UTF_8)) }
+                    ?: throw IllegalStateException("无法写入导出文件")
+                val displayName = resolveDisplayName(uri)
+                sendNativeResponse(
+                    callId,
+                    true,
+                    JSONObject().apply {
+                        put("canceled", false)
+                        put("filePath", displayName)
+                    }.toString()
+                )
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "导出笔记失败") }
+                sendNativeResponse(callId, false, err.toString())
+            }
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -69,7 +155,7 @@ class MainActivity : AppCompatActivity() {
         db = LibraryDatabase(this, dataRootDir)
         db.cleanupOrphanCaptures()
         settingsStore = SettingsStore(this, dataRootDir)
-        llmClient = LlmClient(settingsStore)
+        llmClient = LlmClient(settingsStore, dataRootDir)
 
         extractExternalUri(intent)?.let { pendingExternalUri = it }
 
@@ -332,6 +418,116 @@ class MainActivity : AppCompatActivity() {
         return db.insertDocument(docId, SampleDoc.TITLE, "md", relPath, hash)
     }
 
+    private fun sanitizeFilename(name: String): String {
+        return name.replace(Regex("[<>:\"/\\\\|?*\\u0000-\\u001f]"), "_").trim().ifEmpty { "notes" }
+    }
+
+    private fun buildNotesExportMarkdown(doc: JSONObject, notes: JSONArray): String {
+        val fmt = SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.CHINA)
+        val colorLabels = mapOf(
+            "amber" to "琥珀黄", "green" to "青草绿", "blue" to "晴空蓝", "rose" to "玫瑰粉",
+            "purple" to "丁香紫", "teal" to "青黛绿", "orange" to "落日橙", "gray" to "云雾灰"
+        )
+        val title = doc.optString("title", "未命名文档")
+        val format = doc.optString("format", "").uppercase(Locale.ROOT)
+        val lines = mutableListOf(
+            "# $title — MoonBeam 笔记",
+            "",
+            "- **文档格式**：`$format`",
+            "- **笔记数量**：${notes.length()}",
+            "- **导出时间**：${fmt.format(Date())}",
+            ""
+        )
+        if (!doc.isNull("outlineMd")) {
+            val outline = doc.optString("outlineMd", "").trim()
+            if (outline.isNotEmpty()) {
+                lines.addAll(listOf("## 全文脉络导读", "", outline, ""))
+            }
+        }
+        lines.addAll(listOf("## 阅读摘录与思考", ""))
+        if (notes.length() == 0) {
+            lines.add("_暂无笔记。_")
+            return lines.joinToString("\n")
+        }
+        val list = (0 until notes.length()).map { notes.getJSONObject(it) }
+            .sortedBy { it.optLong("createdAt", 0L) }
+        list.forEachIndexed { idx, note ->
+            val timeStr = fmt.format(Date(note.optLong("createdAt", System.currentTimeMillis())))
+            val colorId = note.optString("highlightColor", "amber")
+            val colorLabel = colorLabels[colorId] ?: colorId
+            val locParts = mutableListOf<String>()
+            val anchor = note.optJSONObject("anchor")
+            if (anchor != null && anchor.optString("kind") == "pdf") {
+                locParts.add("第 ${anchor.optInt("pageNumber", 1)} 页")
+            }
+            locParts.add(colorLabel)
+            locParts.add(timeStr)
+            lines.addAll(listOf("### ${idx + 1}. ${locParts.joinToString(" · ")}", ""))
+            if (!note.isNull("quoteText")) {
+                val q = note.optString("quoteText", "")
+                if (q.isNotEmpty()) {
+                    lines.add(q.split(Regex("\\r?\\n")).joinToString("\n") { "> $it" })
+                    lines.add("")
+                }
+            }
+            val content = note.optString("contentMd", "").trim()
+            if (content.isNotEmpty()) {
+                lines.add(content)
+                lines.add("")
+            }
+            lines.addAll(listOf("---", ""))
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun captureWebViewRegion(callId: String, rect: JSONObject) {
+        runOnUiThread {
+            try {
+                val density = resources.displayMetrics.density
+                val vw = webView.width
+                val vh = webView.height
+                if (vw <= 0 || vh <= 0) throw IllegalStateException("页面不可用，无法截取画面")
+                val full = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(full)
+                webView.draw(canvas)
+
+                val px = (rect.optDouble("x", 0.0) * density).roundToInt().coerceIn(0, vw - 1)
+                val py = (rect.optDouble("y", 0.0) * density).roundToInt().coerceIn(0, vh - 1)
+                val pw = (rect.optDouble("width", 1.0) * density).roundToInt().coerceIn(1, vw - px)
+                val ph = (rect.optDouble("height", 1.0) * density).roundToInt().coerceIn(1, vh - py)
+                val cropped = Bitmap.createBitmap(full, px, py, pw, ph)
+                full.recycle()
+
+                ioExecutor.execute {
+                    try {
+                        val out = ByteArrayOutputStream()
+                        cropped.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        cropped.recycle()
+                        val pngBytes = out.toByteArray()
+                        val id = UUID.randomUUID().toString()
+                        val rel = "captures/$id.png"
+                        File(dataRootDir, rel).writeBytes(pngBytes)
+                        val dataUrl = "data:image/png;base64," + Base64.encodeToString(pngBytes, Base64.NO_WRAP)
+                        sendNativeResponse(
+                            callId,
+                            true,
+                            JSONObject().apply {
+                                put("imagePath", rel)
+                                put("dataUrl", dataUrl)
+                            }.toString()
+                        )
+                    } catch (e: Exception) {
+                        val err = JSONObject().apply { put("message", e.message ?: "截图保存失败") }
+                        sendNativeResponse(callId, false, err.toString())
+                    }
+                }
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "截取画面失败") }
+                sendNativeResponse(callId, false, err.toString())
+            }
+        }
+    }
+
     private fun importAndNotifyExternal(uri: Uri) {
         ioExecutor.execute {
             val res = importContentUris(listOf(uri))
@@ -391,6 +587,41 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
+            if (method == "doc:choose-cover") {
+                val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
+                val docId = args.getString(0)
+                runOnUiThread {
+                    pendingCoverCall = callId to docId
+                    chooseCoverLauncher.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                }
+                return
+            }
+
+            if (method == "note:export") {
+                val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
+                val docId = args.getString(0)
+                ioExecutor.execute {
+                    val doc = db.getDocument(docId)
+                    if (doc == null) {
+                        val err = JSONObject().apply { put("message", "未找到文档") }
+                        sendNativeResponse(callId, false, err.toString())
+                        return@execute
+                    }
+                    val defaultName = "${sanitizeFilename(doc.optString("title", "notes"))}-MoonBeam-notes.md"
+                    runOnUiThread {
+                        pendingExportCall = callId to docId
+                        exportNotesLauncher.launch(defaultName)
+                    }
+                }
+                return
+            }
+
+            if (method == "capture:page-region") {
+                val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
+                captureWebViewRegion(callId, args.getJSONObject(0))
+                return
+            }
+
             ioExecutor.execute {
                 try {
                     val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
@@ -398,6 +629,7 @@ class MainActivity : AppCompatActivity() {
                         "doc:list" -> db.listDocuments()
                         "doc:import-sample" -> importSampleDocument()
                         "doc:read-cover" -> db.readDocumentCover(args.getString(0), args.getString(1))
+                        "doc:reset-cover" -> { db.resetDocumentCover(args.getString(0)); null }
                         "doc:set-favorite" -> { db.setDocumentFavorite(args.getString(0), args.getBoolean(1)); null }
                         "doc:mark-opened" -> db.markDocumentOpened(args.getString(0))
                         "reading:record-interval" -> {

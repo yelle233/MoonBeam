@@ -22,7 +22,11 @@ data class RuntimeLlmConfig(
     val maxTokens: Int?,
     val searchProvider: String,
     val searchApiKey: String,
-    val searxngUrl: String
+    val searxngUrl: String,
+    val aiSearchBaseUrl: String,
+    val aiSearchModel: String,
+    val aiSearchApiKey: String,
+    val aiSearchExtraBody: String
 )
 
 class SettingsStore(context: Context, rootDir: File) {
@@ -297,6 +301,13 @@ class SettingsStore(context: Context, rootDir: File) {
             state.put("encryptedSearchApiKey", encryptSecret(rawSearchKey))
         }
 
+        val rawAiSearchKey = if (patch.isNull("aiSearchApiKey")) "" else patch.optString("aiSearchApiKey", "").trim()
+        if (patch.optBoolean("clearAiSearchApiKey", false)) {
+            state.remove("encryptedAiSearchApiKey")
+        } else if (rawAiSearchKey.isNotEmpty()) {
+            state.put("encryptedAiSearchApiKey", encryptSecret(rawAiSearchKey))
+        }
+
         val simpleKeys = listOf(
             "theme", "searchProvider", "searxngUrl", "aiSearchBaseUrl", "aiSearchModel",
             "aiSearchExtraBody", "fontSize", "paperWidth", "paperMarginX", "pdfFitWidth",
@@ -324,6 +335,7 @@ class SettingsStore(context: Context, rootDir: File) {
     @Synchronized
     fun getRuntimeConfig(explicitProviderId: String? = null): RuntimeLlmConfig {
         val searchKey = decryptSecret(state.optString("encryptedSearchApiKey", ""))
+        val aiSearchKey = decryptSecret(state.optString("encryptedAiSearchApiKey", ""))
         val maxTokens = if (state.isNull("maxTokens")) null else state.optInt("maxTokens")
         val provider = if (!explicitProviderId.isNullOrBlank()) {
             findProvider(explicitProviderId)
@@ -342,7 +354,11 @@ class SettingsStore(context: Context, rootDir: File) {
                 maxTokens = maxTokens,
                 searchProvider = state.optString("searchProvider", "duckduckgo"),
                 searchApiKey = searchKey,
-                searxngUrl = state.optString("searxngUrl", "http://localhost:8080")
+                searxngUrl = state.optString("searxngUrl", "http://localhost:8080"),
+                aiSearchBaseUrl = state.optString("aiSearchBaseUrl", ""),
+                aiSearchModel = state.optString("aiSearchModel", ""),
+                aiSearchApiKey = aiSearchKey,
+                aiSearchExtraBody = state.optString("aiSearchExtraBody", "")
             )
         }
         return RuntimeLlmConfig(
@@ -354,7 +370,11 @@ class SettingsStore(context: Context, rootDir: File) {
             maxTokens = maxTokens,
             searchProvider = state.optString("searchProvider", "duckduckgo"),
             searchApiKey = searchKey,
-            searxngUrl = state.optString("searxngUrl", "http://localhost:8080")
+            searxngUrl = state.optString("searxngUrl", "http://localhost:8080"),
+            aiSearchBaseUrl = state.optString("aiSearchBaseUrl", ""),
+            aiSearchModel = state.optString("aiSearchModel", ""),
+            aiSearchApiKey = aiSearchKey,
+            aiSearchExtraBody = state.optString("aiSearchExtraBody", "")
         )
     }
 }

@@ -229,6 +229,21 @@ class LibraryDatabase(
         }
     }
 
+    fun setDocumentCover(docId: String, png: ByteArray): String {
+        val coverId = UUID.randomUUID().toString()
+        val cv = ContentValues().apply {
+            put("doc_id", docId)
+            put("id", coverId)
+            put("png", png)
+        }
+        writableDatabase.insertWithOnConflict("document_covers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return coverId
+    }
+
+    fun resetDocumentCover(docId: String) {
+        writableDatabase.delete("document_covers", "doc_id = ?", arrayOf(docId))
+    }
+
     fun setDocumentFavorite(docId: String, isFavorite: Boolean) {
         val cv = ContentValues().apply { put("is_favorite", if (isFavorite) 1 else 0) }
         writableDatabase.update("documents", cv, "id = ?", arrayOf(docId))

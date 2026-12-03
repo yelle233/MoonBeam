@@ -1,21 +1,41 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
   BookOpen,
+  Check,
   FilePlus,
   Heart,
+  ImagePlus,
   Moon,
   MoreVertical,
+  RotateCcw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
   X
 } from 'lucide-react'
-import type { DocumentRecord } from '../../shared/types'
+import type { DocFormat, DocumentRecord } from '../../shared/types'
 import { getPdfCover } from '../../renderer/src/engine/bookCover'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
 type ShelfScope = 'all' | 'recent' | 'favorites'
+type FormatFilter = DocFormat | 'all'
+type SortOption = 'recent' | 'added' | 'title'
+
+const FORMAT_CHOICES: Array<{ value: FormatFilter; label: string }> = [
+  { value: 'all', label: '全部格式' },
+  { value: 'pdf', label: 'PDF' },
+  { value: 'md', label: 'Markdown' },
+  { value: 'docx', label: 'Word' },
+  { value: 'txt', label: 'TXT' }
+]
+
+const SORT_CHOICES: Array<{ value: SortOption; label: string }> = [
+  { value: 'recent', label: '最近阅读' },
+  { value: 'added', label: '最近导入' },
+  { value: 'title', label: '标题顺序' }
+]
 
 interface MobileBookshelfProps {
   docs: DocumentRecord[]
@@ -26,6 +46,8 @@ interface MobileBookshelfProps {
   onImport: () => void
   onOpenSample: () => void
   onToggleFavorite: (docId: string, nextFavorite: boolean) => void
+  onChooseCover: (docId: string) => Promise<void>
+  onResetCover: (docId: string) => Promise<void>
   onDeleteDoc: (docId: string) => void
 }
 
@@ -130,30 +152,45 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onImport,
   onOpenSample,
   onToggleFavorite,
+  onChooseCover,
+  onResetCover,
   onDeleteDoc
 }) => {
   const [scope, setScope] = useState<ShelfScope>('all')
+  const [formatFilter, setFormatFilter] = useState<FormatFilter>('all')
+  const [sortBy, setSortBy] = useState<SortOption>('recent')
+  const [filterOpen, setFilterOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [menuDoc, setMenuDoc] = useState<DocumentRecord | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
 
+  const hasActiveFilter = formatFilter !== 'all' || sortBy !== 'recent'
+
   const filteredDocs = useMemo(() => {
     const q = query.trim().toLowerCase()
-    let list = docs
+    let list = [...docs]
     if (scope === 'favorites') {
       list = list.filter((d) => d.isFavorite)
     } else if (scope === 'recent') {
-      list = [...list]
-        .filter((d) => d.lastOpenedAt !== null)
-        .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))
+      list = list.filter((d) => d.lastOpenedAt !== null)
+    }
+    if (formatFilter !== 'all') {
+      list = list.filter((d) => d.format === formatFilter)
     }
     if (q) {
       list = list.filter(
         (d) => d.title.toLowerCase().includes(q) || d.format.toLowerCase().includes(q)
       )
     }
+    if (sortBy === 'title') {
+      list.sort((a, b) => a.title.localeCompare(b.title, 'zh-Hans-CN'))
+    } else if (sortBy === 'added') {
+      list.sort((a, b) => b.createdAt - a.createdAt)
+    } else {
+      list.sort((a, b) => (b.lastOpenedAt ?? b.updatedAt) - (a.lastOpenedAt ?? a.updatedAt))
+    }
     return list
-  }, [docs, scope, query])
+  }, [docs, scope, formatFilter, sortBy, query])
 
   return (
     <div>
@@ -162,14 +199,24 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
           <div className="m-brand">
             <h1>MoonBeam</h1>
           </div>
-          <button
-            type="button"
-            className="m-icon-btn"
-            onClick={onToggleTheme}
-            aria-label={theme === 'dark' ? '切换浅色' : '切换深色'}
-          >
-            {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              className={`m-icon-btn ${hasActiveFilter ? 'active' : ''}`}
+              onClick={() => setFilterOpen(true)}
+              aria-label="筛选与排序"
+            >
+              <SlidersHorizontal size={19} />
+            </button>
+            <button
+              type="button"
+              className="m-icon-btn"
+              onClick={onToggleTheme}
+              aria-label={theme === 'dark' ? '切换浅色' : '切换深色'}
+            >
+              {theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
+            </button>
+          </div>
         </div>
 
         <div className="m-search-box">
@@ -283,6 +330,36 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               <span>{menuDoc.isFavorite ? '取消收藏' : '收藏'}</span>
             </button>
 
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
+                const targetId = menuDoc.id
+                setMenuDoc(null)
+                void onChooseCover(targetId)
+              }}
+            >
+              <ImagePlus size={18} />
+              <span>更换封面</span>
+            </button>
+
+            {menuDoc.coverId && (
+              <button
+                type="button"
+                className="m-btn m-btn-secondary"
+                style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+                onClick={() => {
+                  const targetId = menuDoc.id
+                  setMenuDoc(null)
+                  void onResetCover(targetId)
+                }}
+              >
+                <RotateCcw size={17} />
+                <span>恢复默认封面</span>
+              </button>
+            )}
+
             {!confirmDelete ? (
               <button
                 type="button"
@@ -325,6 +402,64 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             )}
           </div>
         )}
+      </MobileBottomSheet>
+
+      <MobileBottomSheet
+        open={filterOpen}
+        title="筛选与排序"
+        headerExtra={
+          hasActiveFilter ? (
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              onClick={() => {
+                setFormatFilter('all')
+                setSortBy('recent')
+              }}
+            >
+              重置
+            </button>
+          ) : null
+        }
+        onClose={() => setFilterOpen(false)}
+      >
+        <div className="m-select-list">
+          <div className="m-select-group">
+            <div className="m-select-group-title">格式</div>
+            {FORMAT_CHOICES.map((opt) => {
+              const active = formatFilter === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`m-select-option ${active ? 'active' : ''}`}
+                  onClick={() => setFormatFilter(opt.value)}
+                >
+                  <span className="m-select-option-label">{opt.label}</span>
+                  {active && <Check size={17} className="m-select-option-check" />}
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="m-select-group">
+            <div className="m-select-group-title">排序</div>
+            {SORT_CHOICES.map((opt) => {
+              const active = sortBy === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={`m-select-option ${active ? 'active' : ''}`}
+                  onClick={() => setSortBy(opt.value)}
+                >
+                  <span className="m-select-option-label">{opt.label}</span>
+                  {active && <Check size={17} className="m-select-option-check" />}
+                </button>
+              )
+            })}
+          </div>
+        </div>
       </MobileBottomSheet>
     </div>
   )

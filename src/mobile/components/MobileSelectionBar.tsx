@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import {
   BookmarkPlus,
+  Copy,
   Highlighter,
   Languages,
   MessageSquare,
@@ -21,17 +22,26 @@ import { MarkdownView } from '../../renderer/src/components/MarkdownView'
 import {
   buildExplainMessages,
   buildPopoverFollowupMessages,
-  buildTranslateMessages
+  buildTranslateMessages,
+  buildVisionFormulaMessages,
+  buildVisionTranslateMessages
 } from '../../renderer/src/engine/prompts'
+import { resolveMobileAssetUrl } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import type { MobileTextSelection } from './MobileFlowReader'
+
+export interface MobileSelectionPayload extends MobileTextSelection {
+  kind?: 'text' | 'capture'
+  imagePath?: string | null
+  imageDataUrl?: string
+}
 
 interface MobileSelectionBarProps {
   docTitle: string
   outlineMd: string | null
   customPrompts: CustomPrompts
   defaultMarkStyle: NoteMarkStyle
-  selection: MobileTextSelection
+  selection: MobileSelectionPayload
   onClose: () => void
   onSaveNote: (params: {
     anchor: DocumentAnchor | null
@@ -41,7 +51,8 @@ interface MobileSelectionBarProps {
     markStyle: NoteMarkStyle
     contentMd: string
   }) => Promise<void>
-  onMoveToTutor: (ctx: { quoteText: string; aiExplanation?: string }) => void
+  onMoveToTutor: (ctx: { quoteText: string | null; imagePath?: string | null; aiExplanation?: string }) => void
+  onNotice?: (msg: string) => void
 }
 
 type SheetMode = 'closed' | 'translate' | 'explain' | 'note'
@@ -54,8 +65,10 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
   selection,
   onClose,
   onSaveNote,
-  onMoveToTutor
+  onMoveToTutor,
+  onNotice
 }) => {
+  const isCapture = selection.kind === 'capture' && Boolean(selection.imagePath)
   const [mode, setMode] = useState<SheetMode>('closed')
   const [aiText, setAiText] = useState('')
   const [aiError, setAiError] = useState<string | null>(null)
@@ -115,8 +128,11 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     const reqId = `msel-${crypto.randomUUID()}`
     reqRef.current = reqId
     setStreaming(true)
-    const messages =
-      kind === 'translate'
+    const messages = isCapture
+      ? kind === 'translate'
+        ? buildVisionTranslateMessages(docTitle, customPrompts)
+        : buildVisionFormulaMessages(docTitle, outlineMd, undefined, customPrompts)
+      : kind === 'translate'
         ? buildTranslateMessages(selection.quote, selection.surroundingTranslate, customPrompts)
         : buildExplainMessages(
             docTitle,
@@ -128,7 +144,8 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     void window.api.startLlmStream({
       requestId: reqId,
       messages,
-      useFastModel: kind === 'translate'
+      useFastModel: !isCapture && kind === 'translate',
+      imagePath: isCapture ? selection.imagePath : null
     })
   }
 
@@ -149,23 +166,40 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
       outlineMd,
       quote: selection.quote,
       surroundingText: selection.surroundingExplain,
-      hasImage: false,
+      hasImage: isCapture,
       retrievedChunks: [],
       turns,
       userQuestion: q,
       customPrompts
     })
-    void window.api.startLlmStream({ requestId: reqId, messages, useFastModel: false })
+    void window.api.startLlmStream({
+      requestId: reqId,
+      messages,
+      useFastModel: false,
+      imagePath: isCapture ? selection.imagePath : null
+    })
+  }
+
+  const handleCopy = async (): Promise<void> => {
+    if (!selection.quote) return
+    try {
+      await navigator.clipboard.writeText(selection.quote)
+      onNotice?.('已复制到剪贴板')
+    } catch {
+      onNotice?.('复制失败')
+    }
+    window.getSelection()?.removeAllRanges()
+    onClose()
   }
 
   const handleQuickHighlight = async (): Promise<void> => {
     await onSaveNote({
       anchor: selection.anchor,
-      quoteText: selection.quote,
-      imagePath: null,
+      quoteText: selection.quote || null,
+      imagePath: selection.imagePath ?? null,
       highlightColor: color,
       markStyle: defaultMarkStyle,
-      contentMd: '（高亮摘录）'
+      contentMd: isCapture ? '（截图摘录）' : '（高亮摘录）'
     })
     window.getSelection()?.removeAllRanges()
     onClose()
@@ -174,15 +208,18 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
   const handleSaveNoteSubmit = async (): Promise<void> => {
     await onSaveNote({
       anchor: selection.anchor,
-      quoteText: selection.quote,
-      imagePath: null,
+      quoteText: selection.quote || null,
+      imagePath: selection.imagePath ?? null,
       highlightColor: color,
       markStyle,
-      contentMd: noteText.trim() || '（高亮摘录）'
+      contentMd: noteText.trim() || (isCapture ? '（截图摘录）' : '（高亮摘录）')
     })
     window.getSelection()?.removeAllRanges()
     onClose()
   }
+
+  const capturePreviewUrl =
+    selection.imageDataUrl || (selection.imagePath ? resolveMobileAssetUrl(selection.imagePath) : '')
 
   if (mode === 'closed') {
     return (
@@ -195,10 +232,18 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
           <Sparkles size={17} />
           <span>解释</span>
         </button>
-        <button type="button" className="m-sel-action" onClick={() => void handleQuickHighlight()}>
-          <Highlighter size={17} />
-          <span>高亮</span>
-        </button>
+        {!isCapture ? (
+          <>
+            <button type="button" className="m-sel-action" onClick={() => void handleQuickHighlight()}>
+              <Highlighter size={17} />
+              <span>高亮</span>
+            </button>
+            <button type="button" className="m-sel-action" onClick={() => void handleCopy()}>
+              <Copy size={16} />
+              <span>复制</span>
+            </button>
+          </>
+        ) : null}
         <button
           type="button"
           className="m-sel-action"
@@ -214,7 +259,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
           type="button"
           className="m-sel-action"
           onClick={() => {
-            onMoveToTutor({ quoteText: selection.quote })
+            onMoveToTutor({ quoteText: selection.quote || null, imagePath: selection.imagePath ?? null })
             window.getSelection()?.removeAllRanges()
             onClose()
           }}
@@ -244,9 +289,18 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
         title="记笔记"
         onClose={() => setMode('closed')}
       >
-        <div className="m-chat-quote" style={{ marginBottom: 12 }}>
-          {selection.quote}
-        </div>
+        {isCapture && capturePreviewUrl && (
+          <img
+            src={capturePreviewUrl}
+            alt="选区截图"
+            style={{ maxWidth: '100%', maxHeight: 150, borderRadius: 8, marginBottom: 12, display: 'block' }}
+          />
+        )}
+        {selection.quote && (
+          <div className="m-chat-quote" style={{ marginBottom: 12 }}>
+            {selection.quote}
+          </div>
+        )}
 
         <div className="m-field">
           <label className="m-label">标记样式</label>
@@ -336,7 +390,14 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     >
       <div className="m-chat-wrap">
         <div className="m-chat-messages">
-          <div className="m-chat-quote">{selection.quote}</div>
+          {isCapture && capturePreviewUrl && (
+            <img
+              src={capturePreviewUrl}
+              alt="选区截图"
+              style={{ maxWidth: '100%', maxHeight: 160, borderRadius: 8, marginBottom: 6, display: 'block' }}
+            />
+          )}
+          {selection.quote && <div className="m-chat-quote">{selection.quote}</div>}
 
           {turns.map((t, i) => (
             <div key={i} className={`m-chat-bubble ${t.role}`}>
@@ -366,7 +427,11 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
                 style={{ flex: 1 }}
                 onClick={() => {
                   stopStream()
-                  onMoveToTutor({ quoteText: selection.quote, aiExplanation: latestAssistant })
+                  onMoveToTutor({
+                    quoteText: selection.quote || null,
+                    imagePath: selection.imagePath ?? null,
+                    aiExplanation: latestAssistant
+                  })
                   window.getSelection()?.removeAllRanges()
                   onClose()
                 }}

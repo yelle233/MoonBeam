@@ -968,6 +968,106 @@ button {
   color: var(--accent);
 }
 
+/* Touch Capture Overlay (公式/图表框选识图) */
+.m-capture-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  touch-action: none;
+  background: rgba(15, 14, 12, 0.14);
+}
+
+.m-capture-hint {
+  position: fixed;
+  top: calc(var(--safe-top) + 60px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 46;
+  max-width: calc(100vw - 28px);
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: var(--shadow-float);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-capture-marquee {
+  position: fixed;
+  z-index: 45;
+  border: 2px dashed var(--accent);
+  background: var(--accent-marquee);
+  border-radius: 4px;
+  pointer-events: none;
+}
+
+/* Font tile grid & sources card */
+.m-font-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.m-font-grid.cols-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.m-font-tile {
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: var(--text-secondary);
+}
+
+.m-font-tile.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.m-sources-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 4px 9px;
+  border-radius: 7px;
+  margin-bottom: 6px;
+}
+
+.m-sources-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 8px;
+  border-radius: 9px;
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+}
+
+.m-source-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--accent);
+  text-align: left;
+}
+
 /* Tutor chat layout inside bottom sheet */
 .m-chat-wrap {
   display: flex;
