@@ -1452,13 +1452,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
               </div>
 
-              {pluginsDirty && !pluginOpMsg && (
-                <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
-                  <CheckCircle2 size={14} />
-                  <span>插件启用状态已修改，点击下方「保存」后应用生效</span>
-                </div>
-              )}
-
               {pluginOpMsg && (
                 <div
                   className="settings-inline-feedback"
