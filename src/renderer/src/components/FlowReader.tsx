@@ -19,6 +19,11 @@ import {
   type FlowVirtualSection,
   type FlowVisibleRange
 } from '../engine/flowVirtualizer'
+import {
+  renderMermaidInContainer,
+  useDocumentTheme,
+  type DocumentTheme
+} from '../engine/mermaidRenderer'
 import { getRestoredScrollTop, getScrollReadingPercent } from '../engine/readingPercent'
 import { useScrollSave } from '../engine/useScrollSave'
 import type { PopoverSelectionPayload } from './SelectionPopover'
@@ -57,13 +62,14 @@ interface VirtualSectionViewProps {
   section: FlowVirtualSection
   notes: NoteRecord[]
   layoutKey: string
+  theme: DocumentTheme
   onMeasure: (index: number, height: number) => void
 }
 
 const EMPTY_NOTES: NoteRecord[] = []
 
 const VirtualSectionView: React.FC<VirtualSectionViewProps> = React.memo(
-  ({ section, notes, layoutKey, onMeasure }) => {
+  ({ section, notes, layoutKey, theme, onMeasure }) => {
     const elRef = useRef<HTMLDivElement>(null)
     const writtenHtmlRef = useRef<string | null>(null)
     const onMeasureRef = useRef(onMeasure)
@@ -79,6 +85,14 @@ const VirtualSectionView: React.FC<VirtualSectionViewProps> = React.memo(
       }
       applyFlowHighlights(el, notes)
     }, [section.html, notes])
+
+    useEffect(() => {
+      let cancelled = false
+      void renderMermaidInContainer(elRef.current, theme, () => cancelled)
+      return () => {
+        cancelled = true
+      }
+    }, [section.html, theme])
 
     useLayoutEffect(() => {
       const el = elRef.current
@@ -180,6 +194,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   notesRef.current = notes
 
   const isVirtualized = sections.length > VIRTUALIZE_MIN_SECTIONS
+  const theme = useDocumentTheme()
   const clampedWidthScale = Math.max(0.85, Math.min(1.45, zoom))
   const effectiveFontSize = fontSize * zoom
   const effectiveContentWidth = Math.max(240, Math.round(paperWidth * clampedWidthScale) - paperMarginX * 2)
@@ -309,6 +324,16 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     if (!el || loading || loadError || !html || isVirtualized) return
     applyFlowHighlights(el, notes)
   }, [html, notes, loading, loadError, isVirtualized])
+
+  // Non-virtualized path: render Mermaid diagrams lazily and re-theme on Light/Dark switch
+  useEffect(() => {
+    if (isVirtualized || loading || loadError || !html) return
+    let cancelled = false
+    void renderMermaidInContainer(proseRef.current, theme, () => cancelled)
+    return () => {
+      cancelled = true
+    }
+  }, [html, isVirtualized, loading, loadError, theme])
 
   const isSameVisibleRange = (a: FlowVisibleRange, b: FlowVisibleRange): boolean =>
     a.startIndex === b.startIndex &&
@@ -915,6 +940,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
                     section={sec}
                     notes={notesBySection.get(sec.index) ?? EMPTY_NOTES}
                     layoutKey={layoutKey}
+                    theme={theme}
                     onMeasure={handleSectionMeasure}
                   />
                 ))}

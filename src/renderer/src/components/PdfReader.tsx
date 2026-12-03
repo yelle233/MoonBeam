@@ -93,7 +93,9 @@ function findHitNoteRect(
   return null
 }
 
-const PdfPageView: React.FC<PdfPageViewProps> = ({
+const EMPTY_PAGE_NOTES: NoteRecord[] = []
+
+const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   pdf,
   meta,
   zoom,
@@ -147,7 +149,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
           setIsVisible(entry.isIntersecting)
         }
       },
-      { rootMargin: '900px 0px' }
+      { rootMargin: '900px 400px' }
     )
     observer.observe(el)
     return () => observer.disconnect()
@@ -509,7 +511,9 @@ const PdfPageView: React.FC<PdfPageViewProps> = ({
       <span className="pdf-page-badge">{meta.pageNumber}</span>
     </div>
   )
-}
+})
+
+PdfPageView.displayName = 'PdfPageView'
 
 export const PdfReader: React.FC<PdfReaderProps> = ({
   docId,
@@ -539,6 +543,12 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const saveScroll = useScrollSave(onScrollSave)
   const scrollRatioRef = useRef(0)
   const scrollXRatioRef = useRef(0.5)
+  const lastScrollTopRef = useRef(-1)
+  const scrollRafRef = useRef<number | null>(null)
+  const panRafRef = useRef<number | null>(null)
+  const wheelGlideRafRef = useRef<number | null>(null)
+  const wheelTargetLeftRef = useRef<number | null>(null)
+  const wheelLastTimeRef = useRef<number>(0)
   const currentPageRef = useRef(initialPdfPage)
   const previousLayoutRef = useRef(layoutMode)
   const restoredRef = useRef(false)
@@ -647,23 +657,117 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
   }, [])
 
-  // Handle free panning via Space+Drag or Middle Mouse Drag
+  const cancelHorizontalWheelGlide = useCallback((): void => {
+    if (wheelGlideRafRef.current !== null) {
+      cancelAnimationFrame(wheelGlideRafRef.current)
+      wheelGlideRafRef.current = null
+    }
+    wheelTargetLeftRef.current = null
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      cancelHorizontalWheelGlide()
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
+      if (panRafRef.current !== null) cancelAnimationFrame(panRafRef.current)
+    }
+  }, [cancelHorizontalWheelGlide])
+
+  // Non-passive Shift+Wheel horizontal scroll with smooth frame-rate-independent easing
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+
+    const stepGlide = (now: number): void => {
+      const target = wheelTargetLeftRef.current
+      if (target === null) {
+        wheelGlideRafRef.current = null
+        return
+      }
+      const dt = Math.min(48, Math.max(4, now - (wheelLastTimeRef.current || now)))
+      wheelLastTimeRef.current = now
+      const diff = target - stage.scrollLeft
+      if (Math.abs(diff) <= 0.75) {
+        stage.scrollLeft = target
+        wheelTargetLeftRef.current = null
+        wheelGlideRafRef.current = null
+        return
+      }
+      const alpha = 1 - Math.exp(-dt / 45)
+      stage.scrollLeft += diff * alpha
+      wheelGlideRafRef.current = requestAnimationFrame(stepGlide)
+    }
+
+    const onWheel = (e: WheelEvent): void => {
+      if (e.ctrlKey || e.metaKey) {
+        cancelHorizontalWheelGlide()
+        return
+      }
+      if (e.deltaX !== 0) {
+        cancelHorizontalWheelGlide()
+        return
+      }
+      if (!e.shiftKey || e.deltaY === 0) return
+      const maxScrollX = stage.scrollWidth - stage.clientWidth
+      if (maxScrollX <= 0) return
+
+      e.preventDefault()
+      const deltaPx =
+        e.deltaMode === 1
+          ? e.deltaY * 32
+          : e.deltaMode === 2
+            ? e.deltaY * stage.clientWidth * 0.85
+            : e.deltaY
+      const base = wheelTargetLeftRef.current ?? stage.scrollLeft
+      wheelTargetLeftRef.current = Math.min(maxScrollX, Math.max(0, base + deltaPx))
+      if (wheelGlideRafRef.current === null) {
+        wheelLastTimeRef.current = performance.now()
+        wheelGlideRafRef.current = requestAnimationFrame(stepGlide)
+      }
+    }
+
+    stage.addEventListener('wheel', onWheel, { passive: false })
+    return () => {
+      stage.removeEventListener('wheel', onWheel)
+      cancelHorizontalWheelGlide()
+    }
+  }, [cancelHorizontalWheelGlide])
+
+  // Handle free panning via Space+Drag or Middle Mouse Drag (rAF-coalesced)
   useEffect(() => {
     if (!isPanning) return
-    const onMouseMove = (e: MouseEvent): void => {
+    let pendingCoords: { x: number; y: number } | null = null
+
+    const applyPan = (): void => {
+      panRafRef.current = null
       const start = panStartRef.current
       const stage = stageRef.current
-      if (!start || !stage) return
-      stage.scrollLeft = start.scrollLeft - (e.clientX - start.x)
-      stage.scrollTop = start.scrollTop - (e.clientY - start.y)
+      if (!start || !stage || !pendingCoords) return
+      stage.scrollLeft = start.scrollLeft - (pendingCoords.x - start.x)
+      stage.scrollTop = start.scrollTop - (pendingCoords.y - start.y)
+    }
+
+    const onMouseMove = (e: MouseEvent): void => {
+      pendingCoords = { x: e.clientX, y: e.clientY }
+      if (panRafRef.current === null) {
+        panRafRef.current = requestAnimationFrame(applyPan)
+      }
     }
     const onMouseUp = (): void => {
+      if (panRafRef.current !== null) {
+        cancelAnimationFrame(panRafRef.current)
+        panRafRef.current = null
+      }
       panStartRef.current = null
       setIsPanning(false)
     }
     window.addEventListener('mousemove', onMouseMove)
     window.addEventListener('mouseup', onMouseUp)
     return () => {
+      if (panRafRef.current !== null) {
+        cancelAnimationFrame(panRafRef.current)
+        panRafRef.current = null
+      }
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
     }
@@ -825,6 +929,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       }
       const maxScroll = stage.scrollHeight - stage.clientHeight
       scrollRatioRef.current = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
+      lastScrollTopRef.current = stage.scrollTop
     }
     if (initialReadingPercent === null || (layoutMode === 'scroll' && stage.scrollTop !== initialScrollPos)) {
       const readingPercent = layoutMode === 'paged'
@@ -944,22 +1049,36 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     if (!stage || loading || loadError) return
     const maxScrollX = stage.scrollWidth - stage.clientWidth
     if (maxScrollX > 0) scrollXRatioRef.current = stage.scrollLeft / maxScrollX
-    if (layoutMode === 'scroll') {
-      const page = findCurrentVisiblePage(stage)
-      const maxScroll = stage.scrollHeight - stage.clientHeight
-      if (maxScroll > 0) scrollRatioRef.current = stage.scrollTop / maxScroll
-      currentPageRef.current = page
-      setActivePagedNumber(page)
-      onCurrentPageChange(page)
+    if (layoutMode !== 'scroll') return
+
+    // Skip vertical page detection & state updates during pure horizontal scrolling
+    const currentTop = stage.scrollTop
+    if (Math.abs(currentTop - lastScrollTopRef.current) < 0.5) return
+    lastScrollTopRef.current = currentTop
+
+    if (scrollRafRef.current !== null) return
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null
+      const curStage = stageRef.current
+      if (!curStage || loading || loadError || layoutMode !== 'scroll') return
+      const page = findCurrentVisiblePage(curStage)
+      const maxScroll = curStage.scrollHeight - curStage.clientHeight
+      if (maxScroll > 0) scrollRatioRef.current = curStage.scrollTop / maxScroll
+      if (page !== currentPageRef.current) {
+        currentPageRef.current = page
+        setActivePagedNumber(page)
+        onCurrentPageChange(page)
+      }
       saveScroll({
-        scrollPos: stage.scrollTop,
+        scrollPos: curStage.scrollTop,
         pdfPage: page,
-        readingPercent: getScrollReadingPercent(stage)
+        readingPercent: getScrollReadingPercent(curStage)
       })
-    }
+    })
   }
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
+    cancelHorizontalWheelGlide()
     const stage = stageRef.current
     if (!stage) return
     const isMiddlePan = e.button === 1
@@ -975,13 +1094,16 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     setIsPanning(true)
   }
 
-  const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>): void => {
-    if (!e.shiftKey || e.ctrlKey || e.metaKey || e.deltaY === 0) return
-    const stage = stageRef.current
-    if (!stage || stage.scrollWidth <= stage.clientWidth) return
-    e.preventDefault()
-    stage.scrollTo({ left: stage.scrollLeft + e.deltaY, behavior: 'instant' })
-  }
+  const notesByPage = useMemo(() => {
+    const map = new Map<number, NoteRecord[]>()
+    for (const note of notes) {
+      if (note.anchor?.kind !== 'pdf') continue
+      const list = map.get(note.anchor.pageNumber)
+      if (list) list.push(note)
+      else map.set(note.anchor.pageNumber, [note])
+    }
+    return map
+  }, [notes])
 
   const pagedMeta = pagesMeta[activePagedNumber - 1]
   const panActive = spaceHeld || isPanning
@@ -992,7 +1114,6 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       className={`reader-stage pdf-reader-stage ${isPanning ? 'is-panning' : spaceHeld ? 'is-pan-ready' : ''}`}
       onScroll={handleScroll}
       onMouseDown={handleStageMouseDown}
-      onWheel={handleStageWheel}
     >
       {(captureMode || altHeld) && (
         <div className="pdf-capture-hint">
@@ -1021,9 +1142,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
               altHeld={altHeld}
               panActive={panActive}
               forceVisible
-              pageNotes={notes.filter(
-                (n) => n.anchor?.kind === 'pdf' && n.anchor.pageNumber === pagedMeta.pageNumber
-              )}
+              pageNotes={notesByPage.get(pagedMeta.pageNumber) ?? EMPTY_PAGE_NOTES}
               activeCaptureRects={
                 activeCapture?.pageNumber === pagedMeta.pageNumber ? activeCapture.rects : undefined
               }
@@ -1069,9 +1188,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 captureMode={captureMode}
                 altHeld={altHeld}
                 panActive={panActive}
-                pageNotes={notes.filter(
-                  (n) => n.anchor?.kind === 'pdf' && n.anchor.pageNumber === meta.pageNumber
-                )}
+                pageNotes={notesByPage.get(meta.pageNumber) ?? EMPTY_PAGE_NOTES}
                 activeCaptureRects={
                   activeCapture?.pageNumber === meta.pageNumber ? activeCapture.rects : undefined
                 }

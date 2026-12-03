@@ -1448,7 +1448,14 @@ test('Virtualization (#29-#31, #35), streaming races (#36), PDF lifecycle (#37),
   const pdfSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PdfReader.tsx'), 'utf8')
   assert.ok(pdfSrc.includes('setIsVisible(entry.isIntersecting)') && pdfSrc.includes('canvas.width = 0'), '#37 off-screen PDF page canvas release')
   assert.ok(pdfSrc.includes('getDocChunks(docId)') && pdfSrc.includes('onParsed(toc, null, total)'), '#37 PDF chunks reused without wiping FTS5')
-  assert.ok(!pdfSrc.includes('stage.scrollLeft += e.deltaY'), '#35 Shift+wheel must use instant scrollTo')
+  assert.ok(
+    pdfSrc.includes("addEventListener('wheel', onWheel, { passive: false })") &&
+      !pdfSrc.includes('onWheel={') &&
+      pdfSrc.includes('lastScrollTopRef') &&
+      pdfSrc.includes('panRafRef') &&
+      pdfSrc.includes('React.memo'),
+    'PDF horizontal scrolling should use non-passive eased wheel, rAF panning, and skip vertical work on horizontal scroll'
+  )
   assert.ok(pdfSrc.includes('marqueeCleanupRef'), '#38 PDF window-level marquee cleanup')
 
   const rightSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
@@ -1465,4 +1472,64 @@ test('Virtualization (#29-#31, #35), streaming races (#36), PDF lifecycle (#37),
 
   const anchorSrc = fs.readFileSync(path.resolve('src/renderer/src/engine/anchorUtils.ts'), 'utf8')
   assert.ok(anchorSrc.includes('endBlockIndex') && anchorSrc.includes('endBlockOffset'), '#38 cross-block flow anchor support')
+})
+
+test('Markdown extended syntax (#28): Callouts, CJK bold emphasis boundaries, and Mermaid diagrams', async () => {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+
+    const sample = [
+      '> [!note] 核心提示',
+      '> 这里是提示正文。',
+      '',
+      '> [!example]- 展开查看示例',
+      '> 示例内容 1',
+      '',
+      '> [!warning]+ 注意事项',
+      '> 默认展开的警告。',
+      '',
+      '中文**“关键词”**测试，这是**（补充说明）**结束，以及**概念：**解释和**“A”**与**“B”**。',
+      '',
+      '`行内**不加粗**代码` 和公式 $a * b_1$',
+      '',
+      '```mermaid',
+      'flowchart LR',
+      '  A[阅读] --> B[理解]',
+      '```'
+    ].join('\n')
+
+    const html = renderMarkdownWithMath(sample)
+    // Callouts
+    assert.ok(html.includes('mb-callout-note') && html.includes('核心提示'), 'Note callout with custom title')
+    assert.ok(!html.includes('[!note]') && !html.includes('[!example]') && !html.includes('[!warning]'), 'Raw [!type] markers must not leak')
+    assert.ok(html.includes('<details class="mb-callout mb-callout-example"') && !html.includes('<details class="mb-callout mb-callout-example" data-callout="example" open>'), 'Collapsed callout uses closed <details>')
+    assert.ok(html.includes('<details class="mb-callout mb-callout-warning" data-callout="warning" open>'), 'Expanded callout uses open <details>')
+
+    // CJK bold emphasis boundaries
+    assert.ok(html.includes('<strong>“关键词”</strong>'), 'Bold around Chinese quotes')
+    assert.ok(html.includes('<strong>（补充说明）</strong>'), 'Bold around Chinese parens')
+    assert.ok(html.includes('<strong>概念：</strong>'), 'Bold ending with Chinese colon before CJK text')
+    assert.ok(html.includes('<strong>“A”</strong>') && html.includes('<strong>“B”</strong>'), 'Adjacent CJK bolds')
+    assert.ok(html.includes('<code>行内**不加粗**代码</code>'), 'Inline code must preserve literal **')
+    assert.ok(html.includes('katex'), 'Math must still render with KaTeX')
+
+    // Mermaid placeholder
+    assert.ok(
+      html.includes('class="mb-mermaid-block"') && html.includes('data-mermaid-source='),
+      'Mermaid fenced block should produce renderable container'
+    )
+  } finally {
+    await server.close()
+  }
+
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  const mdViewSrc = fs.readFileSync(path.resolve('src/renderer/src/components/MarkdownView.tsx'), 'utf8')
+  const paperCss = fs.readFileSync(path.resolve('src/renderer/src/styles/paper.css'), 'utf8')
+  assert.ok(flowSrc.includes('renderMermaidInContainer') && mdViewSrc.includes('renderMermaidInContainer'))
+  assert.ok(paperCss.includes('.mb-callout') && paperCss.includes('.mb-mermaid-block'))
 })

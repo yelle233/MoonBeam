@@ -33,7 +33,7 @@ function getVisibleTextNodes(block: HTMLElement): Array<{ node: Text; start: num
   let current: Node | null
   while ((current = walker.nextNode()) !== null) {
     const textNode = current as Text
-    if (textNode.parentElement?.closest('.katex-mathml')) continue
+    if (textNode.parentElement?.closest('.katex-mathml, .mb-mermaid-svg, .mb-callout-icon')) continue
     const len = textNode.data.length
     if (len > 0) {
       textNodes.push({ node: textNode, start: cursor, end: cursor + len })
