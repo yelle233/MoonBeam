@@ -4,7 +4,6 @@ import path from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type {
-  AddChatMessageInput,
   AppSettingsUpdate,
   CloseBehavior,
   CreateNoteInput,
@@ -14,6 +13,7 @@ import type {
   ImportResult,
   LlmStreamRequest,
   PageRegionRect,
+  TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
 import type { LibraryDatabase } from './db'
@@ -22,6 +22,7 @@ import type { LlmGateway } from './llm'
 import type { AppPaths } from './paths'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
+import { TutorChat } from './tutorChat'
 
 const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt'])
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
@@ -343,9 +344,26 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return { canceled: false, filePath: saveRes.filePath }
   })
 
-  ipcMain.handle('chat:list', (_e, docId: string) => db.listChatMessages(docId))
-  ipcMain.handle('chat:add', (_e, input: AddChatMessageInput) => db.addChatMessage(input))
-  ipcMain.handle('chat:clear', (_e, docId: string) => db.clearChatMessages(docId))
+  const tutor = new TutorChat(db, llm, settingsStore)
+  ipcMain.handle('chat:sessions', (_e, docId: string) => db.listChatSessions(docId))
+  ipcMain.handle('chat:create', (_e, docId: string) => db.createChatSession(docId))
+  ipcMain.handle('chat:archive', (_e, sessionId: string, archived: boolean) => {
+    tutor.abortSession(sessionId)
+    db.setChatSessionArchived(sessionId, archived)
+  })
+  ipcMain.handle('chat:delete', (_e, sessionId: string) => {
+    tutor.abortSession(sessionId)
+    db.deleteChatSession(sessionId)
+  })
+  ipcMain.handle('chat:list', (_e, sessionId: string) => db.listChatMessages(sessionId))
+  ipcMain.handle('chat:start', (event, req: TutorRequest) => {
+    const sender = event.sender
+    const abort = () => tutor.abort(req.requestId)
+    sender.once('destroyed', abort)
+    void tutor.start(req, (message) => {
+      if (!sender.isDestroyed()) sender.send('llm:stream-event', message)
+    }).finally(() => sender.removeListener('destroyed', abort))
+  })
 
   ipcMain.handle('settings:get', () => settingsStore.getPublicSettings())
   ipcMain.handle('settings:save', (_e, patch: AppSettingsUpdate) => {
@@ -379,6 +397,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   ipcMain.handle('llm:stream-abort', (_e, requestId: string) => {
+    tutor.abort(requestId)
     llm.abort(requestId)
   })
 

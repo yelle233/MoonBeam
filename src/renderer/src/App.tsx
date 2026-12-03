@@ -10,7 +10,6 @@ import { BUILTIN_MODEL_PROVIDERS } from '../../shared/modelProviders'
 import type {
   AppSettings,
   AppSettingsUpdate,
-  ChatMessage,
   DocChunk,
   DocChunkInput,
   DocumentAnchor,
@@ -95,7 +94,6 @@ export const App: React.FC = () => {
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
   const [notes, setNotes] = useState<NoteRecord[]>([])
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
   const [toc, setToc] = useState<TocItem[]>([])
   const [chunks, setChunks] = useState<DocChunk[]>([])
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
@@ -386,7 +384,6 @@ export const App: React.FC = () => {
 
   const resetReader = useCallback(() => {
     setNotes([])
-    setChatMessages([])
     setSelection(null)
     setHoveredNote(null)
     setAttachedTutorContext(null)
@@ -427,15 +424,11 @@ export const App: React.FC = () => {
         .catch(() => undefined)
 
       try {
-        const [noteList, chatList] = await Promise.all([
-          window.api.listNotes(doc.id),
-          window.api.listChatMessages(doc.id)
-        ])
+        const noteList = await window.api.listNotes(doc.id)
         if (navigation !== navigationRef.current) return
         setNotes(noteList)
-        setChatMessages(chatList)
       } catch {
-        if (navigation === navigationRef.current) showToast('无法加载笔记与对话')
+        if (navigation === navigationRef.current) showToast('无法加载笔记')
       }
     },
     [resetReader, showToast]
@@ -1066,27 +1059,20 @@ export const App: React.FC = () => {
           )}
 
           <RightDrawer
+            key={activeDoc.id}
             open={rightOpen}
             activeTab={rightTab}
             onTabChange={setRightTab}
             activeDoc={activeDoc}
-            toc={toc}
-            chunks={chunks}
             currentPdfPage={activeDoc.format === 'pdf' ? pdfPage : undefined}
-            customPrompts={settings.customPrompts}
+            onJumpToPage={(page) => setPdfPageJump({ page, nonce: Date.now() })}
             activeProviderId={settings.activeProviderId}
             modelProviders={settings.modelProviders}
             onSwitchProvider={(providerId) => void handleSwitchProvider(providerId)}
             notes={notes}
             focusedNoteId={focusedNoteId}
-            chatMessages={chatMessages}
             attachedContext={attachedTutorContext}
             onClearAttachedContext={() => setAttachedTutorContext(null)}
-            onChatSaved={(msg) => setChatMessages((prev) => [...prev, msg])}
-            onClearChat={() => {
-              if (!activeDoc) return
-              void window.api.clearChatMessages(activeDoc.id).then(() => setChatMessages([]))
-            }}
             onSaveNote={handleSaveNote}
             onUpdateNote={handleUpdateNote}
             onDeleteNote={handleDeleteNote}

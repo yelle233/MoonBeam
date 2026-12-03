@@ -1,6 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
-  AddChatMessageInput,
   AppSettingsUpdate,
   BanduApi,
   CreateNoteInput,
@@ -9,6 +8,7 @@ import type {
   LlmStreamEvent,
   LlmStreamRequest,
   PageRegionRect,
+  TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
 
@@ -49,9 +49,12 @@ const api: BanduApi = {
   exportNotes: (docId: string) => ipcRenderer.invoke('note:export', docId),
 
   // Chat
-  listChatMessages: (docId: string) => ipcRenderer.invoke('chat:list', docId),
-  addChatMessage: (input: AddChatMessageInput) => ipcRenderer.invoke('chat:add', input),
-  clearChatMessages: (docId: string) => ipcRenderer.invoke('chat:clear', docId),
+  listChatSessions: (docId: string) => ipcRenderer.invoke('chat:sessions', docId),
+  createChatSession: (docId: string) => ipcRenderer.invoke('chat:create', docId),
+  setChatSessionArchived: (sessionId, archived) => ipcRenderer.invoke('chat:archive', sessionId, archived),
+  deleteChatSession: (sessionId) => ipcRenderer.invoke('chat:delete', sessionId),
+  listChatMessages: (sessionId) => ipcRenderer.invoke('chat:list', sessionId),
+  startTutorChat: (req: TutorRequest) => ipcRenderer.invoke('chat:start', req),
 
   // Settings & System
   platform: process.platform,

@@ -741,7 +741,7 @@ test('Linux packaging config, AppArmor/purge maintainer scripts, and cross-platf
   )
 })
 
-test('PDF horizontal pan (#22), /models fetch (#19), active capture box (#18), and tutor full-text context (#20)', async () => {
+test('PDF horizontal pan (#22), /models fetch (#19), and active capture box (#18)', () => {
   // #22: PDF horizontal scroll & panning
   const pdfCss = fs.readFileSync(path.resolve('src/renderer/src/styles/pdf.css'), 'utf8')
   const pdfReaderSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PdfReader.tsx'), 'utf8')
@@ -770,66 +770,6 @@ test('PDF horizontal pan (#22), /models fetch (#19), active capture box (#18), a
   assert.ok(pdfReaderSrc.includes('pdf-active-capture') && pdfReaderSrc.includes('activeCaptureRects'))
   assert.ok(flowReaderSrc.includes('flowCaptureBox') && flowReaderSrc.includes('flow-active-capture'))
   assert.ok(appSrc.includes('activeCapture={') && appSrc.includes('activeCaptureBox={'))
-
-  // #20: Tutor full-text context, long-doc degradation, and zero-recall fallback
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
-  try {
-    const { buildDocumentContextForTutor, buildTutorMessages } = await server.ssrLoadModule(
-      '/src/renderer/src/engine/prompts.ts'
-    )
-    const shortChunks = [
-      { id: 'c1', docId: 'd1', chunkIndex: 0, pageNumber: 1, headingPath: '第 1 页', content: 'Attention is all you need.' },
-      { id: 'c2', docId: 'd1', chunkIndex: 1, pageNumber: 2, headingPath: '第 2 页', content: 'Self-attention connects all positions.' }
-    ]
-    const toc = [{ id: 't1', title: 'Introduction', level: 1, pageNumber: 1 }]
-
-    const fullCtx = buildDocumentContextForTutor({
-      toc,
-      allChunks: shortChunks,
-      retrievedChunks: [],
-      outlineMd: null,
-      includeFullText: true,
-      maxFullTextChars: 500
-    })
-    assert.equal(fullCtx.mode, 'full')
-    const fullJoined = fullCtx.sections.join('\n')
-    assert.ok(fullJoined.includes('【文档全文】') && fullJoined.includes('Attention is all you need.'))
-
-    const longCtx = buildDocumentContextForTutor({
-      toc,
-      allChunks: [
-        ...shortChunks,
-        { id: 'c3', docId: 'd1', chunkIndex: 2, pageNumber: 3, headingPath: '第 3 页', content: 'A'.repeat(600) }
-      ],
-      retrievedChunks: [shortChunks[1]],
-      outlineMd: '论文概要',
-      currentPage: 2,
-      includeFullText: true,
-      maxFullTextChars: 300
-    })
-    assert.equal(longCtx.mode, 'degraded')
-    const longJoined = longCtx.sections.join('\n')
-    assert.ok(longJoined.includes('【当前阅读周边正文】') && longJoined.includes('【本地全文检索召回的相关原文】'))
-
-    const fallbackMessages = buildTutorMessages({
-      docTitle: 'Paper',
-      outlineMd: null,
-      toc,
-      allChunks: shortChunks,
-      currentPage: 1,
-      includeFullText: false,
-      retrievedChunks: [],
-      history: [],
-      userQuestion: '这篇论文讲什么'
-    })
-    assert.ok(fallbackMessages[0].content.includes('【文档节选参考】') && fallbackMessages[0].content.includes('Attention is all you need.'))
-  } finally {
-    await server.close()
-  }
 })
 
 test('Resizable drawers (#24) and draggable/resizable floating right drawer (#23)', async () => {
@@ -1243,4 +1183,82 @@ test('Release retries reject extra, empty, or incompletely uploaded remote asset
     () => verifyReleaseInventory([{ ...assets[0], state: 'starter' }, ...assets.slice(1)], version, tag),
     /Missing or incomplete upload/
   )
+})
+
+test('Tutor keeps a stable document prefix and budgets long documents and conversations', async () => {
+  const { buildTutorContext, estimateMessageTokens } = await importTypeScript('../src/main/tutorContext.ts')
+  const chunks = Array.from({ length: 50 }, (_, chunkIndex) => ({
+    chunkIndex, pageNumber: chunkIndex + 1, headingPath: `Chapter ${Math.floor(chunkIndex / 5) + 1}`,
+    content: `Evidence ${chunkIndex} ` + '内容'.repeat(420)
+  }))
+  const history = Array.from({ length: 22 }, (_, i) => ({
+    id: `${i}`, role: i % 2 ? 'assistant' : 'user', content: `Turn ${i} ` + 'word '.repeat(85), quoteText: null
+  }))
+  const common = {
+    title: 'Long paper', instruction: 'Read carefully', chunks, history, includeFullText: true,
+    inputBudget: 6200, checkpoint: { summary: '', throughId: null }
+  }
+  const first = buildTutorContext({ ...common, question: 'Compare results', currentPage: 1, retrieve: () => [chunks[10]] })
+  const second = buildTutorContext({ ...common, question: 'Explain evidence', currentPage: 32, retrieve: () => [chunks[33]] })
+  assert.equal(first.mode, 'retrieval')
+  assert.equal(first.messages[0].content, second.messages[0].content)
+  assert.notEqual(first.messages.at(-1).content, second.messages.at(-1).content)
+  assert.ok(first.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) <= common.inputBudget)
+  assert.ok(first.checkpoint.throughId)
+  assert.ok(first.evidence.some((item) => item.pageNumber === 11))
+  assert.ok(second.evidence.some((item) => item.pageNumber === 34))
+  const resumed = buildTutorContext({ ...common, checkpoint: first.checkpoint, question: 'Continue', retrieve: () => [] })
+  assert.deepEqual(resumed.checkpoint, first.checkpoint)
+  const short = buildTutorContext({ ...common, chunks: chunks.slice(0, 1), history: [], question: 'Why?', retrieve: () => [] })
+  assert.equal(short.mode, 'full')
+  assert.ok(short.messages[0].content.includes(chunks[0].content))
+  const broad = buildTutorContext({ ...common, history: [], question: '概括全文', retrieve: () => [] })
+  assert.ok(broad.evidence.some((item) => item.pageNumber >= 40))
+  const noRecall = buildTutorContext({ ...common, history: [], question: 'Zebras?', currentPage: 31, retrieve: () => [] })
+  assert.ok(noRecall.evidence.some((item) => item.pageNumber === 31))
+})
+
+test('Legacy tutor messages migrate once and independent sessions resume after reopening SQLite', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const legacy = new DatabaseSync(':memory:')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-tutor-'))
+  const dbPath = path.join(root, 'library.db')
+  let library
+  try {
+    legacy.exec(`ATTACH DATABASE '${dbPath.replaceAll("'", "''")}' AS fixture;
+      CREATE TABLE fixture.documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, format TEXT NOT NULL,
+        file_path TEXT, file_hash TEXT NOT NULL, outline_md TEXT, last_scroll_pos REAL DEFAULT 0,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO fixture.documents VALUES ('doc', 'Legacy', 'pdf', 'files/doc.pdf', 'revision', NULL, 0, 1, 1);
+      CREATE TABLE fixture.chat_messages (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        role TEXT NOT NULL, content TEXT NOT NULL, quote_text TEXT, image_path TEXT, sources_json TEXT, created_at INTEGER NOT NULL);
+      INSERT INTO fixture.chat_messages VALUES ('legacy', 'doc', 'user', 'Original question', NULL, NULL, NULL, 2);`)
+    legacy.exec('DETACH DATABASE fixture')
+    library = new LibraryDatabase(dbPath, root)
+    const [imported] = library.listChatSessions('doc')
+    assert.equal(imported.documentVersion, 'revision')
+    assert.equal(library.listChatMessages(imported.id)[0].id, 'legacy')
+    const fresh = library.createChatSession('doc')
+    assert.deepEqual(library.listChatMessages(fresh.id), [])
+    const question = library.addChatMessage({ sessionId: fresh.id, role: 'user', content: 'New question' })
+    const answer = library.addChatMessage({ sessionId: fresh.id, role: 'assistant', content: 'New answer' })
+    assert.equal(question.docId, 'doc')
+    library.saveChatCheckpoint(fresh.id, { summary: 'Prior discussion', throughId: answer.id })
+    library.setChatSessionArchived(imported.id, true)
+    library.close()
+    library = new LibraryDatabase(dbPath, root)
+    assert.equal(library.listChatSessions('doc').length, 2)
+    assert.ok(library.getChatSession(imported.id).archivedAt)
+    assert.equal(library.getChatSession(fresh.id).checkpoint.summary, 'Prior discussion')
+    assert.equal(library.listChatMessages(fresh.id).length, 2)
+    assert.throws(() => library.addChatMessage({ sessionId: imported.id, role: 'user', content: 'Archived' }), /归档/)
+    library.setChatSessionArchived(imported.id, false)
+    library.deleteChatSession(imported.id)
+    assert.deepEqual(library.listChatMessages(imported.id), [])
+    assert.equal(library.listChatMessages(fresh.id).length, 2)
+  } finally {
+    legacy.close()
+    library?.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

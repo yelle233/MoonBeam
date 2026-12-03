@@ -4,7 +4,11 @@ import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type {
   AddChatMessageInput,
+  ChatCheckpoint,
   ChatMessage,
+  ChatSession,
+  DocumentEvidence,
+  LlmUsage,
   CreateNoteInput,
   DocChunk,
   DocChunkInput,
@@ -61,7 +65,21 @@ interface RawNoteRow {
   updated_at: number
 }
 
+interface RawSessionRow {
+  id: string
+  doc_id: string
+  document_version: string
+  title: string
+  updated_at: number
+  archived_at: number | null
+  summary: string
+  through_id: string | null
+}
+
 interface RawChatRow {
+  session_id: string
+  evidence_json: string | null
+  usage_json: string | null
   id: string
   doc_id: string
   role: string
@@ -129,10 +147,25 @@ function mapNote(row: RawNoteRow): NoteRecord {
   }
 }
 
+function mapSession(row: RawSessionRow): ChatSession {
+  return {
+    id: row.id,
+    docId: row.doc_id,
+    documentVersion: row.document_version,
+    title: row.title,
+    updatedAt: row.updated_at,
+    archivedAt: row.archived_at,
+    checkpoint: { summary: row.summary, throughId: row.through_id }
+  }
+}
+
 function mapChat(row: RawChatRow): ChatMessage {
   return {
     id: row.id,
     docId: row.doc_id,
+    sessionId: row.session_id,
+    evidence: safeJsonParse<DocumentEvidence[]>(row.evidence_json, []),
+    usage: safeJsonParse<LlmUsage | null>(row.usage_json, null),
     role: row.role === 'assistant' ? 'assistant' : 'user',
     content: row.content,
     quoteText: row.quote_text,
@@ -235,6 +268,18 @@ export class LibraryDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_notes_doc ON notes(doc_id, created_at);
 
+      CREATE TABLE IF NOT EXISTS chat_sessions (
+        id TEXT PRIMARY KEY,
+        doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        document_version TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL,
+        archived_at INTEGER,
+        summary TEXT NOT NULL DEFAULT '',
+        through_id TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_chat_sessions_doc ON chat_sessions(doc_id, updated_at);
+
       CREATE TABLE IF NOT EXISTS chat_messages (
         id TEXT PRIMARY KEY,
         doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
@@ -264,6 +309,32 @@ export class LibraryDatabase {
     const noteColumns = this.db.prepare('PRAGMA table_info(notes)').all()
     if (!noteColumns.some((column) => column.name === 'mark_style')) {
       this.db.exec("ALTER TABLE notes ADD COLUMN mark_style TEXT NOT NULL DEFAULT 'highlight'")
+    }
+    this.db.exec('BEGIN')
+    try {
+      const chatColumns = this.db.prepare('PRAGMA table_info(chat_messages)').all()
+      if (!chatColumns.some((column) => column.name === 'session_id')) {
+        this.db.exec(`
+          ALTER TABLE chat_messages ADD COLUMN session_id TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE;
+          INSERT INTO chat_sessions (id, doc_id, document_version, title, updated_at)
+            SELECT 'legacy:' || chat_messages.doc_id, chat_messages.doc_id, COALESCE(documents.file_hash, ''),
+              '原有对话', MAX(chat_messages.created_at)
+            FROM chat_messages JOIN documents ON documents.id = chat_messages.doc_id
+            GROUP BY chat_messages.doc_id;
+          UPDATE chat_messages SET session_id = 'legacy:' || doc_id;
+        `)
+      }
+      if (!chatColumns.some((column) => column.name === 'evidence_json')) {
+        this.db.exec('ALTER TABLE chat_messages ADD COLUMN evidence_json TEXT')
+      }
+      if (!chatColumns.some((column) => column.name === 'usage_json')) {
+        this.db.exec('ALTER TABLE chat_messages ADD COLUMN usage_json TEXT')
+      }
+      this.db.exec('CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)')
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
     }
   }
 
@@ -624,38 +695,89 @@ export class LibraryDatabase {
     this.db.prepare('DELETE FROM notes WHERE id = ?').run(noteId)
   }
 
-  listChatMessages(docId: string): ChatMessage[] {
+  listChatSessions(docId: string): ChatSession[] {
+    const rows = this.db.prepare(`SELECT * FROM chat_sessions WHERE doc_id = ?
+      ORDER BY archived_at IS NOT NULL, updated_at DESC, rowid DESC`).all(docId) as unknown as RawSessionRow[]
+    return rows.map(mapSession)
+  }
+
+  getChatSession(sessionId: string): ChatSession | null {
+    const row = this.db.prepare('SELECT * FROM chat_sessions WHERE id = ?')
+      .get(sessionId) as unknown as RawSessionRow | undefined
+    return row ? mapSession(row) : null
+  }
+
+  createChatSession(docId: string): ChatSession {
+    const doc = this.getDocument(docId)
+    if (!doc) throw new Error('找不到会话对应的文档。')
+    const id = crypto.randomUUID()
+    this.db.prepare('INSERT INTO chat_sessions (id, doc_id, document_version, updated_at) VALUES (?, ?, ?, ?)')
+      .run(id, docId, doc.fileHash, Date.now())
+    return this.getChatSession(id)!
+  }
+
+  setChatSessionArchived(sessionId: string, archived: boolean): void {
+    this.db.prepare('UPDATE chat_sessions SET archived_at = ?, updated_at = ? WHERE id = ?')
+      .run(archived ? Date.now() : null, Date.now(), sessionId)
+  }
+
+  deleteChatSession(sessionId: string): void {
+    const captures = this.db.prepare(`SELECT DISTINCT image_path FROM chat_messages
+      WHERE session_id = ? AND image_path IS NOT NULL`).all(sessionId) as Array<{ image_path: string }>
+    this.db.prepare('DELETE FROM chat_sessions WHERE id = ?').run(sessionId)
+    const stillUsed = this.db.prepare(`SELECT 1 FROM chat_messages WHERE image_path = ?
+      UNION ALL SELECT 1 FROM notes WHERE image_path = ? LIMIT 1`)
+    const captureDir = path.join(this.rootDir, 'captures')
+    for (const { image_path: imagePath } of captures) {
+      if (stillUsed.get(imagePath, imagePath)) continue
+      const target = path.resolve(this.rootDir, imagePath)
+      const relative = path.relative(captureDir, target)
+      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue
+      try {
+        fs.unlinkSync(target)
+      } catch {
+        // The session has been deleted even if its optional capture is missing or locked.
+      }
+    }
+  }
+
+  listChatMessages(sessionId: string): ChatMessage[] {
     const rows = this.db
-      .prepare('SELECT * FROM chat_messages WHERE doc_id = ? ORDER BY created_at ASC')
-      .all(docId) as unknown as RawChatRow[]
+      .prepare('SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC')
+      .all(sessionId) as unknown as RawChatRow[]
     return rows.map(mapChat)
   }
 
   addChatMessage(input: AddChatMessageInput): ChatMessage {
+    const session = this.getChatSession(input.sessionId)
+    if (!session || session.archivedAt != null) throw new Error('会话已归档或删除。')
     const id = crypto.randomUUID()
     const now = Date.now()
-    this.db
-      .prepare(
-        `INSERT INTO chat_messages (id, doc_id, role, content, quote_text, image_path, sources_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
-        id,
-        input.docId,
-        input.role,
-        input.content,
-        input.quoteText ?? null,
-        input.imagePath ?? null,
-        input.sources && input.sources.length > 0 ? JSON.stringify(input.sources) : null,
+    const title = input.role === 'user' ? Array.from(input.content.replace(/\s+/g, ' ')).slice(0, 32).join('') : ''
+    this.db.exec('BEGIN')
+    try {
+      this.db.prepare(`INSERT INTO chat_messages
+        (id, doc_id, session_id, role, content, quote_text, image_path, sources_json, evidence_json, usage_json, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        id, session.docId, session.id, input.role, input.content, input.quoteText ?? null, input.imagePath ?? null,
+        input.sources?.length ? JSON.stringify(input.sources) : null,
+        input.evidence?.length ? JSON.stringify(input.evidence) : null,
+        input.usage ? JSON.stringify(input.usage) : null,
         now
       )
-    const row = this.db
-      .prepare('SELECT * FROM chat_messages WHERE id = ?')
-      .get(id) as unknown as RawChatRow
+      this.db.prepare("UPDATE chat_sessions SET updated_at = ?, title = COALESCE(NULLIF(title, ''), ?) WHERE id = ?")
+        .run(now, title, session.id)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    const row = this.db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id) as unknown as RawChatRow
     return mapChat(row)
   }
 
-  clearChatMessages(docId: string): void {
-    this.db.prepare('DELETE FROM chat_messages WHERE doc_id = ?').run(docId)
+  saveChatCheckpoint(sessionId: string, checkpoint: ChatCheckpoint): void {
+    this.db.prepare('UPDATE chat_sessions SET summary = ?, through_id = ? WHERE id = ? AND archived_at IS NULL')
+      .run(checkpoint.summary, checkpoint.throughId, sessionId)
   }
 }

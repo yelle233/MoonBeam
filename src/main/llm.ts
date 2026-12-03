@@ -5,11 +5,13 @@ import type {
   FetchModelsResult,
   LlmStreamEvent,
   LlmStreamRequest,
+  LlmUsage,
   SearchSource,
   TestConnectionResult
 } from '../shared/types'
 import { performWebSearch } from './search'
 import type { SettingsStore } from './settings'
+import { clipText } from './tutorContext'
 
 type ContentPart =
   | { type: 'text'; text: string }
@@ -62,6 +64,20 @@ function formatHttpError(status: number, bodyText: string, hasImage: boolean): s
   }
   const snippet = bodyText.trim().slice(0, 240)
   return `模型接口返回错误 (${status})${snippet ? `：${snippet}` : ''}`
+}
+
+function parseUsage(value: unknown): LlmUsage | undefined {
+  if (typeof value !== 'object' || value == null) return undefined
+  const raw = value as Record<string, unknown>
+  const count = (item: unknown) => typeof item === 'number' && Number.isSafeInteger(item) && item >= 0 ? item : null
+  const inputTokens = count(raw.prompt_tokens)
+  if (inputTokens == null) return undefined
+  const details = raw.prompt_tokens_details as { cached_tokens?: unknown } | undefined
+  return {
+    inputTokens,
+    cachedInputTokens: count(details?.cached_tokens) ?? count(raw.prompt_cache_hit_tokens),
+    outputTokens: count(raw.completion_tokens)
+  }
 }
 
 export class LlmGateway {
@@ -180,11 +196,12 @@ export class LlmGateway {
         const searchInstruction =
           `以下是联网检索到的外部参考资料，请结合这些资料补充说明，并在回答末尾用 Markdown 列出可点击引用 [来源标题](URL)：\n\n${formatted}`
 
+        const content = req.webContextBytes == null ? searchInstruction : clipText(searchInstruction, req.webContextBytes)
         const lastIdx = openAiMessages.length - 1
         if (lastIdx >= 0 && openAiMessages[lastIdx].role === 'user') {
-          openAiMessages.splice(lastIdx, 0, { role: 'system', content: searchInstruction })
+          openAiMessages.splice(lastIdx, 0, { role: 'system', content })
         } else {
-          openAiMessages.push({ role: 'system', content: searchInstruction })
+          openAiMessages.push({ role: 'system', content })
         }
       }
 
@@ -220,6 +237,8 @@ export class LlmGateway {
           model: targetModel,
           messages: openAiMessages,
           stream: true,
+          ...(req.usageRequested && /^https:\/\/api\.openai\.com\//i.test(url)
+            ? { stream_options: { include_usage: true } } : {}),
           temperature: req.temperature ?? cfg.temperature ?? 0.35,
           ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {})
         }),
@@ -249,6 +268,8 @@ export class LlmGateway {
       const decoder = new TextDecoder('utf-8')
       let buffer = ''
       let fullText = ''
+      let usage: LlmUsage | undefined
+      let receivedFinish = false
 
       while (true) {
         const { done, value } = await reader.read()
@@ -265,7 +286,7 @@ export class LlmGateway {
 
           const dataStr = line.slice(5).trim()
           if (dataStr === '[DONE]') {
-            emit({ requestId: req.requestId, type: 'done', fullText, sources })
+            emit({ requestId: req.requestId, type: 'done', fullText, sources, usage })
             return
           }
 
@@ -274,9 +295,13 @@ export class LlmGateway {
               choices?: Array<{
                 delta?: { content?: string; reasoning_content?: string }
                 message?: { content?: string }
+                finish_reason?: string | null
               }>
               error?: { message?: string }
+              usage?: unknown
             }
+            usage = parseUsage(parsed.usage) ?? usage
+            if (parsed.choices?.[0]?.finish_reason) receivedFinish = true
             if (parsed.error?.message) {
               emit({ requestId: req.requestId, type: 'error', error: parsed.error.message })
               return
@@ -293,7 +318,12 @@ export class LlmGateway {
         }
       }
 
-      emit({ requestId: req.requestId, type: 'done', fullText, sources })
+      if (controller.signal.aborted) return
+      if (req.usageRequested && !receivedFinish) {
+        emit({ requestId: req.requestId, type: 'error', error: '回答在完成前中断，请重试。' })
+        return
+      }
+      emit({ requestId: req.requestId, type: 'done', fullText, sources, usage })
     } catch (err) {
       if (controller.signal.aborted) {
         return
