@@ -12,7 +12,7 @@ import type {
 } from '../shared/types'
 import { performWebSearch } from './search'
 import type { SettingsStore } from './settings'
-import { clipText, estimateMessageTokens } from './tutorContext'
+import { clipTokens, estimateMessageTokens } from './tutorContext'
 
 function buildCompletionsUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '')
@@ -58,6 +58,19 @@ function formatHttpError(status: number, bodyText: string, hasImage: boolean): s
   return `模型接口返回错误 (${status})${snippet ? `：${snippet}` : ''}`
 }
 
+function isUnsupportedStreamOptionsError(status: number, bodyText: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const lower = bodyText.toLowerCase()
+  return (
+    lower.includes('stream_options') ||
+    lower.includes('include_usage') ||
+    lower.includes('extra_forbidden') ||
+    lower.includes('additional properties are not allowed') ||
+    lower.includes('unknown field') ||
+    lower.includes('unrecognized')
+  )
+}
+
 function parseUsage(value: unknown): LlmUsage | undefined {
   if (typeof value !== 'object' || value == null) return undefined
   const raw = value as Record<string, unknown>
@@ -67,7 +80,7 @@ function parseUsage(value: unknown): LlmUsage | undefined {
   const details = raw.prompt_tokens_details as { cached_tokens?: unknown } | undefined
   return {
     inputTokens,
-    cachedInputTokens: count(details?.cached_tokens) ?? count(raw.prompt_cache_hit_tokens),
+    cachedInputTokens: count(details?.cached_tokens) ?? count(raw.prompt_cache_hit_tokens) ?? count(raw.cache_read_input_tokens),
     outputTokens: count(raw.completion_tokens)
   }
 }
@@ -76,6 +89,7 @@ export class LlmGateway {
   private settingsStore: SettingsStore
   private rootDir: string
   private activeRequests = new Map<string, AbortController>()
+  private unsupportedStreamOptionsUrls = new Set<string>()
 
   constructor(settingsStore: SettingsStore, rootDir: string) {
     this.settingsStore = settingsStore
@@ -189,7 +203,7 @@ export class LlmGateway {
         const searchInstruction =
           `以下是联网检索到的外部参考资料，请结合这些资料补充说明，并在回答末尾用 Markdown 列出可点击引用 [来源标题](URL)：\n\n${formatted}`
 
-        const content = req.webContextBytes == null ? searchInstruction : clipText(searchInstruction, req.webContextBytes)
+        const content = req.webContextBytes == null ? searchInstruction : clipTokens(searchInstruction, req.webContextBytes)
         const lastIdx = openAiMessages.length - 1
         if (lastIdx >= 0 && openAiMessages[lastIdx].role === 'user') {
           openAiMessages.splice(lastIdx, 0, { role: 'system', content })
@@ -236,29 +250,49 @@ export class LlmGateway {
       }
 
       const effectiveMaxTokens = req.maxTokens ?? cfg.maxTokens ?? undefined
-      const resp = await fetch(url, {
+      const makeBody = (withStreamOptions: boolean) => JSON.stringify({
+        model: targetModel,
+        messages: openAiMessages,
+        stream: true,
+        ...(withStreamOptions ? { stream_options: { include_usage: true } } : {}),
+        temperature: req.temperature ?? cfg.temperature ?? 0.35,
+        ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {})
+      })
+      const includeStreamOptions = Boolean(req.usageRequested) && !this.unsupportedStreamOptionsUrls.has(url)
+      let resp = await fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          model: targetModel,
-          messages: openAiMessages,
-          stream: true,
-          ...(req.usageRequested && /^https:\/\/api\.openai\.com\//i.test(url)
-            ? { stream_options: { include_usage: true } } : {}),
-          temperature: req.temperature ?? cfg.temperature ?? 0.35,
-          ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {})
-        }),
+        body: makeBody(includeStreamOptions),
         signal: controller.signal
       })
 
       if (!resp.ok) {
-        const errText = await resp.text().catch(() => '')
-        emit({
-          requestId: req.requestId,
-          type: 'error',
-          error: formatHttpError(resp.status, errText, hasImage)
-        })
-        return
+        let errText = await resp.text().catch(() => '')
+        if (includeStreamOptions && isUnsupportedStreamOptionsError(resp.status, errText)) {
+          this.unsupportedStreamOptionsUrls.add(url)
+          resp = await fetch(url, {
+            method: 'POST',
+            headers,
+            body: makeBody(false),
+            signal: controller.signal
+          })
+          if (!resp.ok) {
+            errText = await resp.text().catch(() => '')
+            emit({
+              requestId: req.requestId,
+              type: 'error',
+              error: formatHttpError(resp.status, errText, hasImage)
+            })
+            return
+          }
+        } else {
+          emit({
+            requestId: req.requestId,
+            type: 'error',
+            error: formatHttpError(resp.status, errText, hasImage)
+          })
+          return
+        }
       }
 
       if (!resp.body) {

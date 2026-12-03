@@ -62,7 +62,7 @@ export class TutorChat {
         doc.format === 'pdf' && this.db.getPdfIndexNextPage(doc.id) > 1
       ])).digest('hex')
       const saved = this.db.getTutorReplay(session.id)
-      const document = this.db.getTutorChunks(doc.id, req.includeFullText, Math.floor(budget.inputBudget * 0.55))
+      const document = this.db.getTutorChunks(doc.id, req.includeFullText, Math.floor(budget.inputBudget * 0.55) * 4)
       const { messages, checkpoint, evidence, newEvidence, mode, reused } = buildTutorContext({
         title: doc.title,
         instruction,
@@ -134,10 +134,22 @@ export class TutorChat {
         }
         emit(event)
       }, (wire) => {
-        // Do not persist or resend screenshot data across turns. Text and web evidence replay exactly.
-        if (!req.imagePath && wire.every((message) => typeof message.content === 'string')) {
-          prepared = wire.map((message) => ({ role: message.role, content: message.content as string }))
-        }
+        // Persist text-only replay so screenshot turns never store or resend base64 image data,
+        // while keeping the preceding wire prefix and subsequent follow-up turns cache-stable.
+        prepared = wire.map((message) => {
+          if (typeof message.content === 'string') {
+            return { role: message.role, content: message.content }
+          }
+          const textParts = message.content
+            .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
+            .map((part) => part.text)
+            .join('\n')
+          const hasImagePart = message.content.some((part) => part.type === 'image_url')
+          const content = hasImagePart
+            ? `${textParts}${textParts ? '\n\n' : ''}（本轮曾附带框选截图，后续轮次不再重发图片数据）`
+            : textParts
+          return { role: message.role, content }
+        })
       })
     } catch (error) {
       if (this.active.get(req.requestId) === req.sessionId) fail(error)

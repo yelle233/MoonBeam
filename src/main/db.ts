@@ -597,7 +597,7 @@ export class LibraryDatabase {
   getTutorChunks(docId: string, requestFullText: boolean, maxBytes: number): { chunks: DocChunk[]; allowFullText: boolean } {
     const progress = this.db.prepare('SELECT next_page, total_pages FROM pdf_index_progress WHERE doc_id = ?').get(docId)
     const complete = !progress || (progress.total_pages != null && Number(progress.next_page) > Number(progress.total_pages))
-    const large = this.db.prepare('SELECT 1 FROM doc_chunks WHERE doc_id = ? LIMIT 1 OFFSET 48').get(docId)
+    const large = this.db.prepare('SELECT 1 FROM doc_chunks WHERE doc_id = ? LIMIT 1 OFFSET 240').get(docId)
     if (requestFullText && complete && !large) {
       const size = this.db.prepare(`SELECT COALESCE(sum(length(CAST(content AS BLOB)) +
         COALESCE(length(CAST(heading_path AS BLOB)), 0) + 48), 0) AS bytes FROM doc_chunks WHERE doc_id = ?`).get(docId)

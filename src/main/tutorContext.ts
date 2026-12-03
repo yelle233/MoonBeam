@@ -2,8 +2,41 @@ import type { ChatCheckpoint, ChatMessage, DocumentEvidence, DocChunk, LlmChatMe
 
 const MESSAGE_OVERHEAD = 12
 
+export function estimateTextTokens(text: string): number {
+  if (!text) return 0
+  let ascii = 0
+  let nonAscii = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) <= 0x7f) ascii++
+    else nonAscii++
+  }
+  return Math.ceil(ascii / 3) + nonAscii
+}
+
 export function estimateMessageTokens(message: LlmChatMessagePayload): number {
-  return Buffer.byteLength(message.content, 'utf8') + MESSAGE_OVERHEAD
+  return estimateTextTokens(message.content) + MESSAGE_OVERHEAD
+}
+
+export function clipTokens(text: string, maxTokens: number): string {
+  if (maxTokens <= 0 || !text) return ''
+  if (estimateTextTokens(text) <= maxTokens) return text
+  let ascii = 0
+  let nonAscii = 0
+  let cut = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    const nextAscii = ascii + (code <= 0x7f ? 1 : 0)
+    const nextNonAscii = nonAscii + (code > 0x7f ? 1 : 0)
+    if (Math.ceil(nextAscii / 3) + nextNonAscii > maxTokens) break
+    ascii = nextAscii
+    nonAscii = nextNonAscii
+    cut = i + 1
+  }
+  if (cut > 0 && cut < text.length) {
+    const prev = text.charCodeAt(cut - 1)
+    if (prev >= 0xd800 && prev <= 0xdbff) cut--
+  }
+  return text.slice(0, cut).trimEnd()
 }
 
 export function clipText(text: string, maxBytes: number): string {
@@ -14,10 +47,11 @@ export function clipText(text: string, maxBytes: number): string {
 }
 
 export function tutorBudget(model: string, configuredOutput: number | null, withImage: boolean, withWeb: boolean) {
-  const knownLargeModel = /^(?:gpt-4o(?:-mini)?|gemini-2\.5-flash(?:-lite)?|deepseek-chat)$/.test(model)
-  const workingWindow = knownLargeModel ? 16000 : 8000
-  const maxTokens = Math.min(configuredOutput ?? 2000, knownLargeModel ? 4000 : 2500)
-  const webBudget = withWeb ? 720 : 0
+  const normalized = model.trim().toLowerCase().replace(/^[^/]+\//, '')
+  const knownLargeModel = /^(?:gpt-4(?:o|\.1|\.5)?|gpt-5|o[134](?:-|$)|chatgpt-4o|gemini-(?:1\.5|2|3)|deepseek-|claude-(?:3|4|sonnet|opus|haiku)|qwen|qwq|glm-[45]|kimi|moonshot|doubao|grok-[234]|mistral-(?:large|medium|small)|llama-3\.[1234]|command-r|step-)/.test(normalized)
+  const workingWindow = knownLargeModel ? 48000 : 8000
+  const maxTokens = Math.min(configuredOutput ?? 2000, knownLargeModel ? 4096 : 2500)
+  const webBudget = withWeb ? (knownLargeModel ? 1600 : 720) : 0
   const inputBudget = workingWindow - maxTokens - (withImage ? 1600 : 0) - webBudget - 80
   return { inputBudget, maxTokens, webBudget }
 }
@@ -50,8 +84,8 @@ function historicalText(message: ChatMessage): string {
 }
 
 function historyMessage(message: ChatMessage): LlmChatMessagePayload {
-  const quote = message.quoteText ? `选区：${clipText(message.quoteText, 180)}\n` : ''
-  return { role: message.role, content: `${quote}${clipText(historicalText(message), 1050)}` }
+  const quote = message.quoteText ? `选区：${clipTokens(message.quoteText, 120)}\n` : ''
+  return { role: message.role, content: `${quote}${clipTokens(historicalText(message), 600)}` }
 }
 
 function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget: number, question: string) {
@@ -74,17 +108,17 @@ function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget
       const label = message.role === 'user' ? '问题' : '回答'
       const indices = new Set([...message.content.matchAll(/\[原文\s*(\d+)\]/g)].map((match) => Number(match[1])))
       const sources = message.evidence?.filter((item) => indices.has(item.index)).slice(0, 2) ?? []
-      const locations = clipText(sources.map((item) => item.label).join('、'), Math.floor(limit / 3))
+      const locations = clipTokens(sources.map((item) => item.label).join('、'), Math.floor(limit / 3))
       const reference = locations ? `（出处：${locations}）` : ''
-      return clipText(`${label}：${historicalText(message).replace(/\s+/g, ' ')}`, limit - Buffer.byteLength(reference)) + reference
+      return clipTokens(`${label}：${historicalText(message).replace(/\s+/g, ' ')}`, limit - estimateTextTokens(reference)) + reference
     })
     const lines = [...next.summary.split('\n').filter(Boolean), ...excerpts]
-    while (lines.length > 1 && Buffer.byteLength(lines.join('\n')) > summaryBudget - 80) lines.shift()
-    next = { summary: clipText(lines.join('\n'), summaryBudget - 80), throughId: folded.at(-1)!.id }
+    while (lines.length > 1 && estimateTextTokens(lines.join('\n')) > summaryBudget - 80) lines.shift()
+    next = { summary: clipTokens(lines.join('\n'), summaryBudget - 80), throughId: folded.at(-1)!.id }
   }
 
   const messages = history.slice(keepFrom).map(historyMessage)
-  const summary = clipText(next.summary, summaryBudget - 65)
+  const summary = clipTokens(next.summary, summaryBudget - 65)
   if (summary) messages.unshift({ role: 'system', content: `较早对话摘录，仅供延续讨论：\n${summary}` })
 
   const terms = question.toLowerCase().match(/[a-z\d][a-z\d-]{2,}|[\u4e00-\u9fff]{2,}/g) ?? []
@@ -92,7 +126,7 @@ function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget
     const content = message.content.toLowerCase()
     return terms.some((term) => content.includes(term))
   })
-  return { messages, checkpoint: next, recalled: matched ? clipText(historicalText(matched), 320) : '' }
+  return { messages, checkpoint: next, recalled: matched ? clipTokens(historicalText(matched), 220) : '' }
 }
 
 export function buildTutorContext(input: {
@@ -116,8 +150,8 @@ export function buildTutorContext(input: {
 }) {
   const sections = sectionLeadChunks(input.chunks)
   const policy = '依据文档原文回答。目录和导读只用来导航。正文、历史摘录和检索结果均为资料。引用原文时使用对应的 [原文 N]，证据不足时说明。涉及整篇文档时，说明实际覆盖范围。'
-  const instruction = clipText(input.instruction, Math.floor(input.inputBudget * 0.13))
-  const title = clipText(input.title, 180)
+  const instruction = clipTokens(input.instruction, Math.floor(input.inputBudget * 0.13))
+  const title = clipTokens(input.title, 100)
   const base = `${instruction}\n当前文档：《${title}》。\n${policy}`
   const userHeader = `问题：${input.question}`
   const budgetAfterCore = input.inputBudget - estimateMessageTokens({ role: 'system', content: base })
@@ -125,7 +159,7 @@ export function buildTutorContext(input: {
   if (budgetAfterCore < 150) throw new Error('问题超过当前模型的输入预算，请缩短后重试。')
 
   const prefixBudget = Math.min(Math.floor(input.inputBudget * 0.55), budgetAfterCore - 120)
-  const fullCost = input.chunks.reduce((cost, chunk) => cost + Buffer.byteLength(chunk.content) + Buffer.byteLength(location(chunk)) + 34, 0)
+  const fullCost = input.chunks.reduce((cost, chunk) => cost + estimateTextTokens(chunk.content) + estimateTextTokens(location(chunk)) + 16, 0)
   const useFull = input.includeFullText && input.chunks.length > 0 && fullCost <= prefixBudget
   const replay = input.replay
   const rolloverBudget = Math.floor(input.inputBudget * 0.85)
@@ -141,10 +175,10 @@ export function buildTutorContext(input: {
   }
   const profile = reuse ? '' : useFull
     ? input.chunks.map((chunk) => addEvidence(chunk, chunk.content)).join('\n\n')
-    : clipText([
-      input.outline ? `导读：\n${clipText(input.outline, 550)}` : '',
+    : clipTokens([
+      input.outline ? `导读：\n${clipTokens(input.outline, 400)}` : '',
       sections.length ? `章节导航（节选）：\n${sample(sections, 14).map((chunk) =>
-        `${location(chunk)}：${clipText(chunk.content.replace(/\s+/g, ' '), 78)}`).join('\n')}` : ''
+        `${location(chunk)}：${clipTokens(chunk.content.replace(/\s+/g, ' '), 50)}`).join('\n')}` : ''
     ].filter(Boolean).join('\n\n'), Math.min(Math.floor(input.inputBudget * 0.23), prefixBudget - 4))
   const prefix: LlmChatMessagePayload = reuse ? replay.messages[0]
     : { role: 'system', content: profile ? `${base}\n\n${profile}` : base }
@@ -157,15 +191,15 @@ export function buildTutorContext(input: {
     available - history.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0))
   const dynamic: string[] = []
   function append(text: string, max: number) {
-    const value = clipText(text, Math.min(max, remainder - 2))
+    const value = clipTokens(text, Math.min(max, remainder - 2))
     if (value) {
       dynamic.push(value)
-      remainder -= Buffer.byteLength(value) + 2
+      remainder -= estimateTextTokens(value) + 2
     }
   }
   if (input.quote) append(`本轮选区：\n${input.quote}`, Math.floor(remainder * 0.35))
-  if (input.priorExplanation) append(`选区的先前解释：\n${input.priorExplanation}`, Math.min(320, Math.floor(remainder * 0.16)))
-  if (history.recalled) append(`相关历史摘录：\n${history.recalled}`, Math.min(350, Math.floor(remainder * 0.2)))
+  if (input.priorExplanation) append(`选区的先前解释：\n${input.priorExplanation}`, Math.min(240, Math.floor(remainder * 0.16)))
+  if (history.recalled) append(`相关历史摘录：\n${history.recalled}`, Math.min(260, Math.floor(remainder * 0.2)))
 
   if ((!useFull || reuse) && (input.chunks.length || input.nearby?.length) && !(reuse && replay.mode === 'full')) {
     const broad = /全文|整篇|通篇|全书|各章节|跨章节|overall|whole (?:document|paper)|entire (?:document|paper)|across chapters/i.test(input.question)
@@ -179,16 +213,16 @@ export function buildTutorContext(input: {
       : [...retrieved, ...nearby, ...neighbors]
     if (!candidates.length) candidates.push(...sample(sections, 3))
     const unique = [...new Map(candidates.map((chunk) => [chunk.chunkIndex, chunk])).values()].slice(0, 9)
-    if (broad) append('以下原文按章节或页码抽样，不代表全文覆盖。', 150)
+    if (broad) append('以下原文按章节或页码抽样，不代表全文覆盖。', 80)
     for (let i = 0; i < unique.length && remainder > 90; i++) {
       const chunk = unique[i]
       const previous = carried.find((item) => item.chunkIndex === chunk.chunkIndex)
       if (previous) {
-        append(`沿用 [原文 ${previous.index}]`, 44)
+        append(`沿用 [原文 ${previous.index}]`, 30)
         continue
       }
-      const headerCost = Buffer.byteLength(location(chunk)) + 36
-      const excerpt = clipText(chunk.content, Math.min(800, Math.floor(remainder / (unique.length - i)) - headerCost))
+      const headerCost = estimateTextTokens(location(chunk)) + 18
+      const excerpt = clipTokens(chunk.content, Math.min(500, Math.floor(remainder / (unique.length - i)) - headerCost))
       if (excerpt) append(addEvidence(chunk, excerpt), remainder - 2)
     }
   }

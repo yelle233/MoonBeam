@@ -1391,3 +1391,169 @@ test('PDF batch index resumes, keeps page references, and never returns an overs
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Tutor estimates tokens without UTF-8 byte inflation and keeps 20KB multi-chunk docs in full-text mode', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { buildTutorContext, clipTokens, estimateTextTokens, tutorBudget } = await importTypeScript('../src/main/tutorContext.ts')
+  assert.ok(tutorBudget('deepseek-flash', null, false, false).inputBudget > 40_000)
+  assert.ok(tutorBudget('openai/gpt-4o', null, false, false).inputBudget > 40_000)
+  assert.ok(tutorBudget('fixture', null, false, false).inputBudget < 8_000)
+
+  const chineseSample = '深度缓存与上下文窗口预算测试。'.repeat(440) // ~20KB UTF-8, ~6.6K chars
+  assert.ok(Buffer.byteLength(chineseSample, 'utf8') > 18_000)
+  assert.ok(estimateTextTokens(chineseSample) < 8_000)
+  assert.ok(estimateTextTokens(clipTokens(chineseSample, 120)) <= 120)
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-fulltext-budget-'))
+  const dbPath = path.join(root, 'library.sqlite')
+  const db = new LibraryDatabase(dbPath, root)
+  try {
+    const doc = db.insertDocument({ id: 'md-60', title: 'Large Markdown', format: 'markdown', filePath: 'files/doc.md', fileHash: 'm1' })
+    const chunks = Array.from({ length: 60 }, (_, chunkIndex) => ({
+      chunkIndex, pageNumber: null, headingPath: `Section ${Math.floor(chunkIndex / 5) + 1}`,
+      content: `第 ${chunkIndex + 1} 段：` + '文档正文内容验证前缀缓存命中。'.repeat(8)
+    }))
+    db.replaceChunks(doc.id, chunks)
+    const budget = tutorBudget('deepseek-flash', null, false, false)
+    const fetched = db.getTutorChunks(doc.id, true, Math.floor(budget.inputBudget * 0.55) * 4)
+    assert.equal(fetched.allowFullText, true)
+    assert.equal(fetched.chunks.length, 60)
+
+    const result = buildTutorContext({
+      title: doc.title, instruction: 'Read carefully', chunks: fetched.chunks, history: [],
+      includeFullText: fetched.allowFullText, inputBudget: budget.inputBudget,
+      checkpoint: { summary: '', throughId: null }, question: '总结全篇要点', retrieve: () => []
+    })
+    assert.equal(result.mode, 'full')
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Screenshot turns preserve TutorReplay text prefix without persisting base64 image payloads', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-image-replay-'))
+  const dbPath = path.join(root, 'library.db')
+  const originalFetch = globalThis.fetch
+  let db
+  try {
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const { DEFAULT_PROMPTS } = await server.ssrLoadModule('/src/shared/defaultPrompts.ts')
+    const capturesDir = path.join(root, 'captures')
+    fs.mkdirSync(capturesDir, { recursive: true })
+    fs.writeFileSync(path.join(capturesDir, 'crop.png'), Buffer.from('fake-png-binary-payload'))
+
+    const config = { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', apiKey: 'test-key', maxTokens: null }
+    const settings = { getRuntimeConfig: () => config, getPublicSettings: () => ({ customPrompts: DEFAULT_PROMPTS }) }
+    const requests = []
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body))
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: `Answer ${requests.length}` }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    }
+
+    db = new LibraryDatabase(dbPath, root)
+    const doc = db.insertDocument({ id: 'img-doc', title: 'Formula Doc', format: 'markdown', filePath: 'files/doc.md', fileHash: 'v1' })
+    db.replaceChunks(doc.id, [{ chunkIndex: 0, pageNumber: 1, headingPath: 'Sec 1', content: 'Core equation E = mc^2.' }])
+    const session = db.createChatSession(doc.id)
+    const gateway = new LlmGateway(settings, root)
+    const ask = async (question, imagePath = null) => {
+      const events = []
+      await new TutorChat(db, gateway, settings).start({
+        requestId: crypto.randomUUID(), sessionId: session.id, question,
+        imagePath, currentPage: 1, includeFullText: true, enableWebSearch: false
+      }, (event) => events.push(event))
+      assert.equal(events.at(-1).type, 'done', JSON.stringify(events.at(-1)))
+    }
+
+    await ask('Turn 1 text question')
+    await ask('Turn 2 explain this screenshot', 'captures/crop.png')
+    await ask('Turn 3 follow up')
+
+    assert.equal(requests.length, 3)
+    assert.ok(Array.isArray(requests[1].messages.at(-1).content))
+    assert.ok(requests[1].messages.at(-1).content.some((part) => part.type === 'image_url'))
+
+    const replay = db.getTutorReplay(session.id)
+    assert.ok(replay)
+    assert.equal(replay.generation, 1)
+    assert.ok(!JSON.stringify(replay).includes('data:image'))
+    assert.ok(!JSON.stringify(replay).includes(Buffer.from('fake-png-binary-payload').toString('base64')))
+    assert.ok(JSON.stringify(replay).includes('本轮曾附带框选截图'))
+    assert.ok(JSON.stringify(replay).includes('Answer 2'))
+
+    assert.deepEqual(requests[2].messages.slice(0, requests[0].messages.length), requests[0].messages)
+    assert.ok(requests[2].messages.every((m) => typeof m.content === 'string'))
+    assert.ok(requests[2].messages.some((m) => m.role === 'assistant' && m.content === 'Answer 2'))
+  } finally {
+    globalThis.fetch = originalFetch
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('LlmGateway sends stream_options.include_usage for OpenAI-compatible endpoints and falls back on 400', async () => {
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-usage-stream-'))
+  const originalFetch = globalThis.fetch
+  try {
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    let runtimeConfig = { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'test-key', maxTokens: null }
+    const gateway = new LlmGateway({ getRuntimeConfig: () => runtimeConfig }, root)
+    const calls = []
+
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body)
+      calls.push({ url, body })
+      if (String(url).includes('strict-proxy.example') && body.stream_options) {
+        return new Response('unknown field: stream_options', { status: 400 })
+      }
+      return new Response(
+        'data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 15, prompt_cache_hit_tokens: 96 } }) + '\n\ndata: [DONE]\n\n'
+      )
+    }
+
+    const runOne = async (requestId) => {
+      const events = []
+      await gateway.streamChat({
+        requestId,
+        messages: [{ role: 'user', content: 'hi' }],
+        usageRequested: true
+      }, (ev) => events.push(ev))
+      return events
+    }
+
+    // Case A: Non-OpenAI compatible provider (DeepSeek) receives stream_options and parses cache hit usage
+    const dsEvents = await runOne('req-ds')
+    const dsDone = dsEvents.find((e) => e.type === 'done')
+    assert.ok(dsDone)
+    assert.deepEqual(calls[0].body.stream_options, { include_usage: true })
+    assert.deepEqual(dsDone.usage, { inputTokens: 120, cachedInputTokens: 96, outputTokens: 15 })
+
+    // Case B: Strict endpoint rejecting stream_options retries automatically and remembers URL
+    runtimeConfig = { baseUrl: 'https://strict-proxy.example/v1', model: 'custom-model', apiKey: 'test-key', maxTokens: null }
+    const strict1 = await runOne('req-strict-1')
+    assert.equal(strict1.at(-1).type, 'done')
+    assert.equal(calls.length, 3)
+    assert.deepEqual(calls[1].body.stream_options, { include_usage: true })
+    assert.equal(calls[2].body.stream_options, undefined)
+
+    const strict2 = await runOne('req-strict-2')
+    assert.equal(strict2.at(-1).type, 'done')
+    assert.equal(calls.length, 4)
+    assert.equal(calls[3].body.stream_options, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
