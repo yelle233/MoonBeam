@@ -1244,3 +1244,17 @@ test('Release retries reject extra, empty, or incompletely uploaded remote asset
     /Missing or incomplete upload/
   )
 })
+
+test('Settings modal and shared appearance controls align with desktop UI font scale (#40)', () => {
+  const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+  const globalCss = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+
+  assert.ok(settingsSrc.includes('settings-modal') && settingsSrc.includes('settings-modal-title'))
+  assert.ok(!/fontSize:\s*1[012](?:\.\d+)?/.test(settingsSrc), 'SettingsModal should avoid hardcoded small inline font sizes')
+  assert.match(globalCss, /\.settings-tab-btn\s*\{[^}]*font-size:\s*14px/)
+  assert.match(globalCss, /\.settings-modal\s+\.form-input[\s\S]*?font-size:\s*14px/)
+  assert.match(globalCss, /\.form-label\s*\{[^}]*font-size:\s*13\.5px/)
+  assert.match(globalCss, /\.preset-chip\s*\{[^}]*font-size:\s*13px/)
+  assert.match(globalCss, /\.font-tile-name\s*\{[^}]*font-size:\s*12\.5px/)
+  assert.match(globalCss, /\.paper-swatch\s*\{[^}]*font-size:\s*12\.5px/)
+})
