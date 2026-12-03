@@ -523,7 +523,6 @@ button {
   overflow-y: auto;
   overflow-x: hidden;
   padding: 28px 24px 96px;
-  scroll-behavior: smooth;
   position: relative;
 }
 

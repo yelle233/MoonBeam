@@ -233,6 +233,14 @@ function formatChunkPrefix(c: DocChunk): string {
   return c.pageNumber ? `[P${c.pageNumber}] ` : c.headingPath ? `[${c.headingPath}] ` : ''
 }
 
+export function getFormattedFullTextLength(allChunks: DocChunk[]): number {
+  if (allChunks.length === 0) return 0
+  return allChunks.reduce(
+    (acc, c, idx) => acc + formatChunkPrefix(c).length + c.content.length + (idx > 0 ? 2 : 0),
+    0
+  )
+}
+
 function formatTocSection(toc?: TocItem[]): string | null {
   if (!toc || toc.length === 0) return null
   const tocText = toc

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, RefreshCw, Sparkles } from 'lucide-react'
 import type { CustomPrompts, DocChunk, DocumentRecord, TocItem } from '../../../shared/types'
 import { buildOutlineTree } from '../engine/outlineTree'
@@ -23,23 +23,39 @@ function runLlmOnce(
   requestId: string,
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
   useFastModel: boolean,
+  signal: AbortSignal,
   onDelta?: (text: string) => void
 ): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'))
+      return
+    }
     let acc = ''
+    let settled = false
+    const finish = (cb: () => void): void => {
+      if (settled) return
+      settled = true
+      unsub()
+      signal.removeEventListener('abort', onAbort)
+      cb()
+    }
+    const onAbort = (): void => {
+      void window.api.abortLlmStream(requestId)
+      finish(() => reject(new DOMException('Aborted', 'AbortError')))
+    }
     const unsub = window.api.onLlmEvent((ev) => {
       if (ev.requestId !== requestId) return
       if (ev.type === 'delta') {
         acc += ev.delta
-        onDelta?.(acc)
+        if (!signal.aborted) onDelta?.(acc)
       } else if (ev.type === 'done') {
-        unsub()
-        resolve(ev.fullText || acc)
+        finish(() => resolve(ev.fullText || acc))
       } else if (ev.type === 'error') {
-        unsub()
-        reject(new Error(ev.error))
+        finish(() => reject(new Error(ev.error)))
       }
     })
+    signal.addEventListener('abort', onAbort, { once: true })
     void window.api.startLlmStream({
       requestId,
       messages,
@@ -57,7 +73,24 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
   const [rootOpen, setRootOpen] = useState(true)
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set())
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const abortControllerRef = useRef<AbortController | null>(null)
+  const runEpochRef = useRef(0)
   const tree = useMemo(() => buildOutlineTree(toc), [toc])
+
+  useEffect(() => {
+    runEpochRef.current += 1
+    abortControllerRef.current?.abort()
+    abortControllerRef.current = null
+    setGenerating(false)
+    setProgressLabel('')
+    setStreamingOutline('')
+    setOutlineError(null)
+    return () => {
+      runEpochRef.current += 1
+      abortControllerRef.current?.abort()
+      abortControllerRef.current = null
+    }
+  }, [activeDoc.id])
 
   const handleGenerateOutline = async (): Promise<void> => {
     if (generating) return
@@ -65,6 +98,12 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
       setOutlineError('文档正在解析中，请稍候。')
       return
     }
+
+    abortControllerRef.current?.abort()
+    const controller = new AbortController()
+    abortControllerRef.current = controller
+    const epoch = ++runEpochRef.current
+    const targetDocId = activeDoc.id
 
     setGenerating(true)
     setOutlineError(null)
@@ -81,10 +120,15 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
           reqId,
           buildSinglePassOutlineMessages(activeDoc.title, toc, chunks, customPrompts),
           false,
-          (text) => setStreamingOutline(text)
+          controller.signal,
+          (text) => {
+            if (epoch === runEpochRef.current) setStreamingOutline(text)
+          }
         )
-        await window.api.updateOutline(activeDoc.id, result)
-        onOutlineSaved(activeDoc.id, result)
+        if (epoch !== runEpochRef.current || controller.signal.aborted) return
+        await window.api.updateOutline(targetDocId, result)
+        if (epoch !== runEpochRef.current || controller.signal.aborted) return
+        onOutlineSaved(targetDocId, result)
       } else {
         // Map-Reduce for long documents
         const segmentCount = Math.min(5, Math.max(3, Math.ceil(totalChars / 9000)))
@@ -92,6 +136,7 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
         const segmentSummaries: string[] = []
 
         for (let i = 0; i < segmentCount; i++) {
+          if (epoch !== runEpochRef.current || controller.signal.aborted) return
           const slice = chunks.slice(i * perSeg, (i + 1) * perSeg)
           if (slice.length === 0) continue
           setProgressLabel(`长文档分段摘要中 (${i + 1}/${segmentCount})…`)
@@ -102,27 +147,39 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
           const segSummary = await runLlmOnce(
             segReq,
             buildMapOutlineSegmentMessages(activeDoc.title, i + 1, segmentCount, segText),
-            true
+            true,
+            controller.signal
           )
+          if (epoch !== runEpochRef.current || controller.signal.aborted) return
           segmentSummaries.push(segSummary)
         }
 
+        if (epoch !== runEpochRef.current || controller.signal.aborted) return
         setProgressLabel('正在汇总生成全文架构导读…')
         const reduceReq = `outline-reduce-${crypto.randomUUID()}`
         const finalOutline = await runLlmOnce(
           reduceReq,
           buildReduceOutlineMessages(activeDoc.title, toc, segmentSummaries, customPrompts),
           false,
-          (text) => setStreamingOutline(text)
+          controller.signal,
+          (text) => {
+            if (epoch === runEpochRef.current) setStreamingOutline(text)
+          }
         )
-        await window.api.updateOutline(activeDoc.id, finalOutline)
-        onOutlineSaved(activeDoc.id, finalOutline)
+        if (epoch !== runEpochRef.current || controller.signal.aborted) return
+        await window.api.updateOutline(targetDocId, finalOutline)
+        if (epoch !== runEpochRef.current || controller.signal.aborted) return
+        onOutlineSaved(targetDocId, finalOutline)
       }
     } catch (err) {
+      if (controller.signal.aborted || epoch !== runEpochRef.current) return
       setOutlineError(err instanceof Error ? err.message : String(err))
     } finally {
-      setGenerating(false)
-      setProgressLabel('')
+      if (epoch === runEpochRef.current) {
+        abortControllerRef.current = null
+        setGenerating(false)
+        setProgressLabel('')
+      }
     }
   }
 

@@ -85,27 +85,44 @@ export function buildFlowAnchor(
 
   let startOffset = 0
   let endOffset = blockText.length
+  let endBlockIndex: number | undefined
+  let endBlockOffset: number | undefined
+  let suffix = ''
+
   if (startBlock && endBlock && startBlock === endBlock) {
     startOffset = getOffsetInBlock(block, range.startContainer, range.startOffset)
     endOffset = getOffsetInBlock(block, range.endContainer, range.endOffset)
+    if (endOffset <= startOffset) {
+      const idx = blockText.indexOf(quote)
+      if (idx >= 0) {
+        startOffset = idx
+        endOffset = idx + quote.length
+      }
+    }
+    suffix = blockText.slice(endOffset, Math.min(blockText.length, endOffset + 24))
+  } else if (startBlock && endBlock) {
+    const startIdx = Number(startBlock.getAttribute('data-block-index') ?? '0')
+    const endIdx = Number(endBlock.getAttribute('data-block-index') ?? String(startIdx))
+    startOffset = getOffsetInBlock(startBlock, range.startContainer, range.startOffset)
+    endOffset = blockText.length
+    if (endIdx > startIdx) {
+      const endBlockText = getVisibleBlockText(endBlock)
+      endBlockIndex = endIdx
+      endBlockOffset = getOffsetInBlock(endBlock, range.endContainer, range.endOffset)
+      suffix = endBlockText.slice(endBlockOffset, Math.min(endBlockText.length, endBlockOffset + 24))
+    } else {
+      suffix = blockText.slice(endOffset, Math.min(blockText.length, endOffset + 24))
+    }
   } else {
     const idx = blockText.indexOf(quote.slice(0, 40))
     if (idx >= 0) {
       startOffset = idx
       endOffset = Math.min(blockText.length, idx + quote.length)
     }
-  }
-
-  if (endOffset <= startOffset) {
-    const idx = blockText.indexOf(quote)
-    if (idx >= 0) {
-      startOffset = idx
-      endOffset = idx + quote.length
-    }
+    suffix = blockText.slice(endOffset, Math.min(blockText.length, endOffset + 24))
   }
 
   const prefix = blockText.slice(Math.max(0, startOffset - 24), startOffset)
-  const suffix = blockText.slice(endOffset, Math.min(blockText.length, endOffset + 24))
   const headingId = findPrecedingHeadingId(container, blockIndex)
 
   return {
@@ -116,6 +133,7 @@ export function buildFlowAnchor(
       blockIndex,
       startOffset,
       endOffset,
+      ...(endBlockIndex !== undefined ? { endBlockIndex, endBlockOffset } : {}),
       quote,
       prefix,
       suffix
@@ -186,6 +204,22 @@ export function applyFlowHighlights(container: HTMLElement, notes: NoteRecord[])
   for (const note of notes) {
     if (!note.anchor || note.anchor.kind !== 'flow') continue
     const anchor = note.anchor
+
+    if (anchor.endBlockIndex !== undefined && anchor.endBlockIndex > anchor.blockIndex) {
+      for (let idx = anchor.blockIndex; idx <= anchor.endBlockIndex; idx++) {
+        const block = container.querySelector(`[data-block-index="${idx}"]`) as HTMLElement | null
+        if (!block) continue
+        const blockText = getVisibleBlockText(block)
+        const segStart = idx === anchor.blockIndex ? anchor.startOffset : 0
+        const segEnd =
+          idx === anchor.endBlockIndex
+            ? Math.min(blockText.length, anchor.endBlockOffset ?? blockText.length)
+            : blockText.length
+        wrapTextRangeInBlock(block, segStart, segEnd, note)
+      }
+      continue
+    }
+
     const block = container.querySelector(
       `[data-block-index="${anchor.blockIndex}"]`
     ) as HTMLElement | null

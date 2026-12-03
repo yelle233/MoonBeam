@@ -72,6 +72,13 @@ interface RawChatRow {
   created_at: number
 }
 
+function isPathInsideDir(targetPath: string, baseDir: string): boolean {
+  const resolvedBase = path.resolve(baseDir)
+  const resolvedTarget = path.resolve(targetPath)
+  const rel = path.relative(resolvedBase, resolvedTarget)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
 function safeJsonParse<T>(raw: string | null, fallback: T): T {
   if (!raw) return fallback
   try {
@@ -413,13 +420,13 @@ export class LibraryDatabase {
 
     this.db.prepare('DELETE FROM documents WHERE id = ?').run(docId)
 
-    // Clean up archived copy inside MoonBeam/files/
+    // Clean up archived copy & bundled Markdown assets inside MoonBeam/files/
+    const filesDir = path.join(this.rootDir, 'files')
     if (doc.filePath) {
       const absFile = path.isAbsolute(doc.filePath)
         ? doc.filePath
         : path.join(this.rootDir, doc.filePath)
-      const filesDir = path.join(this.rootDir, 'files')
-      if (absFile.startsWith(filesDir) && fs.existsSync(absFile)) {
+      if (isPathInsideDir(absFile, filesDir) && fs.existsSync(absFile)) {
         try {
           fs.unlinkSync(absFile)
         } catch {
@@ -427,19 +434,70 @@ export class LibraryDatabase {
         }
       }
     }
+    const docAssetsDir = path.join(filesDir, `${docId}-assets`)
+    if (isPathInsideDir(docAssetsDir, filesDir) && fs.existsSync(docAssetsDir)) {
+      try {
+        fs.rmSync(docAssetsDir, { recursive: true, force: true })
+      } catch {
+        // ignore cleanup failure
+      }
+    }
 
-    // Clean up associated captures inside MoonBeam/captures/
+    // Clean up unreferenced captures inside MoonBeam/captures/
+    this.removeUnreferencedCaptures([...noteImages, ...chatImages].map((r) => r.image_path))
+  }
+
+  private removeUnreferencedCaptures(imagePaths: string[]): void {
+    const unique = Array.from(new Set(imagePaths.filter(Boolean)))
+    if (unique.length === 0) return
     const capturesDir = path.join(this.rootDir, 'captures')
-    for (const row of [...noteImages, ...chatImages]) {
-      const absCap = path.join(this.rootDir, row.image_path)
-      if (absCap.startsWith(capturesDir) && fs.existsSync(absCap)) {
+    const checkNoteStmt = this.db.prepare('SELECT 1 FROM notes WHERE image_path = ? LIMIT 1')
+    const checkChatStmt = this.db.prepare('SELECT 1 FROM chat_messages WHERE image_path = ? LIMIT 1')
+
+    for (const rel of unique) {
+      if (checkNoteStmt.get(rel) || checkChatStmt.get(rel)) continue
+      const absCap = path.resolve(this.rootDir, rel)
+      if (isPathInsideDir(absCap, capturesDir) && fs.existsSync(absCap)) {
         try {
           fs.unlinkSync(absCap)
         } catch {
-          // ignore
+          // ignore cleanup failure
         }
       }
     }
+  }
+
+  cleanupOrphanCaptures(minAgeMs = 10 * 60 * 1000): number {
+    const capturesDir = path.resolve(this.rootDir, 'captures')
+    if (!fs.existsSync(capturesDir)) return 0
+
+    const referenced = new Set<string>()
+    const noteRows = this.db
+      .prepare('SELECT DISTINCT image_path FROM notes WHERE image_path IS NOT NULL')
+      .all() as Array<{ image_path: string }>
+    const chatRows = this.db
+      .prepare('SELECT DISTINCT image_path FROM chat_messages WHERE image_path IS NOT NULL')
+      .all() as Array<{ image_path: string }>
+    for (const row of [...noteRows, ...chatRows]) {
+      referenced.add(path.resolve(this.rootDir, row.image_path))
+    }
+
+    const now = Date.now()
+    let removed = 0
+    for (const entry of fs.readdirSync(capturesDir)) {
+      const abs = path.join(capturesDir, entry)
+      if (!isPathInsideDir(abs, capturesDir) || referenced.has(abs)) continue
+      try {
+        const stat = fs.statSync(abs)
+        if (!stat.isFile()) continue
+        if (minAgeMs > 0 && now - stat.mtimeMs < minAgeMs) continue
+        fs.unlinkSync(abs)
+        removed += 1
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+    return removed
   }
 
   replaceChunks(docId: string, chunks: DocChunkInput[]): void {
@@ -621,7 +679,13 @@ export class LibraryDatabase {
   }
 
   deleteNote(noteId: string): void {
+    const existing = this.db
+      .prepare('SELECT image_path FROM notes WHERE id = ?')
+      .get(noteId) as { image_path: string | null } | undefined
     this.db.prepare('DELETE FROM notes WHERE id = ?').run(noteId)
+    if (existing?.image_path) {
+      this.removeUnreferencedCaptures([existing.image_path])
+    }
   }
 
   listChatMessages(docId: string): ChatMessage[] {
@@ -656,6 +720,10 @@ export class LibraryDatabase {
   }
 
   clearChatMessages(docId: string): void {
+    const chatImages = this.db
+      .prepare('SELECT DISTINCT image_path FROM chat_messages WHERE doc_id = ? AND image_path IS NOT NULL')
+      .all(docId) as Array<{ image_path: string }>
     this.db.prepare('DELETE FROM chat_messages WHERE doc_id = ?').run(docId)
+    this.removeUnreferencedCaptures(chatImages.map((r) => r.image_path))
   }
 }

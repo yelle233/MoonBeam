@@ -7,6 +7,7 @@ import type { CloseBehavior, PaperBgPreset } from '../shared/types'
 import { LibraryDatabase } from './db'
 import { importLocalFiles, registerIpcHandlers } from './ipc'
 import { LlmGateway } from './llm'
+import { isAllowedMoonbeamAssetPath } from './markdownAssets'
 import { getAppPaths } from './paths'
 import { SettingsStore } from './settings'
 
@@ -434,13 +435,13 @@ if (!gotLock) {
       callback((permission as string) === 'local-fonts')
     })
 
-    // Serve local capture PNGs safely via moonbeam-asset://captures/<id>.png
+    // Serve local capture PNGs & archived Markdown assets safely via moonbeam-asset://
     protocol.handle('moonbeam-asset', (request) => {
       try {
         const parsed = new URL(request.url)
         const rel = decodeURIComponent(`${parsed.hostname}${parsed.pathname}`).replace(/^\/+/, '')
         const abs = path.resolve(paths.rootDir, rel)
-        if (!abs.startsWith(paths.capturesDir)) {
+        if (!isAllowedMoonbeamAssetPath(abs, paths.capturesDir, paths.filesDir)) {
           return new Response('Forbidden', { status: 403 })
         }
         if (!fs.existsSync(abs)) {
@@ -453,6 +454,7 @@ if (!gotLock) {
     })
 
     dbInstance = new LibraryDatabase(paths.dbPath, paths.rootDir)
+    dbInstance.cleanupOrphanCaptures(0)
     settingsInstance = new SettingsStore(paths.settingsPath)
     llmInstance = new LlmGateway(settingsInstance, paths.rootDir)
 

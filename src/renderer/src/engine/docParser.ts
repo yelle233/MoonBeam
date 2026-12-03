@@ -27,6 +27,82 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
+const FORBIDDEN_HTML_TAGS =
+  'script, style, iframe, frame, frameset, object, embed, applet, form, base, meta, link, head, noscript, foreignobject, animate, set, animatetransform, use'
+
+const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,/i
+const DANGEROUS_STYLE_RE = /expression\s*\(|javascript\s*:|vbscript\s*:|@import|-moz-binding|behavior\s*:|url\s*\(/i
+
+function isSafeUrlAttribute(attrName: string, rawValue: string): boolean {
+  const normalized = rawValue.replace(/[\u0000-\u0020]+/g, '').trim()
+  if (!normalized) return false
+  if (attrName === 'xlink:href') return normalized.startsWith('#')
+  const lower = normalized.toLowerCase()
+  if (lower.startsWith('#') || lower.startsWith('/') || lower.startsWith('./') || lower.startsWith('../')) {
+    return !lower.startsWith('//')
+  }
+  const colonIdx = lower.indexOf(':')
+  if (colonIdx === -1) return true
+  const scheme = lower.slice(0, colonIdx + 1)
+  if (attrName === 'href') {
+    return scheme === 'http:' || scheme === 'https:' || scheme === 'mailto:'
+  }
+  if (attrName === 'src') {
+    if (scheme === 'http:' || scheme === 'https:' || scheme === 'moonbeam-asset:') return true
+    if (scheme === 'data:') return SAFE_DATA_IMAGE_RE.test(normalized)
+    return false
+  }
+  return false
+}
+
+export function sanitizeElementTree(root: Element): void {
+  root.querySelectorAll(FORBIDDEN_HTML_TAGS).forEach((el) => el.remove())
+  root.querySelectorAll('*').forEach((el) => {
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase()
+      if (name.startsWith('on') || name === 'srcdoc' || name === 'formaction') {
+        el.removeAttribute(attr.name)
+        continue
+      }
+      if (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'poster') {
+        if (!isSafeUrlAttribute(name, attr.value)) {
+          el.removeAttribute(attr.name)
+        }
+        continue
+      }
+      if (name === 'style' && DANGEROUS_STYLE_RE.test(attr.value)) {
+        el.removeAttribute(attr.name)
+      }
+    }
+  })
+}
+
+export function sanitizeHtml(rawHtml: string): string {
+  if (!rawHtml) return ''
+  if (typeof DOMParser !== 'undefined') {
+    const parser = new DOMParser()
+    const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html')
+    const root = doc.body.firstElementChild
+    if (!root) return ''
+    sanitizeElementTree(root)
+    return root.innerHTML
+  }
+
+  // Fallback sanitizer for non-DOM environments (e.g. Node unit/SSR tests)
+  return rawHtml
+    .replace(/<(script|style|iframe|object|embed|form|foreignobject|noscript)\b[\s\S]*?<\/\1>/gi, '')
+    .replace(/<(?:script|style|iframe|frame|frameset|object|embed|applet|form|base|meta|link|foreignobject|use)\b[^>]*\/?>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\s+(href|src|xlink:href|formaction|srcdoc)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi, (match, attr, d, s, u) => {
+      const val = d ?? s ?? u ?? ''
+      return isSafeUrlAttribute(String(attr).toLowerCase(), val) ? match : ''
+    })
+    .replace(/\s+style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi, (match, d, s) => {
+      const val = d ?? s ?? ''
+      return DANGEROUS_STYLE_RE.test(val) ? '' : match
+    })
+}
+
 /**
  * Protects fenced code blocks, inline code, and LaTeX math ($...$, $$...$$, \(...\), \[...\])
  * before passing Markdown to `marked`, ensuring underscores or asterisks in math are untouched.
@@ -95,14 +171,14 @@ export function renderMarkdownWithMath(mdSource: string): string {
     }
     if (token.displayMode) {
       const wrapped = `<div class="bandu-math-block">${rendered}</div>`
-      html = html.replace(new RegExp(`<p>\\s*${token.placeholder}\\s*</p>`, 'g'), wrapped)
+      html = html.replace(new RegExp(`<p>\\s*${token.placeholder}\\s*</p>`, 'g'), () => wrapped)
       html = html.replace(token.placeholder, () => wrapped)
     } else {
       html = html.replace(token.placeholder, () => rendered)
     }
   }
 
-  return html
+  return sanitizeHtml(html)
 }
 
 /**
@@ -114,15 +190,7 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
   const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html')
   const root = doc.body.firstElementChild as HTMLElement
 
-  // Basic sanitization
-  root.querySelectorAll('script, iframe, object, embed, form').forEach((el) => el.remove())
-  root.querySelectorAll('*').forEach((el) => {
-    for (const attr of Array.from(el.attributes)) {
-      if (attr.name.toLowerCase().startsWith('on')) {
-        el.removeAttribute(attr.name)
-      }
-    }
-  })
+  sanitizeElementTree(root)
 
   const toc: TocItem[] = []
   let headingCounter = 0
@@ -213,7 +281,6 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
   let batchEls: HTMLElement[] = []
   let batchChars = 0
   let batchHeavy = false
-  let lastSeenBlock = 0
 
   const flushBatch = (): void => {
     if (batchEls.length === 0) return
@@ -243,10 +310,8 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
     }
 
     if (maxBlock < 0) {
-      minBlock = lastSeenBlock
-      maxBlock = lastSeenBlock
-    } else {
-      lastSeenBlock = maxBlock
+      minBlock = -1
+      maxBlock = -1
     }
 
     sections.push({
