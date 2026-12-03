@@ -2144,7 +2144,7 @@ test('Update checker compares semver, selects platform assets, and contributors 
     server: { middlewareMode: true, hmr: false, watch: null }
   })
   try {
-    const { compareSemver, selectPlatformReleaseAsset, checkLatestRelease } = await server.ssrLoadModule('/src/main/updater.ts')
+    const { compareSemver, selectPlatformReleaseAsset, checkLatestRelease, fetchRepoContributors } = await server.ssrLoadModule('/src/main/updater.ts')
     const { CORE_CONTRIBUTORS } = await server.ssrLoadModule('/src/shared/contributors.ts')
 
     assert.equal(compareSemver('v1.0.5', '1.0.4'), 1)
@@ -2184,6 +2184,30 @@ test('Update checker compares semver, selects platform assets, and contributors 
     })
     assert.equal(offlineRes.status, 'error')
     assert.ok(CORE_CONTRIBUTORS.some((c) => c.login === 'yelle233'))
+
+    const liveContributors = await fetchRepoContributors({
+      currentVersion: '1.0.4',
+      fetchImpl: async () => new Response(JSON.stringify([
+        { login: 'yelle233', html_url: 'https://github.com/yelle233', type: 'User' },
+        { login: 'dependabot[bot]', html_url: 'https://github.com/apps/dependabot', type: 'Bot' },
+        { login: 'new-contributor', html_url: 'https://github.com/new-contributor', type: 'User' }
+      ]), { status: 200 })
+    })
+    assert.equal(liveContributors.fromNetwork, true)
+    assert.deepEqual(liveContributors.list.map((c) => c.login), ['yelle233', 'new-contributor'])
+
+    const fallbackContributors = await fetchRepoContributors({
+      currentVersion: '1.0.4',
+      fetchImpl: async () => new Response('rate limited', { status: 403 })
+    })
+    assert.equal(fallbackContributors.fromNetwork, false)
+    assert.deepEqual(fallbackContributors.list.map((c) => c.login), CORE_CONTRIBUTORS.map((c) => c.login))
+
+    const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+    assert.ok(settingsSrc.includes('segmented-control') && settingsSrc.includes('主力模型') && settingsSrc.includes('视觉模型'))
+    assert.ok(settingsSrc.includes('沿用主力模型'))
+    assert.ok(settingsSrc.includes('is-spinning') && settingsSrc.includes('正在检查') && !settingsSrc.includes('正在检查…'))
+    assert.ok(settingsSrc.includes('getContributors'))
   } finally {
     await server.close()
   }

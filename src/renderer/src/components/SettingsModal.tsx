@@ -3,7 +3,9 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   ChevronDown,
+  Cpu,
   ExternalLink,
+  Eye,
   FolderOpen,
   Plus,
   RefreshCw,
@@ -28,6 +30,7 @@ import type {
   AppSettings,
   AppSettingsUpdate,
   CloseBehavior,
+  ContributorInfo,
   CustomPrompts,
   InstalledPluginRecord,
   MarketplacePluginEntry,
@@ -201,12 +204,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'model')
+  const [modelSubTab, setModelSubTab] = useState<'primary' | 'vision'>('primary')
   const [providerDrafts, setProviderDrafts] = useState<ProviderDraft[]>(() =>
     settings.modelProviders.map(toProviderDraft)
   )
   const [selectedProviderId, setSelectedProviderId] = useState(settings.activeProviderId)
   const [visionProviderId, setVisionProviderId] = useState(settings.visionProviderId ?? '')
   const [visionModelOverride, setVisionModelOverride] = useState(settings.visionModel ?? '')
+  const [contributors, setContributors] = useState<ContributorInfo[]>(CORE_CONTRIBUTORS)
   const [addingPreset, setAddingPreset] = useState(false)
   const [newPresetLabel, setNewPresetLabel] = useState('')
 
@@ -259,10 +264,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (wasOpenRef.current) return
     wasOpenRef.current = true
     if (initialTab) setTab(initialTab)
+    setModelSubTab('primary')
     setProviderDrafts(settings.modelProviders.map(toProviderDraft))
     setSelectedProviderId(settings.activeProviderId)
-    setVisionProviderId(settings.visionProviderId ?? '')
-    setVisionModelOverride(settings.visionModel ?? '')
+    const activeProfile =
+      settings.modelProviders.find((p) => p.id === settings.activeProviderId) ??
+      settings.modelProviders[0]
+    const explicitVisionId = settings.visionProviderId?.trim() ?? ''
+    const legacyActiveVision = activeProfile?.visionModel?.trim() ?? ''
+    if (explicitVisionId) {
+      setVisionProviderId(explicitVisionId)
+      setVisionModelOverride(settings.visionModel ?? '')
+    } else if (legacyActiveVision && activeProfile) {
+      setVisionProviderId(activeProfile.id)
+      setVisionModelOverride(legacyActiveVision)
+    } else {
+      setVisionProviderId('')
+      setVisionModelOverride('')
+    }
     setAddingPreset(false)
     setNewPresetLabel('')
     setSearchProvider(settings.searchProvider)
@@ -296,6 +315,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setUpdateResult(initialUpdateResult)
     }
   }, [initialUpdateResult])
+
+  useEffect(() => {
+    if (!open || tab !== 'about') return
+    if (typeof window === 'undefined' || !window.api?.getContributors) return
+    let cancelled = false
+    void window.api
+      .getContributors()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list) && list.length > 0) {
+          setContributors(list)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [open, tab])
 
   if (!open) return null
 
@@ -339,6 +375,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (selectedProviderId === id) {
         setSelectedProviderId(next[0]?.id ?? 'openai')
         setTestResult(null)
+      }
+      if (visionProviderId === id) {
+        setVisionProviderId('')
+        setVisionModelOverride('')
+        setVisionTestResult(null)
       }
       return next
     })
@@ -396,6 +437,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const visionTargetProvider = visionProviderId
     ? providerDrafts.find((p) => p.id === visionProviderId) ?? null
     : null
+
+  const updateVisionProvider = (patch: Partial<ProviderDraft>): void => {
+    if (!visionTargetProvider) return
+    setProviderDrafts((prev) =>
+      prev.map((item) => (item.id === visionTargetProvider.id ? { ...item, ...patch } : item))
+    )
+  }
 
   const handleTestVision = async (): Promise<void> => {
     const target = visionTargetProvider ?? selectedProvider
@@ -498,21 +546,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const parsedMaxTokens = maxTokensInput.trim()
         ? Number.parseInt(maxTokensInput.trim(), 10)
         : null
+      const activeId = selectedProvider?.id ?? selectedProviderId
       await onSave({
-        activeProviderId: selectedProvider?.id ?? selectedProviderId,
+        activeProviderId: activeId,
         modelProviders: providerDrafts.map((p) => ({
           id: p.id,
           label: p.label,
           baseUrl: p.baseUrl,
           model: p.model,
           fastModel: p.fastModel,
-          visionModel: p.visionModel,
+          visionModel: !visionProviderId && p.id === activeId ? '' : p.visionModel,
           builtin: p.builtin,
           ...(p.apiKeyInput.trim() ? { apiKey: p.apiKeyInput.trim() } : {}),
           ...(p.clearApiKey ? { clearApiKey: true } : {})
         })),
         visionProviderId,
-        visionModelOverride,
+        visionModelOverride: visionProviderId ? visionModelOverride : '',
         autoCheckUpdates,
         pluginSafeMode: false,
         searchProvider,
@@ -608,306 +657,433 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="modal-body">
           {tab === 'model' && selectedProvider && (
             <section>
-              <div className="preset-chips">
-                {providerDrafts.map((p) => {
-                  const active = p.id === selectedProvider.id
-                  const ready = isProviderReady(p)
-                  if (p.builtin) {
-                    return (
-                      <button
-                        key={p.id}
-                        className={`preset-chip ${active ? 'active' : ''}`}
-                        onClick={() => {
-                          setSelectedProviderId(p.id)
-                          setTestResult(null)
-                          setFetchModelsMsg(null)
-                        }}
-                      >
-                        {ready && <span className="provider-dot" aria-hidden="true" />}
-                        <span>{p.label}</span>
-                      </button>
-                    )
-                  }
-                  return (
-                    <span key={p.id} className={`preset-chip ${active ? 'active' : ''}`}>
-                      <button
-                        onClick={() => {
-                          setSelectedProviderId(p.id)
-                          setTestResult(null)
-                          setFetchModelsMsg(null)
-                        }}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                      >
-                        {ready && <span className="provider-dot" aria-hidden="true" />}
-                        <span>{p.label}</span>
-                      </button>
-                      <button
-                        className="preset-chip-del"
-                        onClick={() => handleDeleteCustomProvider(p.id)}
-                        title="删除此服务商"
-                        aria-label="删除服务商"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  )
-                })}
-
-                <button
-                  className={`preset-chip ${addingPreset ? 'active' : ''}`}
-                  onClick={() => setAddingPreset((v) => !v)}
-                  title="新增独立保存的自定义模型服务商"
-                >
-                  <Plus size={11} />
-                  <span>新增服务商</span>
-                </button>
-              </div>
-
-              {addingPreset && (
-                <div className="settings-inline-preset-form">
-                  <input
-                    className="form-input"
-                    placeholder="输入服务商名称（如：公司网关 / 中转站）"
-                    value={newPresetLabel}
-                    onChange={(e) => setNewPresetLabel(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleAddCustomPreset()
-                    }}
-                  />
+              <div className="model-mode-bar">
+                <div className="segmented-control">
                   <button
-                    className="btn-primary btn-sm"
-                    style={{ flexShrink: 0 }}
-                    onClick={handleAddCustomPreset}
+                    type="button"
+                    className={`segmented-btn${modelSubTab === 'primary' ? ' active' : ''}`}
+                    aria-pressed={modelSubTab === 'primary'}
+                    onClick={() => {
+                      setModelSubTab('primary')
+                      setFetchModelsMsg(null)
+                    }}
                   >
-                    添加
+                    <Cpu size={13} aria-hidden="true" />
+                    <span>主力模型</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`segmented-btn${modelSubTab === 'vision' ? ' active' : ''}`}
+                    aria-pressed={modelSubTab === 'vision'}
+                    onClick={() => {
+                      setModelSubTab('vision')
+                      setFetchModelsMsg(null)
+                    }}
+                  >
+                    <Eye size={13} aria-hidden="true" />
+                    <span>视觉模型</span>
                   </button>
                 </div>
-              )}
-
-              <div className="provider-header-row">
-                <span className="provider-header-title">
-                  当前使用：{selectedProvider.label}
-                </span>
-                <span
-                  className={`provider-status-badge ${
-                    isProviderReady(selectedProvider) ? 'is-ready' : 'is-empty'
-                  }`}
-                >
-                  {isLocalModelEndpoint(selectedProvider.baseUrl)
-                    ? '本地免密钥'
-                    : (selectedProvider.hasApiKey && !selectedProvider.clearApiKey) ||
-                        selectedProvider.apiKeyInput.trim()
-                      ? '已配置密钥'
-                      : '未配置密钥'}
+                <span className="model-mode-hint">
+                  {modelSubTab === 'primary'
+                    ? '用于阅读问答与划词解析'
+                    : '默认沿用主力模型，设置后识图优先使用'}
                 </span>
               </div>
 
-              {!selectedProvider.builtin && (
-                <div className="form-field">
-                  <label className="form-label">服务商名称</label>
-                  <input
-                    className="form-input"
-                    value={selectedProvider.label}
-                    onChange={(e) => updateSelectedProvider({ label: e.target.value })}
-                    placeholder="例如：中转站"
-                  />
-                </div>
-              )}
-
-              <div className="form-field">
-                <label className="form-label">Base URL</label>
-                <input
-                  className="form-input"
-                  value={selectedProvider.baseUrl}
-                  onChange={(e) => updateSelectedProvider({ baseUrl: e.target.value })}
-                  placeholder="https://api.openai.com/v1"
-                />
-              </div>
-
-              {((selectedProvider.id !== 'ollama' && selectedProvider.id !== 'lmstudio') ||
-                !isLocalModelEndpoint(selectedProvider.baseUrl)) && (
-                <div className="form-field">
-                  <label className="form-label">API Key</label>
-                  <div className="input-with-action">
-                    <input
-                      type="password"
-                      className="form-input"
-                      value={selectedProvider.apiKeyInput}
-                      onChange={(e) =>
-                        updateSelectedProvider({
-                          apiKeyInput: e.target.value,
-                          clearApiKey: false
-                        })
+              {modelSubTab === 'primary' ? (
+                <>
+                  <div className="preset-chips">
+                    {providerDrafts.map((p) => {
+                      const active = p.id === selectedProvider.id
+                      const ready = isProviderReady(p)
+                      if (p.builtin) {
+                        return (
+                          <button
+                            key={p.id}
+                            className={`preset-chip ${active ? 'active' : ''}`}
+                            onClick={() => {
+                              setSelectedProviderId(p.id)
+                              setTestResult(null)
+                              setFetchModelsMsg(null)
+                            }}
+                          >
+                            {ready && <span className="provider-dot" aria-hidden="true" />}
+                            <span>{p.label}</span>
+                          </button>
+                        )
                       }
-                      placeholder={
-                        selectedProvider.hasApiKey && !selectedProvider.clearApiKey
-                          ? `已保存 (${selectedProvider.apiKeyPreview})，留空保持不变`
-                          : '输入 API Key'
-                      }
-                    />
-                    {((selectedProvider.hasApiKey && !selectedProvider.clearApiKey) ||
-                      selectedProvider.apiKeyInput.trim()) && (
-                      <button
-                        type="button"
-                        className="btn-secondary btn-sm"
-                        onClick={() =>
-                          updateSelectedProvider({ apiKeyInput: '', clearApiKey: true })
-                        }
-                        title="清除此服务商已保存的 API Key"
-                      >
-                        清除
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
+                      return (
+                        <span key={p.id} className={`preset-chip ${active ? 'active' : ''}`}>
+                          <button
+                            onClick={() => {
+                              setSelectedProviderId(p.id)
+                              setTestResult(null)
+                              setFetchModelsMsg(null)
+                            }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                          >
+                            {ready && <span className="provider-dot" aria-hidden="true" />}
+                            <span>{p.label}</span>
+                          </button>
+                          <button
+                            className="preset-chip-del"
+                            onClick={() => handleDeleteCustomProvider(p.id)}
+                            title="删除此服务商"
+                            aria-label="删除服务商"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      )
+                    })}
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <div className="form-field">
-                  <label className="form-label">主力模型</label>
-                  <ModelComboInput
-                    value={selectedProvider.model}
-                    models={fetchedModelsMap[selectedProvider.id] ?? []}
-                    onChange={(next) => updateSelectedProvider({ model: next })}
-                    placeholder="gpt-4o / gemini-2.5-flash"
-                  />
-                </div>
-                <div className="form-field">
-                  <label className="form-label">快速模型</label>
-                  <ModelComboInput
-                    value={selectedProvider.fastModel}
-                    models={fetchedModelsMap[selectedProvider.id] ?? []}
-                    onChange={(next) => updateSelectedProvider({ fastModel: next })}
-                    placeholder="gpt-4o-mini"
-                  />
-                </div>
-              </div>
-
-              <div className="form-field">
-                <label className="form-label">
-                  当前服务商视觉模型（可选，框选识图优先使用；留空沿用主力模型）
-                </label>
-                <ModelComboInput
-                  value={selectedProvider.visionModel}
-                  models={fetchedModelsMap[selectedProvider.id] ?? []}
-                  onChange={(next) => updateSelectedProvider({ visionModel: next })}
-                  placeholder="例如：qwen-vl-max / gpt-4o / gemini-2.5-flash"
-                />
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
-                <button
-                  type="button"
-                  className="btn-secondary btn-sm"
-                  onClick={() => void handleFetchModels()}
-                  disabled={fetchingModels}
-                  title="从当前服务商的 /models 接口获取可用模型列表"
-                >
-                  <RefreshCw size={12} />
-                  <span>{fetchingModels ? '正在获取…' : '获取模型'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn-secondary btn-sm"
-                  onClick={() => void handleTest()}
-                  disabled={testing}
-                >
-                  {testing ? '正在测试…' : '测试连接'}
-                </button>
-                {fetchModelsMsg && (
-                  <span
-                    className="settings-inline-feedback"
-                    style={{ color: fetchModelsMsg.ok ? 'var(--accent)' : 'var(--danger)' }}
-                  >
-                    {fetchModelsMsg.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
-                    <span>{fetchModelsMsg.text}</span>
-                  </span>
-                )}
-                {testResult && (
-                  <span
-                    className="settings-inline-feedback"
-                    style={{ color: testResult.ok ? 'var(--accent)' : 'var(--danger)' }}
-                  >
-                    {testResult.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
-                    <span>{testResult.message}</span>
-                  </span>
-                )}
-              </div>
-
-              <div className="settings-card-box" style={{ marginTop: 14 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <strong style={{ fontSize: 13.5 }}>框选识图自动路由（独立视觉模型）</strong>
-                  <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                    主力模型不支持多模态时，可跨服务商指定识图通道
-                  </span>
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: visionTargetProvider ? '1fr 1fr' : '1fr', gap: 10 }}>
-                  <div className="form-field" style={{ marginBottom: 0 }}>
-                    <label className="form-label">视觉服务商</label>
-                    <select
-                      className="form-select"
-                      value={visionProviderId}
-                      onChange={(e) => {
-                        setVisionProviderId(e.target.value)
-                        setVisionTestResult(null)
-                      }}
+                    <button
+                      className={`preset-chip ${addingPreset ? 'active' : ''}`}
+                      onClick={() => setAddingPreset((v) => !v)}
+                      title="新增独立保存的自定义模型服务商"
                     >
-                      <option value="">跟随当前服务商（优先其视觉模型 / 主力模型）</option>
-                      {providerDrafts.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.label}
-                          {isProviderReady(p) ? '' : '（需配置密钥）'}
-                        </option>
-                      ))}
-                    </select>
+                      <Plus size={11} />
+                      <span>新增服务商</span>
+                    </button>
                   </div>
-                  {visionTargetProvider && (
-                    <div className="form-field" style={{ marginBottom: 0 }}>
-                      <label className="form-label">独立视觉模型（留空用该服务商视觉/主力模型）</label>
-                      <ModelComboInput
-                        value={visionModelOverride}
-                        models={fetchedModelsMap[visionTargetProvider.id] ?? []}
-                        onChange={setVisionModelOverride}
-                        placeholder={
-                          visionTargetProvider.visionModel ||
-                          visionTargetProvider.model ||
-                          'qwen-vl-max / gemini-2.5-flash'
-                        }
+
+                  {addingPreset && (
+                    <div className="settings-inline-preset-form">
+                      <input
+                        className="form-input"
+                        placeholder="输入服务商名称，如中转站"
+                        value={newPresetLabel}
+                        onChange={(e) => setNewPresetLabel(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') handleAddCustomPreset()
+                        }}
+                      />
+                      <button
+                        className="btn-primary btn-sm"
+                        style={{ flexShrink: 0 }}
+                        onClick={handleAddCustomPreset}
+                      >
+                        添加
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="provider-header-row">
+                    <span className="provider-header-title">
+                      当前使用：{selectedProvider.label}
+                    </span>
+                    <span
+                      className={`provider-status-badge ${
+                        isProviderReady(selectedProvider) ? 'is-ready' : 'is-empty'
+                      }`}
+                    >
+                      {isLocalModelEndpoint(selectedProvider.baseUrl)
+                        ? '本地免密钥'
+                        : (selectedProvider.hasApiKey && !selectedProvider.clearApiKey) ||
+                            selectedProvider.apiKeyInput.trim()
+                          ? '已配置密钥'
+                          : '未配置密钥'}
+                    </span>
+                  </div>
+
+                  {!selectedProvider.builtin && (
+                    <div className="form-field">
+                      <label className="form-label">服务商名称</label>
+                      <input
+                        className="form-input"
+                        value={selectedProvider.label}
+                        onChange={(e) => updateSelectedProvider({ label: e.target.value })}
+                        placeholder="例如：中转站"
                       />
                     </div>
                   )}
-                </div>
-                {visionTargetProvider && (
-                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+
+                  <div className="form-field">
+                    <label className="form-label">Base URL</label>
+                    <input
+                      className="form-input"
+                      value={selectedProvider.baseUrl}
+                      onChange={(e) => updateSelectedProvider({ baseUrl: e.target.value })}
+                      placeholder="https://api.openai.com/v1"
+                    />
+                  </div>
+
+                  {((selectedProvider.id !== 'ollama' && selectedProvider.id !== 'lmstudio') ||
+                    !isLocalModelEndpoint(selectedProvider.baseUrl)) && (
+                    <div className="form-field">
+                      <label className="form-label">API Key</label>
+                      <div className="input-with-action">
+                        <input
+                          type="password"
+                          className="form-input"
+                          value={selectedProvider.apiKeyInput}
+                          onChange={(e) =>
+                            updateSelectedProvider({
+                              apiKeyInput: e.target.value,
+                              clearApiKey: false
+                            })
+                          }
+                          placeholder={
+                            selectedProvider.hasApiKey && !selectedProvider.clearApiKey
+                              ? `已保存 ${selectedProvider.apiKeyPreview}，留空保持不变`
+                              : '输入 API Key'
+                          }
+                        />
+                        {((selectedProvider.hasApiKey && !selectedProvider.clearApiKey) ||
+                          selectedProvider.apiKeyInput.trim()) && (
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm"
+                            onClick={() =>
+                              updateSelectedProvider({ apiKeyInput: '', clearApiKey: true })
+                            }
+                            title="清除此服务商已保存的 API Key"
+                          >
+                            清除
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div className="form-field">
+                      <label className="form-label">主力模型</label>
+                      <ModelComboInput
+                        value={selectedProvider.model}
+                        models={fetchedModelsMap[selectedProvider.id] ?? []}
+                        onChange={(next) => updateSelectedProvider({ model: next })}
+                        placeholder="gpt-4o / gemini-2.5-flash"
+                      />
+                    </div>
+                    <div className="form-field">
+                      <label className="form-label">快速模型</label>
+                      <ModelComboInput
+                        value={selectedProvider.fastModel}
+                        models={fetchedModelsMap[selectedProvider.id] ?? []}
+                        onChange={(next) => updateSelectedProvider({ fastModel: next })}
+                        placeholder="gpt-4o-mini"
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
                     <button
                       type="button"
                       className="btn-secondary btn-sm"
+                      onClick={() => void handleFetchModels()}
                       disabled={fetchingModels}
-                      onClick={() => void handleFetchModels(visionTargetProvider)}
+                      title="从当前服务商的 /models 接口获取可用模型列表"
                     >
-                      <RefreshCw size={12} />
-                      <span>拉取视觉服务商模型</span>
+                      <RefreshCw size={12} className={fetchingModels ? 'is-spinning' : ''} />
+                      <span>{fetchingModels ? '正在获取' : '获取模型'}</span>
                     </button>
                     <button
                       type="button"
                       className="btn-secondary btn-sm"
-                      disabled={testingVision}
-                      onClick={() => void handleTestVision()}
+                      onClick={() => void handleTest()}
+                      disabled={testing}
                     >
-                      {testingVision ? '正在测试…' : '测试视觉连接'}
+                      {testing ? '正在测试' : '测试连接'}
                     </button>
-                    {visionTestResult && (
+                    {fetchModelsMsg && (
                       <span
                         className="settings-inline-feedback"
-                        style={{ color: visionTestResult.ok ? 'var(--accent)' : 'var(--danger)' }}
+                        style={{ color: fetchModelsMsg.ok ? 'var(--accent)' : 'var(--danger)' }}
                       >
-                        {visionTestResult.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
-                        <span>{visionTestResult.message}</span>
+                        {fetchModelsMsg.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                        <span>{fetchModelsMsg.text}</span>
+                      </span>
+                    )}
+                    {testResult && (
+                      <span
+                        className="settings-inline-feedback"
+                        style={{ color: testResult.ok ? 'var(--accent)' : 'var(--danger)' }}
+                      >
+                        {testResult.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                        <span>{testResult.message}</span>
                       </span>
                     )}
                   </div>
-                )}
-              </div>
+                </>
+              ) : (
+                <>
+                  <div className="preset-chips">
+                    <button
+                      type="button"
+                      className={`preset-chip ${!visionProviderId ? 'active' : ''}`}
+                      onClick={() => {
+                        setVisionProviderId('')
+                        setVisionModelOverride('')
+                        updateSelectedProvider({ visionModel: '' })
+                        setVisionTestResult(null)
+                        setFetchModelsMsg(null)
+                      }}
+                    >
+                      <span>沿用主力模型</span>
+                    </button>
+                    {providerDrafts.map((p) => {
+                      const active = visionProviderId === p.id
+                      const ready = isProviderReady(p)
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          className={`preset-chip ${active ? 'active' : ''}`}
+                          onClick={() => {
+                            setVisionProviderId(p.id)
+                            setVisionModelOverride(p.visionModel || '')
+                            setVisionTestResult(null)
+                            setFetchModelsMsg(null)
+                          }}
+                        >
+                          {ready && <span className="provider-dot" aria-hidden="true" />}
+                          <span>{p.label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+
+                  {!visionTargetProvider ? (
+                    <div className="settings-card-box">
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                        <strong style={{ fontSize: 13.5 }}>当前沿用主力模型</strong>
+                        <span className="plugin-badge is-accent">
+                          {selectedProvider.label} · {selectedProvider.model || '未设置模型'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                        点击上方服务商可单独设置视觉模型
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="provider-header-row">
+                        <span className="provider-header-title">
+                          视觉服务商：{visionTargetProvider.label}
+                        </span>
+                        <span
+                          className={`provider-status-badge ${
+                            isProviderReady(visionTargetProvider) ? 'is-ready' : 'is-empty'
+                          }`}
+                        >
+                          {isLocalModelEndpoint(visionTargetProvider.baseUrl)
+                            ? '本地免密钥'
+                            : (visionTargetProvider.hasApiKey && !visionTargetProvider.clearApiKey) ||
+                                visionTargetProvider.apiKeyInput.trim()
+                              ? '已配置密钥'
+                              : '未配置密钥'}
+                        </span>
+                      </div>
+
+                      <div className="form-field">
+                        <label className="form-label">Base URL</label>
+                        <input
+                          className="form-input"
+                          value={visionTargetProvider.baseUrl}
+                          onChange={(e) => updateVisionProvider({ baseUrl: e.target.value })}
+                          placeholder="https://api.openai.com/v1"
+                        />
+                      </div>
+
+                      {((visionTargetProvider.id !== 'ollama' &&
+                        visionTargetProvider.id !== 'lmstudio') ||
+                        !isLocalModelEndpoint(visionTargetProvider.baseUrl)) && (
+                        <div className="form-field">
+                          <label className="form-label">API Key</label>
+                          <div className="input-with-action">
+                            <input
+                              type="password"
+                              className="form-input"
+                              value={visionTargetProvider.apiKeyInput}
+                              onChange={(e) =>
+                                updateVisionProvider({
+                                  apiKeyInput: e.target.value,
+                                  clearApiKey: false
+                                })
+                              }
+                              placeholder={
+                                visionTargetProvider.hasApiKey &&
+                                !visionTargetProvider.clearApiKey
+                                  ? `已保存 ${visionTargetProvider.apiKeyPreview}，留空保持不变`
+                                  : '输入 API Key'
+                              }
+                            />
+                            {((visionTargetProvider.hasApiKey &&
+                              !visionTargetProvider.clearApiKey) ||
+                              visionTargetProvider.apiKeyInput.trim()) && (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={() =>
+                                  updateVisionProvider({ apiKeyInput: '', clearApiKey: true })
+                                }
+                                title="清除此服务商已保存的 API Key"
+                              >
+                                清除
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="form-field">
+                        <label className="form-label">视觉模型</label>
+                        <ModelComboInput
+                          value={visionModelOverride}
+                          models={fetchedModelsMap[visionTargetProvider.id] ?? []}
+                          onChange={(next) => {
+                            setVisionModelOverride(next)
+                            updateVisionProvider({ visionModel: next })
+                          }}
+                          placeholder={
+                            visionTargetProvider.model || 'qwen-vl-max / gpt-4o / gemini-2.5-flash'
+                          }
+                        />
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          disabled={fetchingModels}
+                          onClick={() => void handleFetchModels(visionTargetProvider)}
+                        >
+                          <RefreshCw size={12} className={fetchingModels ? 'is-spinning' : ''} />
+                          <span>{fetchingModels ? '正在获取' : '获取模型'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          disabled={testingVision}
+                          onClick={() => void handleTestVision()}
+                        >
+                          {testingVision ? '正在测试' : '测试连接'}
+                        </button>
+                        {fetchModelsMsg && (
+                          <span
+                            className="settings-inline-feedback"
+                            style={{ color: fetchModelsMsg.ok ? 'var(--accent)' : 'var(--danger)' }}
+                          >
+                            {fetchModelsMsg.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                            <span>{fetchModelsMsg.text}</span>
+                          </span>
+                        )}
+                        {visionTestResult && (
+                          <span
+                            className="settings-inline-feedback"
+                            style={{ color: visionTestResult.ok ? 'var(--accent)' : 'var(--danger)' }}
+                          >
+                            {visionTestResult.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                            <span>{visionTestResult.message}</span>
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </>
+              )}
             </section>
           )}
 
@@ -1440,8 +1616,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   disabled={checkingUpdates}
                   onClick={() => void handleCheckUpdates()}
                 >
-                  <RefreshCw size={13} />
-                  <span>{checkingUpdates ? '正在检查…' : '检查更新'}</span>
+                  <RefreshCw size={13} className={checkingUpdates ? 'is-spinning' : ''} />
+                  <span>{checkingUpdates ? '正在检查' : '检查更新'}</span>
                 </button>
               </div>
 
@@ -1552,7 +1728,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </button>
                 </div>
                 <div className="contributor-grid">
-                  {CORE_CONTRIBUTORS.map((c) => (
+                  {contributors.map((c) => (
                     <button
                       key={c.login}
                       type="button"

@@ -1,4 +1,5 @@
 import type { PaperBgPreset } from './appearance'
+import type { ContributorInfo } from './contributors'
 import type { CustomPrompts } from './defaultPrompts'
 import type { HighlightColor, NoteMarkStyle } from './highlightColors'
 import type {
@@ -10,6 +11,7 @@ import type {
 } from './plugins'
 
 export type {
+  ContributorInfo,
   CustomPrompts,
   HighlightColor,
   InstalledPluginRecord,
@@ -496,6 +498,7 @@ export interface BanduApi {
   openDataDir: () => Promise<void>
   getAppVersion: () => Promise<string>
   checkForUpdates: (force?: boolean) => Promise<UpdateCheckResult>
+  getContributors: () => Promise<ContributorInfo[]>
   openExternal: (url: string) => Promise<void>
   toggleFullscreen: () => Promise<boolean>
   minimizeWindow: () => Promise<void>

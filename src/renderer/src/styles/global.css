@@ -1867,3 +1867,30 @@ button {
   line-height: 1.6;
   color: var(--text-primary);
 }
+
+@keyframes mbSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.is-spinning {
+  animation: mbSpin 0.85s linear infinite;
+}
+
+.model-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.model-mode-hint {
+  font-size: 13px;
+  color: var(--text-muted);
+}

@@ -74,6 +74,7 @@ const api: BanduApi = {
   openDataDir: () => ipcRenderer.invoke('settings:open-data-dir'),
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
   checkForUpdates: (force?: boolean) => ipcRenderer.invoke('app:check-updates', force),
+  getContributors: () => ipcRenderer.invoke('app:get-contributors'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),

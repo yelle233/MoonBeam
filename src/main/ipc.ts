@@ -6,6 +6,7 @@ import type { OpenDialogOptions } from 'electron'
 import type {
   AppSettingsUpdate,
   CloseBehavior,
+  ContributorInfo,
   CreateNoteInput,
   DocChunkInput,
   DocFormat,
@@ -27,7 +28,7 @@ import { PluginManager } from './pluginManager'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
 import { TutorChat } from './tutorChat'
-import { checkLatestRelease } from './updater'
+import { checkLatestRelease, fetchRepoContributors } from './updater'
 
 const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt'])
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
@@ -521,6 +522,26 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
       settingsStore.saveSettings({ lastUpdateCheckAt: result.checkedAt })
     }
     return result
+  })
+
+  const CONTRIBUTORS_CACHE_TTL_MS = 10 * 60 * 1000
+  let cachedContributors: { list: ContributorInfo[]; fetchedAt: number; fromNetwork: boolean } | null =
+    null
+  ipcMain.handle('app:get-contributors', async () => {
+    if (
+      cachedContributors &&
+      cachedContributors.fromNetwork &&
+      Date.now() - cachedContributors.fetchedAt < CONTRIBUTORS_CACHE_TTL_MS
+    ) {
+      return cachedContributors.list
+    }
+    const fetched = await fetchRepoContributors({ currentVersion: app.getVersion() })
+    cachedContributors = {
+      list: fetched.list,
+      fetchedAt: Date.now(),
+      fromNetwork: fetched.fromNetwork
+    }
+    return fetched.list
   })
 
   const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)

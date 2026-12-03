@@ -1,8 +1,11 @@
-import type { ReleaseAssetInfo, UpdateCheckResult } from '../shared/types'
-import { RELEASES_URL } from '../shared/contributors'
+import type { ContributorInfo, ReleaseAssetInfo, UpdateCheckResult } from '../shared/types'
+import { CORE_CONTRIBUTORS, RELEASES_URL } from '../shared/contributors'
 
 export const LATEST_RELEASE_API_URL =
   'https://api.github.com/repos/yelle233/MoonBeam/releases/latest'
+
+export const CONTRIBUTORS_API_URL =
+  'https://api.github.com/repos/yelle233/MoonBeam/contributors?per_page=30'
 
 function normalizeVersionParts(raw: string): number[] {
   const cleaned = raw.trim().replace(/^v/i, '').split(/[-+]/)[0] ?? ''
@@ -195,6 +198,67 @@ export async function checkLatestRelease(params: {
       checkedAt,
       error: `无法连接到更新服务器：${err instanceof Error ? err.message : String(err)}`
     }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * Fetches live repository contributors from the GitHub API, filtering out bots
+ * and falling back to bundled `CORE_CONTRIBUTORS` when offline or rate-limited.
+ */
+export async function fetchRepoContributors(params?: {
+  currentVersion?: string
+  fetchImpl?: typeof fetch
+  apiUrl?: string
+}): Promise<{ list: ContributorInfo[]; fromNetwork: boolean }> {
+  const {
+    currentVersion = '1.0.0',
+    fetchImpl = fetch,
+    apiUrl = CONTRIBUTORS_API_URL
+  } = params ?? {}
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8_000)
+
+  try {
+    const resp = await fetchImpl(apiUrl, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': `MoonBeam/${currentVersion}`
+      },
+      signal: controller.signal
+    })
+    if (!resp.ok) {
+      return { list: [...CORE_CONTRIBUTORS], fromNetwork: false }
+    }
+    const raw = await resp.json().catch(() => null)
+    if (!Array.isArray(raw)) {
+      return { list: [...CORE_CONTRIBUTORS], fromNetwork: false }
+    }
+    const parsed: ContributorInfo[] = []
+    for (const entry of raw) {
+      if (!entry || typeof entry !== 'object') continue
+      const login = typeof entry.login === 'string' ? entry.login.trim() : ''
+      const type = typeof entry.type === 'string' ? entry.type : ''
+      if (!login || type === 'Bot' || /\[bot\]$/i.test(login)) continue
+      const htmlUrl =
+        typeof entry.html_url === 'string' && /^https:\/\//i.test(entry.html_url)
+          ? entry.html_url
+          : `https://github.com/${encodeURIComponent(login)}`
+      parsed.push({
+        login,
+        role: '',
+        url: htmlUrl
+      })
+    }
+    if (parsed.length === 0) {
+      return { list: [...CORE_CONTRIBUTORS], fromNetwork: false }
+    }
+    return { list: parsed, fromNetwork: true }
+  } catch {
+    return { list: [...CORE_CONTRIBUTORS], fromNetwork: false }
   } finally {
     clearTimeout(timer)
   }
