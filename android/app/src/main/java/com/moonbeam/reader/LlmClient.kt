@@ -20,23 +20,40 @@ class LlmClient(
     private val executor = Executors.newCachedThreadPool()
     private val activeControllers = ConcurrentHashMap<String, Pair<AtomicBoolean, HttpURLConnection?>>()
 
-    private fun resolveImageDataUrl(req: JSONObject): String? {
-        if (!req.isNull("imageBase64")) {
-            val b64 = req.optString("imageBase64", "").trim()
-            if (b64.isNotEmpty()) {
-                return if (b64.startsWith("data:")) b64 else "data:image/png;base64,$b64"
-            }
-        }
-        if (!req.isNull("imagePath")) {
-            val rel = req.optString("imagePath", "").trim()
-            if (rel.isNotEmpty()) {
-                val capturesDir = File(rootDir, "captures").canonicalFile.toPath()
-                val target = File(rootDir, rel).canonicalFile
-                val tPath = target.toPath()
-                if (tPath != capturesDir && tPath.startsWith(capturesDir) && target.exists() && target.isFile) {
-                    val b64 = Base64.encodeToString(target.readBytes(), Base64.NO_WRAP)
-                    return "data:image/png;base64,$b64"
+    private fun JSONObject?.optNonNullString(key: String, fallback: String = ""): String {
+        if (this == null || !has(key) || isNull(key)) return fallback
+        val v = opt(key)
+        return if (v is String) v else fallback
+    }
+
+    private fun extractDeltaText(container: JSONObject?): String {
+        if (container == null || !container.has("content") || container.isNull("content")) return ""
+        return when (val content = container.opt("content")) {
+            is String -> content
+            is JSONArray -> buildString {
+                for (i in 0 until content.length()) {
+                    val part = content.optJSONObject(i) ?: continue
+                    val text = part.optNonNullString("text")
+                    if (text.isNotEmpty()) append(text)
                 }
+            }
+            else -> ""
+        }
+    }
+
+    private fun resolveImageDataUrl(req: JSONObject): String? {
+        val b64 = req.optNonNullString("imageBase64").trim()
+        if (b64.isNotEmpty()) {
+            return if (b64.startsWith("data:")) b64 else "data:image/png;base64,$b64"
+        }
+        val rel = req.optNonNullString("imagePath").trim()
+        if (rel.isNotEmpty()) {
+            val capturesDir = File(rootDir, "captures").canonicalFile.toPath()
+            val target = File(rootDir, rel).canonicalFile
+            val tPath = target.toPath()
+            if (tPath != capturesDir && tPath.startsWith(capturesDir) && target.exists() && target.isFile) {
+                val encoded = Base64.encodeToString(target.readBytes(), Base64.NO_WRAP)
+                return "data:image/png;base64,$encoded"
             }
         }
         return null
@@ -110,9 +127,9 @@ class LlmClient(
                             val r = arr.getJSONObject(i)
                             results.put(
                                 JSONObject().apply {
-                                    put("title", r.optString("title"))
-                                    put("url", r.optString("url"))
-                                    put("snippet", r.optString("content").take(300))
+                                    put("title", r.optNonNullString("title"))
+                                    put("url", r.optNonNullString("url"))
+                                    put("snippet", r.optNonNullString("content").take(300))
                                 }
                             )
                         }
@@ -138,9 +155,9 @@ class LlmClient(
                             val r = arr.getJSONObject(i)
                             results.put(
                                 JSONObject().apply {
-                                    put("title", r.optString("title"))
-                                    put("url", r.optString("link"))
-                                    put("snippet", r.optString("snippet").take(300))
+                                    put("title", r.optNonNullString("title"))
+                                    put("url", r.optNonNullString("link"))
+                                    put("snippet", r.optNonNullString("snippet").take(300))
                                 }
                             )
                         }
@@ -166,9 +183,9 @@ class LlmClient(
                             val r = arr.getJSONObject(i)
                             results.put(
                                 JSONObject().apply {
-                                    put("title", r.optString("name"))
-                                    put("url", r.optString("url"))
-                                    put("snippet", r.optString("summary", r.optString("snippet")).take(300))
+                                    put("title", r.optNonNullString("name"))
+                                    put("url", r.optNonNullString("url"))
+                                    put("snippet", r.optNonNullString("summary", r.optNonNullString("snippet")).take(300))
                                 }
                             )
                         }
@@ -189,9 +206,9 @@ class LlmClient(
                             val r = arr.getJSONObject(i)
                             results.put(
                                 JSONObject().apply {
-                                    put("title", r.optString("title"))
-                                    put("url", r.optString("url"))
-                                    put("snippet", r.optString("content").take(300))
+                                    put("title", r.optNonNullString("title"))
+                                    put("url", r.optNonNullString("url"))
+                                    put("snippet", r.optNonNullString("content").take(300))
                                 }
                             )
                         }
@@ -254,13 +271,14 @@ class LlmClient(
                 }
 
                 var sources = JSONArray()
-                if (req.optBoolean("enableWebSearch", false) && req.optString("searchQuery").isNotBlank()) {
+                val searchQuery = req.optNonNullString("searchQuery")
+                if (req.optBoolean("enableWebSearch", false) && searchQuery.isNotBlank()) {
                     emit(JSONObject().apply {
                         put("requestId", requestId)
                         put("type", "status")
                         put("status", "正在联网检索外部资料…")
                     })
-                    sources = performWebSearch(req.getString("searchQuery"), cfg)
+                    sources = performWebSearch(searchQuery, cfg)
                     if (cancelled.get()) return@execute
                     if (sources.length() > 0) {
                         emit(JSONObject().apply {
@@ -340,6 +358,7 @@ class LlmClient(
                 }
 
                 val fullText = StringBuilder()
+                var thinkingNotified = false
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
@@ -351,14 +370,15 @@ class LlmClient(
                         try {
                             val chunk = JSONObject(dataStr)
                             val errObj = chunk.optJSONObject("error")
-                            if (errObj != null && errObj.optString("message").isNotBlank()) {
-                                emit(errorEvent(requestId, errObj.getString("message")))
+                            val errMsg = errObj.optNonNullString("message")
+                            if (errMsg.isNotBlank()) {
+                                emit(errorEvent(requestId, errMsg))
                                 return@execute
                             }
                             val choice = chunk.optJSONArray("choices")?.optJSONObject(0)
-                            val delta = choice?.optJSONObject("delta")?.optString("content", "")
-                                ?.ifEmpty { choice.optJSONObject("message")?.optString("content", "") ?: "" }
-                                ?: ""
+                            val deltaObj = choice?.optJSONObject("delta")
+                            val delta = extractDeltaText(deltaObj)
+                                .ifEmpty { extractDeltaText(choice?.optJSONObject("message")) }
                             if (delta.isNotEmpty()) {
                                 fullText.append(delta)
                                 emit(JSONObject().apply {
@@ -366,6 +386,17 @@ class LlmClient(
                                     put("type", "delta")
                                     put("delta", delta)
                                 })
+                            } else if (fullText.isEmpty() && !thinkingNotified) {
+                                val reasoning = deltaObj.optNonNullString("reasoning_content")
+                                    .ifEmpty { deltaObj.optNonNullString("reasoning") }
+                                if (reasoning.isNotEmpty()) {
+                                    thinkingNotified = true
+                                    emit(JSONObject().apply {
+                                        put("requestId", requestId)
+                                        put("type", "status")
+                                        put("status", "模型正在深度思考…")
+                                    })
+                                }
                             }
                         } catch (_: Exception) {
                             // skip partial SSE JSON lines
@@ -393,13 +424,14 @@ class LlmClient(
     }
 
     fun testConnection(override: JSONObject): JSONObject {
-        val providerId = override.optString("providerId", "").ifBlank { null }
+        val providerId = override.optNonNullString("providerId").ifBlank { null }
         val saved = settingsStore.getRuntimeConfig(providerId)
-        val baseUrl = override.optString("baseUrl", saved.baseUrl).trim()
-        val model = override.optString("model", saved.model).trim()
+        val baseUrl = override.optNonNullString("baseUrl", saved.baseUrl).trim()
+        val model = override.optNonNullString("model", saved.model).trim()
+        val overrideKey = override.optNonNullString("apiKey").trim()
         val apiKey = when {
             override.optBoolean("clearApiKey", false) -> ""
-            override.optString("apiKey", "").trim().isNotEmpty() -> override.getString("apiKey").trim()
+            overrideKey.isNotEmpty() -> overrideKey
             else -> saved.apiKey
         }
         if (baseUrl.isBlank()) return JSONObject().apply { put("ok", false); put("message", "请先填写 Base URL。") }
@@ -449,12 +481,13 @@ class LlmClient(
     }
 
     fun fetchModels(override: JSONObject): JSONObject {
-        val providerId = override.optString("providerId", "").ifBlank { null }
+        val providerId = override.optNonNullString("providerId").ifBlank { null }
         val saved = settingsStore.getRuntimeConfig(providerId)
-        val baseUrl = override.optString("baseUrl", saved.baseUrl).trim()
+        val baseUrl = override.optNonNullString("baseUrl", saved.baseUrl).trim()
+        val overrideKey = override.optNonNullString("apiKey").trim()
         val apiKey = when {
             override.optBoolean("clearApiKey", false) -> ""
-            override.optString("apiKey", "").trim().isNotEmpty() -> override.getString("apiKey").trim()
+            overrideKey.isNotEmpty() -> overrideKey
             else -> saved.apiKey
         }
         if (baseUrl.isBlank()) {
