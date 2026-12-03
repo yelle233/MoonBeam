@@ -806,8 +806,8 @@ button {
 }
 
 .settings-tab-btn {
-  padding: 8px 12px;
-  font-size: 13px;
+  padding: 9px 14px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--text-secondary);
   border-bottom: 2px solid transparent;
@@ -850,6 +850,29 @@ button {
   overflow: hidden;
 }
 
+.modal-panel.settings-modal {
+  max-width: min(680px, calc(100vw - 32px));
+  font-size: 14px;
+}
+
+.settings-modal-title {
+  font-size: 16.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.settings-modal .btn-primary,
+.settings-modal .btn-secondary {
+  height: 38px;
+  font-size: 14px;
+}
+
+.settings-modal .btn-sm {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
 .modal-header {
   display: flex;
   align-items: center;
@@ -882,31 +905,38 @@ button {
 }
 
 .settings-version {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
   user-select: text;
 }
 
 .form-section-title {
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--accent);
   letter-spacing: 0.03em;
-  margin: 0 0 10px;
+  margin: 0 0 12px;
 }
 
 .form-field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  margin-bottom: 10px;
+  gap: 6px;
+  margin-bottom: 12px;
 }
 
 .form-label {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text-secondary);
+}
+
+.form-label-hint {
+  font-weight: 400;
+  color: var(--text-muted);
+  margin-left: 6px;
+  font-size: 12.5px;
 }
 
 .form-input,
@@ -922,6 +952,13 @@ button {
   transition: border-color 0.15s ease;
 }
 
+.settings-modal .form-input,
+.settings-modal .form-select,
+.settings-modal .form-textarea {
+  padding: 9px 11px;
+  font-size: 14px;
+}
+
 .form-input:focus,
 .form-select:focus,
 .form-textarea:focus {
@@ -931,20 +968,20 @@ button {
 .preset-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 8px;
+  gap: 7px;
+  margin-bottom: 10px;
 }
 
 .preset-chip {
-  font-size: 11.5px;
-  padding: 3px 9px;
+  font-size: 13px;
+  padding: 5px 11px;
   border-radius: 999px;
   background: var(--bg-muted);
   color: var(--text-secondary);
   border: 1px solid transparent;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
 }
 
 .preset-chip:hover {
@@ -963,10 +1000,10 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1;
   color: var(--text-muted);
 }
@@ -974,6 +1011,52 @@ button {
 .preset-chip-del:hover {
   background: var(--danger-soft);
   color: var(--danger);
+}
+
+.settings-inline-preset-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.settings-inline-preset-form .form-input {
+  padding: 6px 10px;
+}
+
+.settings-inline-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.settings-subsection-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.prompt-reset-btn {
+  height: 26px;
+  font-size: 12.5px;
+  padding: 0 8px;
+}
+
+.settings-data-dir {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
 }
 
 .flow-capture-stage.capture-mode,
@@ -1068,9 +1151,9 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 3px 8px;
+  padding: 4px 10px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-secondary);
   background: rgba(128, 124, 112, 0.14);
 }
@@ -1120,10 +1203,10 @@ button {
 }
 
 .appearance-row-label {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--text-secondary);
-  min-width: 40px;
+  min-width: 46px;
 }
 
 .segmented-control {
@@ -1139,10 +1222,10 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
+  height: 29px;
+  padding: 0 11px;
   border-radius: 6px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
   transition: background-color 0.15s ease, color 0.15s ease;
 }
@@ -1183,10 +1266,10 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 8px;
+  padding: 5px 9px;
   border-radius: 7px;
   border: 1px solid var(--border-subtle);
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-secondary);
 }
 
@@ -1244,12 +1327,12 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 24px;
-  padding: 0 9px;
+  height: 26px;
+  padding: 0 10px;
   border-radius: 999px;
   border: 1px dashed var(--border-strong);
   background: var(--bg-elevated);
-  font-size: 11px;
+  font-size: 12.5px;
   color: var(--text-secondary);
   cursor: pointer;
 }
@@ -1316,18 +1399,18 @@ button {
 }
 
 .font-tile-aa {
-  font-size: 17px;
+  font-size: 18px;
   font-weight: 600;
   line-height: 1.15;
 }
 
 .font-tile-name {
-  font-size: 11px;
+  font-size: 12.5px;
 }
 
 .font-custom-input {
-  padding: 5px 8px;
-  font-size: 12px;
+  padding: 6px 9px;
+  font-size: 13px;
 }
 
 .font-combobox {
@@ -1335,7 +1418,7 @@ button {
 }
 
 .font-combobox-input {
-  padding-right: 42px;
+  padding-right: 44px;
 }
 
 .font-combobox-actions {
@@ -1388,9 +1471,9 @@ button {
   gap: 8px;
   width: 100%;
   text-align: left;
-  padding: 5px 8px;
+  padding: 6px 9px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--text-primary);
 }
 
@@ -1412,7 +1495,7 @@ button {
 
 .font-dropdown-empty {
   padding: 8px 10px;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
   text-align: center;
 }
@@ -1467,7 +1550,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
 }
 
@@ -1490,16 +1573,22 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
-  padding: 6px 10px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
   border-radius: 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
 }
 
+.provider-header-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
 .provider-status-badge {
-  font-size: 11px;
-  padding: 2px 7px;
+  font-size: 12px;
+  padding: 3px 9px;
   border-radius: 999px;
   font-weight: 500;
 }
