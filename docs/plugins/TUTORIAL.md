@@ -17,7 +17,7 @@
   "version": "1.0.0",
   "description": "划词点击“速查”即可生成释义与例句卡片。",
   "author": "your-github-id",
-  "minAppVersion": "1.0.4",
+  "minAppVersion": "1.0.5",
   "isDesktopOnly": false,
   "main": "main.js",
   "styles": "styles.css",

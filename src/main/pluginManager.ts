@@ -187,7 +187,7 @@ export const BUILTIN_FALLBACK_MARKETPLACE: MarketplacePluginEntry[] = [
       '官方示例插件：展示划词浮窗词汇卡片、:::tip 自定义语法预处理、:::flashcard 代码块渲染、右栏阅读统计面板与 JSON/Anki 笔记导出扩展。',
     author: 'MoonBeam Team',
     repo: 'yelle233/MoonBeam',
-    minAppVersion: '1.0.4',
+    minAppVersion: '1.0.5',
     isDesktopOnly: false,
     permissions: [
       'ui:popover',

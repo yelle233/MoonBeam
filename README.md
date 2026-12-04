@@ -125,10 +125,10 @@ Grab the installer for your platform from [GitHub Releases](https://github.com/y
 
 | Platform | Artifact | Installation |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `MoonBeam-1.0.4-windows-x64.exe` | Run the NSIS installer and follow the wizard. |
-| **macOS Apple Silicon** | `MoonBeam-1.0.4-macos-arm64.dmg` / `.zip` | Open the DMG (or extract ZIP) and move `MoonBeam.app` to `Applications`. |
-| **macOS Intel (x64)** | `MoonBeam-1.0.4-macos-x64.dmg` / `.zip` | Open the DMG (or extract ZIP) and move `MoonBeam.app` to `Applications`. |
-| **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)** | `MoonBeam-1.0.4-linux-amd64.deb` | Run `sudo apt install ./MoonBeam-1.0.4-linux-amd64.deb` in your download directory. |
+| **Windows 10/11 (x64)** | `MoonBeam-1.0.5-windows-x64.exe` | Run the NSIS installer and follow the wizard. |
+| **macOS Apple Silicon** | `MoonBeam-1.0.5-macos-arm64.dmg` / `.zip` | Open the DMG (or extract ZIP) and move `MoonBeam.app` to `Applications`. |
+| **macOS Intel (x64)** | `MoonBeam-1.0.5-macos-x64.dmg` / `.zip` | Open the DMG (or extract ZIP) and move `MoonBeam.app` to `Applications`. |
+| **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)** | `MoonBeam-1.0.5-linux-amd64.deb` | Run `sudo apt install ./MoonBeam-1.0.5-linux-amd64.deb` in your download directory. |
 
 > Reading, highlighting, manual note-taking, outline navigation, and Markdown export work completely offline without configuring an AI model.
 
@@ -232,7 +232,7 @@ npm run build:linux       # Ubuntu/Debian amd64 package (.deb)
 <summary><strong>CI &amp; Release Pipeline Details</strong></summary>
 
 - Pushes to `main`, `dev`, or `fix/**` and pull requests targeting `main` or `dev` automatically run `typecheck`, `npm test`, and builds across Windows x64, macOS arm64, macOS x64, and Ubuntu amd64 (with parallel Docker install/AppArmor/purge verification on Ubuntu 22.04, 24.04, and 26.04).
-- To publish a release, bump `version` in `package.json` and `package-lock.json` and push a matching tag (e.g. `v1.0.5`) on `main`. GitHub Actions verifies all 6 platform artifacts before publishing the GitHub Release.
+- To publish a release, bump `version` in `package.json` and `package-lock.json` and push a matching tag (e.g. `v1.0.6`) on `main`. GitHub Actions verifies all 6 platform artifacts before publishing the GitHub Release.
 
 </details>
 
