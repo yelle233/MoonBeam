@@ -3,11 +3,16 @@ import path from 'node:path'
 import zlib from 'node:zlib'
 import { app } from 'electron'
 import {
+  comparePluginSemver,
+  extractGithubRepoFromUrl,
+  resolvePluginHomepageUrl,
   validatePluginManifest,
   type InstalledPluginRecord,
   type MarketplacePluginEntry,
   type PluginBundle,
-  type PluginPermission
+  type PluginPermission,
+  type PluginUpdateCheckItem,
+  type PluginUpdateCheckResponse
 } from '../shared/plugins'
 import type { PluginAiCompleteResponse, PluginHttpFetchResponse } from '../shared/types'
 import type { LlmGateway } from './llm'
@@ -15,10 +20,12 @@ import type { SettingsStore } from './settings'
 
 interface PluginRegistryMeta {
   enabled: boolean
-  installSource: 'local' | 'marketplace' | 'builtin'
+  installSource: 'local' | 'marketplace' | 'builtin' | 'github'
   installedAt: number
   updatedAt: number
   dirName: string
+  repo?: string
+  homepage?: string
 }
 
 const MAX_PLUGIN_ASSET_BYTES = 512 * 1024
@@ -272,7 +279,13 @@ export class PluginManager {
           installSource: meta?.installSource ?? 'local',
           installedAt: meta?.installedAt ?? Date.now(),
           updatedAt: meta?.updatedAt ?? Date.now(),
-          dirName: entry.name
+          dirName: entry.name,
+          repo: meta?.repo,
+          homepage:
+            resolvePluginHomepageUrl({
+              homepage: validated.manifest.homepage || meta?.homepage,
+              repo: meta?.repo
+            }) ?? undefined
         })
       } catch {
         // ignore broken plugin folder
@@ -304,7 +317,8 @@ export class PluginManager {
 
   installFromLocalDir(
     sourceDir: string,
-    installSource: 'local' | 'marketplace' | 'builtin' = 'local'
+    installSource: 'local' | 'marketplace' | 'builtin' | 'github' = 'local',
+    extraMeta?: { repo?: string; homepage?: string }
   ): InstalledPluginRecord {
     const resolvedDir = path.resolve(sourceDir)
     const manifestPath = path.join(resolvedDir, 'manifest.json')
@@ -356,7 +370,9 @@ export class PluginManager {
       installSource,
       installedAt: prev?.installedAt ?? now,
       updatedAt: now,
-      dirName: manifest.id
+      dirName: manifest.id,
+      repo: extraMeta?.repo ?? prev?.repo,
+      homepage: extraMeta?.homepage ?? prev?.homepage
     }
     this.writeMetaMap(metaMap)
 
@@ -367,19 +383,21 @@ export class PluginManager {
 
   installFromZipFile(
     zipPath: string,
-    installSource: 'local' | 'marketplace' = 'local'
+    installSource: 'local' | 'marketplace' | 'builtin' | 'github' = 'local',
+    extraMeta?: { repo?: string; homepage?: string }
   ): InstalledPluginRecord {
     const resolvedZip = path.resolve(zipPath)
     if (!fs.existsSync(resolvedZip)) {
       throw new Error('未找到所选插件压缩包文件')
     }
     const zipBuffer = fs.readFileSync(resolvedZip)
-    return this.installFromZipBuffer(zipBuffer, installSource)
+    return this.installFromZipBuffer(zipBuffer, installSource, extraMeta)
   }
 
   installFromZipBuffer(
     zipBuffer: Buffer,
-    installSource: 'local' | 'marketplace' = 'local'
+    installSource: 'local' | 'marketplace' | 'builtin' | 'github' = 'local',
+    extraMeta?: { repo?: string; homepage?: string }
   ): InstalledPluginRecord {
     if (zipBuffer.length > MAX_PLUGIN_ZIP_BYTES) {
       throw new Error('插件压缩包超过 2MB 安全限制')
@@ -439,7 +457,9 @@ export class PluginManager {
       installSource,
       installedAt: prev?.installedAt ?? now,
       updatedAt: now,
-      dirName: manifest.id
+      dirName: manifest.id,
+      repo: extraMeta?.repo ?? prev?.repo,
+      homepage: extraMeta?.homepage ?? prev?.homepage
     }
     this.writeMetaMap(metaMap)
 
@@ -450,12 +470,21 @@ export class PluginManager {
 
   async installFromMarketplace(
     entry: MarketplacePluginEntry,
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = fetch,
+    options?: { installSource?: 'marketplace' | 'github'; repo?: string; homepage?: string }
   ): Promise<InstalledPluginRecord> {
+    const resolvedRepo =
+      options?.repo ?? (entry.repo ? normalizeGithubRepoInput(entry.repo) ?? undefined : undefined)
+    const resolvedHomepage =
+      resolvePluginHomepageUrl({ homepage: options?.homepage ?? entry.homepage, repo: resolvedRepo }) ??
+      undefined
     if (entry.bundledExampleId) {
       const exampleDir = resolveExamplePluginDir(entry.bundledExampleId)
       if (exampleDir) {
-        return this.installFromLocalDir(exampleDir, 'builtin')
+        return this.installFromLocalDir(exampleDir, 'builtin', {
+          repo: resolvedRepo,
+          homepage: resolvedHomepage
+        })
       }
     }
 
@@ -469,7 +498,10 @@ export class PluginManager {
           throw new Error(`下载插件压缩包失败 (${zipResp.status})`)
         }
         const zipBuf = Buffer.from(await zipResp.arrayBuffer())
-        return this.installFromZipBuffer(zipBuf, 'marketplace')
+        return this.installFromZipBuffer(zipBuf, options?.installSource ?? 'marketplace', {
+          repo: resolvedRepo,
+          homepage: resolvedHomepage
+        })
       } catch (zipErr) {
         if (!entry.manifestUrl || !entry.mainUrl) {
           throw zipErr
@@ -520,11 +552,13 @@ export class PluginManager {
     const now = Date.now()
     const prev = metaMap[validated.manifest.id]
     metaMap[validated.manifest.id] = {
-      enabled: true,
-      installSource: 'marketplace',
+      enabled: prev ? prev.enabled : true,
+      installSource: options?.installSource ?? 'marketplace',
       installedAt: prev?.installedAt ?? now,
       updatedAt: now,
-      dirName: validated.manifest.id
+      dirName: validated.manifest.id,
+      repo: resolvedRepo ?? prev?.repo,
+      homepage: resolvedHomepage ?? prev?.homepage
     }
     this.writeMetaMap(metaMap)
 
@@ -576,9 +610,11 @@ export class PluginManager {
               description: '',
               author: repo.split('/')[0],
               permissions: [],
+              homepage: `https://github.com/${repo}`,
               zipUrl: zipAsset.browser_download_url
             },
-            fetchImpl
+            fetchImpl,
+            { installSource: 'github', repo, homepage: `https://github.com/${repo}` }
           )
         }
       }
@@ -639,20 +675,237 @@ export class PluginManager {
         mainUrl,
         ...(stylesUrl ? { stylesUrl } : {})
       },
-      fetchImpl
+      fetchImpl,
+      { installSource: 'github', repo, homepage: `https://github.com/${repo}` }
     )
+  }
+
+  async checkGithubRepoLatest(
+    repo: string,
+    fetchImpl: typeof fetch = fetch
+  ): Promise<{ latestVersion: string; releaseUrl: string; permissions?: PluginPermission[] }> {
+    const ghHeaders = { Accept: 'application/vnd.github+json', 'User-Agent': 'MoonBeam-Desktop' }
+    const withTimeout = async (url: string, init?: RequestInit): Promise<Response> => {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 8_000)
+      try {
+        return await fetchImpl(url, { ...init, signal: controller.signal })
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+
+    const readRawManifest = async (
+      branches: string[]
+    ): Promise<{ version: string; permissions?: PluginPermission[] } | null> => {
+      for (const branch of branches) {
+        try {
+          const res = await withTimeout(
+            `https://raw.githubusercontent.com/${repo}/${branch}/manifest.json`,
+            { method: 'GET' }
+          )
+          if (!res.ok) continue
+          const validated = validatePluginManifest(await res.json().catch(() => null))
+          if (validated.ok) {
+            return { version: validated.manifest.version, permissions: validated.manifest.permissions }
+          }
+        } catch {
+          // try next branch
+        }
+      }
+      return null
+    }
+
+    const semverRe = /^\d+\.\d+\.\d+/
+
+    // Step 1: latest GitHub Release with a .zip asset
+    try {
+      const res = await withTimeout(`https://api.github.com/repos/${repo}/releases/latest`, {
+        headers: ghHeaders
+      })
+      if (res.ok) {
+        const rel = (await res.json().catch(() => null)) as {
+          tag_name?: string
+          html_url?: string
+          assets?: Array<{ name?: string; browser_download_url?: string }>
+        } | null
+        const tagVersion = typeof rel?.tag_name === 'string' ? rel.tag_name.trim().replace(/^[vV]/, '') : ''
+        const hasZip = Boolean(
+          rel?.assets?.some(
+            (a) => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.zip') && a.browser_download_url
+          )
+        )
+        if (semverRe.test(tagVersion) && hasZip) {
+          let permissions: PluginPermission[] | undefined
+          try {
+            const rawManifest = await readRawManifest(['main', 'master'])
+            if (rawManifest?.permissions) permissions = rawManifest.permissions
+          } catch {
+            // optional best-effort permissions read
+          }
+          return {
+            latestVersion: tagVersion,
+            releaseUrl: rel?.html_url || `https://github.com/${repo}/releases`,
+            ...(permissions ? { permissions } : {})
+          }
+        }
+      }
+    } catch {
+      // fall through to raw manifest probing
+    }
+
+    // Step 2: raw manifest.json across candidate branches
+    const branches: string[] = []
+    try {
+      const repoRes = await withTimeout(`https://api.github.com/repos/${repo}`, { headers: ghHeaders })
+      if (repoRes.ok) {
+        const info = (await repoRes.json().catch(() => null)) as { default_branch?: string } | null
+        if (info?.default_branch) branches.push(info.default_branch)
+      }
+    } catch {
+      // ignore repo metadata lookup failures
+    }
+    branches.push('main', 'master')
+    const rawManifest = await readRawManifest(Array.from(new Set(branches)))
+    if (rawManifest) {
+      return {
+        latestVersion: rawManifest.version,
+        releaseUrl: `https://github.com/${repo}`,
+        ...(rawManifest.permissions ? { permissions: rawManifest.permissions } : {})
+      }
+    }
+
+    throw new Error(`无法从 GitHub 仓库 ${repo} 获取有效的插件版本信息`)
+  }
+
+  async checkPluginUpdates(options?: {
+    pluginId?: string
+    fetchImpl?: typeof fetch
+    marketIndex?: { entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }
+  }): Promise<PluginUpdateCheckResponse> {
+    const fetchImpl = options?.fetchImpl ?? fetch
+    const marketIndex = options?.marketIndex ?? (await this.fetchMarketplaceIndex(fetchImpl))
+    const installed = this.listInstalled()
+    const targets = options?.pluginId
+      ? installed.filter((p) => p.manifest.id === options.pluginId)
+      : installed
+
+    const items: Record<string, PluginUpdateCheckItem> = {}
+
+    const checkOne = async (p: InstalledPluginRecord): Promise<void> => {
+      const homepageUrl =
+        resolvePluginHomepageUrl({ homepage: p.manifest.homepage || p.homepage, repo: p.repo }) ?? undefined
+      const marketEntry = marketIndex.entries.find((e) => e.id === p.manifest.id)
+      if (marketEntry) {
+        const cmp = comparePluginSemver(marketEntry.version, p.manifest.version)
+        const newPermissions = marketEntry.permissions.filter(
+          (perm) => !p.manifest.permissions.includes(perm)
+        )
+        const resolvedHomepage =
+          homepageUrl ??
+          resolvePluginHomepageUrl({ homepage: marketEntry.homepage, repo: marketEntry.repo }) ??
+          undefined
+        items[p.manifest.id] = {
+          pluginId: p.manifest.id,
+          currentVersion: p.manifest.version,
+          latestVersion: marketEntry.version,
+          status: cmp > 0 ? 'update-available' : 'up-to-date',
+          source: 'marketplace',
+          homepageUrl: resolvedHomepage,
+          releaseUrl: resolvedHomepage,
+          newPermissions,
+          marketEntry
+        }
+        return
+      }
+
+      const githubRepo = p.repo
+        ? normalizeGithubRepoInput(p.repo)
+        : extractGithubRepoFromUrl(homepageUrl)
+      if (githubRepo) {
+        try {
+          const latest = await this.checkGithubRepoLatest(githubRepo, fetchImpl)
+          const cmp = comparePluginSemver(latest.latestVersion, p.manifest.version)
+          const newPermissions = latest.permissions
+            ? latest.permissions.filter((perm) => !p.manifest.permissions.includes(perm))
+            : []
+          items[p.manifest.id] = {
+            pluginId: p.manifest.id,
+            currentVersion: p.manifest.version,
+            latestVersion: latest.latestVersion,
+            status: cmp > 0 ? 'update-available' : 'up-to-date',
+            source: 'github',
+            githubRepo,
+            homepageUrl: homepageUrl ?? `https://github.com/${githubRepo}`,
+            releaseUrl: latest.releaseUrl,
+            newPermissions
+          }
+        } catch (err) {
+          items[p.manifest.id] = {
+            pluginId: p.manifest.id,
+            currentVersion: p.manifest.version,
+            status: 'error',
+            source: 'github',
+            githubRepo,
+            homepageUrl: homepageUrl ?? `https://github.com/${githubRepo}`,
+            error: err instanceof Error ? err.message : String(err)
+          }
+        }
+        return
+      }
+
+      items[p.manifest.id] = {
+        pluginId: p.manifest.id,
+        currentVersion: p.manifest.version,
+        status: 'unsupported',
+        homepageUrl
+      }
+    }
+
+    const concurrency = 4
+    for (let i = 0; i < targets.length; i += concurrency) {
+      await Promise.all(targets.slice(i, i + concurrency).map((p) => checkOne(p)))
+    }
+
+    return {
+      checkedAt: Date.now(),
+      items,
+      marketplaceFromFallback: marketIndex.fromFallback,
+      ...(marketIndex.error ? { marketplaceError: marketIndex.error } : {})
+    }
+  }
+
+  async updateInstalledPlugin(
+    pluginId: string,
+    fetchImpl: typeof fetch = fetch
+  ): Promise<InstalledPluginRecord> {
+    const result = await this.checkPluginUpdates({ pluginId, fetchImpl })
+    const item = result.items[pluginId]
+    if (!item) {
+      throw new Error(`未找到已安装插件：${pluginId}`)
+    }
+    if (item.source === 'marketplace' && item.marketEntry) {
+      return await this.installFromMarketplace(item.marketEntry, fetchImpl)
+    }
+    if (item.source === 'github' && item.githubRepo) {
+      return await this.installFromGithubRepo(item.githubRepo, fetchImpl)
+    }
+    throw new Error('该插件暂不支持自动检查更新（未关联插件市场或 GitHub 仓库）')
   }
 
   setEnabled(pluginId: string, enabled: boolean): InstalledPluginRecord[] {
     const metaMap = this.readMetaMap()
     const existing = this.listInstalled().find((p) => p.manifest.id === pluginId)
     if (existing) {
+      const prevMeta = metaMap[pluginId]
       metaMap[pluginId] = {
         enabled,
         installSource: existing.installSource,
         installedAt: existing.installedAt,
         updatedAt: Date.now(),
-        dirName: existing.dirName
+        dirName: existing.dirName,
+        repo: existing.repo ?? prevMeta?.repo,
+        homepage: prevMeta?.homepage
       }
       this.writeMetaMap(metaMap)
     }

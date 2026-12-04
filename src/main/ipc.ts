@@ -572,6 +572,12 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('plugin:uninstall', (_e, pluginId: string) =>
     pluginManager.uninstall(pluginId)
   )
+  ipcMain.handle('plugin:check-updates', (_e, pluginId?: string) =>
+    pluginManager.checkPluginUpdates({ pluginId })
+  )
+  ipcMain.handle('plugin:update', (_e, pluginId: string) =>
+    pluginManager.updateInstalledPlugin(pluginId)
+  )
   ipcMain.handle('plugin:get-config', (_e, pluginId: string) =>
     pluginManager.getConfig(pluginId)
   )

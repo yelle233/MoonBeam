@@ -67,10 +67,35 @@ export interface PluginManifest {
 export interface InstalledPluginRecord {
   manifest: PluginManifest
   enabled: boolean
-  installSource: 'local' | 'marketplace' | 'builtin'
+  installSource: 'local' | 'marketplace' | 'builtin' | 'github'
   installedAt: number
   updatedAt: number
   dirName: string
+  repo?: string
+  homepage?: string
+}
+
+export type PluginUpdateStatus = 'update-available' | 'up-to-date' | 'unsupported' | 'error'
+
+export interface PluginUpdateCheckItem {
+  pluginId: string
+  currentVersion: string
+  latestVersion?: string
+  status: PluginUpdateStatus
+  source?: 'marketplace' | 'github'
+  homepageUrl?: string
+  releaseUrl?: string
+  newPermissions?: PluginPermission[]
+  marketEntry?: MarketplacePluginEntry
+  githubRepo?: string
+  error?: string
+}
+
+export interface PluginUpdateCheckResponse {
+  checkedAt: number
+  items: Record<string, PluginUpdateCheckItem>
+  marketplaceFromFallback: boolean
+  marketplaceError?: string
 }
 
 export interface PluginBundle {
@@ -177,4 +202,60 @@ export function validatePluginManifest(
       ...(homepage ? { homepage } : {})
     }
   }
+}
+
+export function comparePluginSemver(a: string, b: string): number {
+  const parse = (raw: string): { core: number[]; prerelease: string | null } => {
+    const cleaned = raw.trim().replace(/^[vV]/, '')
+    const [corePart, prePart] = cleaned.split('-', 2)
+    const core = corePart.split('.').map((seg) => {
+      const n = Number.parseInt(seg, 10)
+      return Number.isNaN(n) ? 0 : n
+    })
+    while (core.length < 3) core.push(0)
+    return { core, prerelease: prePart !== undefined && prePart !== '' ? prePart : null }
+  }
+  const pa = parse(a)
+  const pb = parse(b)
+  for (let i = 0; i < 3; i++) {
+    if (pa.core[i] !== pb.core[i]) return pa.core[i] > pb.core[i] ? 1 : -1
+  }
+  if (pa.prerelease === null && pb.prerelease === null) return 0
+  if (pa.prerelease === null) return 1
+  if (pb.prerelease === null) return -1
+  if (pa.prerelease === pb.prerelease) return 0
+  return pa.prerelease > pb.prerelease ? 1 : -1
+}
+
+export function extractGithubRepoFromUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
+  const host = parsed.hostname.toLowerCase()
+  if (host !== 'github.com' && host !== 'www.github.com') return null
+  const segments = parsed.pathname.split('/').filter(Boolean)
+  if (segments.length < 2) return null
+  const [owner, rawRepo, third] = segments
+  // Reject monorepo subdirectory URLs (/tree/..., /blob/...)
+  if (third === 'tree' || third === 'blob') return null
+  const repo = rawRepo.replace(/\.git$/i, '')
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null
+  return `${owner}/${repo}`
+}
+
+export function resolvePluginHomepageUrl(input: { homepage?: string; repo?: string }): string | null {
+  const homepage = typeof input.homepage === 'string' ? input.homepage.trim() : ''
+  if (/^https?:\/\//i.test(homepage)) return homepage
+  const repo = typeof input.repo === 'string' ? input.repo.trim() : ''
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+    return `https://github.com/${repo}`
+  }
+  return null
 }
