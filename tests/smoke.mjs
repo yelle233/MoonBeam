@@ -2481,8 +2481,382 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
     const popoverSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
     assert.ok(popoverSrc.includes('moonbeam:popover-action'))
     const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
-    assert.ok(settingsSrc.includes('role="switch"') && settingsSrc.includes('mb-switch') && settingsSrc.includes('pluginEnabledDraft'))
-    assert.ok(settingsSrc.includes('installGithubPlugin') && settingsSrc.includes('MoonBeam-Plugins'))
+    assert.ok(settingsSrc.includes('role="switch"') && settingsSrc.includes('mb-switch') && settingsSrc.includes('PluginMarketplaceModal'))
+    assert.ok(settingsSrc.includes('checkPluginUpdates') && settingsSrc.includes('openExternal'))
+    const marketModalSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PluginMarketplaceModal.tsx'), 'utf8')
+    assert.ok(marketModalSrc.includes('installGithubPlugin') && marketModalSrc.includes('MoonBeam-Plugins'))
+    assert.ok(marketModalSrc.includes('PAGE_SIZE') && marketModalSrc.includes('createPortal'))
+    assert.ok(marketModalSrc.includes('openExternal') && marketModalSrc.includes('checkPluginUpdates'))
+  } finally {
+    await server.close()
+    fs.rmSync(tempPluginsDir, { recursive: true, force: true })
+  }
+})
+
+test('Plugin semver comparison, homepage resolution, dual-source update checking and upgrading', async () => {
+  const {
+    comparePluginSemver,
+    extractGithubRepoFromUrl,
+    resolvePluginHomepageUrl
+  } = await importTypeScript('../src/shared/plugins.ts')
+
+  // 1. comparePluginSemver
+  assert.equal(comparePluginSemver('1.2.0', '1.1.9'), 1)
+  assert.equal(comparePluginSemver('v1.0.4', '1.0.4'), 0)
+  assert.equal(comparePluginSemver('1.0.0', '1.0.0-beta.1'), 1)
+  assert.equal(comparePluginSemver('1.0.0-beta.2', '1.0.0-beta.1'), 1)
+  assert.equal(comparePluginSemver('1.0.0', '1.0.1'), -1)
+
+  // 2. extractGithubRepoFromUrl & resolvePluginHomepageUrl
+  assert.equal(extractGithubRepoFromUrl('https://github.com/owner/repo'), 'owner/repo')
+  assert.equal(extractGithubRepoFromUrl('https://github.com/owner/repo.git'), 'owner/repo')
+  assert.equal(extractGithubRepoFromUrl('https://github.com/owner/repo/releases'), 'owner/repo')
+  assert.equal(
+    extractGithubRepoFromUrl('https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin'),
+    null,
+    'monorepo /tree/ subdirectory URLs must NOT resolve to the app repo'
+  )
+  assert.equal(extractGithubRepoFromUrl('https://github.com/yelle233/MoonBeam/blob/main/x.md'), null)
+  assert.equal(extractGithubRepoFromUrl('javascript:alert(1)'), null)
+  assert.equal(extractGithubRepoFromUrl('https://gitlab.com/owner/repo'), null)
+  assert.equal(resolvePluginHomepageUrl({ repo: 'owner/repo' }), 'https://github.com/owner/repo')
+  assert.equal(resolvePluginHomepageUrl({ homepage: 'https://example.com/p' }), 'https://example.com/p')
+  assert.equal(resolvePluginHomepageUrl({}), null)
+
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const app = { getAppPath: () => process.cwd() }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+
+  const tempPluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-plugin-updates-'))
+  try {
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const zlib2 = await import('node:zlib')
+    const buildZip = (files) => {
+      const localChunks = []
+      const cdChunks = []
+      let offset = 0
+      for (const [name, content] of files) {
+        const nameBuf = Buffer.from(name, 'utf8')
+        const raw = Buffer.from(content, 'utf8')
+        const deflated = zlib2.deflateRawSync(raw)
+        const lh = Buffer.alloc(30)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(8, 8)
+        lh.writeUInt32LE(deflated.length, 18)
+        lh.writeUInt32LE(raw.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        localChunks.push(lh, nameBuf, deflated)
+        const cd = Buffer.alloc(46)
+        cd.writeUInt32LE(0x02014b50, 0)
+        cd.writeUInt16LE(20, 4)
+        cd.writeUInt16LE(20, 6)
+        cd.writeUInt16LE(8, 10)
+        cd.writeUInt32LE(deflated.length, 20)
+        cd.writeUInt32LE(raw.length, 24)
+        cd.writeUInt16LE(nameBuf.length, 28)
+        cd.writeUInt32LE(offset, 42)
+        cdChunks.push(cd, nameBuf)
+        offset += 30 + nameBuf.length + deflated.length
+      }
+      const cdBuf = Buffer.concat(cdChunks)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(files.length, 8)
+      eocd.writeUInt16LE(files.length, 10)
+      eocd.writeUInt32LE(cdBuf.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...localChunks, cdBuf, eocd])
+    }
+    const buildPluginZip = (id, version, permissions = []) =>
+      buildZip([
+        [
+          'manifest.json',
+          JSON.stringify({
+            id,
+            name: `插件 ${id}`,
+            version,
+            description: 'update test',
+            author: 'tester',
+            permissions
+          })
+        ],
+        ['main.js', 'module.exports = { onload() {} }']
+      ])
+
+    const mockLlm = { streamChat: async () => {} }
+    const offlineFetch = async () => new Response('offline', { status: 503 })
+
+    // 3a. Marketplace source: update-available + newPermissions
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm1'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('mkt-plugin', '1.0.0', ['ui:popover']), 'marketplace')
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: offlineFetch,
+        marketIndex: {
+          entries: [{
+            id: 'mkt-plugin',
+            name: '插件 mkt-plugin',
+            version: '2.0.0',
+            description: 'newer',
+            author: 'tester',
+            permissions: ['ui:popover', 'network:fetch'],
+            repo: 'octo/mkt-plugin'
+          }],
+          fromFallback: false
+        }
+      })
+      const item = res.items['mkt-plugin']
+      assert.equal(item.status, 'update-available')
+      assert.equal(item.source, 'marketplace')
+      assert.equal(item.latestVersion, '2.0.0')
+      assert.deepEqual(item.newPermissions, ['network:fetch'])
+      assert.equal(item.homepageUrl, 'https://github.com/octo/mkt-plugin')
+    }
+
+    // 3b. Marketplace source: up-to-date
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm2'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('mkt-plugin', '2.0.0'), 'marketplace')
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: offlineFetch,
+        marketIndex: {
+          entries: [{
+            id: 'mkt-plugin', name: 'x', version: '2.0.0', description: '', author: 'a', permissions: []
+          }],
+          fromFallback: false
+        }
+      })
+      assert.equal(res.items['mkt-plugin'].status, 'up-to-date')
+    }
+
+    // 3c. GitHub source: update-available via releases/latest
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm3'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('gh-plugin', '1.0.0'), 'github', {
+        repo: 'octo/gh-plugin',
+        homepage: 'https://github.com/octo/gh-plugin'
+      })
+      const ghFetch = async (url) => {
+        const u = String(url)
+        if (u.endsWith('/releases/latest')) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v2.1.0',
+              html_url: 'https://github.com/octo/gh-plugin/releases/tag/v2.1.0',
+              assets: [{ name: 'gh-plugin.zip', browser_download_url: 'https://example.com/x.zip' }]
+            }),
+            { status: 200 }
+          )
+        }
+        return new Response('not found', { status: 404 })
+      }
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: ghFetch,
+        marketIndex: { entries: [], fromFallback: false }
+      })
+      const item = res.items['gh-plugin']
+      assert.equal(item.status, 'update-available')
+      assert.equal(item.source, 'github')
+      assert.equal(item.latestVersion, '2.1.0')
+      assert.equal(item.githubRepo, 'octo/gh-plugin')
+      assert.equal(item.releaseUrl, 'https://github.com/octo/gh-plugin/releases/tag/v2.1.0')
+    }
+
+    // 3c-ii. GitHub source: raw manifest.json fallback when no release
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm3b'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('gh-raw-plugin', '1.0.0'), 'github', {
+        repo: 'octo/gh-raw-plugin'
+      })
+      const ghFetch = async (url) => {
+        const u = String(url)
+        if (u.endsWith('/releases/latest')) return new Response('none', { status: 404 })
+        if (u === 'https://api.github.com/repos/octo/gh-raw-plugin') {
+          return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 })
+        }
+        if (u.includes('raw.githubusercontent.com/octo/gh-raw-plugin/main/manifest.json')) {
+          return new Response(
+            JSON.stringify({
+              id: 'gh-raw-plugin', name: 'x', version: '1.5.0',
+              description: '', author: 'a', permissions: ['ui:panel']
+            }),
+            { status: 200 }
+          )
+        }
+        return new Response('not found', { status: 404 })
+      }
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: ghFetch,
+        marketIndex: { entries: [], fromFallback: false }
+      })
+      const item = res.items['gh-raw-plugin']
+      assert.equal(item.status, 'update-available')
+      assert.equal(item.latestVersion, '1.5.0')
+      assert.deepEqual(item.newPermissions, ['ui:panel'])
+    }
+
+    // 3d. Local plugin without repo/marketplace → unsupported
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm4'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('local-only', '1.0.0'), 'local')
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: offlineFetch,
+        marketIndex: { entries: [], fromFallback: true }
+      })
+      assert.equal(res.items['local-only'].status, 'unsupported')
+    }
+
+    // 3e. GitHub fetch error → error status
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm5'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('gh-err', '1.0.0'), 'github', { repo: 'octo/gh-err' })
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: async () => { throw new Error('network down') },
+        marketIndex: { entries: [], fromFallback: false }
+      })
+      const item = res.items['gh-err']
+      assert.equal(item.status, 'error')
+      assert.ok(item.error.length > 0)
+    }
+
+    // 4a. updateInstalledPlugin: marketplace upgrade preserves enabled:false, configs, repo/homepage
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm6'),
+        {
+          getPublicSettings: () => ({
+            pluginSafeMode: false,
+            pluginRegistryUrl: 'https://example.com/registry.json'
+          })
+        },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('mkt-upg', '1.0.0'), 'marketplace', {
+        repo: 'octo/mkt-upg',
+        homepage: 'https://github.com/octo/mkt-upg'
+      })
+      manager.setEnabled('mkt-upg', false)
+      manager.saveConfig('mkt-upg', { token: 'keep-me', nested: { a: 1 } })
+      const newZip = buildPluginZip('mkt-upg', '2.0.0', ['ui:popover'])
+      const fetchImpl = async (url) => {
+        const u = String(url)
+        if (u === 'https://example.com/registry.json') {
+          return new Response(
+            JSON.stringify({
+              plugins: [{
+                id: 'mkt-upg', name: 'x', version: '2.0.0', description: '', author: 'a',
+                permissions: ['ui:popover'], repo: 'octo/mkt-upg',
+                zipUrl: 'https://example.com/mkt-upg.zip'
+              }]
+            }),
+            { status: 200 }
+          )
+        }
+        if (u === 'https://example.com/mkt-upg.zip') {
+          return new Response(newZip, { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      }
+      const updated = await manager.updateInstalledPlugin('mkt-upg', fetchImpl)
+      assert.equal(updated.manifest.version, '2.0.0')
+      assert.equal(updated.enabled, false, 'upgrade must preserve enabled:false')
+      assert.deepEqual(manager.getConfig('mkt-upg'), { token: 'keep-me', nested: { a: 1 } })
+      const rec = manager.listInstalled().find((p) => p.manifest.id === 'mkt-upg')
+      assert.equal(rec.repo, 'octo/mkt-upg')
+      assert.equal(rec.homepage, 'https://github.com/octo/mkt-upg')
+    }
+
+    // 4b. updateInstalledPlugin: GitHub-installed plugin upgrades via persisted repo
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm7'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('gh-upg', '1.0.0'), 'github', {
+        repo: 'octo/gh-upg',
+        homepage: 'https://github.com/octo/gh-upg'
+      })
+      const newZip = buildPluginZip('gh-upg', '2.0.0')
+      const fetchImpl = async (url) => {
+        const u = String(url)
+        if (u.endsWith('/releases/latest')) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v2.0.0',
+              html_url: 'https://github.com/octo/gh-upg/releases/tag/v2.0.0',
+              assets: [{ name: 'gh-upg.zip', browser_download_url: 'https://example.com/gh-upg.zip' }]
+            }),
+            { status: 200 }
+          )
+        }
+        if (u === 'https://example.com/gh-upg.zip') return new Response(newZip, { status: 200 })
+        if (u === 'https://api.github.com/repos/octo/gh-upg') {
+          return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      }
+      const updated = await manager.updateInstalledPlugin('gh-upg', fetchImpl)
+      assert.equal(updated.manifest.version, '2.0.0')
+      assert.equal(updated.installSource, 'github')
+      assert.equal(updated.repo, 'octo/gh-upg')
+    }
+
+    // 5. SSR sanity: SettingsModal renders without document crash
+    {
+      const { SettingsModal } = await server.ssrLoadModule('/src/renderer/src/components/SettingsModal.tsx')
+      const html = renderToStaticMarkup(createElement(SettingsModal, {
+        open: true,
+        initialTab: 'plugins',
+        onClose: () => {},
+        onSave: async () => {},
+        settings: {
+          activeProviderId: 'openai',
+          modelProviders: [{ id: 'openai', label: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'm', fastModel: 'm', hasApiKey: false, apiKeyPreview: '', builtin: true }],
+          searchProvider: 'duckduckgo', searxngUrl: '', closeBehavior: 'tray', customPrompts: {}, temperature: 0.5, maxTokens: null
+        }
+      }))
+      assert.ok(html.includes('已安装'), 'plugins tab should render installed-plugins management view')
+      assert.ok(html.includes('浏览社区市场'))
+    }
   } finally {
     await server.close()
     fs.rmSync(tempPluginsDir, { recursive: true, force: true })

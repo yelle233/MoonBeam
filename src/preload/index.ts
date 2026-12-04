@@ -96,6 +96,8 @@ const api: BanduApi = {
   setPluginEnabled: (pluginId: string, enabled: boolean) =>
     ipcRenderer.invoke('plugin:set-enabled', pluginId, enabled),
   uninstallPlugin: (pluginId: string) => ipcRenderer.invoke('plugin:uninstall', pluginId),
+  checkPluginUpdates: (pluginId?: string) => ipcRenderer.invoke('plugin:check-updates', pluginId),
+  updatePlugin: (pluginId: string) => ipcRenderer.invoke('plugin:update', pluginId),
   getPluginConfig: (pluginId: string) => ipcRenderer.invoke('plugin:get-config', pluginId),
   savePluginConfig: (pluginId: string, data: Record<string, unknown>) =>
     ipcRenderer.invoke('plugin:save-config', pluginId, data),

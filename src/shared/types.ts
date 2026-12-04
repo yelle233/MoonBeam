@@ -7,7 +7,10 @@ import type {
   MarketplacePluginEntry,
   PluginBundle,
   PluginManifest,
-  PluginPermission
+  PluginPermission,
+  PluginUpdateCheckItem,
+  PluginUpdateCheckResponse,
+  PluginUpdateStatus
 } from './plugins'
 
 export type {
@@ -20,7 +23,10 @@ export type {
   PaperBgPreset,
   PluginBundle,
   PluginManifest,
-  PluginPermission
+  PluginPermission,
+  PluginUpdateCheckItem,
+  PluginUpdateCheckResponse,
+  PluginUpdateStatus
 }
 
 export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt'
@@ -521,6 +527,8 @@ export interface BanduApi {
   savePluginConfig: (pluginId: string, data: Record<string, unknown>) => Promise<void>
   pluginHttpFetch: (pluginId: string, url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<PluginHttpFetchResponse>
   pluginAiComplete: (pluginId: string, prompt: string, options?: { systemPrompt?: string; useFastModel?: boolean }) => Promise<PluginAiCompleteResponse>
+  checkPluginUpdates: (pluginId?: string) => Promise<PluginUpdateCheckResponse>
+  updatePlugin: (pluginId: string) => Promise<InstalledPluginRecord>
 
   // LLM Streaming
   startLlmStream: (req: LlmStreamRequest) => Promise<void>
