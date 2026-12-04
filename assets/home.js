@@ -3,7 +3,6 @@
   const RELEASES_API = 'https://api.github.com/repos/yelle233/MoonBeam/releases/latest';
   const REPO_API = 'https://api.github.com/repos/yelle233/MoonBeam';
   const CONTRIBUTORS_API = 'https://api.github.com/repos/yelle233/MoonBeam/contributors?per_page=30';
-  const RELEASES_PAGE = 'https://github.com/yelle233/MoonBeam/releases';
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const finePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
   const root = document.documentElement;
@@ -533,58 +532,156 @@
   if (osCard) osCard.classList.add('is-recommended');
 
   const heroDlBtn = document.getElementById('heroDownloadBtn');
-  fetch(RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } })
-    .then((response) => (response.ok ? response.json() : null))
-    .then((data) => {
-      if (!data || typeof data.tag_name !== 'string') return;
-      const versionBadge = document.getElementById('latestVersionBadge');
-      const downloadVersion = document.getElementById('downloadVersionTag');
-      if (versionBadge) versionBadge.textContent = data.tag_name;
-      if (downloadVersion) downloadVersion.textContent = data.tag_name;
+  const downloadVersion = document.getElementById('downloadVersionTag');
+  const RELEASE_CACHE_KEY = 'moonbeam-latest-release-v1';
+  const RELEASE_CACHE_TTL = 10 * 60 * 1000;
+  const JSDELIVR_PACKAGE_API = 'https://data.jsdelivr.com/v1/packages/gh/yelle233/MoonBeam';
+  const JSDELIVR_PACKAGE_JSON = 'https://cdn.jsdelivr.net/gh/yelle233/MoonBeam@main/package.json';
+  const LATEST_RELEASE_PAGE = 'https://github.com/yelle233/MoonBeam/releases/latest';
 
-      const assets = Array.isArray(data.assets) ? data.assets : [];
-      const findUrl = (predicate) => {
-        const hit = assets.find((asset) =>
-          asset &&
-          typeof asset.name === 'string' &&
-          typeof asset.browser_download_url === 'string' &&
-          !/\.blockmap$/i.test(asset.name) &&
-          !/\.ya?ml$/i.test(asset.name) &&
-          predicate(asset.name)
-        );
-        return hit ? hit.browser_download_url : null;
-      };
+  function normalizeVersionTag(value) {
+    if (typeof value !== 'string') return '';
+    const match = value.trim().match(/^v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/);
+    return match ? `v${match[1]}` : '';
+  }
 
-      const winUrl = findUrl((name) => /\.exe$/i.test(name)) || RELEASES_PAGE;
-      const macArmUrl =
+  function compareVersions(a, b) {
+    const pa = String(a).replace(/^v/, '').split(/[.-]/);
+    const pb = String(b).replace(/^v/, '').split(/[.-]/);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+      const na = Number.parseInt(pa[i] || '0', 10);
+      const nb = Number.parseInt(pb[i] || '0', 10);
+      if (na !== nb) return na - nb;
+    }
+    return 0;
+  }
+
+  function applyReleaseHydration(tag, links) {
+    const normalizedTag = normalizeVersionTag(tag);
+    if (downloadVersion && normalizedTag) downloadVersion.textContent = normalizedTag;
+
+    const winUrl = links && links.win ? links.win : LATEST_RELEASE_PAGE;
+    const macArmUrl = links && links.macArm ? links.macArm : LATEST_RELEASE_PAGE;
+    const macX64Url = links && links.macX64 ? links.macX64 : LATEST_RELEASE_PAGE;
+    const linuxUrl = links && links.linux ? links.linux : LATEST_RELEASE_PAGE;
+
+    const winCard = document.getElementById('dlWin');
+    const macArmLink = document.getElementById('dlMacArm');
+    const macX64Link = document.getElementById('dlMacX64');
+    const linuxCard = document.getElementById('dlLinux');
+    if (winCard) winCard.setAttribute('href', winUrl);
+    if (macArmLink) macArmLink.setAttribute('href', macArmUrl);
+    if (macX64Link) macX64Link.setAttribute('href', macX64Url);
+    if (linuxCard) linuxCard.setAttribute('href', linuxUrl);
+
+    if (heroDlBtn) {
+      if (desktopOs === 'win') heroDlBtn.setAttribute('href', winUrl);
+      else if (desktopOs === 'mac') heroDlBtn.setAttribute('href', macArmUrl);
+      else heroDlBtn.setAttribute('href', linuxUrl);
+    }
+  }
+
+  function readReleaseCache() {
+    try {
+      const raw = localStorage.getItem(RELEASE_CACHE_KEY);
+      if (!raw) return null;
+      const cached = JSON.parse(raw);
+      if (!cached || typeof cached !== 'object') return null;
+      if (!Number.isFinite(cached.fetchedAt) || Date.now() - cached.fetchedAt >= RELEASE_CACHE_TTL) return null;
+      if (!normalizeVersionTag(cached.tag)) return null;
+      return cached;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeReleaseCache(tag, links) {
+    try {
+      localStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ fetchedAt: Date.now(), tag, links }));
+    } catch (_) {}
+  }
+
+  function releaseLinksFromAssets(data) {
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const findUrl = (predicate) => {
+      const hit = assets.find((asset) =>
+        asset &&
+        typeof asset.name === 'string' &&
+        typeof asset.browser_download_url === 'string' &&
+        !/\.blockmap$/i.test(asset.name) &&
+        !/\.ya?ml$/i.test(asset.name) &&
+        predicate(asset.name)
+      );
+      return hit ? hit.browser_download_url : null;
+    };
+
+    return {
+      win: findUrl((name) => /\.exe$/i.test(name)) || LATEST_RELEASE_PAGE,
+      macArm:
         findUrl((name) => /arm64.*\.dmg$/i.test(name)) ||
         findUrl((name) => /\.dmg$/i.test(name) && !/(x64|intel|x86_64)/i.test(name)) ||
-        RELEASES_PAGE;
-      const macX64Url =
+        LATEST_RELEASE_PAGE,
+      macX64:
         findUrl((name) => /(x64|intel|x86_64).*\.dmg$/i.test(name)) ||
         findUrl((name) => /\.dmg$/i.test(name) && !/arm64/i.test(name)) ||
-        RELEASES_PAGE;
-      const linuxUrl =
+        LATEST_RELEASE_PAGE,
+      linux:
         findUrl((name) => /\.deb$/i.test(name)) ||
         findUrl((name) => /\.AppImage$/i.test(name)) ||
-        RELEASES_PAGE;
+        LATEST_RELEASE_PAGE
+    };
+  }
 
-      const winCard = document.getElementById('dlWin');
-      const macArmLink = document.getElementById('dlMacArm');
-      const macX64Link = document.getElementById('dlMacX64');
-      const linuxCard = document.getElementById('dlLinux');
-      if (winCard) winCard.setAttribute('href', winUrl);
-      if (macArmLink) macArmLink.setAttribute('href', macArmUrl);
-      if (macX64Link) macX64Link.setAttribute('href', macX64Url);
-      if (linuxCard) linuxCard.setAttribute('href', linuxUrl);
+  async function fetchGithubRelease() {
+    const response = await fetch(RELEASES_API, { headers: { Accept: 'application/vnd.github+json' } });
+    if (!response.ok) throw new Error(`GitHub release request failed: ${response.status}`);
+    const data = await response.json();
+    const tag = normalizeVersionTag(data && data.tag_name);
+    if (!tag) throw new Error('GitHub release tag missing');
+    return { tag, links: releaseLinksFromAssets(data) };
+  }
 
-      if (heroDlBtn) {
-        if (desktopOs === 'win') heroDlBtn.setAttribute('href', winUrl);
-        else if (desktopOs === 'mac') heroDlBtn.setAttribute('href', macArmUrl);
-        else heroDlBtn.setAttribute('href', linuxUrl);
-      }
-    })
-    .catch(() => {});
+  async function fetchJsDelivrVersion() {
+    const response = await fetch(JSDELIVR_PACKAGE_API);
+    if (!response.ok) throw new Error(`jsDelivr package request failed: ${response.status}`);
+    const data = await response.json();
+    const versions = Array.isArray(data.versions) ? data.versions : [];
+    const stable = versions
+      .map((item) => (item && typeof item.version === 'string' ? item.version : ''))
+      .filter((version) => normalizeVersionTag(version) && !version.includes('-'))
+      .sort((a, b) => compareVersions(b, a));
+    if (!stable.length) throw new Error('jsDelivr versions missing');
+    return { tag: normalizeVersionTag(stable[0]), links: null };
+  }
+
+  async function fetchPackageJsonVersion() {
+    const response = await fetch(JSDELIVR_PACKAGE_JSON);
+    if (!response.ok) throw new Error(`package.json request failed: ${response.status}`);
+    const data = await response.json();
+    const tag = normalizeVersionTag(data && data.version);
+    if (!tag) throw new Error('package.json version missing');
+    return { tag, links: null };
+  }
+
+  async function hydrateLatestRelease() {
+    const cached = readReleaseCache();
+    if (cached) {
+      applyReleaseHydration(cached.tag, cached.links);
+      return;
+    }
+
+    const sources = [fetchGithubRelease, fetchJsDelivrVersion, fetchPackageJsonVersion];
+    for (const source of sources) {
+      try {
+        const result = await source();
+        applyReleaseHydration(result.tag, result.links);
+        writeReleaseCache(result.tag, result.links);
+        return;
+      } catch (_) {}
+    }
+  }
+
+  void hydrateLatestRelease();
 
   // Contributor hydration with static SSR fallback
   const fallbackAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
