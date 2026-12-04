@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { ArrowRight, BookOpen, Clock, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, RotateCcw, Settings, Trash2 } from 'lucide-react'
+import { ArrowRight, BookOpen, Clock, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
 import type { DocumentRecord } from '../../../shared/types'
 import type { AppearanceSettings } from './AppearanceControls'
 import { getPdfCover } from '../engine/bookCover'
 import { BookshelfControls, formatLabels } from './BookshelfControls'
 import type { BookshelfFilters } from './BookshelfControls'
+import { RenameDocumentDialog } from './RenameDocumentDialog'
 import '../styles/bookshelf.css'
 
 const shelfViews = [
@@ -102,11 +103,13 @@ interface BookCardProps {
   onOpen: (doc: DocumentRecord) => void
   onCoverChange: (docId: string, coverId: string | null) => void
   onFavoriteChange: (docId: string, isFavorite: boolean) => void
+  onRename: (docId: string, title: string) => Promise<void>
   onDelete: (docId: string) => Promise<void> | void
   onNotice: (message: string) => void
 }
 
-function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onDelete, onNotice }: BookCardProps) {
+function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDelete, onNotice }: BookCardProps) {
+  const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const changing = useRef(false)
@@ -249,6 +252,12 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onDelete, onNo
             {doc.coverId && (
               <button type="button" onClick={() => void changeCover(true)}><RotateCcw size={15} /> 恢复默认封面</button>
             )}
+            <button type="button" onClick={() => {
+              closeMenu()
+              setRenaming(true)
+            }}>
+              <Pencil size={16} aria-hidden="true" /> 重命名
+            </button>
             <div className="book-actions-divider" role="separator" />
             <button
               type="button"
@@ -260,6 +269,13 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onDelete, onNo
           </div>
         )}
       </div>
+      {renaming && (
+        <RenameDocumentDialog
+          title={doc.title}
+          onRename={(title) => onRename(doc.id, title)}
+          onClose={() => setRenaming(false)}
+        />
+      )}
     </article>
   )
 }
@@ -328,6 +344,7 @@ export function Bookshelf({
   onOpen,
   onCoverChange,
   onFavoriteChange,
+  onRename,
   onDelete,
   onNotice
 }: BookshelfProps) {
@@ -428,6 +445,7 @@ export function Bookshelf({
                       onOpen={onOpen}
                       onCoverChange={onCoverChange}
                       onFavoriteChange={onFavoriteChange}
+                      onRename={onRename}
                       onDelete={onDelete}
                       onNotice={onNotice}
                     />

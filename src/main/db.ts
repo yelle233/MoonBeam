@@ -427,6 +427,14 @@ export class LibraryDatabase {
     this.db.prepare('UPDATE documents SET is_favorite = ? WHERE id = ?').run(Number(isFavorite), docId)
   }
 
+  renameDocument(docId: string, rawTitle: string): string {
+    const title = typeof rawTitle === 'string' ? rawTitle.trim() : ''
+    if (!title) throw new Error('标题不能为空。')
+    const result = this.db.prepare('UPDATE documents SET title = ? WHERE id = ?').run(title, docId)
+    if (result.changes === 0) throw new Error('找不到文档。')
+    return title
+  }
+
   markDocumentOpened(docId: string): number {
     const now = Date.now()
     this.db.prepare('UPDATE documents SET last_opened_at = ? WHERE id = ?').run(now, docId)

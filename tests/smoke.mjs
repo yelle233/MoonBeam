@@ -129,6 +129,54 @@ test('Remote Ollama and LM Studio settings expose the API key input', async () =
   }
 })
 
+test('Renaming a document persists only the title and keeps its reading history and related records', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-rename-'))
+  const dbPath = path.join(root, 'library.db')
+  let library = new LibraryDatabase(dbPath, root)
+  try {
+    library.insertDocument({
+      id: 'doc', title: '2405.12345', format: 'pdf', filePath: 'files/paper.pdf', fileHash: 'hash'
+    })
+    library.updateScrollPos('doc', 820, 4, 50)
+    library.updateOutline('doc', '# Existing outline')
+    library.markDocumentOpened('doc')
+    library.setDocumentFavorite('doc', true)
+    const png = Uint8Array.of(1, 2, 3)
+    const coverId = library.setDocumentCover('doc', png)
+    const note = library.createNote({ docId: 'doc', contentMd: 'Existing note' })
+    const session = library.createChatSession('doc')
+    const message = library.addChatMessage({ sessionId: session.id, role: 'user', content: 'Existing question' })
+    const recordedSession = library.getChatSession(session.id)
+    const start = new Date(2026, 8, 1, 12).getTime()
+    library.recordReadingInterval('doc', start, start + 5000)
+    const before = library.getDocument('doc')
+
+    assert.throws(() => library.renameDocument('doc', ' \t\n '), /标题不能为空/)
+    assert.throws(() => library.renameDocument('doc', null), /标题不能为空/)
+    assert.throws(() => library.renameDocument('missing', 'New title'), /找不到文档/)
+    assert.deepEqual(library.getDocument('doc'), before)
+    assert.equal(library.renameDocument('doc', '  阅读笔记: Attention  '), '阅读笔记: Attention')
+    library.close()
+    library = null
+
+    library = new LibraryDatabase(dbPath, root)
+    const renamed = { ...before, title: '阅读笔记: Attention' }
+    assert.deepEqual(library.listDocuments(), [renamed])
+    assert.deepEqual(library.findDocumentByHash('hash'), renamed)
+    assert.deepEqual(library.readDocumentCover('doc', coverId), png)
+    assert.deepEqual(library.listNotes('doc'), [note])
+    assert.deepEqual(library.getChatSession(session.id), recordedSession)
+    assert.deepEqual(library.listChatMessages(session.id), [message])
+    assert.deepEqual(library.listReadingDays('2026-09'), [
+      { day: '2026-09-01', docId: 'doc', title: renamed.title, durationMs: 5000 }
+    ])
+  } finally {
+    library?.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('Existing libraries preserve reading position and persist progress, covers, and favorites', async () => {
   const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-bookshelf-'))

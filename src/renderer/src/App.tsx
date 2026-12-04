@@ -1195,6 +1195,11 @@ export const App: React.FC = () => {
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, isFavorite } : doc))
             setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, isFavorite } : cur))
           }}
+          onRename={async (docId, title) => {
+            const savedTitle = await window.api.renameDocument(docId, title)
+            setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, title: savedTitle } : doc))
+            setActiveDoc((current) => current?.id === docId ? { ...current, title: savedTitle } : current)
+          }}
           onDelete={(docId) => handleDeleteDoc(docId)}
         />
       ) : (

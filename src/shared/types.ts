@@ -456,6 +456,7 @@ export interface BanduApi {
   chooseDocumentCover: (docId: string) => Promise<string | null>
   resetDocumentCover: (docId: string) => Promise<void>
   setDocumentFavorite: (docId: string, isFavorite: boolean) => Promise<void>
+  renameDocument: (docId: string, title: string) => Promise<string>
   markDocumentOpened: (docId: string) => Promise<number>
   recordReadingInterval: (docId: string, start: number, end: number) => Promise<void>
   listReadingDays: (month: string) => Promise<ReadingDay[]>

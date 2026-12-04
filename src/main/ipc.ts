@@ -341,6 +341,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     db.setDocumentFavorite(docId, isFavorite)
   })
 
+  ipcMain.handle('doc:rename', (_e, docId: string, title: string) => db.renameDocument(docId, title))
+
   ipcMain.handle('doc:mark-opened', (_e, docId: string) => {
     return db.markDocumentOpened(docId)
   })
