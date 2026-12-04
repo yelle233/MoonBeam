@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react'
 import {
   CheckCircle2,
+  Download,
   Eye,
   EyeOff,
+  Github,
   Loader2,
   Plus,
+  Puzzle,
   RefreshCw,
   RotateCcw,
   Save,
@@ -21,15 +24,20 @@ import { isLocalModelEndpoint } from '../../shared/modelProviders'
 import type {
   AppSettings,
   AppSettingsUpdate,
+  ContributorInfo,
   CustomPrompts,
   ModelProviderProfile,
   NoteMarkStyle,
   PaperBgPreset,
-  SearchProvider
+  SearchProvider,
+  UpdateCheckResult
 } from '../../shared/types'
+import type { LoadedPluginSnapshot } from '../../renderer/src/engine/pluginRuntime'
 import type { MobileFontItem } from '../nativeBridge'
 import { MobileFontPicker } from './MobileFontPicker'
+import { MobilePluginsSheet } from './MobilePluginsSheet'
 import { MobileSelect } from './MobileSelect'
+import { BrandLogo } from '../../renderer/src/components/BrandLogo'
 
 interface ProviderDraft {
   id: string
@@ -37,6 +45,7 @@ interface ProviderDraft {
   baseUrl: string
   model: string
   fastModel: string
+  visionModel?: string
   hasApiKey: boolean
   apiKeyPreview: string
   apiKeyInput: string
@@ -59,6 +68,8 @@ interface MobileSettingsProps {
   onSave: (patch: AppSettingsUpdate) => Promise<void>
   onQuickAppearance: (patch: Partial<AppSettingsUpdate>) => void
   onNotice: (msg: string) => void
+  pluginSnapshot?: LoadedPluginSnapshot
+  onPluginsChanged?: () => void
 }
 
 const PROMPT_FIELDS: Array<{ key: keyof CustomPrompts; label: string }> = [
@@ -84,7 +95,9 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   onImportFont,
   onSave,
   onQuickAppearance,
-  onNotice
+  onNotice,
+  pluginSnapshot,
+  onPluginsChanged
 }) => {
   const [providers, setProviders] = useState<ProviderDraft[]>(() => toDrafts(settings.modelProviders))
   const [activeProviderId, setActiveProviderId] = useState(settings.activeProviderId)
@@ -106,7 +119,16 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   const [temperature, setTemperature] = useState(settings.temperature)
   const [maxTokensInput, setMaxTokensInput] = useState(settings.maxTokens ? String(settings.maxTokens) : '')
   const [showPrompts, setShowPrompts] = useState(false)
-  const [appVersion, setAppVersion] = useState('1.0.3')
+  const [appVersion, setAppVersion] = useState('1.0.5')
+  const [modelMode, setModelMode] = useState<'primary' | 'vision'>('primary')
+  const [visionProviderId, setVisionProviderId] = useState(settings.visionProviderId ?? '')
+  const [visionModelOverride, setVisionModelOverride] = useState(settings.visionModel ?? '')
+  const [testingVision, setTestingVision] = useState(false)
+  const [visionTestMsg, setVisionTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [pluginsOpen, setPluginsOpen] = useState(false)
+  const [updateChecking, setUpdateChecking] = useState(false)
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
+  const [contributors, setContributors] = useState<ContributorInfo[]>([])
 
   useEffect(() => {
     setProviders(toDrafts(settings.modelProviders))
@@ -116,10 +138,13 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
     setPrompts({ ...DEFAULT_PROMPTS, ...settings.customPrompts })
     setTemperature(settings.temperature)
     setMaxTokensInput(settings.maxTokens ? String(settings.maxTokens) : '')
+    setVisionProviderId(settings.visionProviderId ?? '')
+    setVisionModelOverride(settings.visionModel ?? '')
   }, [settings])
 
   useEffect(() => {
     void window.api.getAppVersion().then((v) => v && setAppVersion(v)).catch(() => undefined)
+    void window.api.getContributors().then((list) => setContributors(list)).catch(() => undefined)
   }, [])
 
   const selected = providers.find((p) => p.id === activeProviderId) ?? providers[0]
@@ -207,6 +232,55 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
     }
   }
 
+  const visionTargetProvider = visionProviderId
+    ? providers.find((p) => p.id === visionProviderId) ?? null
+    : null
+
+  const handleTestVision = async (): Promise<void> => {
+    const target = visionTargetProvider ?? selected
+    if (!target) return
+    const testModel =
+      (visionTargetProvider ? visionModelOverride.trim() : '') ||
+      (target.visionModel ?? '').trim() ||
+      target.model.trim()
+    setTestingVision(true)
+    setVisionTestMsg(null)
+    try {
+      const res = await window.api.testLlmConnection({
+        providerId: target.id,
+        baseUrl: target.baseUrl,
+        model: testModel,
+        ...(target.apiKeyInput.trim() ? { apiKey: target.apiKeyInput.trim() } : {}),
+        ...(target.clearApiKey || (!target.hasApiKey && !target.apiKeyInput.trim())
+          ? { clearApiKey: true }
+          : {})
+      })
+      setVisionTestMsg({ ok: res.ok, text: res.message })
+    } catch (err) {
+      setVisionTestMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setTestingVision(false)
+    }
+  }
+
+  const handleCheckUpdates = async (): Promise<void> => {
+    if (updateChecking) return
+    setUpdateChecking(true)
+    try {
+      const res = await window.api.checkForUpdates(true)
+      setUpdateResult(res)
+    } catch (err) {
+      setUpdateResult({
+        status: 'error',
+        currentVersion: appVersion,
+        checkedAt: Date.now(),
+        error: err instanceof Error ? err.message : '检查更新失败'
+      })
+    } finally {
+      setUpdateChecking(false)
+    }
+  }
+
   const handleSaveAll = async (): Promise<void> => {
     setSaving(true)
     try {
@@ -219,10 +293,13 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           baseUrl: p.baseUrl.trim(),
           model: p.model.trim(),
           fastModel: p.fastModel.trim(),
+          visionModel: (p.visionModel ?? '').trim(),
           apiKey: p.apiKeyInput.trim() || undefined,
           clearApiKey: p.clearApiKey,
           builtin: p.builtin
         })),
+        visionProviderId,
+        visionModelOverride: visionProviderId ? visionModelOverride.trim() : '',
         searchProvider,
         searchApiKey: searchApiKey.trim() || undefined,
         clearSearchApiKey: clearSearchKey,
@@ -259,16 +336,112 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
       <section className="m-card">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
           <div className="m-section-label" style={{ margin: 0 }}>AI 模型服务商</div>
+          {modelMode === 'primary' && (
+            <button
+              type="button"
+              className="m-pill"
+              onClick={() => setAddingCustom((v) => !v)}
+            >
+              <Plus size={14} />
+              新增服务商
+            </button>
+          )}
+        </div>
+
+        <div className="m-segmented" style={{ marginBottom: 12 }}>
           <button
             type="button"
-            className="m-pill"
-            onClick={() => setAddingCustom((v) => !v)}
+            className={`m-segmented-btn ${modelMode === 'primary' ? 'active' : ''}`}
+            onClick={() => setModelMode('primary')}
           >
-            <Plus size={14} />
-            新增服务商
+            主力模型
+          </button>
+          <button
+            type="button"
+            className={`m-segmented-btn ${modelMode === 'vision' ? 'active' : ''}`}
+            onClick={() => setModelMode('vision')}
+          >
+            视觉模型
           </button>
         </div>
 
+        {modelMode === 'vision' ? (
+          <div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 12 }}>
+              默认沿用主力模型，设置后识图优先使用
+            </div>
+            <div className="m-field">
+              <label className="m-label">视觉服务商</label>
+              <MobileSelect
+                title="视觉服务商"
+                value={visionProviderId}
+                options={[
+                  { value: '', label: '沿用主力模型', subtitle: '使用当前主力模型的视觉能力' },
+                  ...providers
+                    .filter((p) => p.hasApiKey || isLocalModelEndpoint(p.baseUrl))
+                    .map((p) => ({
+                      value: p.id,
+                      label: p.label,
+                      subtitle: p.visionModel?.trim() || p.model || '未填模型'
+                    }))
+                ]}
+                onChange={(val) => {
+                  setVisionProviderId(val)
+                  const target = providers.find((p) => p.id === val)
+                  if (target?.visionModel) setVisionModelOverride(target.visionModel)
+                  setVisionTestMsg(null)
+                }}
+              />
+            </div>
+            {visionProviderId && (
+              <div className="m-field">
+                <label className="m-label">视觉模型 ID（可选覆盖）</label>
+                <input
+                  className="m-input"
+                  value={visionModelOverride}
+                  onChange={(e) => setVisionModelOverride(e.target.value)}
+                  placeholder="留空使用服务商视觉模型或主力模型"
+                />
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                className="m-btn m-btn-secondary m-btn-sm"
+                style={{ flex: 1 }}
+                disabled={testingVision}
+                onClick={() => void handleTestVision()}
+              >
+                <span>{testingVision ? '测试中…' : '测试视觉连接'}</span>
+              </button>
+            </div>
+            {visionTestMsg && (
+              <div
+                style={{
+                  marginTop: 8,
+                  fontSize: 12.5,
+                  color: visionTestMsg.ok ? 'var(--accent)' : 'var(--danger)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6
+                }}
+              >
+                {visionTestMsg.ok ? <CheckCircle2 size={14} /> : <XCircle size={14} />}
+                <span>{visionTestMsg.text}</span>
+              </div>
+            )}
+            {!visionProviderId && (
+              <div
+                className="m-card-elevated"
+                style={{ marginTop: 12, fontSize: 12.5, color: 'var(--text-secondary)' }}
+              >
+                <strong style={{ fontSize: 13.5 }}>当前沿用主力模型</strong>
+                <div style={{ marginTop: 4 }}>点击上方服务商可单独设置视觉模型</div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <>
         <div className="m-pill-row" style={{ marginBottom: 12 }}>
           {providers.map((p) => (
             <button
@@ -390,6 +563,16 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
               />
             </div>
 
+            <div className="m-field">
+              <label className="m-label">视觉模型 ID（可选）</label>
+              <input
+                className="m-input"
+                value={selected.visionModel ?? ''}
+                onChange={(e) => updateSelected({ visionModel: e.target.value })}
+                placeholder="gpt-4o / qwen-vl-plus（留空不支持识图）"
+              />
+            </div>
+
             {fetchedModels.length > 0 && (
               <div className="m-field">
                 <label className="m-label">已获取模型列表</label>
@@ -458,6 +641,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 <span>{testMsg.text}</span>
               </div>
             )}
+          </>
+        )}
           </>
         )}
       </section>
@@ -707,9 +892,135 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         )}
       </section>
 
+      {/* Plugins Entry Card */}
+      <section className="m-card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <div>
+            <div className="m-section-label" style={{ margin: 0 }}>插件管理与社区市场</div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 4 }}>
+              已安装 {pluginSnapshot?.installed.length ?? 0} 个插件
+              {pluginSnapshot && Object.keys(pluginSnapshot.errors).length > 0
+                ? ` · ${Object.keys(pluginSnapshot.errors).length} 个加载失败`
+                : ''}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="m-btn m-btn-primary m-btn-sm"
+            onClick={() => setPluginsOpen(true)}
+          >
+            <Puzzle size={14} />
+            <span>管理插件与社区市场</span>
+          </button>
+        </div>
+        {settings.pluginSafeMode && (
+          <div style={{ marginTop: 8, fontSize: 12, color: 'var(--danger)' }}>
+            插件安全模式已开启，所有插件已暂停运行。
+          </div>
+        )}
+      </section>
+
+      {/* About Card (#39, #51) */}
+      <section className="m-card m-about-card">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+          <BrandLogo size={38} />
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 700 }}>MoonBeam</div>
+            <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>v{appVersion}</div>
+          </div>
+          <span style={{ flex: 1 }} />
+          <button
+            type="button"
+            className="m-btn m-btn-secondary m-btn-sm"
+            disabled={updateChecking}
+            onClick={() => void handleCheckUpdates()}
+          >
+            <RefreshCw size={13} className={updateChecking ? 'is-spinning' : ''} />
+            <span>{updateChecking ? '正在检查' : '检查更新'}</span>
+          </button>
+        </div>
+        <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 10 }}>
+          月光相伴，沉浸式 AI 阅读助手
+        </div>
+
+        {updateResult && (
+          <div
+            className="m-card-elevated"
+            style={{
+              marginBottom: 10,
+              borderLeft: `3.5px solid ${updateResult.status === 'error' ? 'var(--danger)' : 'var(--accent)'}`
+            }}
+          >
+            {updateResult.status === 'update-available' ? (
+              <>
+                <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 4 }}>
+                  发现新版本 v{updateResult.latestVersion}
+                </div>
+                {updateResult.releaseName && (
+                  <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                    {updateResult.releaseName}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="m-btn m-btn-primary m-btn-sm"
+                  onClick={() =>
+                    void window.api.openExternal(
+                      updateResult.asset?.url ??
+                        updateResult.htmlUrl ??
+                        'https://github.com/yelle233/MoonBeam/releases'
+                    )
+                  }
+                >
+                  <Download size={13} />
+                  {updateResult.asset ? '下载 APK' : '前往发布页'}
+                </button>
+              </>
+            ) : updateResult.status === 'up-to-date' ? (
+              <div style={{ fontSize: 13, color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <CheckCircle2 size={15} />
+                当前已是最新版本
+              </div>
+            ) : (
+              <div style={{ fontSize: 13, color: 'var(--danger)' }}>
+                {updateResult.error || '检查更新失败，请稍后重试'}
+              </div>
+            )}
+          </div>
+        )}
+
+        {contributors.length > 0 && (
+          <>
+            <div className="m-section-label">贡献者</div>
+            <div className="m-contributor-row">
+              {contributors.map((c) => (
+                <button
+                  key={c.login}
+                  type="button"
+                  className="m-contributor-chip"
+                  title={c.role || c.login}
+                  onClick={() => void window.api.openExternal(c.url || `https://github.com/${c.login}`)}
+                >
+                  <Github size={12} />
+                  <span>{c.login}</span>
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </section>
+
       <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--text-muted)', padding: '8px 0 18px' }}>
         MoonBeam v{appVersion}
       </div>
+
+      <MobilePluginsSheet
+        appVersion={appVersion}
+        open={pluginsOpen}
+        onClose={() => setPluginsOpen(false)}
+        onNotice={onNotice}
+        onPluginsChanged={() => onPluginsChanged?.()}
+      />
     </div>
   )
 }

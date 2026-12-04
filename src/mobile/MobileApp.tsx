@@ -13,6 +13,7 @@ import type {
   AppSettings,
   AppSettingsUpdate,
   ChatMessage,
+  ChatSession,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
@@ -20,6 +21,7 @@ import type {
   NoteRecord,
   ReadingPosition
 } from '../shared/types'
+import { PluginRuntimeManager } from '../renderer/src/engine/pluginRuntime'
 import { MobileBookshelf } from './components/MobileBookshelf'
 import { MobileCalendar } from './components/MobileCalendar'
 import { MobileReader } from './components/MobileReader'
@@ -66,7 +68,22 @@ const DEFAULT_SETTINGS: AppSettings = {
   temperature: 0.35,
   maxTokens: null,
   closeBehavior: 'quit',
-  pdfLayoutMode: 'scroll'
+  pdfLayoutMode: 'scroll',
+  visionProviderId: '',
+  visionModel: '',
+  autoCheckUpdates: true,
+  ignoredUpdateVersion: '',
+  lastUpdateCheckAt: 0,
+  pluginSafeMode: false,
+  pluginRegistryUrl: 'https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json'
+}
+
+function pluginRuntimeRefInit(): PluginRuntimeManager {
+  if (!(globalThis as { __mbMobilePluginRuntime?: PluginRuntimeManager }).__mbMobilePluginRuntime) {
+    ;(globalThis as { __mbMobilePluginRuntime?: PluginRuntimeManager }).__mbMobilePluginRuntime =
+      new PluginRuntimeManager()
+  }
+  return (globalThis as { __mbMobilePluginRuntime?: PluginRuntimeManager }).__mbMobilePluginRuntime!
 }
 
 export const MobileApp: React.FC = () => {
@@ -75,7 +92,10 @@ export const MobileApp: React.FC = () => {
   const [loading, setLoading] = useState(true)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
   const [notes, setNotes] = useState<NoteRecord[]>([])
+  const [chatSessions, setChatSessions] = useState<ChatSession[]>([])
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
+  const [pluginSnapshot, setPluginSnapshot] = useState(() => pluginRuntimeRefInit().getSnapshot())
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [fontInventory, setFontInventory] = useState<MobileFontInventory>({
     fonts: [],
@@ -86,12 +106,39 @@ export const MobileApp: React.FC = () => {
 
   const toastTimerRef = useRef<number | null>(null)
   const navEpochRef = useRef(0)
+  const pluginRuntimeRef = useRef<PluginRuntimeManager | null>(null)
+  if (!pluginRuntimeRef.current) {
+    pluginRuntimeRef.current = pluginRuntimeRefInit()
+  }
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
     toastTimerRef.current = window.setTimeout(() => setToast(null), 2600)
   }, [])
+
+  const reloadPlugins = useCallback(
+    async (safeMode: boolean) => {
+      const runtime = pluginRuntimeRef.current
+      if (!runtime) return
+      try {
+        const snap = await runtime.reload({ safeMode, showToast })
+        setPluginSnapshot(snap)
+        const errCount = Object.keys(snap.errors).length
+        if (errCount > 0 && !safeMode) {
+          showToast(`${errCount} 个插件加载失败，可在插件管理中查看`)
+        }
+      } catch {
+        // plugin reload must never break the app shell
+      }
+    },
+    [showToast]
+  )
+
+  useEffect(() => {
+    void reloadPlugins(settings.pluginSafeMode)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.pluginSafeMode])
 
   const refreshFonts = useCallback(async () => {
     const inv = await listMobileFonts().catch(() => ({
@@ -218,6 +265,8 @@ export const MobileApp: React.FC = () => {
     async (doc: DocumentRecord) => {
       const epoch = ++navEpochRef.current
       setNotes([])
+      setChatSessions([])
+      setActiveSessionId(null)
       setChatMessages([])
       const openedAt = Date.now()
       const nextDoc = { ...doc, lastOpenedAt: openedAt }
@@ -226,13 +275,25 @@ export const MobileApp: React.FC = () => {
 
       void window.api.markDocumentOpened(doc.id).catch(() => undefined)
       try {
-        const [noteList, chatList] = await Promise.all([
+        const [noteList, sessionList] = await Promise.all([
           window.api.listNotes(doc.id),
-          window.api.listChatMessages(doc.id)
+          window.api.listChatSessions(doc.id)
         ])
         if (epoch !== navEpochRef.current) return
         setNotes(noteList)
-        setChatMessages(chatList)
+
+        let sessions = sessionList
+        if (sessions.length === 0) {
+          const created = await window.api.createChatSession(doc.id)
+          if (epoch !== navEpochRef.current) return
+          sessions = [created]
+        }
+        setChatSessions(sessions)
+        const firstActive = sessions.find((s) => !s.archivedAt) ?? sessions[0]
+        setActiveSessionId(firstActive.id)
+        const msgs = await window.api.listChatMessages(firstActive.id)
+        if (epoch !== navEpochRef.current) return
+        setChatMessages(msgs)
       } catch {
         if (epoch === navEpochRef.current) showToast('无法加载笔记与对话')
       }
@@ -358,6 +419,118 @@ export const MobileApp: React.FC = () => {
     [showToast]
   )
 
+  const handleRenameDoc = useCallback(
+    async (docId: string, nextTitle: string) => {
+      try {
+        const saved = await window.api.renameDocument(docId, nextTitle)
+        setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, title: saved } : d)))
+        setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, title: saved } : cur))
+        showToast('已重命名文档')
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '重命名失败')
+        throw err
+      }
+    },
+    [showToast]
+  )
+
+  const refreshChatSessions = useCallback(async (docId: string) => {
+    const list = await window.api.listChatSessions(docId).catch(() => null)
+    if (list) setChatSessions(list)
+    return list
+  }, [])
+
+  const handleSelectSession = useCallback(
+    async (sessionId: string) => {
+      if (sessionId === activeSessionId) return
+      setActiveSessionId(sessionId)
+      setChatMessages([])
+      try {
+        const msgs = await window.api.listChatMessages(sessionId)
+        setChatMessages(msgs)
+      } catch {
+        showToast('无法加载会话消息')
+      }
+    },
+    [activeSessionId, showToast]
+  )
+
+  const handleCreateSession = useCallback(async () => {
+    if (!activeDoc) return
+    try {
+      const created = await window.api.createChatSession(activeDoc.id)
+      await refreshChatSessions(activeDoc.id)
+      setActiveSessionId(created.id)
+      setChatMessages([])
+    } catch {
+      showToast('无法创建新会话')
+    }
+  }, [activeDoc, refreshChatSessions, showToast])
+
+  const handleArchiveSession = useCallback(
+    async (sessionId: string, archived: boolean) => {
+      if (!activeDoc) return
+      try {
+        await window.api.setChatSessionArchived(sessionId, archived)
+        const list = await refreshChatSessions(activeDoc.id)
+        if (archived && sessionId === activeSessionId) {
+          const next = list?.find((s) => !s.archivedAt && s.id !== sessionId)
+          if (next) {
+            setActiveSessionId(next.id)
+            const msgs = await window.api.listChatMessages(next.id).catch(() => [])
+            setChatMessages(msgs)
+          } else {
+            const created = await window.api.createChatSession(activeDoc.id)
+            await refreshChatSessions(activeDoc.id)
+            setActiveSessionId(created.id)
+            setChatMessages([])
+          }
+        }
+        showToast(archived ? '已归档会话' : '已恢复会话')
+      } catch {
+        showToast('归档操作失败')
+      }
+    },
+    [activeDoc, activeSessionId, refreshChatSessions, showToast]
+  )
+
+  const handleDeleteSession = useCallback(
+    async (sessionId: string) => {
+      if (!activeDoc) return
+      try {
+        await window.api.deleteChatSession(sessionId)
+        const list = await refreshChatSessions(activeDoc.id)
+        if (sessionId === activeSessionId) {
+          const next = list?.find((s) => !s.archivedAt) ?? list?.[0]
+          if (next) {
+            setActiveSessionId(next.id)
+            const msgs = await window.api.listChatMessages(next.id).catch(() => [])
+            setChatMessages(msgs)
+          } else {
+            const created = await window.api.createChatSession(activeDoc.id)
+            await refreshChatSessions(activeDoc.id)
+            setActiveSessionId(created.id)
+            setChatMessages([])
+          }
+        }
+        showToast('已删除会话')
+      } catch {
+        showToast('删除会话失败')
+      }
+    },
+    [activeDoc, activeSessionId, refreshChatSessions, showToast]
+  )
+
+  const handleAppendChatMessage = useCallback(
+    (msg: ChatMessage) => {
+      if (msg.sessionId === activeSessionId) {
+        setChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
+      }
+      if (activeDoc) void refreshChatSessions(activeDoc.id)
+    },
+    [activeDoc, activeSessionId, refreshChatSessions]
+  )
+
   const handleExportNotes = useCallback(async () => {
     if (!activeDoc) return
     try {
@@ -472,7 +645,19 @@ export const MobileApp: React.FC = () => {
           availableFonts={fontInventory.fonts}
           onImportFont={handleImportFont}
           notes={notes}
+          chatSessions={chatSessions}
+          activeSessionId={activeSessionId}
           chatMessages={chatMessages}
+          onSelectSession={(id) => void handleSelectSession(id)}
+          onCreateSession={() => void handleCreateSession()}
+          onArchiveSession={(id, archived) => void handleArchiveSession(id, archived)}
+          onDeleteSession={(id) => void handleDeleteSession(id)}
+          onAppendChatMessage={handleAppendChatMessage}
+          pluginPanels={pluginSnapshot.drawerPanels}
+          pluginCommands={pluginSnapshot.commands}
+          pluginNoteExporters={pluginSnapshot.noteExporters}
+          pluginActions={pluginSnapshot.popoverActions}
+          markdownHooks={pluginSnapshot.markdownHooks}
           onBack={() => {
             navEpochRef.current += 1
             setActiveDoc(null)
@@ -489,10 +674,6 @@ export const MobileApp: React.FC = () => {
           onUpdateNote={handleUpdateNote}
           onDeleteNote={handleDeleteNote}
           onExportNotes={handleExportNotes}
-          onChatSaved={(msg) => setChatMessages((prev) => [...prev, msg])}
-          onClearChat={() => {
-            void window.api.clearChatMessages(activeDoc.id).then(() => setChatMessages([]))
-          }}
           onQuickAppearance={handleQuickAppearance}
           onSwitchProvider={(id) => void handleSwitchProvider(id)}
           onNotice={showToast}
@@ -512,6 +693,7 @@ export const MobileApp: React.FC = () => {
                 onImport={() => void handleImport()}
                 onOpenSample={() => void handleImportSample()}
                 onToggleFavorite={(id, fav) => void handleToggleFavorite(id, fav)}
+                onRenameDoc={handleRenameDoc}
                 onChooseCover={handleChooseCover}
                 onResetCover={handleResetCover}
                 onDeleteDoc={(id) => void handleDeleteDoc(id)}
@@ -526,6 +708,8 @@ export const MobileApp: React.FC = () => {
                 onSave={handleSaveSettings}
                 onQuickAppearance={handleQuickAppearance}
                 onNotice={showToast}
+                pluginSnapshot={pluginSnapshot}
+                onPluginsChanged={() => void reloadPlugins(settings.pluginSafeMode)}
               />
             )}
           </div>

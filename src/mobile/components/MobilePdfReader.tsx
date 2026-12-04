@@ -11,6 +11,12 @@ import type {
   TocItem
 } from '../../shared/types'
 import { extractSurroundingContext } from '../../renderer/src/engine/docParser'
+import {
+  computePdfFindRects,
+  searchPdfPageTexts,
+  type PdfFindHighlightRect,
+  type PdfFindMatch
+} from '../../renderer/src/engine/findInDocument'
 import { getDocument } from '../../renderer/src/engine/pdf'
 import {
   calculateReadingPercent,
@@ -45,6 +51,8 @@ interface MobilePdfReaderProps {
     totalPages: number,
     persistChunks?: boolean
   ) => void
+  findState?: { open: boolean; query: string; caseSensitive: boolean; activeIndex: number; jumpNonce: number }
+  onFindMatchesChange?: (total: number) => void
   onCurrentPageChange: (page: number) => void
   onSelectText: (payload: MobileTextSelection | null) => void
   onNoteTap: (noteId: string) => void
@@ -74,6 +82,9 @@ const MobilePdfPageView: React.FC<{
   forceVisible?: boolean
   pageNotes: NoteRecord[]
   flashNoteId: string | null
+  findQuery: string
+  findCaseSensitive: boolean
+  findActiveMatchInPage: number
   registerShellRef: (pageNumber: number, el: HTMLDivElement | null) => void
   onNoteTap: (noteId: string) => void
   onCenterTap: () => void
@@ -84,6 +95,9 @@ const MobilePdfPageView: React.FC<{
   forceVisible,
   pageNotes,
   flashNoteId,
+  findQuery,
+  findCaseSensitive,
+  findActiveMatchInPage,
   registerShellRef,
   onNoteTap,
   onCenterTap
@@ -92,6 +106,11 @@ const MobilePdfPageView: React.FC<{
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const textLayerRef = useRef<HTMLDivElement>(null)
   const [isVisible, setIsVisible] = useState(Boolean(forceVisible) || meta.pageNumber <= 2)
+  const [findRects, setFindRects] = useState<PdfFindHighlightRect[]>([])
+  const findQueryRef = useRef(findQuery)
+  findQueryRef.current = findQuery
+  const findCaseSensitiveRef = useRef(findCaseSensitive)
+  findCaseSensitiveRef.current = findCaseSensitive
 
   const displayWidth = Math.round(meta.width * zoom)
   const displayHeight = Math.round(meta.height * zoom)
@@ -170,6 +189,15 @@ const MobilePdfPageView: React.FC<{
           viewport
         })
         await textLayerInstance.render()
+        if (cancelled) return
+        const queryNow = findQueryRef.current.trim()
+        if (queryNow && shellRef.current) {
+          setFindRects(
+            computePdfFindRects(curTextLayer, shellRef.current, queryNow, findCaseSensitiveRef.current)
+          )
+        } else {
+          setFindRects([])
+        }
       } catch {
         // ignore cancelled render
       }
@@ -181,6 +209,18 @@ const MobilePdfPageView: React.FC<{
       textLayerInstance?.cancel()
     }
   }, [isVisible, pdf, meta.pageNumber, zoom])
+
+  // Re-compute highlight rects when query changes without needing a full re-render
+  useEffect(() => {
+    const textLayerEl = textLayerRef.current
+    const shell = shellRef.current
+    if (!textLayerEl || !shell || textLayerEl.childNodes.length === 0) return
+    if (!findQuery.trim()) {
+      setFindRects([])
+      return
+    }
+    setFindRects(computePdfFindRects(textLayerEl, shell, findQuery, findCaseSensitive))
+  }, [findQuery, findCaseSensitive])
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     const sel = window.getSelection()
@@ -231,6 +271,22 @@ const MobilePdfPageView: React.FC<{
           ))
         })}
       </div>
+      {findRects.length > 0 && (
+        <div className="pdf-find-layer">
+          {findRects.map((r, idx) => (
+            <div
+              key={`find-${idx}`}
+              className={`mb-pdf-find-rect ${r.matchIndexInPage === findActiveMatchInPage ? 'is-current' : ''}`}
+              style={{
+                left: `${r.x * 100}%`,
+                top: `${r.y * 100}%`,
+                width: `${r.w * 100}%`,
+                height: `${r.h * 100}%`
+              }}
+            />
+          ))}
+        </div>
+      )}
       <div ref={textLayerRef} className="pdf-text-layer" />
       <span className="pdf-page-badge">{meta.pageNumber}</span>
     </div>
@@ -250,6 +306,8 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
   notes,
   jumpTarget,
   pageJumpRequest,
+  findState,
+  onFindMatchesChange,
   onZoomChange,
   onFitZoomChange,
   onParsed,
@@ -262,6 +320,8 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
   const stageRef = useRef<HTMLDivElement>(null)
   const pageShellsRef = useRef<Map<number, HTMLDivElement>>(new Map())
   const chunksRef = useRef<DocChunkInput[]>([])
+  const pageTextsRef = useRef<string[]>([])
+  const [findMatches, setFindMatches] = useState<PdfFindMatch[]>([])
   const saveScroll = useScrollSave(onScrollSave)
   const currentPageRef = useRef(initialPdfPage)
   const lastScrollTopRef = useRef(-1)
@@ -572,6 +632,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
     setLoadError(null)
     setPagesMeta([])
     setPdfDoc(null)
+    pageTextsRef.current = []
     restoredRef.current = false
 
     ;(async () => {
@@ -649,6 +710,15 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
             content: c.content
           }))
           chunksRef.current = mapped
+          const texts: string[] = new Array(total).fill('')
+          for (const c of cached) {
+            if (c.pageNumber && c.pageNumber >= 1 && c.pageNumber <= total) {
+              texts[c.pageNumber - 1] = texts[c.pageNumber - 1]
+                ? `${texts[c.pageNumber - 1]} ${c.content}`
+                : c.content
+            }
+          }
+          pageTextsRef.current = texts
           onParsed(toc, mapped, total, false)
           return
         }
@@ -664,6 +734,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
               .join(' ')
               .replace(/\s+/g, ' ')
               .trim()
+            pageTextsRef.current[p - 1] = text
             if (text) {
               extracted.push({
                 chunkIndex: extracted.length,
@@ -749,6 +820,63 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
   useEffect(() => {
     if (pagesMeta.length > 0 && pageJumpRequest) goToPage(pageJumpRequest.page)
   }, [pageJumpRequest, pagesMeta.length, goToPage])
+
+  // ---- In-document find (#42) ----
+  const findQuery = findState?.open ? findState.query.trim() : ''
+  const findCaseSensitive = findState?.caseSensitive ?? false
+
+  // Lazily extract any missing page texts, then compute matches
+  useEffect(() => {
+    if (!findQuery || !pdfDoc || pagesMeta.length === 0) {
+      setFindMatches([])
+      onFindMatchesChange?.(0)
+      return
+    }
+    let cancelled = false
+    ;(async () => {
+      const total = pagesMeta.length
+      const texts = pageTextsRef.current
+      for (let p = 1; p <= total; p++) {
+        if (cancelled) return
+        if (typeof texts[p - 1] === 'string' && texts[p - 1].length > 0) continue
+        try {
+          const page = await pdfDoc.getPage(p)
+          const tc = await page.getTextContent()
+          const text = tc.items
+            .map((it) => ('str' in it ? it.str : ''))
+            .join(' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+          texts[p - 1] = text
+        } catch {
+          texts[p - 1] = ''
+        }
+      }
+      if (cancelled) return
+      const results = searchPdfPageTexts(
+        Array.from({ length: total }, (_, i) => texts[i] ?? ''),
+        findQuery,
+        findCaseSensitive
+      )
+      setFindMatches(results)
+      onFindMatchesChange?.(results.length)
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findQuery, findCaseSensitive, pdfDoc, pagesMeta.length, onFindMatchesChange])
+
+  // Jump to the page of the active match
+  useEffect(() => {
+    if (!findState?.open || !findQuery) return
+    const match = findMatches[findState.activeIndex]
+    if (!match) return
+    goToPage(match.pageNumber)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [findState?.activeIndex, findState?.jumpNonce, findMatches, findQuery, goToPage])
+
+  const activeMatch = findState?.open ? findMatches[findState.activeIndex ?? -1] : undefined
 
   useEffect(() => {
     if (!pagesMeta.length || !jumpTarget || jumpTarget.anchor.kind !== 'pdf') return
@@ -841,6 +969,13 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
               forceVisible
               pageNotes={notesByPage.get(pagedMeta.pageNumber) ?? EMPTY_NOTES}
               flashNoteId={flashNoteId}
+              findQuery={findQuery}
+              findCaseSensitive={findCaseSensitive}
+              findActiveMatchInPage={
+                activeMatch && activeMatch.pageNumber === pagedMeta.pageNumber
+                  ? activeMatch.matchIndexInPage
+                  : -1
+              }
               registerShellRef={registerShellRef}
               onNoteTap={onNoteTap}
               onCenterTap={onCenterTap}
@@ -879,6 +1014,13 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
                 zoom={effectiveZoom}
                 pageNotes={notesByPage.get(meta.pageNumber) ?? EMPTY_NOTES}
                 flashNoteId={flashNoteId}
+                findQuery={findQuery}
+                findCaseSensitive={findCaseSensitive}
+                findActiveMatchInPage={
+                  activeMatch && activeMatch.pageNumber === meta.pageNumber
+                    ? activeMatch.matchIndexInPage
+                    : -1
+                }
                 registerShellRef={registerShellRef}
                 onNoteTap={onNoteTap}
                 onCenterTap={onCenterTap}

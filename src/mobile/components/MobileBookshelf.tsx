@@ -7,6 +7,7 @@ import {
   ImagePlus,
   Moon,
   MoreVertical,
+  Pencil,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -46,6 +47,7 @@ interface MobileBookshelfProps {
   onImport: () => void
   onOpenSample: () => void
   onToggleFavorite: (docId: string, nextFavorite: boolean) => void
+  onRenameDoc: (docId: string, title: string) => Promise<void>
   onChooseCover: (docId: string) => Promise<void>
   onResetCover: (docId: string) => Promise<void>
   onDeleteDoc: (docId: string) => void
@@ -152,6 +154,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onImport,
   onOpenSample,
   onToggleFavorite,
+  onRenameDoc,
   onChooseCover,
   onResetCover,
   onDeleteDoc
@@ -163,6 +166,35 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   const [query, setQuery] = useState('')
   const [menuDoc, setMenuDoc] = useState<DocumentRecord | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [renameDoc, setRenameDoc] = useState<DocumentRecord | null>(null)
+  const [renameInput, setRenameInput] = useState('')
+  const [renameError, setRenameError] = useState<string | null>(null)
+  const [renameSaving, setRenameSaving] = useState(false)
+
+  const openRenameSheet = (doc: DocumentRecord): void => {
+    setRenameDoc(doc)
+    setRenameInput(doc.title)
+    setRenameError(null)
+    setRenameSaving(false)
+  }
+
+  const submitRename = async (): Promise<void> => {
+    if (!renameDoc || renameSaving) return
+    const trimmed = renameInput.trim()
+    if (!trimmed) {
+      setRenameError('文档标题不能为空')
+      return
+    }
+    setRenameSaving(true)
+    try {
+      await onRenameDoc(renameDoc.id, trimmed)
+      setRenameDoc(null)
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : '重命名失败')
+    } finally {
+      setRenameSaving(false)
+    }
+  }
 
   const hasActiveFilter = formatFilter !== 'all' || sortBy !== 'recent'
 
@@ -335,6 +367,20 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               className="m-btn m-btn-secondary"
               style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
               onClick={() => {
+                const target = menuDoc
+                setMenuDoc(null)
+                openRenameSheet(target)
+              }}
+            >
+              <Pencil size={17} />
+              <span>重命名</span>
+            </button>
+
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
                 const targetId = menuDoc.id
                 setMenuDoc(null)
                 void onChooseCover(targetId)
@@ -400,6 +446,59 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
                 </div>
               </div>
             )}
+          </div>
+        )}
+      </MobileBottomSheet>
+
+      <MobileBottomSheet
+        open={renameDoc !== null}
+        title="重命名文档"
+        onClose={() => setRenameDoc(null)}
+      >
+        {renameDoc && (
+          <div>
+            <div className="m-field">
+              <label className="m-label">文档标题</label>
+              <input
+                className="m-input"
+                autoFocus
+                value={renameInput}
+                maxLength={200}
+                onChange={(e) => {
+                  setRenameInput(e.target.value)
+                  setRenameError(null)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void submitRename()
+                  }
+                }}
+                placeholder="输入新的文档标题"
+              />
+              {renameError && (
+                <div style={{ marginTop: 6, fontSize: 12.5, color: 'var(--danger)' }}>{renameError}</div>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="m-btn m-btn-secondary"
+                style={{ flex: 1 }}
+                onClick={() => setRenameDoc(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="m-btn m-btn-primary"
+                style={{ flex: 1 }}
+                disabled={renameSaving || !renameInput.trim()}
+                onClick={() => void submitRename()}
+              >
+                {renameSaving ? '保存中…' : '保存'}
+              </button>
+            </div>
           </div>
         )}
       </MobileBottomSheet>

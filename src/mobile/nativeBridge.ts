@@ -142,8 +142,45 @@ function createDefaultBrowserSettings(): AppSettings {
     temperature: 0.35,
     maxTokens: null,
     closeBehavior: 'quit',
-    pdfLayoutMode: 'scroll'
+    pdfLayoutMode: 'scroll',
+    visionProviderId: '',
+    visionModel: '',
+    autoCheckUpdates: true,
+    ignoredUpdateVersion: '',
+    lastUpdateCheckAt: 0,
+    pluginSafeMode: false,
+    pluginRegistryUrl: 'https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json'
   }
+}
+
+/**
+ * Exports a UTF-8 text file on mobile: prefers navigator.share when the file
+ * can be handed to the system sheet, otherwise falls back to a blob download.
+ */
+export async function saveMobileTextFile(filename: string, content: string): Promise<void> {
+  const safeName = filename.replace(/[\\/:*?"<>|]/g, '_') || 'export.txt'
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+  const nav = typeof navigator !== 'undefined' ? navigator : null
+  if (nav && 'canShare' in nav && typeof File !== 'undefined') {
+    try {
+      const file = new File([blob], safeName, { type: 'text/plain' })
+      const shareData = { files: [file], title: safeName }
+      if ((nav as { canShare?: (d: unknown) => boolean }).canShare?.(shareData)) {
+        await (nav as unknown as { share: (d: unknown) => Promise<void> }).share(shareData)
+        return
+      }
+    } catch {
+      // fall through to blob download
+    }
+  }
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = safeName
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000)
 }
 
 export function installMobileApi(): void {
@@ -236,6 +273,8 @@ export function installMobileApi(): void {
       nativeAvailable
         ? invokeNative('doc:set-favorite', [docId, isFavorite])
         : Promise.resolve(),
+    renameDocument: (docId, title) =>
+      nativeAvailable ? invokeNative('doc:rename', [docId, title]) : Promise.resolve(title),
     markDocumentOpened: (docId) =>
       nativeAvailable
         ? invokeNative('doc:mark-opened', [docId])
@@ -260,6 +299,16 @@ export function installMobileApi(): void {
       nativeAvailable
         ? invokeNative('doc:search-chunks', [docId, query, limit ?? 5])
         : Promise.resolve([]),
+    getPdfIndexNextPage: (docId) =>
+      nativeAvailable ? invokeNative('doc:pdf-index-next-page', [docId]) : Promise.resolve(1),
+    appendPdfIndexBatch: (docId, firstPage, pages, totalPages) =>
+      nativeAvailable
+        ? invokeNative('doc:pdf-index-append', [docId, firstPage, pages, totalPages])
+        : Promise.resolve(false),
+    getPdfOutlineContext: (docId) =>
+      nativeAvailable
+        ? invokeNative('doc:pdf-outline-context', [docId])
+        : Promise.resolve({ chunks: [], allowFullText: false }),
     updateScrollPos: (docId, scrollPos, pdfPage, readingPercent) =>
       nativeAvailable
         ? invokeNative('doc:update-scroll', [docId, scrollPos, pdfPage ?? null, readingPercent ?? null])
@@ -281,10 +330,15 @@ export function installMobileApi(): void {
     deleteNote: (noteId) => invokeNative('note:delete', [noteId]),
     exportNotes: (docId) => invokeNative('note:export', [docId]),
 
-    listChatMessages: (docId) =>
-      nativeAvailable ? invokeNative('chat:list', [docId]) : Promise.resolve([]),
-    addChatMessage: (input) => invokeNative('chat:add', [input]),
-    clearChatMessages: (docId) => invokeNative('chat:clear', [docId]),
+    listChatSessions: (docId) =>
+      nativeAvailable ? invokeNative('chat:sessions', [docId]) : Promise.resolve([]),
+    createChatSession: (docId) => invokeNative('chat:create', [docId]),
+    setChatSessionArchived: (sessionId, archived) =>
+      invokeNative('chat:archive', [sessionId, archived]),
+    deleteChatSession: (sessionId) => invokeNative('chat:delete', [sessionId]),
+    listChatMessages: (sessionId) =>
+      nativeAvailable ? invokeNative('chat:list', [sessionId]) : Promise.resolve([]),
+    startTutorChat: (req) => invokeNative('chat:start', [req]),
 
     platform: 'android',
     getSettings: () =>
@@ -298,7 +352,13 @@ export function installMobileApi(): void {
       nativeAvailable ? invokeNative('settings:get-data-dir') : Promise.resolve(''),
     openDataDir: () => Promise.resolve(),
     getAppVersion: () =>
-      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.3'),
+      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.5'),
+    checkForUpdates: () =>
+      nativeAvailable
+        ? invokeNative('app:check-updates')
+        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.5', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
+    getContributors: () =>
+      nativeAvailable ? invokeNative('app:get-contributors') : Promise.resolve([]),
     openExternal: (url) =>
       nativeAvailable
         ? invokeNative('shell:open-external', [url])
@@ -309,6 +369,35 @@ export function installMobileApi(): void {
     closeWindow: () => Promise.resolve(),
     isWindowMaximized: () => Promise.resolve(false),
     getPathForFile: () => '',
+
+    // Plugins
+    listPlugins: () =>
+      nativeAvailable ? invokeNative('plugin:list') : Promise.resolve([]),
+    readPluginBundle: (pluginId) =>
+      nativeAvailable ? invokeNative('plugin:read-bundle', [pluginId]) : Promise.resolve(null),
+    fetchPluginMarketplace: () =>
+      nativeAvailable
+        ? invokeNative('plugin:marketplace-index')
+        : Promise.resolve({ entries: [], fromFallback: true, error: '当前环境不支持插件市场' }),
+    installMarketplacePlugin: (entry) => invokeNative('plugin:install-marketplace', [entry]),
+    installGithubPlugin: (repoInput) => invokeNative('plugin:install-github', [repoInput]),
+    installLocalPluginDialog: () =>
+      nativeAvailable ? invokeNative('plugin:install-local-dialog') : Promise.resolve(null),
+    setPluginEnabled: (pluginId, enabled) =>
+      invokeNative('plugin:set-enabled', [pluginId, enabled]),
+    uninstallPlugin: (pluginId) => invokeNative('plugin:uninstall', [pluginId]),
+    getPluginConfig: (pluginId) =>
+      nativeAvailable ? invokeNative('plugin:get-config', [pluginId]) : Promise.resolve({}),
+    savePluginConfig: (pluginId, data) => invokeNative('plugin:save-config', [pluginId, data]),
+    pluginHttpFetch: (pluginId, url, init) =>
+      invokeNative('plugin:http-fetch', [pluginId, url, init ?? null]),
+    pluginAiComplete: (pluginId, prompt, options) =>
+      invokeNative('plugin:ai-complete', [pluginId, prompt, options ?? null]),
+    checkPluginUpdates: (pluginId) =>
+      nativeAvailable
+        ? invokeNative('plugin:check-updates', [pluginId ?? null])
+        : Promise.resolve({ checkedAt: Date.now(), items: {}, marketplaceFromFallback: true }),
+    updatePlugin: (pluginId) => invokeNative('plugin:update', [pluginId]),
 
     startLlmStream: (req) => invokeNative('llm:stream-start', [req]),
     abortLlmStream: (requestId) => invokeNative('llm:stream-abort', [requestId]),

@@ -16,7 +16,7 @@ import java.util.UUID
 class LibraryDatabase(
     context: Context,
     private val rootDir: File
-) : SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 1) {
+) : SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 2) {
 
     val filesDir: File = File(rootDir, "files").apply { mkdirs() }
     val capturesDir: File = File(rootDir, "captures").apply { mkdirs() }
@@ -99,24 +99,130 @@ class LibraryDatabase(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_notes_doc ON notes(doc_id, created_at)")
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS chat_sessions (
+              id TEXT PRIMARY KEY,
+              doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+              document_version TEXT NOT NULL DEFAULT '',
+              title TEXT NOT NULL DEFAULT '新对话',
+              archived_at INTEGER,
+              checkpoint_summary TEXT NOT NULL DEFAULT '',
+              checkpoint_through_id TEXT,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_sessions_doc ON chat_sessions(doc_id, updated_at DESC)")
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS chat_messages (
               id TEXT PRIMARY KEY,
               doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+              session_id TEXT,
               role TEXT NOT NULL,
               content TEXT NOT NULL,
               quote_text TEXT,
               image_path TEXT,
               sources_json TEXT,
+              evidence_json TEXT,
+              usage_json TEXT,
               created_at INTEGER NOT NULL
             )
             """.trimIndent()
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_doc ON chat_messages(doc_id, created_at)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS pdf_index_progress (
+              doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+              next_page INTEGER NOT NULL DEFAULT 1,
+              total_pages INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Schema v1 initial release
+        if (oldVersion < 2) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS chat_sessions (
+                  id TEXT PRIMARY KEY,
+                  doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                  document_version TEXT NOT NULL DEFAULT '',
+                  title TEXT NOT NULL DEFAULT '新对话',
+                  archived_at INTEGER,
+                  checkpoint_summary TEXT NOT NULL DEFAULT '',
+                  checkpoint_through_id TEXT,
+                  created_at INTEGER NOT NULL,
+                  updated_at INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_sessions_doc ON chat_sessions(doc_id, updated_at DESC)")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS pdf_index_progress (
+                  doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                  next_page INTEGER NOT NULL DEFAULT 1,
+                  total_pages INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+
+            val existingCols = mutableSetOf<String>()
+            db.rawQuery("PRAGMA table_info(chat_messages)", null).use { c ->
+                while (c.moveToNext()) existingCols.add(c.getString(1))
+            }
+            for (col in listOf("session_id", "evidence_json", "usage_json")) {
+                if (!existingCols.contains(col)) {
+                    db.execSQL("ALTER TABLE chat_messages ADD COLUMN $col TEXT")
+                }
+            }
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)")
+
+            // Migrate legacy session-less messages into one default session per document
+            val legacyDocIds = mutableListOf<String>()
+            db.rawQuery(
+                "SELECT DISTINCT doc_id FROM chat_messages WHERE session_id IS NULL",
+                null
+            ).use { c -> while (c.moveToNext()) legacyDocIds.add(c.getString(0)) }
+            val now = System.currentTimeMillis()
+            for (docId in legacyDocIds) {
+                var title = "历史对话"
+                var firstTs = now
+                db.rawQuery(
+                    "SELECT content, created_at FROM chat_messages WHERE session_id IS NULL AND doc_id = ? AND role = 'user' ORDER BY created_at ASC LIMIT 1",
+                    arrayOf(docId)
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        val trimmed = (c.getString(0) ?: "").trim()
+                        if (trimmed.isNotEmpty()) title = trimmed.take(24)
+                        firstTs = c.getLong(1)
+                    }
+                }
+                var docVersion = ""
+                db.rawQuery("SELECT file_hash FROM documents WHERE id = ?", arrayOf(docId)).use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) docVersion = c.getString(0) ?: ""
+                }
+                val sessionId = UUID.randomUUID().toString()
+                val cv = ContentValues().apply {
+                    put("id", sessionId)
+                    put("doc_id", docId)
+                    put("document_version", docVersion)
+                    put("title", title)
+                    put("checkpoint_summary", "")
+                    put("created_at", firstTs)
+                    put("updated_at", now)
+                }
+                db.insert("chat_sessions", null, cv)
+                val upd = ContentValues().apply { put("session_id", sessionId) }
+                db.update("chat_messages", upd, "session_id IS NULL AND doc_id = ?", arrayOf(docId))
+            }
+        }
     }
+
 
     private fun isPathInsideDir(target: File, base: File): Boolean {
         val basePath = base.canonicalFile.toPath()
@@ -583,45 +689,242 @@ class LibraryDatabase(
         val imgIdx = c.getColumnIndexOrThrow("image_path")
         val srcIdx = c.getColumnIndexOrThrow("sources_json")
         val sources = if (c.isNull(srcIdx)) JSONArray() else try { JSONArray(c.getString(srcIdx)) } catch (_: Exception) { JSONArray() }
+        val sessIdx = c.getColumnIndexOrThrow("session_id")
+        val evIdx = c.getColumnIndexOrThrow("evidence_json")
+        val useIdx = c.getColumnIndexOrThrow("usage_json")
+        val evidence = if (c.isNull(evIdx)) JSONArray() else try { JSONArray(c.getString(evIdx)) } catch (_: Exception) { JSONArray() }
+        val usage: Any = if (c.isNull(useIdx)) JSONObject.NULL else try { JSONObject(c.getString(useIdx)) } catch (_: Exception) { JSONObject.NULL }
         return JSONObject().apply {
             put("id", c.getString(c.getColumnIndexOrThrow("id")))
+            put("sessionId", if (c.isNull(sessIdx)) JSONObject.NULL else c.getString(sessIdx))
             put("docId", c.getString(c.getColumnIndexOrThrow("doc_id")))
             put("role", if (c.getString(c.getColumnIndexOrThrow("role")) == "assistant") "assistant" else "user")
             put("content", c.getString(c.getColumnIndexOrThrow("content")) ?: "")
             put("quoteText", if (c.isNull(qIdx)) JSONObject.NULL else c.getString(qIdx))
             put("imagePath", if (c.isNull(imgIdx)) JSONObject.NULL else c.getString(imgIdx))
             put("sources", sources)
+            put("evidence", evidence)
+            put("usage", usage)
             put("createdAt", c.getLong(c.getColumnIndexOrThrow("created_at")))
         }
     }
 
-    fun listChatMessages(docId: String): JSONArray {
+    fun renameDocument(docId: String, rawTitle: String): String {
+        val trimmed = rawTitle.trim()
+        if (trimmed.isEmpty()) throw IllegalArgumentException("文档标题不能为空")
+        val title = trimmed.take(160)
+        val cv = ContentValues().apply {
+            put("title", title)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("documents", cv, "id = ?", arrayOf(docId))
+        return title
+    }
+
+    private fun mapChatSession(c: Cursor): JSONObject {
+        val archIdx = c.getColumnIndexOrThrow("archived_at")
+        val throughIdx = c.getColumnIndexOrThrow("checkpoint_through_id")
+        return JSONObject().apply {
+            put("id", c.getString(c.getColumnIndexOrThrow("id")))
+            put("docId", c.getString(c.getColumnIndexOrThrow("doc_id")))
+            put("documentVersion", c.getString(c.getColumnIndexOrThrow("document_version")) ?: "")
+            put("title", c.getString(c.getColumnIndexOrThrow("title")) ?: "新对话")
+            put("updatedAt", c.getLong(c.getColumnIndexOrThrow("updated_at")))
+            put("archivedAt", if (c.isNull(archIdx)) JSONObject.NULL else c.getLong(archIdx))
+            put("checkpoint", JSONObject().apply {
+                put("summary", c.getString(c.getColumnIndexOrThrow("checkpoint_summary")) ?: "")
+                put("throughId", if (c.isNull(throughIdx)) JSONObject.NULL else c.getString(throughIdx))
+            })
+        }
+    }
+
+    fun listChatSessions(docId: String): JSONArray {
         val arr = JSONArray()
         readableDatabase.rawQuery(
-            "SELECT * FROM chat_messages WHERE doc_id = ? ORDER BY created_at ASC",
+            "SELECT * FROM chat_sessions WHERE doc_id = ? ORDER BY archived_at IS NOT NULL, updated_at DESC",
             arrayOf(docId)
+        ).use { c -> while (c.moveToNext()) arr.put(mapChatSession(c)) }
+        return arr
+    }
+
+    fun getChatSession(sessionId: String): JSONObject? {
+        readableDatabase.rawQuery(
+            "SELECT * FROM chat_sessions WHERE id = ?",
+            arrayOf(sessionId)
+        ).use { c ->
+            return if (c.moveToFirst()) mapChatSession(c) else null
+        }
+    }
+
+    fun createChatSession(docId: String): JSONObject {
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        var docVersion = ""
+        readableDatabase.rawQuery("SELECT file_hash FROM documents WHERE id = ?", arrayOf(docId)).use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) docVersion = c.getString(0) ?: ""
+        }
+        val cv = ContentValues().apply {
+            put("id", id)
+            put("doc_id", docId)
+            put("document_version", docVersion)
+            put("title", "新对话")
+            put("checkpoint_summary", "")
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        writableDatabase.insertOrThrow("chat_sessions", null, cv)
+        return getChatSession(id) ?: throw IllegalStateException("会话创建失败")
+    }
+
+    fun setChatSessionArchived(sessionId: String, archived: Boolean) {
+        val cv = ContentValues().apply {
+            if (archived) put("archived_at", System.currentTimeMillis()) else putNull("archived_at")
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("chat_sessions", cv, "id = ?", arrayOf(sessionId))
+    }
+
+    fun deleteChatSession(sessionId: String) {
+        val imgs = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT image_path FROM chat_messages WHERE session_id = ? AND image_path IS NOT NULL",
+            arrayOf(sessionId)
+        ).use { c -> while (c.moveToNext()) imgs.add(c.getString(0)) }
+        writableDatabase.delete("chat_messages", "session_id = ?", arrayOf(sessionId))
+        writableDatabase.delete("chat_sessions", "id = ?", arrayOf(sessionId))
+        removeUnreferencedCaptures(imgs)
+    }
+
+    fun listChatMessages(sessionId: String): JSONArray {
+        val arr = JSONArray()
+        readableDatabase.rawQuery(
+            "SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC",
+            arrayOf(sessionId)
         ).use { c -> while (c.moveToNext()) arr.put(mapChat(c)) }
         return arr
     }
 
-    fun addChatMessage(input: JSONObject): JSONObject {
+    fun addChatMessage(
+        sessionId: String,
+        docId: String,
+        role: String,
+        content: String,
+        quoteText: String?,
+        imagePath: String?,
+        sources: JSONArray?,
+        evidence: JSONArray?,
+        usage: JSONObject?
+    ): JSONObject {
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val cv = ContentValues().apply {
             put("id", id)
-            put("doc_id", input.getString("docId"))
-            put("role", input.optString("role", "user"))
-            put("content", input.optString("content", ""))
-            if (input.isNull("quoteText")) putNull("quote_text") else put("quote_text", input.optString("quoteText"))
-            if (input.isNull("imagePath")) putNull("image_path") else put("image_path", input.optString("imagePath"))
-            val srcArr = input.optJSONArray("sources")
-            if (srcArr != null && srcArr.length() > 0) put("sources_json", srcArr.toString()) else putNull("sources_json")
+            put("doc_id", docId)
+            put("session_id", sessionId)
+            put("role", role)
+            put("content", content)
+            if (quoteText.isNullOrEmpty()) putNull("quote_text") else put("quote_text", quoteText)
+            if (imagePath.isNullOrEmpty()) putNull("image_path") else put("image_path", imagePath)
+            if (sources != null && sources.length() > 0) put("sources_json", sources.toString()) else putNull("sources_json")
+            if (evidence != null && evidence.length() > 0) put("evidence_json", evidence.toString()) else putNull("evidence_json")
+            if (usage != null) put("usage_json", usage.toString()) else putNull("usage_json")
             put("created_at", now)
         }
         writableDatabase.insertOrThrow("chat_messages", null, cv)
+
+        val sessionCv = ContentValues().apply { put("updated_at", now) }
+        val session = getChatSession(sessionId)
+        if (session != null && session.optString("title", "") == "新对话" && role == "user") {
+            val autoTitle = content.trim().take(28)
+            if (autoTitle.isNotEmpty()) sessionCv.put("title", autoTitle)
+        }
+        writableDatabase.update("chat_sessions", sessionCv, "id = ?", arrayOf(sessionId))
+
         readableDatabase.rawQuery("SELECT * FROM chat_messages WHERE id = ?", arrayOf(id)).use { c ->
             c.moveToFirst()
             return mapChat(c)
+        }
+    }
+
+    fun addChatMessage(input: JSONObject): JSONObject {
+        return addChatMessage(
+            input.optString("sessionId", ""),
+            input.getString("docId"),
+            input.optString("role", "user"),
+            input.optString("content", ""),
+            if (input.isNull("quoteText")) null else input.optString("quoteText"),
+            if (input.isNull("imagePath")) null else input.optString("imagePath"),
+            input.optJSONArray("sources"),
+            input.optJSONArray("evidence"),
+            input.optJSONObject("usage")
+        )
+    }
+
+    fun getPdfIndexNextPage(docId: String): Int {
+        readableDatabase.rawQuery(
+            "SELECT next_page FROM pdf_index_progress WHERE doc_id = ?",
+            arrayOf(docId)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 1
+        }
+    }
+
+    fun appendPdfIndexBatch(docId: String, firstPage: Int, pages: JSONArray, totalPages: Int): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (firstPage <= 1) {
+                db.delete("doc_chunks", "doc_id = ? AND page_number IS NOT NULL", arrayOf(docId))
+            }
+            val stmt = db.compileStatement(
+                "INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content) VALUES (?, ?, ?, ?, ?, ?)"
+            )
+            var maxIndex = -1
+            db.rawQuery(
+                "SELECT MAX(chunk_index) FROM doc_chunks WHERE doc_id = ?",
+                arrayOf(docId)
+            ).use { c -> if (c.moveToFirst() && !c.isNull(0)) maxIndex = c.getInt(0) }
+            var nextIndex = maxIndex + 1
+            for (i in 0 until pages.length()) {
+                val item = pages.getJSONObject(i)
+                stmt.clearBindings()
+                stmt.bindString(1, UUID.randomUUID().toString())
+                stmt.bindString(2, docId)
+                stmt.bindLong(3, nextIndex.toLong())
+                val pageNumber = if (item.has("pageNumber") && !item.isNull("pageNumber")) {
+                    item.getLong("pageNumber")
+                } else {
+                    (firstPage + i).toLong()
+                }
+                stmt.bindLong(4, pageNumber)
+                stmt.bindNull(5)
+                stmt.bindString(6, item.optString("content", ""))
+                stmt.executeInsert()
+                nextIndex += 1
+            }
+            val nextPage = firstPage + pages.length()
+            val pcv = ContentValues().apply {
+                put("doc_id", docId)
+                put("next_page", nextPage)
+                put("total_pages", totalPages)
+            }
+            db.insertWithOnConflict("pdf_index_progress", null, pcv, SQLiteDatabase.CONFLICT_REPLACE)
+            db.setTransactionSuccessful()
+            return true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun getPdfOutlineContext(docId: String): JSONObject {
+        val chunks = getChunks(docId)
+        var totalChars = 0
+        for (i in 0 until chunks.length()) {
+            totalChars += chunks.getJSONObject(i).optString("content", "").length
+        }
+        return JSONObject().apply {
+            put("chunks", chunks)
+            put("allowFullText", totalChars <= 48000)
         }
     }
 

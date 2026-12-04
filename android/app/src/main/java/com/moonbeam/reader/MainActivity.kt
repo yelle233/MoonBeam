@@ -49,12 +49,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var db: LibraryDatabase
     private lateinit var settingsStore: SettingsStore
     private lateinit var llmClient: LlmClient
+    private lateinit var pluginStore: PluginStore
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
     private var pendingImportCallId: String? = null
     private var pendingCoverCall: Pair<String, String>? = null
     private var pendingExportCall: Pair<String, String>? = null
     private var pendingFontImportCallId: String? = null
+    private var pendingPluginInstallCallId: String? = null
     private var pendingExternalUri: Uri? = null
     private var rendererReady = false
     private var lastBackPressMs = 0L
@@ -104,6 +106,29 @@ class MainActivity : AppCompatActivity() {
                 )
             } catch (e: Exception) {
                 val err = JSONObject().apply { put("message", e.message ?: "导入字体失败") }
+                sendNativeResponse(callId, false, err.toString())
+            }
+        }
+    }
+
+    private val installLocalPluginLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val callId = pendingPluginInstallCallId
+        pendingPluginInstallCallId = null
+        if (callId == null) return@registerForActivityResult
+        if (uri == null) {
+            sendNativeResponse(callId, true, "null")
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法读取所选插件压缩包")
+                val rec = pluginStore.installFromZipBytes(bytes, "local", null, null)
+                sendNativeResponse(callId, true, rec.toString())
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "插件安装失败") }
                 sendNativeResponse(callId, false, err.toString())
             }
         }
@@ -207,6 +232,7 @@ class MainActivity : AppCompatActivity() {
         db.cleanupOrphanCaptures()
         settingsStore = SettingsStore(this, dataRootDir)
         llmClient = LlmClient(settingsStore, dataRootDir)
+        pluginStore = PluginStore(this, dataRootDir, settingsStore)
 
         extractExternalUri(intent)?.let { pendingExternalUri = it }
 
@@ -804,6 +830,14 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
+            if (method == "plugin:install-local-dialog") {
+                runOnUiThread {
+                    pendingPluginInstallCallId = callId
+                    installLocalPluginLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                }
+                return
+            }
+
             if (method == "capture:page-region") {
                 val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
                 captureWebViewRegion(callId, args.getJSONObject(0))
@@ -851,15 +885,44 @@ class MainActivity : AppCompatActivity() {
                         "note:update" -> db.updateNote(args.getJSONObject(0))
                         "note:delete" -> { db.deleteNote(args.getString(0)); null }
                         "note:export" -> JSONObject().apply { put("canceled", true) }
+                        "doc:rename" -> db.renameDocument(args.getString(0), args.getString(1))
+                        "doc:pdf-index-next-page" -> db.getPdfIndexNextPage(args.getString(0))
+                        "doc:pdf-index-append" -> db.appendPdfIndexBatch(args.getString(0), args.getInt(1), args.getJSONArray(2), args.getInt(3))
+                        "doc:pdf-outline-context" -> db.getPdfOutlineContext(args.getString(0))
+                        "chat:sessions" -> db.listChatSessions(args.getString(0))
+                        "chat:create" -> db.createChatSession(args.getString(0))
+                        "chat:archive" -> { db.setChatSessionArchived(args.getString(0), args.getBoolean(1)); null }
+                        "chat:delete" -> { db.deleteChatSession(args.getString(0)); null }
                         "chat:list" -> db.listChatMessages(args.getString(0))
                         "chat:add" -> db.addChatMessage(args.getJSONObject(0))
                         "chat:clear" -> { db.clearChatMessages(args.getString(0)); null }
+                        "chat:start" -> {
+                            llmClient.startTutorChat(args.getJSONObject(0), db) { ev ->
+                                sendNativeEvent("llm:stream-event", ev.toString())
+                            }
+                            null
+                        }
                         "settings:get" -> settingsStore.getPublicSettings()
                         "settings:save" -> settingsStore.saveSettings(args.getJSONObject(0))
                         "settings:test-llm" -> llmClient.testConnection(args.optJSONObject(0) ?: JSONObject())
                         "settings:fetch-llm-models" -> llmClient.fetchModels(args.optJSONObject(0) ?: JSONObject())
                         "settings:get-data-dir" -> dataRootDir.absolutePath
-                        "app:get-version" -> "1.0.3"
+                        "app:get-version" -> BuildConfig.VERSION_NAME
+                        "app:check-updates" -> llmClient.checkForUpdates(BuildConfig.VERSION_NAME)
+                        "app:get-contributors" -> llmClient.fetchContributors()
+                        "plugin:list" -> pluginStore.listInstalled()
+                        "plugin:read-bundle" -> pluginStore.readBundle(args.getString(0))
+                        "plugin:marketplace-index" -> pluginStore.fetchMarketplaceIndex()
+                        "plugin:install-marketplace" -> pluginStore.installFromMarketplace(args.getJSONObject(0))
+                        "plugin:install-github" -> pluginStore.installFromGithubRepo(args.getString(0))
+                        "plugin:set-enabled" -> pluginStore.setEnabled(args.getString(0), args.getBoolean(1))
+                        "plugin:uninstall" -> pluginStore.uninstall(args.getString(0))
+                        "plugin:get-config" -> pluginStore.getConfig(args.getString(0))
+                        "plugin:save-config" -> { pluginStore.saveConfig(args.getString(0), args.getJSONObject(1)); null }
+                        "plugin:http-fetch" -> pluginStore.proxyFetch(args.getString(0), args.getString(1), if (args.length() <= 2 || args.isNull(2)) null else args.optJSONObject(2))
+                        "plugin:ai-complete" -> pluginStore.proxyAiComplete(args.getString(0), args.getString(1), if (args.length() <= 2 || args.isNull(2)) null else args.optJSONObject(2), llmClient)
+                        "plugin:check-updates" -> pluginStore.checkPluginUpdates(if (args.length() == 0 || args.isNull(0)) null else args.getString(0))
+                        "plugin:update" -> pluginStore.updateInstalledPlugin(args.getString(0))
                         "shell:open-external" -> {
                             val rawUrl = args.getString(0)
                             if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {

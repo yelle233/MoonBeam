@@ -10,6 +10,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -79,7 +81,7 @@ class LlmClient(
         if (hasImage && (status == 400 || status == 422) &&
             (lower.contains("image") || lower.contains("vision") || lower.contains("multimodal") || lower.contains("content"))
         ) {
-            return "当前主力模型不支持图片输入，请在「设置」中切换为支持视觉的模型（如 gpt-4o、gemini-2.5-flash、claude-3-5-sonnet、qwen-vl-max）。"
+            return "当前模型不支持图片输入，请在「设置 → 模型接口 → 视觉模型」中配置支持视觉的模型（如 gpt-4o、gemini-2.5-flash、qwen-vl-max）。"
         }
         return when (status) {
             401 -> "鉴权失败 (401)：请检查设置中的 API Key 是否正确或已过期。"
@@ -254,8 +256,11 @@ class LlmClient(
         executor.execute {
             var conn: HttpURLConnection? = null
             try {
-                val cfg = settingsStore.getRuntimeConfig()
-                val useFast = req.optBoolean("useFastModel", false)
+                val imageDataUrl = resolveImageDataUrl(req)
+                val hasImage = !imageDataUrl.isNullOrEmpty()
+                // Vision model routing (#43): image requests go through the dedicated vision chain
+                val cfg = if (hasImage) settingsStore.getVisionRuntimeConfig() else settingsStore.getRuntimeConfig()
+                val useFast = req.optBoolean("useFastModel", false) && !hasImage
                 val targetModel = if (useFast && cfg.fastModel.isNotBlank()) cfg.fastModel else cfg.model
                 if (cfg.baseUrl.isBlank()) {
                     emit(errorEvent(requestId, "尚未配置 Base URL，请前往「设置」填写模型接口地址。"))
@@ -289,8 +294,6 @@ class LlmClient(
                     }
                 }
 
-                val imageDataUrl = resolveImageDataUrl(req)
-                val hasImage = !imageDataUrl.isNullOrEmpty()
                 val incomingMsgs = req.getJSONArray("messages")
                 val messages = JSONArray()
                 var lastUserIndex = -1
@@ -536,6 +539,404 @@ class LlmClient(
                 put("models", JSONArray())
                 put("message", "获取失败：${e.message ?: e.javaClass.simpleName}")
             }
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Native multi-session tutor chat mirroring desktop TutorChat: persists user/assistant
+     * messages into the session, builds document context (full text or retrieved excerpts),
+     * and streams the answer through the shared vision-aware streamChat pipeline.
+     */
+    fun startTutorChat(req: JSONObject, db: LibraryDatabase, emit: (JSONObject) -> Unit) {
+        val requestId = req.optString("requestId", "")
+        executor.execute {
+            val fail = { msg: String ->
+                emit(JSONObject().apply {
+                    put("requestId", requestId)
+                    put("type", "error")
+                    put("error", msg)
+                })
+            }
+            try {
+                val sessionId = req.optString("sessionId", "")
+                val question = req.optString("question", "").trim()
+                if (question.isEmpty()) throw IllegalArgumentException("请输入问题。")
+                val session = db.getChatSession(sessionId)
+                if (session == null || !session.isNull("archivedAt")) {
+                    throw IllegalArgumentException("会话已归档或删除。")
+                }
+                val docId = session.optString("docId", "")
+                val doc = db.getDocument(docId) ?: throw IllegalArgumentException("文档不存在或已被删除。")
+                if (doc.optString("fileHash", "") != session.optString("documentVersion", "")) {
+                    throw IllegalArgumentException("文档版本已变化，请开启新会话。")
+                }
+
+                val quoteText = if (req.isNull("quoteText")) null else req.optString("quoteText", "").ifBlank { null }
+                val priorExplanation = if (req.isNull("priorExplanation")) null else req.optString("priorExplanation", "").ifBlank { null }
+                val imagePath = if (req.isNull("imagePath")) null else req.optString("imagePath", "").ifBlank { null }
+                val currentPage = if (req.has("currentPage") && !req.isNull("currentPage")) req.optInt("currentPage") else null
+                val includeFullText = req.optBoolean("includeFullText", false)
+                val enableWebSearch = req.optBoolean("enableWebSearch", false)
+
+                val userMsg = db.addChatMessage(sessionId, docId, "user", question, quoteText, imagePath, null, null, null)
+                emit(JSONObject().apply {
+                    put("requestId", requestId)
+                    put("type", "chat-message")
+                    put("message", userMsg)
+                })
+
+                // Build document context
+                val chunks = db.getChunks(docId)
+                var totalChars = 0
+                for (i in 0 until chunks.length()) {
+                    totalChars += chunks.getJSONObject(i).optString("content", "").length
+                }
+                fun chunkLocation(chunk: JSONObject): String {
+                    val pn = if (chunk.isNull("pageNumber")) null else chunk.optInt("pageNumber")
+                    val heading = if (chunk.isNull("headingPath")) "" else chunk.optString("headingPath", "")
+                    val loc = listOf(if (pn != null) "第 $pn 页" else "", heading).filter { it.isNotEmpty() }.joinToString(" · ")
+                    return loc.ifEmpty { "段落 ${chunk.optInt("chunkIndex", 0) + 1}" }
+                }
+                fun addEvidence(chunk: JSONObject, excerpt: String): JSONObject {
+                    val ci = chunk.optInt("chunkIndex", 0)
+                    return JSONObject().apply {
+                        put("index", ci + 1)
+                        put("chunkIndex", ci)
+                        put("pageNumber", if (chunk.isNull("pageNumber")) JSONObject.NULL else chunk.optInt("pageNumber"))
+                        put("label", chunkLocation(chunk))
+                        put("excerpt", excerpt)
+                    }
+                }
+                val evidence = JSONArray()
+                var mode = "excerpts"
+                if (includeFullText && totalChars in 1..48000) {
+                    mode = "full"
+                    var fullChars = 0
+                    for (i in 0 until chunks.length()) {
+                        val chunk = chunks.getJSONObject(i)
+                        val content = chunk.optString("content", "")
+                        if (fullChars + content.length > 48000) break
+                        fullChars += content.length
+                        evidence.put(addEvidence(chunk, content))
+                    }
+                } else {
+                    val query = "$question ${quoteText ?: ""}".trim()
+                    val seen = mutableSetOf<String>()
+                    val collected = mutableListOf<JSONObject>()
+                    val top = db.searchChunks(docId, query, 6)
+                    for (i in 0 until top.length()) collected.add(top.getJSONObject(i))
+                    if (currentPage != null) {
+                        for (i in 0 until chunks.length()) {
+                            val chunk = chunks.getJSONObject(i)
+                            val pn = if (chunk.isNull("pageNumber")) null else chunk.optInt("pageNumber")
+                            if (pn != null && Math.abs(pn - currentPage) <= 1) collected.add(chunk)
+                        }
+                    }
+                    if (collected.isEmpty() && chunks.length() > 0) {
+                        collected.add(chunks.getJSONObject(0))
+                    }
+                    var count = 0
+                    for (chunk in collected) {
+                        val cid = chunk.optString("id", "")
+                        if (seen.contains(cid)) continue
+                        seen.add(cid)
+                        count += 1
+                        evidence.put(addEvidence(chunk, chunk.optString("content", "").take(2200)))
+                        if (count >= 8) break
+                    }
+                }
+
+                // Conversation history: last 10 turns before the just-saved user message
+                val historyArr = db.listChatMessages(sessionId)
+                val history = mutableListOf<JSONObject>()
+                for (i in 0 until historyArr.length()) {
+                    val m = historyArr.getJSONObject(i)
+                    if (m.optString("id") == userMsg.optString("id")) continue
+                    history.add(m)
+                }
+                val recentHistory = history.takeLast(10)
+
+                val customPrompts = settingsStore.getPublicSettings().optJSONObject("customPrompts")
+                val instruction = customPrompts?.optString("ask", "")?.trim().orEmpty().ifBlank {
+                    "你是 MoonBeam 阅读助手，结合当前文档直接回答用户问题。语言简明、重点突出、避免套话与冗长铺垫；数学公式使用 \$...\$ 或 \$\$...\$\$。"
+                }
+
+                val systemSb = StringBuilder(instruction)
+                systemSb.append("\n\n当前文档：").append(doc.optString("title", ""))
+                val outline = if (doc.isNull("outlineMd")) "" else doc.optString("outlineMd", "")
+                if (outline.isNotBlank()) {
+                    systemSb.append("\n\n文档导读：\n").append(outline.take(1200))
+                }
+                if (evidence.length() > 0) {
+                    systemSb.append("\n\n参考原文片段：\n")
+                    for (i in 0 until evidence.length()) {
+                        val ev = evidence.getJSONObject(i)
+                        systemSb.append("[原文 ").append(ev.optInt("index")).append("] ").append(ev.optString("label")).append("\n").append(ev.optString("excerpt")).append("\n\n")
+                    }
+                }
+                if (!quoteText.isNullOrBlank()) {
+                    systemSb.append("\n用户选中的原文：\n").append(quoteText.take(1200))
+                }
+                if (!priorExplanation.isNullOrBlank()) {
+                    systemSb.append("\n已有解析（供参考）：\n").append(priorExplanation.take(800))
+                }
+
+                val messages = JSONArray()
+                messages.put(JSONObject().apply {
+                    put("role", "system")
+                    put("content", systemSb.toString())
+                })
+                for (m in recentHistory) {
+                    messages.put(JSONObject().apply {
+                        put("role", m.optString("role", "user"))
+                        put("content", m.optString("content", "").take(2000))
+                    })
+                }
+                messages.put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", question)
+                })
+
+                emit(JSONObject().apply {
+                    put("requestId", requestId)
+                    put("type", "status")
+                    put("status", if (mode == "full") "正在结合全文回答…" else "正在结合 ${evidence.length()} 段原文回答…")
+                })
+
+                val streamReq = JSONObject().apply {
+                    put("requestId", requestId)
+                    put("messages", messages)
+                    if (!imagePath.isNullOrBlank()) put("imagePath", imagePath)
+                    put("enableWebSearch", enableWebSearch)
+                    put("searchQuery", "${doc.optString("title", "")} $question".take(320))
+                }
+
+                streamChat(streamReq) { ev ->
+                    if (ev.optString("type") == "done") {
+                        val fullText = ev.optString("fullText", "")
+                        if (fullText.isBlank()) {
+                            fail("模型未返回正文，请重试。")
+                            return@streamChat
+                        }
+                        try {
+                            val sources = ev.optJSONArray("sources")
+                            val assistantMsg = db.addChatMessage(
+                                sessionId, docId, "assistant", fullText,
+                                null, null, sources, evidence, null
+                            )
+                            emit(JSONObject().apply {
+                                put("requestId", requestId)
+                                put("type", "chat-message")
+                                put("message", assistantMsg)
+                            })
+                            emit(ev)
+                        } catch (e: Exception) {
+                            fail(e.message ?: "保存回答失败")
+                        }
+                    } else {
+                        emit(ev)
+                    }
+                }
+            } catch (e: Exception) {
+                fail(e.message ?: e.javaClass.simpleName)
+            }
+        }
+    }
+
+    /**
+     * Synchronous one-shot completion for plugin ai:chat proxying.
+     * Never exposes API keys; returns { ok, text } or { ok, error }.
+     */
+    fun completeOnce(prompt: String, systemPrompt: String?, useFastModel: Boolean): JSONObject {
+        val cleaned = prompt.trim()
+        if (cleaned.isEmpty()) {
+            return JSONObject().apply { put("ok", false); put("error", "prompt 不能为空") }
+        }
+        val messages = JSONArray()
+        if (!systemPrompt.isNullOrBlank()) {
+            messages.put(JSONObject().apply {
+                put("role", "system")
+                put("content", systemPrompt.trim())
+            })
+        }
+        messages.put(JSONObject().apply {
+            put("role", "user")
+            put("content", cleaned)
+        })
+        val requestId = "plugin-ai-${System.currentTimeMillis()}-${(Math.random() * 1e6).toInt()}"
+        val latch = CountDownLatch(1)
+        val result = JSONObject()
+        val req = JSONObject().apply {
+            put("requestId", requestId)
+            put("messages", messages)
+            put("useFastModel", useFastModel)
+        }
+        streamChat(req) { ev ->
+            when (ev.optString("type")) {
+                "done" -> {
+                    result.put("ok", true)
+                    result.put("text", ev.optString("fullText", ""))
+                    latch.countDown()
+                }
+                "error" -> {
+                    result.put("ok", false)
+                    result.put("error", ev.optString("error", "模型调用失败"))
+                    latch.countDown()
+                }
+            }
+        }
+        try {
+            val finished = latch.await(120, TimeUnit.SECONDS)
+            if (!finished) {
+                abort(requestId)
+                return JSONObject().apply { put("ok", false); put("error", "模型响应超时") }
+            }
+        } catch (e: InterruptedException) {
+            abort(requestId)
+            return JSONObject().apply { put("ok", false); put("error", "模型调用被中断") }
+        }
+        return result
+    }
+
+    private fun compareSemver(a: String, b: String): Int {
+        fun parts(raw: String): List<Int> {
+            val cleaned = raw.trim().removePrefix("v").removePrefix("V").split('-', '+')[0]
+            if (cleaned.isEmpty()) return listOf(0, 0, 0)
+            return cleaned.split('.').map { it.toIntOrNull()?.coerceAtLeast(0) ?: 0 }
+        }
+        val pa = parts(a)
+        val pb = parts(b)
+        val len = maxOf(pa.size, pb.size)
+        for (i in 0 until len) {
+            val da = pa.getOrElse(i) { 0 }
+            val dbb = pb.getOrElse(i) { 0 }
+            if (da != dbb) return if (da > dbb) 1 else -1
+        }
+        return 0
+    }
+
+    /**
+     * App update check (#39): queries GitHub Releases for the latest version,
+     * preferring an .apk asset when present.
+     */
+    fun checkForUpdates(currentVersion: String): JSONObject {
+        val checkedAt = System.currentTimeMillis()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("https://api.github.com/repos/yelle233/MoonBeam/releases/latest").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "MoonBeam/$currentVersion")
+            }
+            if (conn.responseCode !in 200..299) {
+                return JSONObject().apply {
+                    put("status", "error")
+                    put("currentVersion", currentVersion)
+                    put("checkedAt", checkedAt)
+                    put("error", "无法连接 GitHub Releases (${conn.responseCode})")
+                }
+            }
+            val rel = JSONObject(conn.inputStream.bufferedReader().readText())
+            val tag = rel.optNonNullString("tag_name").trim().removePrefix("v").removePrefix("V")
+            val htmlUrl = rel.optNonNullString("html_url").ifBlank { "https://github.com/yelle233/MoonBeam/releases" }
+            val releaseName = rel.optNonNullString("name")
+            val releaseNotes = rel.optNonNullString("body")
+            val publishedAt = rel.optNonNullString("published_at")
+
+            var asset: Any = JSONObject.NULL
+            val assets = rel.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    val name = a.optNonNullString("name")
+                    val url = a.optNonNullString("browser_download_url")
+                    if (name.endsWith(".apk", ignoreCase = true) && url.startsWith("https://")) {
+                        asset = JSONObject().apply {
+                            put("name", name)
+                            put("url", url)
+                            put("size", a.optLong("size", 0L))
+                        }
+                        break
+                    }
+                }
+            }
+
+            val isNewer = tag.isNotEmpty() && compareSemver(tag, currentVersion) > 0
+            JSONObject().apply {
+                put("status", if (isNewer) "update-available" else "up-to-date")
+                put("currentVersion", currentVersion)
+                put("latestVersion", tag)
+                put("releaseName", releaseName)
+                put("releaseNotes", releaseNotes)
+                put("releaseUrl", htmlUrl)
+                put("htmlUrl", htmlUrl)
+                put("publishedAt", publishedAt)
+                put("asset", asset)
+                put("checkedAt", checkedAt)
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("status", "error")
+                put("currentVersion", currentVersion)
+                put("checkedAt", checkedAt)
+                put("error", e.message ?: "检查更新失败")
+            }
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Contributors (#51): GitHub contributors API with bot filtering,
+     * falling back to the core contributor list.
+     */
+    fun fetchContributors(): JSONArray {
+        val fallback = JSONArray().apply {
+            val core = listOf(
+                Pair("yelle233", "发起与主要维护"),
+                Pair("llLeo306", "核心功能与桌面端开发"),
+                Pair("BandieraRosa", "功能与体验优化"),
+                Pair("mikemikimike", "工程与打包发布")
+            )
+            for ((login, role) in core) {
+                put(JSONObject().apply {
+                    put("login", login)
+                    put("role", role)
+                    put("url", "https://github.com/$login")
+                })
+            }
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL("https://api.github.com/repos/yelle233/MoonBeam/contributors?per_page=30").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "MoonBeam-Android")
+            }
+            if (conn.responseCode !in 200..299) return fallback
+            val arr = JSONArray(conn.inputStream.bufferedReader().readText())
+            val parsed = JSONArray()
+            for (i in 0 until arr.length()) {
+                val entry = arr.optJSONObject(i) ?: continue
+                val login = entry.optNonNullString("login").trim()
+                val type = entry.optNonNullString("type")
+                if (login.isEmpty() || type == "Bot" || login.endsWith("[bot]", ignoreCase = true)) continue
+                val url = entry.optNonNullString("html_url").ifBlank { "https://github.com/$login" }
+                parsed.put(JSONObject().apply {
+                    put("login", login)
+                    put("role", "")
+                    put("url", url)
+                })
+            }
+            if (parsed.length() == 0) fallback else parsed
+        } catch (_: Exception) {
+            fallback
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
         }

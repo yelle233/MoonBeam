@@ -30,6 +30,9 @@ data class RuntimeLlmConfig(
 )
 
 class SettingsStore(context: Context, rootDir: File) {
+    private fun JSONObject.optStr(key: String, fallback: String = ""): String =
+        if (!has(key) || isNull(key)) fallback else (opt(key) as? String ?: fallback)
+
     private val file = File(rootDir, "settings.json")
     private val keyAlias = "moonbeam_settings_aes_v1"
     private var state: JSONObject
@@ -110,15 +113,19 @@ class SettingsStore(context: Context, rootDir: File) {
     }
 
     private fun builtinProviders(): JSONArray {
+        // Synced 1:1 with desktop src/shared/modelProviders.ts BUILTIN_MODEL_PROVIDERS
         val list = listOf(
             arrayOf("openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o", "gpt-4o-mini"),
+            arrayOf("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "gemini-2.5-flash-lite"),
+            arrayOf("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "anthropic/claude-sonnet-4", "openai/gpt-4o-mini"),
             arrayOf("deepseek", "DeepSeek", "https://api.deepseek.com/v1", "deepseek-chat", "deepseek-chat"),
-            arrayOf("qwen", "通义千问 (DashScope)", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "qwen-turbo"),
-            arrayOf("gemini", "Gemini (OpenAI 兼容)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", "gemini-2.5-flash"),
-            arrayOf("claude", "Claude (OpenAI 兼容)", "https://api.anthropic.com/v1", "claude-3-5-sonnet-latest", "claude-3-5-haiku-latest"),
-            arrayOf("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-72B-Instruct", "Qwen/Qwen2.5-7B-Instruct"),
-            arrayOf("volcengine", "火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-pro-32k-250115", "doubao-1-5-lite-32k-250115"),
-            arrayOf("ollama", "本地 Ollama", "http://127.0.0.1:11434/v1", "qwen2.5:7b", "qwen2.5:7b"),
+            arrayOf("qwen", "通义千问", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-vl-max", "qwen-plus"),
+            arrayOf("zhipu", "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "glm-4v-plus", "glm-4-flash"),
+            arrayOf("kimi", "Kimi", "https://api.moonshot.cn/v1", "moonshot-v1-auto", "moonshot-v1-8k"),
+            arrayOf("ark", "火山方舟", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-vision-pro-32k", "doubao-1-5-lite-32k"),
+            arrayOf("siliconflow", "硅基流动", "https://api.siliconflow.cn/v1", "Qwen/Qwen2.5-VL-72B-Instruct", "Qwen/Qwen2.5-7B-Instruct"),
+            arrayOf("groq", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "llama-3.1-8b-instant"),
+            arrayOf("ollama", "本地 Ollama", "http://127.0.0.1:11434/v1", "qwen2.5:14b", "qwen2.5:7b"),
             arrayOf("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", "local-model", "local-model")
         )
         val arr = JSONArray()
@@ -161,6 +168,13 @@ class SettingsStore(context: Context, rootDir: File) {
             put("maxTokens", JSONObject.NULL)
             put("closeBehavior", "quit")
             put("pdfLayoutMode", "scroll")
+            put("visionProviderId", "")
+            put("visionModelOverride", "")
+            put("autoCheckUpdates", true)
+            put("ignoredUpdateVersion", "")
+            put("lastUpdateCheckAt", 0L)
+            put("pluginSafeMode", false)
+            put("pluginRegistryUrl", "https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json")
         }
     }
 
@@ -176,6 +190,23 @@ class SettingsStore(context: Context, rootDir: File) {
             }
             if (!base.has("modelProviders") || base.getJSONArray("modelProviders").length() == 0) {
                 base.put("modelProviders", builtinProviders())
+            } else {
+                // Append any newly added builtin providers missing from the saved list
+                val saved = base.getJSONArray("modelProviders")
+                val seen = mutableSetOf<String>()
+                for (i in 0 until saved.length()) {
+                    seen.add(saved.optJSONObject(i)?.optStr("id", "") ?: "")
+                }
+                val builtins = builtinProviders()
+                var appended = false
+                for (i in 0 until builtins.length()) {
+                    val b = builtins.getJSONObject(i)
+                    if (!seen.contains(b.optStr("id"))) {
+                        saved.put(b)
+                        appended = true
+                    }
+                }
+                if (appended) base.put("modelProviders", saved)
             }
             base
         } catch (_: Exception) {
@@ -193,7 +224,7 @@ class SettingsStore(context: Context, rootDir: File) {
         val arr = state.getJSONArray("modelProviders")
         for (i in 0 until arr.length()) {
             val p = arr.getJSONObject(i)
-            if (p.optString("id") == id) return p
+            if (p.optStr("id") == id) return p
         }
         return null
     }
@@ -202,90 +233,100 @@ class SettingsStore(context: Context, rootDir: File) {
     fun getPublicSettings(): JSONObject {
         val providers = state.getJSONArray("modelProviders")
         val pubProviders = JSONArray()
-        val activeId = state.optString("activeProviderId", "openai")
+        val activeId = state.optStr("activeProviderId", "openai")
         var activePub: JSONObject? = null
 
         for (i in 0 until providers.length()) {
             val raw = providers.getJSONObject(i)
-            val plainKey = decryptSecret(raw.optString("encryptedApiKey", ""))
+            val plainKey = decryptSecret(raw.optStr("encryptedApiKey", ""))
             val pub = JSONObject().apply {
-                put("id", raw.optString("id"))
-                put("label", raw.optString("label"))
-                put("baseUrl", raw.optString("baseUrl"))
-                put("model", raw.optString("model"))
-                put("fastModel", raw.optString("fastModel"))
+                put("id", raw.optStr("id"))
+                put("label", raw.optStr("label"))
+                put("baseUrl", raw.optStr("baseUrl"))
+                put("model", raw.optStr("model"))
+                put("fastModel", raw.optStr("fastModel"))
+                if (raw.optStr("visionModel", "").isNotBlank()) put("visionModel", raw.optStr("visionModel"))
                 put("hasApiKey", plainKey.isNotEmpty())
                 put("apiKeyPreview", maskKey(plainKey))
                 put("builtin", raw.optBoolean("builtin", false))
             }
             pubProviders.put(pub)
-            if (pub.optString("id") == activeId) activePub = pub
+            if (pub.optStr("id") == activeId) activePub = pub
         }
         val active = activePub ?: pubProviders.getJSONObject(0)
-        val searchKey = decryptSecret(state.optString("encryptedSearchApiKey", ""))
-        val aiSearchKey = decryptSecret(state.optString("encryptedAiSearchApiKey", ""))
+        val searchKey = decryptSecret(state.optStr("encryptedSearchApiKey", ""))
+        val aiSearchKey = decryptSecret(state.optStr("encryptedAiSearchApiKey", ""))
 
         return JSONObject().apply {
-            put("activeProviderId", active.optString("id"))
+            put("activeProviderId", active.optStr("id"))
             put("modelProviders", pubProviders)
-            put("baseUrl", active.optString("baseUrl"))
-            put("model", active.optString("model"))
-            put("fastModel", active.optString("fastModel"))
+            put("baseUrl", active.optStr("baseUrl"))
+            put("model", active.optStr("model"))
+            put("fastModel", active.optStr("fastModel"))
             put("hasApiKey", active.optBoolean("hasApiKey"))
-            put("apiKeyPreview", active.optString("apiKeyPreview"))
+            put("apiKeyPreview", active.optStr("apiKeyPreview"))
             put("customModelPresets", JSONArray())
-            put("theme", state.optString("theme", "light"))
-            put("searchProvider", state.optString("searchProvider", "duckduckgo"))
+            put("theme", state.optStr("theme", "light"))
+            put("searchProvider", state.optStr("searchProvider", "duckduckgo"))
             put("hasSearchApiKey", searchKey.isNotEmpty())
             put("searchApiKeyPreview", maskKey(searchKey))
-            put("searxngUrl", state.optString("searxngUrl", "http://localhost:8080"))
-            put("aiSearchBaseUrl", state.optString("aiSearchBaseUrl", ""))
-            put("aiSearchModel", state.optString("aiSearchModel", ""))
+            put("searxngUrl", state.optStr("searxngUrl", "http://localhost:8080"))
+            put("aiSearchBaseUrl", state.optStr("aiSearchBaseUrl", ""))
+            put("aiSearchModel", state.optStr("aiSearchModel", ""))
             put("hasAiSearchApiKey", aiSearchKey.isNotEmpty())
             put("aiSearchApiKeyPreview", maskKey(aiSearchKey))
-            put("aiSearchExtraBody", state.optString("aiSearchExtraBody", ""))
+            put("aiSearchExtraBody", state.optStr("aiSearchExtraBody", ""))
             put("fontSize", state.optDouble("fontSize", 16.5))
             put("paperWidth", state.optInt("paperWidth", 760))
             put("paperMarginX", state.optInt("paperMarginX", 18))
             put("pdfFitWidth", state.optBoolean("pdfFitWidth", true))
-            put("readerFontFamily", state.optString("readerFontFamily", ""))
-            put("uiFontFamily", state.optString("uiFontFamily", ""))
-            put("accentColor", state.optString("accentColor", ""))
-            put("paperBgPreset", state.optString("paperBgPreset", "default"))
-            put("defaultMarkStyle", state.optString("defaultMarkStyle", "highlight"))
+            put("readerFontFamily", state.optStr("readerFontFamily", ""))
+            put("uiFontFamily", state.optStr("uiFontFamily", ""))
+            put("accentColor", state.optStr("accentColor", ""))
+            put("paperBgPreset", state.optStr("paperBgPreset", "default"))
+            put("defaultMarkStyle", state.optStr("defaultMarkStyle", "highlight"))
             put("customPrompts", state.optJSONObject("customPrompts") ?: JSONObject())
             put("temperature", state.optDouble("temperature", 0.35))
             put("maxTokens", if (state.isNull("maxTokens")) JSONObject.NULL else state.optInt("maxTokens"))
             put("closeBehavior", "quit")
-            put("pdfLayoutMode", state.optString("pdfLayoutMode", "scroll"))
+            put("pdfLayoutMode", state.optStr("pdfLayoutMode", "scroll"))
+            put("visionProviderId", state.optStr("visionProviderId", ""))
+            put("visionModel", state.optStr("visionModelOverride", ""))
+            put("autoCheckUpdates", state.optBoolean("autoCheckUpdates", true))
+            put("ignoredUpdateVersion", state.optStr("ignoredUpdateVersion", ""))
+            put("lastUpdateCheckAt", state.optLong("lastUpdateCheckAt", 0L))
+            put("pluginSafeMode", state.optBoolean("pluginSafeMode", false))
+            put("pluginRegistryUrl", state.optStr("pluginRegistryUrl", "https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json"))
         }
     }
 
     @Synchronized
     fun saveSettings(patch: JSONObject): JSONObject {
         if (patch.has("activeProviderId")) {
-            state.put("activeProviderId", patch.optString("activeProviderId", "openai"))
+            state.put("activeProviderId", patch.optStr("activeProviderId", "openai"))
         }
         val incomingProviders = patch.optJSONArray("modelProviders")
         if (incomingProviders != null && incomingProviders.length() > 0) {
             val nextArr = JSONArray()
             for (i in 0 until incomingProviders.length()) {
                 val inc = incomingProviders.getJSONObject(i)
-                val id = inc.optString("id")
+                val id = inc.optStr("id")
                 val existing = findProvider(id)
-                val rawApiKey = if (inc.isNull("apiKey")) "" else inc.optString("apiKey", "").trim()
+                val rawApiKey = if (inc.isNull("apiKey")) "" else inc.optStr("apiKey", "").trim()
                 val encrypted = when {
                     inc.optBoolean("clearApiKey", false) -> ""
                     rawApiKey.isNotEmpty() -> encryptSecret(rawApiKey)
-                    else -> existing?.optString("encryptedApiKey", "") ?: ""
+                    else -> existing?.optStr("encryptedApiKey", "") ?: ""
                 }
                 nextArr.put(
                     JSONObject().apply {
                         put("id", id)
-                        put("label", inc.optString("label", id))
-                        put("baseUrl", inc.optString("baseUrl", ""))
-                        put("model", inc.optString("model", ""))
-                        put("fastModel", inc.optString("fastModel", ""))
+                        put("label", inc.optStr("label", id))
+                        put("baseUrl", inc.optStr("baseUrl", ""))
+                        put("model", inc.optStr("model", ""))
+                        put("fastModel", inc.optStr("fastModel", ""))
+                        val visionRaw = if (inc.has("visionModel")) inc.optStr("visionModel", "").trim() else existing?.optStr("visionModel", "") ?: ""
+                        if (visionRaw.isNotEmpty()) put("visionModel", visionRaw)
                         put("builtin", inc.optBoolean("builtin", false))
                         if (encrypted.isNotEmpty()) put("encryptedApiKey", encrypted)
                     }
@@ -294,14 +335,14 @@ class SettingsStore(context: Context, rootDir: File) {
             state.put("modelProviders", nextArr)
         }
 
-        val rawSearchKey = if (patch.isNull("searchApiKey")) "" else patch.optString("searchApiKey", "").trim()
+        val rawSearchKey = if (patch.isNull("searchApiKey")) "" else patch.optStr("searchApiKey", "").trim()
         if (patch.optBoolean("clearSearchApiKey", false)) {
             state.remove("encryptedSearchApiKey")
         } else if (rawSearchKey.isNotEmpty()) {
             state.put("encryptedSearchApiKey", encryptSecret(rawSearchKey))
         }
 
-        val rawAiSearchKey = if (patch.isNull("aiSearchApiKey")) "" else patch.optString("aiSearchApiKey", "").trim()
+        val rawAiSearchKey = if (patch.isNull("aiSearchApiKey")) "" else patch.optStr("aiSearchApiKey", "").trim()
         if (patch.optBoolean("clearAiSearchApiKey", false)) {
             state.remove("encryptedAiSearchApiKey")
         } else if (rawAiSearchKey.isNotEmpty()) {
@@ -312,10 +353,15 @@ class SettingsStore(context: Context, rootDir: File) {
             "theme", "searchProvider", "searxngUrl", "aiSearchBaseUrl", "aiSearchModel",
             "aiSearchExtraBody", "fontSize", "paperWidth", "paperMarginX", "pdfFitWidth",
             "readerFontFamily", "uiFontFamily", "accentColor", "paperBgPreset",
-            "defaultMarkStyle", "temperature", "maxTokens", "pdfLayoutMode"
+            "defaultMarkStyle", "temperature", "maxTokens", "pdfLayoutMode",
+            "visionProviderId", "autoCheckUpdates", "ignoredUpdateVersion", "lastUpdateCheckAt",
+            "pluginSafeMode", "pluginRegistryUrl"
         )
         for (k in simpleKeys) {
             if (patch.has(k)) state.put(k, patch.get(k))
+        }
+        if (patch.has("visionModelOverride")) {
+            state.put("visionModelOverride", patch.optStr("visionModelOverride", "").trim())
         }
         val incomingPrompts = patch.optJSONObject("customPrompts")
         if (incomingPrompts != null) {
@@ -323,7 +369,7 @@ class SettingsStore(context: Context, rootDir: File) {
             val pk = incomingPrompts.keys()
             while (pk.hasNext()) {
                 val key = pk.next()
-                cur.put(key, incomingPrompts.optString(key, ""))
+                cur.put(key, incomingPrompts.optStr(key, ""))
             }
             state.put("customPrompts", cur)
         }
@@ -334,13 +380,13 @@ class SettingsStore(context: Context, rootDir: File) {
 
     @Synchronized
     fun getRuntimeConfig(explicitProviderId: String? = null): RuntimeLlmConfig {
-        val searchKey = decryptSecret(state.optString("encryptedSearchApiKey", ""))
-        val aiSearchKey = decryptSecret(state.optString("encryptedAiSearchApiKey", ""))
+        val searchKey = decryptSecret(state.optStr("encryptedSearchApiKey", ""))
+        val aiSearchKey = decryptSecret(state.optStr("encryptedAiSearchApiKey", ""))
         val maxTokens = if (state.isNull("maxTokens")) null else state.optInt("maxTokens")
         val provider = if (!explicitProviderId.isNullOrBlank()) {
             findProvider(explicitProviderId)
         } else {
-            findProvider(state.optString("activeProviderId", "openai"))
+            findProvider(state.optStr("activeProviderId", "openai"))
                 ?: state.getJSONArray("modelProviders").optJSONObject(0)
         }
         // Strictly match PR #44: unknown explicit providerId returns empty credentials
@@ -352,29 +398,59 @@ class SettingsStore(context: Context, rootDir: File) {
                 apiKey = "",
                 temperature = state.optDouble("temperature", 0.35),
                 maxTokens = maxTokens,
-                searchProvider = state.optString("searchProvider", "duckduckgo"),
+                searchProvider = state.optStr("searchProvider", "duckduckgo"),
                 searchApiKey = searchKey,
-                searxngUrl = state.optString("searxngUrl", "http://localhost:8080"),
-                aiSearchBaseUrl = state.optString("aiSearchBaseUrl", ""),
-                aiSearchModel = state.optString("aiSearchModel", ""),
+                searxngUrl = state.optStr("searxngUrl", "http://localhost:8080"),
+                aiSearchBaseUrl = state.optStr("aiSearchBaseUrl", ""),
+                aiSearchModel = state.optStr("aiSearchModel", ""),
                 aiSearchApiKey = aiSearchKey,
-                aiSearchExtraBody = state.optString("aiSearchExtraBody", "")
+                aiSearchExtraBody = state.optStr("aiSearchExtraBody", "")
             )
         }
         return RuntimeLlmConfig(
-            baseUrl = provider.optString("baseUrl", ""),
-            model = provider.optString("model", ""),
-            fastModel = provider.optString("fastModel", ""),
-            apiKey = decryptSecret(provider.optString("encryptedApiKey", "")),
+            baseUrl = provider.optStr("baseUrl", ""),
+            model = provider.optStr("model", ""),
+            fastModel = provider.optStr("fastModel", ""),
+            apiKey = decryptSecret(provider.optStr("encryptedApiKey", "")),
             temperature = state.optDouble("temperature", 0.35),
             maxTokens = maxTokens,
-            searchProvider = state.optString("searchProvider", "duckduckgo"),
+            searchProvider = state.optStr("searchProvider", "duckduckgo"),
             searchApiKey = searchKey,
-            searxngUrl = state.optString("searxngUrl", "http://localhost:8080"),
-            aiSearchBaseUrl = state.optString("aiSearchBaseUrl", ""),
-            aiSearchModel = state.optString("aiSearchModel", ""),
+            searxngUrl = state.optStr("searxngUrl", "http://localhost:8080"),
+            aiSearchBaseUrl = state.optStr("aiSearchBaseUrl", ""),
+            aiSearchModel = state.optStr("aiSearchModel", ""),
             aiSearchApiKey = aiSearchKey,
-            aiSearchExtraBody = state.optString("aiSearchExtraBody", "")
+            aiSearchExtraBody = state.optStr("aiSearchExtraBody", "")
         )
+    }
+
+    @Synchronized
+    fun getVisionRuntimeConfig(): RuntimeLlmConfig {
+        val fallback = getRuntimeConfig()
+        val explicitId = state.optStr("visionProviderId", "").trim()
+        if (explicitId.isNotEmpty()) {
+            val explicit = findProvider(explicitId)
+            if (explicit != null) {
+                val override = state.optStr("visionModelOverride", "").trim()
+                val chosen = override.ifBlank {
+                    explicit.optStr("visionModel", "").trim().ifBlank {
+                        explicit.optStr("model", "")
+                    }
+                }
+                return fallback.copy(
+                    baseUrl = explicit.optStr("baseUrl", ""),
+                    model = chosen,
+                    fastModel = explicit.optStr("fastModel", ""),
+                    apiKey = decryptSecret(explicit.optStr("encryptedApiKey", ""))
+                )
+            }
+        }
+        val active = findProvider(state.optStr("activeProviderId", "openai"))
+            ?: state.getJSONArray("modelProviders").optJSONObject(0)
+        val activeVision = active?.optStr("visionModel", "")?.trim().orEmpty()
+        if (activeVision.isNotEmpty()) {
+            return fallback.copy(model = activeVision)
+        }
+        return fallback
     }
 }

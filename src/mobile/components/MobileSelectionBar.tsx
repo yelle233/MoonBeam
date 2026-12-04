@@ -5,6 +5,7 @@ import {
   Highlighter,
   Languages,
   MessageSquare,
+  Puzzle,
   Send,
   Sparkles,
   Square,
@@ -19,6 +20,7 @@ import type {
   NoteMarkStyle
 } from '../../shared/types'
 import { MarkdownView } from '../../renderer/src/components/MarkdownView'
+import type { RegisteredPopoverAction } from '../../renderer/src/engine/pluginRuntime'
 import {
   buildExplainMessages,
   buildPopoverFollowupMessages,
@@ -37,10 +39,12 @@ export interface MobileSelectionPayload extends MobileTextSelection {
 }
 
 interface MobileSelectionBarProps {
+  docId: string
   docTitle: string
   outlineMd: string | null
   customPrompts: CustomPrompts
   defaultMarkStyle: NoteMarkStyle
+  pluginActions?: RegisteredPopoverAction[]
   selection: MobileSelectionPayload
   onClose: () => void
   onSaveNote: (params: {
@@ -58,10 +62,12 @@ interface MobileSelectionBarProps {
 type SheetMode = 'closed' | 'translate' | 'explain' | 'note'
 
 export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
+  docId,
   docTitle,
   outlineMd,
   customPrompts,
   defaultMarkStyle,
+  pluginActions,
   selection,
   onClose,
   onSaveNote,
@@ -79,6 +85,43 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
   const [noteText, setNoteText] = useState('')
   const [color, setColor] = useState<HighlightColor>('amber')
   const [markStyle, setMarkStyle] = useState<NoteMarkStyle>(defaultMarkStyle)
+  const [pluginResult, setPluginResult] = useState<{ title: string; markdown: string } | null>(null)
+  const [pluginBusy, setPluginBusy] = useState<string | null>(null)
+
+  const pluginInput = {
+    kind: isCapture ? ('capture' as const) : ('text' as const),
+    quote: selection.quote,
+    docId,
+    docTitle,
+    surroundingText: selection.surroundingExplain || selection.surroundingTranslate || ''
+  }
+  const visiblePluginActions = (pluginActions ?? []).filter((action) => {
+    try {
+      return action.when ? action.when(pluginInput) : true
+    } catch {
+      return false
+    }
+  })
+
+  const runPluginAction = async (action: RegisteredPopoverAction): Promise<void> => {
+    if (pluginBusy) return
+    setPluginBusy(action.id)
+    try {
+      const result = await action.onTrigger(pluginInput)
+      if (typeof result === 'string') {
+        if (result.trim()) setPluginResult({ title: action.label, markdown: result })
+      } else if (result && (result.markdown || result.title)) {
+        setPluginResult({
+          title: result.title?.trim() || action.label,
+          markdown: result.markdown ?? ''
+        })
+      }
+    } catch (err) {
+      onNotice?.(err instanceof Error ? err.message : '插件操作失败')
+    } finally {
+      setPluginBusy(null)
+    }
+  }
 
   const reqRef = useRef<string | null>(null)
   const aiTextRef = useRef('')
@@ -223,6 +266,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
 
   if (mode === 'closed') {
     return (
+      <>
       <div className="m-selection-bar" role="toolbar" aria-label="划词操作">
         <button type="button" className="m-sel-action is-primary" onClick={() => runAction('translate')}>
           <Languages size={17} />
@@ -267,6 +311,19 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
           <MessageSquare size={17} />
           <span>追问</span>
         </button>
+        {visiblePluginActions.map((action) => (
+          <button
+            key={action.id}
+            type="button"
+            className="m-sel-action"
+            disabled={pluginBusy === action.id}
+            onClick={() => void runPluginAction(action)}
+          >
+            <Puzzle size={16} />
+            <span>{pluginBusy === action.id ? '执行中…' : action.label}</span>
+            {action.badge && <span className="m-sel-badge">{action.badge}</span>}
+          </button>
+        ))}
         <button
           type="button"
           className="m-sel-close"
@@ -279,6 +336,53 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
           <X size={18} />
         </button>
       </div>
+      {pluginResult && (
+        <MobileBottomSheet
+          open
+          title={pluginResult.title || '插件结果'}
+          headerExtra={
+            pluginResult.markdown ? (
+              <button
+                type="button"
+                className="m-btn m-btn-secondary m-btn-sm"
+                onClick={() => {
+                  setNoteText(pluginResult.markdown)
+                  setPluginResult(null)
+                  setMode('note')
+                }}
+              >
+                收进笔记
+              </button>
+            ) : null
+          }
+          onClose={() => setPluginResult(null)}
+        >
+          {pluginResult.markdown ? (
+            <>
+              <MarkdownView content={pluginResult.markdown} />
+              <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={() => {
+                    void navigator.clipboard
+                      .writeText(pluginResult.markdown)
+                      .then(() => onNotice?.('已复制到剪贴板'))
+                      .catch(() => onNotice?.('复制失败'))
+                  }}
+                >
+                  <Copy size={14} />
+                  复制
+                </button>
+              </div>
+            </>
+          ) : (
+            <div style={{ color: 'var(--text-muted)', fontSize: 13.5 }}>插件未返回内容。</div>
+          )}
+        </MobileBottomSheet>
+      )}
+    </>
     )
   }
 

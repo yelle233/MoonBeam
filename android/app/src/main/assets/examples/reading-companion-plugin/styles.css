@@ -1,0 +1,39 @@
+.mb-companion-flashcard {
+  margin: 1.2em 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-ring);
+  background: var(--accent-soft);
+}
+
+.mb-companion-q {
+  font-weight: 700;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+
+.mb-companion-a {
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+
+.mb-companion-panel-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-subtle);
+}
+
+.mb-companion-panel-card h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.mb-companion-panel-card p {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}

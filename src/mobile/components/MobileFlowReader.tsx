@@ -8,10 +8,16 @@ import type {
   TocItem
 } from '../../shared/types'
 import { applyFlowHighlights, buildFlowAnchor, jumpToFlowAnchor } from '../../renderer/src/engine/anchorUtils'
-import { extractSurroundingContext, parseFlowDocument } from '../../renderer/src/engine/docParser'
+import { extractSurroundingContext, parseFlowDocument, type MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
+import {
+  applyFindHighlights,
+  searchFlowSections,
+  type FlowFindMatch
+} from '../../renderer/src/engine/findInDocument'
 import {
   buildHeightMetrics,
   computeVisibleRange,
+  DEFAULT_HYSTERESIS_PX,
   findSectionForBlockIndex,
   findSectionForHeadingId,
   VIRTUALIZE_MIN_SECTIONS,
@@ -19,6 +25,7 @@ import {
   type FlowVirtualSection,
   type FlowVisibleRange
 } from '../../renderer/src/engine/flowVirtualizer'
+import type { TextEncodingOption } from '../../shared/textEncoding'
 import { renderMermaidInContainer, useDocumentTheme, type DocumentTheme } from '../../renderer/src/engine/mermaidRenderer'
 import { getRestoredScrollTop, getScrollReadingPercent } from '../../renderer/src/engine/readingPercent'
 import { useScrollSave } from '../../renderer/src/engine/useScrollSave'
@@ -31,6 +38,14 @@ export interface MobileTextSelection {
   surroundingExplain: string
 }
 
+export interface MobileFindState {
+  open: boolean
+  query: string
+  caseSensitive: boolean
+  activeIndex: number
+  jumpNonce: number
+}
+
 interface MobileFlowReaderProps {
   docId: string
   format: Exclude<DocFormat, 'pdf'>
@@ -41,6 +56,11 @@ interface MobileFlowReaderProps {
   notes: NoteRecord[]
   jumpTarget: { anchor: DocumentAnchor; noteId?: string; nonce: number } | null
   tocJumpTarget: { headingId: string; nonce: number } | null
+  encoding?: TextEncodingOption
+  markdownHooks?: MarkdownRenderHooks
+  findState?: MobileFindState
+  onFindMatchesChange?: (total: number) => void
+  onEncodingDetected?: (encoding: string) => void
   onParsed: (toc: TocItem[], chunks: DocChunkInput[]) => void
   onSelectText: (payload: MobileTextSelection | null) => void
   onNoteTap: (noteId: string) => void
@@ -49,6 +69,7 @@ interface MobileFlowReaderProps {
 }
 
 const EMPTY_NOTES: NoteRecord[] = []
+const EMPTY_FIND_MATCHES: FlowFindMatch[] = []
 
 function rewriteAssetImgs(container: HTMLElement): void {
   container.querySelectorAll<HTMLImageElement>('img[src^="moonbeam-asset://"]').forEach((img) => {
@@ -62,8 +83,10 @@ const MobileVirtualSection: React.FC<{
   notes: NoteRecord[]
   layoutKey: string
   theme: DocumentTheme
+  findMatches: FlowFindMatch[]
+  findActiveIndex: number
   onMeasure: (index: number, height: number) => void
-}> = React.memo(({ section, notes, layoutKey, theme, onMeasure }) => {
+}> = React.memo(({ section, notes, layoutKey, theme, findMatches, findActiveIndex, onMeasure }) => {
   const elRef = useRef<HTMLDivElement>(null)
   const writtenHtmlRef = useRef<string | null>(null)
   const onMeasureRef = useRef(onMeasure)
@@ -78,7 +101,8 @@ const MobileVirtualSection: React.FC<{
       writtenHtmlRef.current = section.html
     }
     applyFlowHighlights(el, notes)
-  }, [section.html, notes])
+    applyFindHighlights(el, findMatches, findActiveIndex)
+  }, [section.html, notes, findMatches, findActiveIndex])
 
   useEffect(() => {
     let cancelled = false
@@ -116,6 +140,11 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   notes,
   jumpTarget,
   tocJumpTarget,
+  encoding,
+  markdownHooks,
+  findState,
+  onFindMatchesChange,
+  onEncodingDetected,
   onParsed,
   onSelectText,
   onNoteTap,
@@ -155,6 +184,13 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   const measureRafRef = useRef<number | null>(null)
   const scrollRafRef = useRef<number | null>(null)
   const isProgrammaticScrollRef = useRef(false)
+  const visibleRangeRef = useRef<FlowVisibleRange>({
+    startIndex: 0,
+    endIndex: -1,
+    topSpacerHeight: 0,
+    bottomSpacerHeight: 0
+  })
+  const compensatedScrollTopRef = useRef<number | null>(null)
   const pendingScrollTopRef = useRef<{
     top: number
     isInitial: boolean
@@ -189,6 +225,103 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     })
   }, [sections, fontSize, stageWidth, metricsVersion])
   metricsRef.current = metrics
+
+  // ---- In-document find (#42) ----
+  const findQuery = findState?.open ? findState.query.trim() : ''
+  const findMatches = useMemo<FlowFindMatch[]>(() => {
+    if (!findQuery || sections.length === 0) return []
+    return searchFlowSections(sections, findQuery, findState?.caseSensitive ?? false)
+  }, [findQuery, findState?.caseSensitive, sections])
+
+  const findMatchesRef = useRef<FlowFindMatch[]>([])
+  const findActiveIndexRef = useRef(-1)
+  findMatchesRef.current = findMatches
+  findActiveIndexRef.current = findState?.activeIndex ?? -1
+
+  useEffect(() => {
+    onFindMatchesChange?.(findQuery ? findMatches.length : 0)
+  }, [findQuery, findMatches.length, onFindMatchesChange])
+
+  const findMatchesBySection = useMemo(() => {
+    const map = new Map<number, FlowFindMatch[]>()
+    if (findMatches.length === 0) return map
+    for (const m of findMatches) {
+      const list = map.get(m.sectionIndex)
+      if (list) list.push(m)
+      else map.set(m.sectionIndex, [m])
+    }
+    return map
+  }, [findMatches])
+
+  const scrollFindMarkIntoCenter = useCallback((el: Element): void => {
+    const stage = stageRef.current
+    if (!stage) return
+    const stageRect = stage.getBoundingClientRect()
+    const targetRect = el.getBoundingClientRect()
+    const desired = Math.max(
+      0,
+      targetRect.top - stageRect.top + stage.scrollTop - stageRect.height / 2 + targetRect.height / 2
+    )
+    stage.scrollTo({ top: desired, behavior: 'smooth' })
+  }, [])
+
+  // Jump to active match (pins & mounts its section first when virtualized)
+  useEffect(() => {
+    if (!findState?.open || !findQuery) return
+    const match = findMatches[findState.activeIndex]
+    if (!match) return
+    const prose = proseRef.current
+    if (!prose) return
+    const existing = prose.querySelector(`mark.mb-find-hit[data-find-index="${match.globalIndex}"]`)
+    if (existing) {
+      scrollFindMarkIntoCenter(existing)
+      return
+    }
+    if (!isVirtualized) return
+    let secIdx = findSectionForBlockIndex(sections, match.blockIndex)
+    if (secIdx < 0) secIdx = match.sectionIndex
+    if (secIdx < 0) return
+    const stage = stageRef.current
+    if (stage) {
+      const proseTop = prose.offsetTop
+      isProgrammaticScrollRef.current = true
+      stage.scrollTo({
+        top: Math.max(0, proseTop + (metricsRef.current.offsets[secIdx] ?? 0) - 68),
+        behavior: 'instant'
+      })
+    }
+    setPinnedSectionIndex(secIdx)
+    setJumpSeq((n) => n + 1)
+    let frames = 0
+    const retry = (): void => {
+      frames += 1
+      const el = proseRef.current?.querySelector(
+        `mark.mb-find-hit[data-find-index="${match.globalIndex}"]`
+      )
+      if (el) {
+        scrollFindMarkIntoCenter(el)
+        isProgrammaticScrollRef.current = false
+        setPinnedSectionIndex(null)
+        return
+      }
+      if (frames < 30) requestAnimationFrame(retry)
+      else {
+        isProgrammaticScrollRef.current = false
+        setPinnedSectionIndex(null)
+      }
+    }
+    requestAnimationFrame(retry)
+  }, [
+    findState?.open,
+    findState?.activeIndex,
+    findState?.jumpNonce,
+    findQuery,
+    findMatches,
+    isVirtualized,
+    sections,
+    scrollFindMarkIntoCenter
+  ])
+
 
   useEffect(() => {
     const stage = stageRef.current
@@ -259,11 +392,15 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
       try {
         const bytes = await window.api.readDocumentBytes(docId)
         if (cancelled) return
-        const parsed = await parseFlowDocument(format, bytes)
+        const parsed = await parseFlowDocument(format, bytes, {
+          encoding: encoding ?? 'auto',
+          markdownHooks
+        })
         if (cancelled) return
         chunksRef.current = parsed.chunks
         setHtml(parsed.html)
         setSections(parsed.sections)
+        if (parsed.detectedEncoding) onEncodingDetected?.(parsed.detectedEncoding)
         onParsed(parsed.toc, parsed.chunks)
         setLoading(false)
       } catch (err) {
@@ -277,7 +414,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     return () => {
       cancelled = true
     }
-  }, [docId, format])
+  }, [docId, format, encoding, markdownHooks])
 
   const isSameVisibleRange = (a: FlowVisibleRange, b: FlowVisibleRange): boolean =>
     a.startIndex === b.startIndex &&
@@ -306,6 +443,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     el.innerHTML = html
     rewriteAssetImgs(el)
     applyFlowHighlights(el, notesRef.current)
+    applyFindHighlights(el, findMatchesRef.current, findActiveIndexRef.current)
     const top = getRestoredScrollTop(stage, initialScrollPosRef.current, initialReadingPercentRef.current)
     stage.scrollTo({ top, behavior: 'instant' })
     hasRestoredInitialScrollRef.current = true
@@ -317,7 +455,8 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     const el = proseRef.current
     if (!el || loading || loadError || !html || isVirtualized) return
     applyFlowHighlights(el, notes)
-  }, [html, notes, loading, loadError, isVirtualized])
+    applyFindHighlights(el, findMatches, findState?.activeIndex ?? -1)
+  }, [html, notes, loading, loadError, isVirtualized, findMatches, findState?.activeIndex])
 
   useEffect(() => {
     if (isVirtualized || loading || loadError || !html) return
@@ -353,7 +492,9 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
       totalHeight: metrics.totalHeight,
       scrollTop: Math.max(0, desiredScrollTop - proseTop),
       viewportHeight,
-      pinnedSectionIndex
+      pinnedSectionIndex,
+      hysteresisPx: DEFAULT_HYSTERESIS_PX,
+      prevRange: visibleRangeRef.current
     })
 
     if (pendingIsInitial !== null) {
@@ -368,6 +509,10 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
 
     setVisibleRange((prev) => (isSameVisibleRange(prev, nextRange) ? prev : nextRange))
   }, [isVirtualized, loading, loadError, metrics, viewportHeight, pinnedSectionIndex])
+
+  useEffect(() => {
+    visibleRangeRef.current = visibleRange
+  }, [visibleRange])
 
   useLayoutEffect(() => {
     const stage = stageRef.current
@@ -398,14 +543,17 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     const stage = stageRef.current
     const secBottom = (curMetrics.offsets[index] ?? 0) + prevEffective
 
+    const wasAboveViewport = stage ? secBottom <= stage.scrollTop + 40 : false
     if (
       stage &&
       hasRestoredInitialScrollRef.current &&
       !isProgrammaticScrollRef.current &&
       Math.abs(delta) >= 1 &&
-      secBottom <= stage.scrollTop + 40
+      wasAboveViewport
     ) {
-      stage.scrollTo({ top: Math.max(0, stage.scrollTop + delta), behavior: 'instant' })
+      const nextTop = Math.max(0, stage.scrollTop + delta)
+      compensatedScrollTopRef.current = nextTop
+      stage.scrollTop = nextTop
     }
 
     if (measureRafRef.current === null) {
@@ -527,6 +675,14 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   const handleScroll = (): void => {
     const stage = stageRef.current
     if (!stage || loading || loadError || !hasRestoredInitialScrollRef.current) return
+    if (
+      compensatedScrollTopRef.current !== null &&
+      Math.abs(stage.scrollTop - compensatedScrollTopRef.current) <= 2
+    ) {
+      compensatedScrollTopRef.current = null
+      return
+    }
+    compensatedScrollTopRef.current = null
     const maxScroll = stage.scrollHeight - stage.clientHeight
     if (maxScroll > 0) scrollRatioRef.current = stage.scrollTop / maxScroll
     saveScroll({ scrollPos: stage.scrollTop, readingPercent: getScrollReadingPercent(stage) })
@@ -543,7 +699,9 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
           totalHeight: curMetrics.totalHeight,
           scrollTop: Math.max(0, curStage.scrollTop - proseTop),
           viewportHeight: curStage.clientHeight || viewportHeight,
-          pinnedSectionIndex
+          pinnedSectionIndex,
+          hysteresisPx: DEFAULT_HYSTERESIS_PX,
+          prevRange: visibleRangeRef.current
         })
         setVisibleRange((prev) => (isSameVisibleRange(prev, nextRange) ? prev : nextRange))
       })
@@ -652,6 +810,8 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
                   notes={notesBySection.get(sec.index) ?? EMPTY_NOTES}
                   layoutKey={layoutKey}
                   theme={theme}
+                  findMatches={findMatchesBySection.get(sec.index) ?? EMPTY_FIND_MATCHES}
+                  findActiveIndex={findState?.activeIndex ?? -1}
                   onMeasure={handleSectionMeasure}
                 />
               ))}

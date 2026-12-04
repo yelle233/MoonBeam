@@ -14,8 +14,14 @@ import {
   MessageSquare,
   Minus,
   Plus,
+  Archive,
+  ArchiveRestore,
+  CaseSensitive,
+  ChevronUp,
+  Puzzle,
   RotateCcw,
   ScanSearch,
+  Search,
   Send,
   SlidersHorizontal,
   Sparkles,
@@ -36,6 +42,7 @@ import type {
   AppSettings,
   AppSettingsUpdate,
   ChatMessage,
+  ChatSession,
   DocChunk,
   DocChunkInput,
   DocumentAnchor,
@@ -48,18 +55,23 @@ import type {
   SearchSource,
   TocItem
 } from '../../shared/types'
+import { TEXT_ENCODING_OPTIONS, type TextEncodingOption } from '../../shared/textEncoding'
 import { MarkdownView } from '../../renderer/src/components/MarkdownView'
+import type { MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
+import type {
+  RegisteredNoteExporter,
+  RegisteredPluginCommand,
+  RegisteredPluginPanel,
+  RegisteredPopoverAction
+} from '../../renderer/src/engine/pluginRuntime'
 import { buildOutlineTree, type OutlineNode } from '../../renderer/src/engine/outlineTree'
 import {
   buildMapOutlineSegmentMessages,
   buildReduceOutlineMessages,
-  buildSinglePassOutlineMessages,
-  buildTutorMessages,
-  FULL_TEXT_CONTEXT_CHAR_LIMIT,
-  getFormattedFullTextLength
+  buildSinglePassOutlineMessages
 } from '../../renderer/src/engine/prompts'
 import { useReadingHistory } from '../../renderer/src/engine/useReadingHistory'
-import { registerMobileBackHandler, resolveMobileAssetUrl, type MobileFontItem } from '../nativeBridge'
+import { registerMobileBackHandler, resolveMobileAssetUrl, saveMobileTextFile, type MobileFontItem } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileFlowReader } from './MobileFlowReader'
 import { MobileFontPicker } from './MobileFontPicker'
@@ -77,7 +89,19 @@ interface MobileReaderProps {
   availableFonts: MobileFontItem[]
   onImportFont: () => Promise<string | null>
   notes: NoteRecord[]
+  chatSessions: ChatSession[]
+  activeSessionId: string | null
   chatMessages: ChatMessage[]
+  onSelectSession: (sessionId: string) => void
+  onCreateSession: () => void
+  onArchiveSession: (sessionId: string, archived: boolean) => void
+  onDeleteSession: (sessionId: string) => void
+  onAppendChatMessage: (msg: ChatMessage) => void
+  pluginPanels?: RegisteredPluginPanel[]
+  pluginCommands?: RegisteredPluginCommand[]
+  pluginNoteExporters?: RegisteredNoteExporter[]
+  pluginActions?: RegisteredPopoverAction[]
+  markdownHooks?: MarkdownRenderHooks
   onBack: () => void
   onSwitchDoc: (doc: DocumentRecord) => void
   onToggleFavorite: () => void
@@ -97,8 +121,6 @@ interface MobileReaderProps {
   ) => Promise<void>
   onDeleteNote: (id: string) => Promise<void>
   onExportNotes: () => Promise<void>
-  onChatSaved: (msg: ChatMessage) => void
-  onClearChat: () => void
   onQuickAppearance: (patch: Partial<AppSettingsUpdate>) => void
   onSwitchProvider: (providerId: string) => void
   onNotice: (msg: string) => void
@@ -145,6 +167,40 @@ function runLlmOnce(
   })
 }
 
+const PluginPanelMount: React.FC<{
+  panel: RegisteredPluginPanel
+  host: { getActiveDoc: () => DocumentRecord | null; getNotes: () => NoteRecord[]; showToast: (msg: string) => void }
+}> = ({ panel, host }) => {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const hostRef = useRef(host)
+  hostRef.current = host
+
+  useEffect(() => {
+    const el = containerRef.current
+    if (!el) return
+    let cleanup: void | (() => void)
+    try {
+      cleanup = panel.render(el, {
+        getActiveDoc: () => hostRef.current.getActiveDoc(),
+        getNotes: () => hostRef.current.getNotes(),
+        showToast: (msg) => hostRef.current.showToast(msg)
+      })
+    } catch {
+      // plugin panel render errors must not crash the reader
+    }
+    return () => {
+      try {
+        if (typeof cleanup === 'function') cleanup()
+      } catch {
+        // ignore
+      }
+      el.innerHTML = ''
+    }
+  }, [panel])
+
+  return <div ref={containerRef} className="m-plugin-panel-mount" />
+}
+
 export const MobileReader: React.FC<MobileReaderProps> = ({
   doc,
   docs,
@@ -153,7 +209,19 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   availableFonts,
   onImportFont,
   notes,
+  chatSessions,
+  activeSessionId,
   chatMessages,
+  onSelectSession,
+  onCreateSession,
+  onArchiveSession,
+  onDeleteSession,
+  onAppendChatMessage,
+  pluginPanels,
+  pluginCommands,
+  pluginNoteExporters,
+  pluginActions,
+  markdownHooks,
   onBack,
   onSwitchDoc,
   onToggleFavorite,
@@ -163,8 +231,6 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   onUpdateNote,
   onDeleteNote,
   onExportNotes,
-  onChatSaved,
-  onClearChat,
   onQuickAppearance,
   onSwitchProvider,
   onNotice
@@ -173,7 +239,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
 
   const [chromeVisible, setChromeVisible] = useState(true)
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null)
-  const [outlineTab, setOutlineTab] = useState<'toc' | 'library'>('toc')
+  const [outlineTab, setOutlineTab] = useState<'toc' | 'library' | 'plugins'>('toc')
   const [toc, setToc] = useState<TocItem[]>([])
   const [chunks, setChunks] = useState<DocChunk[]>([])
   const [pdfPage, setPdfPage] = useState(doc.lastPdfPage || 1)
@@ -216,6 +282,20 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   const [streamingStatus, setStreamingStatus] = useState('')
   const [streamingSources, setStreamingSources] = useState<SearchSource[]>([])
   const [chatError, setChatError] = useState<string | null>(null)
+  const [sessionMenuId, setSessionMenuId] = useState<string | null>(null)
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<string | null>(null)
+
+  // In-document find state (#42)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false)
+  const [findTotal, setFindTotal] = useState(0)
+  const [findActiveIndex, setFindActiveIndex] = useState(0)
+  const [findJumpNonce, setFindJumpNonce] = useState(0)
+
+  // TXT/MD encoding override (#41)
+  const [encodingOverride, setEncodingOverride] = useState<TextEncodingOption>('auto')
+  const [detectedEncoding, setDetectedEncoding] = useState<string>('')
 
   const activeReqRef = useRef<string | null>(null)
   const sendingRef = useRef(false)
@@ -233,6 +313,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         setCaptureMode(false)
         setCaptureMarquee(null)
         captureStartRef.current = null
+        return true
+      }
+      if (findOpen) {
+        setFindOpen(false)
         return true
       }
       if (pageJumpOpen) {
@@ -255,7 +339,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       onBack()
       return true
     })
-  }, [captureMode, pageJumpOpen, inspectNoteId, activeSheet, selection, onBack])
+  }, [captureMode, findOpen, pageJumpOpen, inspectNoteId, activeSheet, selection, onBack])
 
   // Abort active streams on unmount or doc change
   useEffect(() => {
@@ -271,7 +355,9 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   useEffect(() => {
     const unsub = window.api.onLlmEvent((ev) => {
       if (ev.requestId !== activeReqRef.current) return
-      if (ev.type === 'status') {
+      if (ev.type === 'chat-message') {
+        onAppendChatMessage(ev.message)
+      } else if (ev.type === 'status') {
         setStreamingStatus(ev.status)
       } else if (ev.type === 'sources') {
         streamingSourcesRef.current = ev.sources
@@ -282,9 +368,6 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         streamingTextRef.current += ev.delta
         setStreamingText(streamingTextRef.current)
       } else if (ev.type === 'done') {
-        const finalText = ev.fullText || streamingTextRef.current
-        const finalSources = ev.sources ?? streamingSourcesRef.current
-        const targetId = docIdRef.current
         activeReqRef.current = null
         sendingRef.current = false
         streamingTextRef.current = ''
@@ -293,18 +376,6 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         setStreamingText('')
         setStreamingStatus('')
         setStreamingSources([])
-        if (targetId && finalText.trim()) {
-          void window.api
-            .addChatMessage({
-              docId: targetId,
-              role: 'assistant',
-              content: finalText,
-              sources: finalSources
-            })
-            .then((saved) => {
-              if (docIdRef.current === targetId) onChatSaved(saved)
-            })
-        }
       } else if (ev.type === 'error') {
         activeReqRef.current = null
         sendingRef.current = false
@@ -318,7 +389,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       }
     })
     return unsub
-  }, [onChatSaved])
+  }, [onAppendChatMessage])
 
   useEffect(() => {
     if (activeSheet === 'tutor') {
@@ -352,9 +423,6 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       void window.api.abortLlmStream(activeReqRef.current)
       activeReqRef.current = null
     }
-    const partial = streamingTextRef.current.trim()
-    const partialSources = streamingSourcesRef.current
-    const targetId = docIdRef.current
     sendingRef.current = false
     streamingTextRef.current = ''
     streamingSourcesRef.current = []
@@ -362,94 +430,24 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
     setStreamingText('')
     setStreamingStatus('')
     setStreamingSources([])
-    if (targetId && partial) {
-      void window.api
-        .addChatMessage({
-          docId: targetId,
-          role: 'assistant',
-          content: partial,
-          sources: partialSources
-        })
-        .then((saved) => {
-          if (docIdRef.current === targetId) onChatSaved(saved)
-        })
-    }
-  }
-
-  const handleClearTutor = (): void => {
-    sendEpochRef.current += 1
-    if (activeReqRef.current) {
-      void window.api.abortLlmStream(activeReqRef.current)
-      activeReqRef.current = null
-    }
-    sendingRef.current = false
-    streamingTextRef.current = ''
-    streamingSourcesRef.current = []
-    setIsStreaming(false)
-    setStreamingText('')
-    setStreamingStatus('')
-    setStreamingSources([])
-    setChatError(null)
-    onClearChat()
   }
 
   const handleSendTutor = async (): Promise<void> => {
     const question = chatInput.trim()
     if (!question || isStreaming || sendingRef.current) return
+    if (!activeSessionId) {
+      setChatError('暂无可用会话，请先新建对话。')
+      return
+    }
     sendingRef.current = true
-    const targetId = doc.id
     const epoch = ++sendEpochRef.current
     setChatError(null)
 
     const quote = attachedQuote
     const imgPath = attachedImage
-    const prior = attachedExplanation ? `\n\n[先前解释]\n${attachedExplanation}` : ''
+    const prior = attachedExplanation
 
     try {
-      const userSaved = await window.api.addChatMessage({
-        docId: targetId,
-        role: 'user',
-        content: question,
-        quoteText: quote,
-        imagePath: imgPath
-      })
-      if (epoch !== sendEpochRef.current || docIdRef.current !== targetId) {
-        sendingRef.current = false
-        return
-      }
-      onChatSaved(userSaved)
-      setChatInput('')
-      setAttachedQuote(null)
-      setAttachedImage(null)
-      setAttachedExplanation(undefined)
-
-      const formattedLen = getFormattedFullTextLength(chunks)
-      const canUseFullText =
-        includeFullText && chunks.length > 0 && formattedLen <= FULL_TEXT_CONTEXT_CHAR_LIMIT
-      const retrieved = canUseFullText
-        ? []
-        : await window.api.searchDocChunks(targetId, `${question} ${quote ?? ''}`.trim(), 5).catch(() => [])
-
-      if (epoch !== sendEpochRef.current || docIdRef.current !== targetId) {
-        sendingRef.current = false
-        return
-      }
-
-      const messages = buildTutorMessages({
-        docTitle: doc.title,
-        outlineMd: doc.outlineMd,
-        toc,
-        allChunks: chunks,
-        currentPage: doc.format === 'pdf' ? pdfPage : undefined,
-        includeFullText,
-        attachedQuote: quote ? `${quote}${prior}` : prior || null,
-        hasImage: Boolean(imgPath),
-        retrievedChunks: retrieved,
-        history: chatMessages,
-        userQuestion: question,
-        customPrompts: settings.customPrompts
-      })
-
       const requestId = `mtutor-${crypto.randomUUID()}`
       activeReqRef.current = requestId
       streamingTextRef.current = ''
@@ -458,14 +456,21 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       setStreamingText('')
       setStreamingSources([])
       setStreamingStatus(enableWebSearch ? '正在准备联网检索…' : '正在思考…')
+      setChatInput('')
+      setAttachedQuote(null)
+      setAttachedImage(null)
+      setAttachedExplanation(undefined)
 
-      await window.api.startLlmStream({
+      await window.api.startTutorChat({
         requestId,
-        messages,
-        useFastModel: false,
+        sessionId: activeSessionId,
+        question,
+        quoteText: quote,
+        priorExplanation: prior,
         imagePath: imgPath,
-        enableWebSearch,
-        searchQuery: `${doc.title} ${question}`.slice(0, 180)
+        currentPage: doc.format === 'pdf' ? pdfPage : undefined,
+        includeFullText,
+        enableWebSearch
       })
     } catch (err) {
       if (epoch === sendEpochRef.current) {
@@ -593,8 +598,6 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   }
 
   const outlineTree = useMemo(() => buildOutlineTree(toc), [toc])
-  const totalFormattedChars = useMemo(() => getFormattedFullTextLength(chunks), [chunks])
-  const isOverFullTextLimit = totalFormattedChars > FULL_TEXT_CONTEXT_CHAR_LIMIT
 
   const inspectedNote = useMemo(
     () => notes.find((n) => n.id === inspectNoteId) ?? null,
@@ -636,6 +639,20 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       </React.Fragment>
     ))
 
+  // Clamp active index when totals shift
+  useEffect(() => {
+    if (findActiveIndex >= findTotal && findTotal > 0) setFindActiveIndex(0)
+    if (findTotal === 0 && findActiveIndex !== 0) setFindActiveIndex(0)
+  }, [findTotal, findActiveIndex])
+
+  const findState = {
+    open: findOpen,
+    query: findQuery,
+    caseSensitive: findCaseSensitive,
+    activeIndex: findActiveIndex,
+    jumpNonce: findJumpNonce
+  }
+
   const subtitleText =
     doc.format === 'pdf'
       ? pdfTotalPages > 0
@@ -665,6 +682,17 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           </div>
           <button
             type="button"
+            className={`m-icon-btn ${findOpen ? 'active' : ''}`}
+            onClick={() => {
+              setActiveSheet(null)
+              setFindOpen((v) => !v)
+            }}
+            aria-label="文档内搜索"
+          >
+            <Search size={19} />
+          </button>
+          <button
+            type="button"
             className={`m-icon-btn ${captureMode ? 'active' : ''}`}
             onClick={() => {
               setSelection(null)
@@ -685,6 +713,88 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           </button>
         </div>
       </header>
+
+      {/* In-document Find Bar (#42) */}
+      {findOpen && (
+        <div className="m-find-bar">
+          <div className="m-find-input-wrap">
+            <Search size={15} />
+            <input
+              autoFocus
+              type="search"
+              value={findQuery}
+              placeholder="在文档中查找…"
+              onChange={(e) => {
+                setFindQuery(e.target.value)
+                setFindActiveIndex(0)
+                setFindJumpNonce((n) => n + 1)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  if (findTotal > 0) {
+                    setFindActiveIndex((i) => (i + 1) % Math.max(1, findTotal))
+                    setFindJumpNonce((n) => n + 1)
+                  }
+                }
+              }}
+            />
+            {findQuery && (
+              <button type="button" onClick={() => setFindQuery('')} aria-label="清空">
+                <X size={14} />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            className={`m-find-case ${findCaseSensitive ? 'active' : ''}`}
+            aria-label="区分大小写"
+            aria-pressed={findCaseSensitive}
+            onClick={() => {
+              setFindCaseSensitive((v) => !v)
+              setFindActiveIndex(0)
+              setFindJumpNonce((n) => n + 1)
+            }}
+          >
+            <CaseSensitive size={17} />
+          </button>
+          <span className="m-find-count">
+            {findQuery ? `${findTotal > 0 ? findActiveIndex + 1 : 0} / ${findTotal}` : '0 / 0'}
+          </span>
+          <button
+            type="button"
+            className="m-icon-btn"
+            aria-label="上一个"
+            disabled={findTotal === 0}
+            onClick={() => {
+              setFindActiveIndex((i) => (i - 1 + Math.max(1, findTotal)) % Math.max(1, findTotal))
+              setFindJumpNonce((n) => n + 1)
+            }}
+          >
+            <ChevronUp size={17} />
+          </button>
+          <button
+            type="button"
+            className="m-icon-btn"
+            aria-label="下一个"
+            disabled={findTotal === 0}
+            onClick={() => {
+              setFindActiveIndex((i) => (i + 1) % Math.max(1, findTotal))
+              setFindJumpNonce((n) => n + 1)
+            }}
+          >
+            <ChevronDown size={17} />
+          </button>
+          <button
+            type="button"
+            className="m-icon-btn"
+            aria-label="关闭搜索"
+            onClick={() => setFindOpen(false)}
+          >
+            <X size={17} />
+          </button>
+        </div>
+      )}
 
       {/* Touch Capture Overlay for Formulas / Diagrams */}
       {captureMode && (
@@ -765,6 +875,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           notes={notes}
           jumpTarget={jumpTarget}
           pageJumpRequest={pdfPageJump}
+          findState={findState}
+          onFindMatchesChange={setFindTotal}
           onZoomChange={(next) => {
             if (settings.pdfFitWidth) onQuickAppearance({ pdfFitWidth: false })
             setPdfZoom(next)
@@ -792,6 +904,11 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           notes={notes}
           jumpTarget={jumpTarget}
           tocJumpTarget={tocJumpTarget}
+          encoding={encodingOverride}
+          markdownHooks={markdownHooks}
+          findState={findState}
+          onFindMatchesChange={setFindTotal}
+          onEncodingDetected={setDetectedEncoding}
           onParsed={(t, c) => handleParsed(t, c, true)}
           onSelectText={setSelection}
           onNoteTap={(id) => setInspectNoteId(id)}
@@ -841,7 +958,9 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       {/* Touch Selection Action Bar + AI Translate/Explain/Note Sheet */}
       {selection && (
         <MobileSelectionBar
+          docId={doc.id}
           docTitle={doc.title}
+          pluginActions={pluginActions}
           outlineMd={doc.outlineMd}
           customPrompts={settings.customPrompts}
           defaultMarkStyle={settings.defaultMarkStyle}
@@ -881,11 +1000,64 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             >
               文档 ({docs.length})
             </button>
+            {((pluginPanels?.length ?? 0) > 0 || (pluginCommands?.length ?? 0) > 0) && (
+              <button
+                type="button"
+                className={`m-pill ${outlineTab === 'plugins' ? 'active' : ''}`}
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => setOutlineTab('plugins')}
+              >
+                扩展
+              </button>
+            )}
           </div>
         }
         onClose={() => setActiveSheet(null)}
       >
-        {outlineTab === 'library' ? (
+        {outlineTab === 'plugins' ? (
+          <div>
+            {(pluginCommands ?? []).length > 0 && (
+              <>
+                <div className="m-section-label">快捷命令</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 14 }}>
+                  {(pluginCommands ?? []).map((cmd) => (
+                    <button
+                      key={cmd.id}
+                      type="button"
+                      className="m-btn m-btn-secondary"
+                      style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+                      onClick={() => {
+                        try {
+                          void cmd.run({
+                            getActiveDoc: () => doc,
+                            getNotes: () => notes,
+                            showToast: onNotice
+                          })
+                        } catch (err) {
+                          onNotice(err instanceof Error ? err.message : '命令执行失败')
+                        }
+                      }}
+                    >
+                      <Puzzle size={16} />
+                      <span>{cmd.title}</span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            {(pluginPanels ?? []).length > 0 && (
+              <>
+                <div className="m-section-label">插件面板</div>
+                {(pluginPanels ?? []).map((panel) => (
+                  <div key={panel.id} className="m-card-elevated" style={{ marginBottom: 12 }}>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 8 }}>{panel.title}</div>
+                    <PluginPanelMount panel={panel} host={{ getActiveDoc: () => doc, getNotes: () => notes, showToast: onNotice }} />
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        ) : outlineTab === 'library' ? (
           <div className="m-select-list">
             {docs.map((item) => {
               const active = item.id === doc.id
@@ -955,21 +1127,104 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         title="问答"
         tall
         noPadding
-        headerExtra={
-          chatMessages.length > 0 || isStreaming ? (
-            <button
-              type="button"
-              className="m-icon-btn"
-              onClick={handleClearTutor}
-              aria-label="清空"
-            >
-              <Trash2 size={18} />
-            </button>
-          ) : null
-        }
         onClose={() => setActiveSheet(null)}
       >
         <div className="m-chat-wrap">
+          {/* Multi-session strip */}
+          <div className="m-session-strip">
+            <div className="m-session-strip-scroll">
+              {chatSessions.map((s) => {
+                const active = s.id === activeSessionId
+                return (
+                  <div key={s.id} className={`m-session-chip-wrap ${active ? 'active' : ''}`}>
+                    <button
+                      type="button"
+                      className={`m-session-chip ${active ? 'active' : ''} ${s.archivedAt ? 'is-archived' : ''}`}
+                      onClick={() => {
+                        setSessionMenuId(null)
+                        setConfirmDeleteSessionId(null)
+                        onSelectSession(s.id)
+                      }}
+                    >
+                      {s.archivedAt ? <Archive size={11} /> : null}
+                      <span>{s.title || '新对话'}</span>
+                    </button>
+                    {active && (
+                      <button
+                        type="button"
+                        className="m-session-chip-menu"
+                        aria-label="会话操作"
+                        onClick={() => {
+                          setConfirmDeleteSessionId(null)
+                          setSessionMenuId((cur) => (cur === s.id ? null : s.id))
+                        }}
+                      >
+                        <ChevronDown size={13} />
+                      </button>
+                    )}
+                  </div>
+                )
+              })}
+              <button
+                type="button"
+                className="m-session-chip is-new"
+                onClick={() => {
+                  setSessionMenuId(null)
+                  setConfirmDeleteSessionId(null)
+                  onCreateSession()
+                }}
+              >
+                <Plus size={13} />
+                <span>新对话</span>
+              </button>
+            </div>
+            {sessionMenuId && (
+              <div className="m-session-menu">
+                {(() => {
+                  const target = chatSessions.find((s) => s.id === sessionMenuId)
+                  if (!target) return null
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        className="m-session-menu-item"
+                        onClick={() => {
+                          onArchiveSession(target.id, !target.archivedAt)
+                          setSessionMenuId(null)
+                        }}
+                      >
+                        {target.archivedAt ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+                        <span>{target.archivedAt ? '恢复会话' : '归档会话'}</span>
+                      </button>
+                      {confirmDeleteSessionId === target.id ? (
+                        <button
+                          type="button"
+                          className="m-session-menu-item is-danger"
+                          onClick={() => {
+                            onDeleteSession(target.id)
+                            setSessionMenuId(null)
+                            setConfirmDeleteSessionId(null)
+                          }}
+                        >
+                          <Trash2 size={14} />
+                          <span>确认删除</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="m-session-menu-item is-danger"
+                          onClick={() => setConfirmDeleteSessionId(target.id)}
+                        >
+                          <Trash2 size={14} />
+                          <span>删除会话</span>
+                        </button>
+                      )}
+                    </>
+                  )
+                })()}
+              </div>
+            )}
+          </div>
           <div className="m-chat-toolbar">
             <button
               type="button"
@@ -977,7 +1232,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
               onClick={() => setIncludeFullText((v) => !v)}
             >
               <BookOpen size={13} />
-              {includeFullText ? (isOverFullTextLimit ? '分段' : '全文') : '仅检索'}
+              {includeFullText ? '全文' : '仅检索'}
             </button>
             <button
               type="button"
@@ -1178,14 +1433,38 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         title={`笔记 (${notes.length})`}
         tall
         headerExtra={
-          <button
-            type="button"
-            className="m-btn m-btn-secondary m-btn-sm"
-            onClick={() => void onExportNotes()}
-          >
-            <Download size={14} />
-            <span>导出 Markdown</span>
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              onClick={() => void onExportNotes()}
+            >
+              <Download size={14} />
+              <span>导出 Markdown</span>
+            </button>
+            {(pluginNoteExporters ?? []).map((exporter) => (
+              <button
+                key={exporter.id}
+                type="button"
+                className="m-btn m-btn-secondary m-btn-sm"
+                onClick={() => {
+                  void (async () => {
+                    try {
+                      const text = await exporter.format({ doc, notes })
+                      const base = doc.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 60) || 'notes'
+                      await saveMobileTextFile(`${base}-notes.${exporter.extension}`, text)
+                      onNotice(`已通过「${exporter.label}」导出笔记`)
+                    } catch (err) {
+                      onNotice(err instanceof Error ? err.message : '导出笔记失败')
+                    }
+                  })()
+                }}
+              >
+                <Download size={14} />
+                <span>{exporter.label}</span>
+              </button>
+            ))}
+          </div>
         }
         onClose={() => setActiveSheet(null)}
       >
@@ -1400,6 +1679,23 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           </>
         ) : (
           <>
+            {(doc.format === 'txt' || doc.format === 'md') && (
+              <div className="m-field">
+                <label className="m-label">
+                  文本编码
+                  {detectedEncoding && (
+                    <span className="m-encoding-pill">检测到：{detectedEncoding.toUpperCase()}</span>
+                  )}
+                </label>
+                <MobileSelect
+                  title="文本编码"
+                  value={encodingOverride}
+                  options={TEXT_ENCODING_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                  onChange={(val) => setEncodingOverride(val as TextEncodingOption)}
+                />
+              </div>
+            )}
+
             <MobileFontPicker
               role="reader"
               label="正文字体"
