@@ -1,8 +1,33 @@
 import type { PaperBgPreset } from './appearance'
+import type { ContributorInfo } from './contributors'
 import type { CustomPrompts } from './defaultPrompts'
 import type { HighlightColor, NoteMarkStyle } from './highlightColors'
+import type {
+  InstalledPluginRecord,
+  MarketplacePluginEntry,
+  PluginBundle,
+  PluginManifest,
+  PluginPermission,
+  PluginUpdateCheckItem,
+  PluginUpdateCheckResponse,
+  PluginUpdateStatus
+} from './plugins'
 
-export type { CustomPrompts, HighlightColor, NoteMarkStyle, PaperBgPreset }
+export type {
+  ContributorInfo,
+  CustomPrompts,
+  HighlightColor,
+  InstalledPluginRecord,
+  MarketplacePluginEntry,
+  NoteMarkStyle,
+  PaperBgPreset,
+  PluginBundle,
+  PluginManifest,
+  PluginPermission,
+  PluginUpdateCheckItem,
+  PluginUpdateCheckResponse,
+  PluginUpdateStatus
+}
 
 export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt'
 
@@ -35,6 +60,7 @@ export interface ModelProviderProfile {
   baseUrl: string
   model: string
   fastModel: string
+  visionModel?: string
   hasApiKey: boolean
   apiKeyPreview: string
   builtin?: boolean
@@ -46,6 +72,7 @@ export interface ModelProviderProfileUpdate {
   baseUrl: string
   model: string
   fastModel: string
+  visionModel?: string
   apiKey?: string
   clearApiKey?: boolean
   builtin?: boolean
@@ -174,7 +201,50 @@ export interface SearchSource {
   snippet: string
 }
 
+export interface ChatCheckpoint {
+  summary: string
+  throughId: string | null
+}
+
+export interface ChatSession {
+  id: string
+  docId: string
+  documentVersion: string
+  title: string
+  updatedAt: number
+  archivedAt: number | null
+  checkpoint: ChatCheckpoint
+}
+
+export interface DocumentEvidence {
+  index: number
+  chunkIndex: number
+  pageNumber: number | null
+  label: string
+  excerpt: string
+}
+
+export interface LlmUsage {
+  model?: string
+  inputTokens: number
+  cachedInputTokens: number | null
+  outputTokens: number | null
+}
+
+export interface TutorRequest {
+  requestId: string
+  sessionId: string
+  question: string
+  quoteText?: string | null
+  priorExplanation?: string
+  imagePath?: string | null
+  currentPage?: number
+  includeFullText: boolean
+  enableWebSearch: boolean
+}
+
 export interface ChatMessage {
+  sessionId: string
   id: string
   docId: string
   role: 'user' | 'assistant'
@@ -182,16 +252,20 @@ export interface ChatMessage {
   quoteText: string | null
   imagePath: string | null
   sources: SearchSource[]
+  evidence: DocumentEvidence[]
+  usage: LlmUsage | null
   createdAt: number
 }
 
 export interface AddChatMessageInput {
-  docId: string
+  sessionId: string
   role: 'user' | 'assistant'
   content: string
   quoteText?: string | null
   imagePath?: string | null
   sources?: SearchSource[]
+  evidence?: DocumentEvidence[]
+  usage?: LlmUsage
 }
 
 export interface AppSettings {
@@ -227,6 +301,13 @@ export interface AppSettings {
   maxTokens: number | null
   closeBehavior: CloseBehavior
   pdfLayoutMode: PdfLayoutMode
+  visionProviderId: string
+  visionModel: string
+  autoCheckUpdates: boolean
+  ignoredUpdateVersion: string
+  lastUpdateCheckAt: number
+  pluginSafeMode: boolean
+  pluginRegistryUrl: string
 }
 
 export interface AppSettingsUpdate {
@@ -236,6 +317,7 @@ export interface AppSettingsUpdate {
   baseUrl?: string
   model?: string
   fastModel?: string
+  visionModel?: string
   apiKey?: string
   clearApiKey?: boolean
   customModelPresets?: CustomModelPreset[]
@@ -263,11 +345,64 @@ export interface AppSettingsUpdate {
   maxTokens?: number | null
   closeBehavior?: CloseBehavior
   pdfLayoutMode?: PdfLayoutMode
+  visionProviderId?: string
+  visionModelOverride?: string
+  autoCheckUpdates?: boolean
+  ignoredUpdateVersion?: string
+  lastUpdateCheckAt?: number
+  pluginSafeMode?: boolean
+  pluginRegistryUrl?: string
+}
+
+export interface ReleaseAssetInfo {
+  name: string
+  url: string
+  size: number
+}
+
+export interface UpdateCheckResult {
+  status: 'up-to-date' | 'update-available' | 'error'
+  currentVersion: string
+  latestVersion?: string
+  releaseName?: string
+  releaseNotes?: string
+  publishedAt?: string
+  htmlUrl?: string
+  asset?: ReleaseAssetInfo | null
+  checkedAt: number
+  skippedByCooldown?: boolean
+  error?: string
+}
+
+export interface PluginHttpFetchResponse {
+  ok: boolean
+  status: number
+  body: string
+  error?: string
+}
+
+export interface PluginAiCompleteResponse {
+  ok: boolean
+  text?: string
+  error?: string
 }
 
 export interface LlmChatMessagePayload {
   role: 'system' | 'user' | 'assistant'
   content: string
+}
+
+export type LlmWireMessage = Omit<LlmChatMessagePayload, 'content'> & {
+  content: string | Array<{ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } }>
+}
+
+export interface TutorReplay {
+  key: string
+  messages: LlmChatMessagePayload[]
+  evidence: DocumentEvidence[]
+  throughId: string
+  mode: 'full' | 'retrieval'
+  generation: number
 }
 
 export interface LlmStreamRequest {
@@ -280,13 +415,17 @@ export interface LlmStreamRequest {
   searchQuery?: string
   temperature?: number
   maxTokens?: number
+  usageRequested?: boolean
+  webContextBytes?: number
+  inputBudget?: number
 }
 
 export type LlmStreamEvent =
   | { requestId: string; type: 'delta'; delta: string }
   | { requestId: string; type: 'sources'; sources: SearchSource[] }
   | { requestId: string; type: 'status'; status: string }
-  | { requestId: string; type: 'done'; fullText: string; sources?: SearchSource[] }
+  | { requestId: string; type: 'done'; fullText: string; sources?: SearchSource[]; usage?: LlmUsage }
+  | { requestId: string; type: 'chat-message'; message: ChatMessage }
   | { requestId: string; type: 'error'; error: string }
 
 export interface ImportResult {
@@ -323,11 +462,15 @@ export interface BanduApi {
   chooseDocumentCover: (docId: string) => Promise<string | null>
   resetDocumentCover: (docId: string) => Promise<void>
   setDocumentFavorite: (docId: string, isFavorite: boolean) => Promise<void>
+  renameDocument: (docId: string, title: string) => Promise<string>
   markDocumentOpened: (docId: string) => Promise<number>
   recordReadingInterval: (docId: string, start: number, end: number) => Promise<void>
   listReadingDays: (month: string) => Promise<ReadingDay[]>
   getDocChunks: (docId: string) => Promise<DocChunk[]>
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) => Promise<void>
+  getPdfIndexNextPage: (docId: string) => Promise<number>
+  appendPdfIndexBatch: (docId: string, firstPage: number, pages: string[], totalPages: number) => Promise<boolean>
+  getPdfOutlineContext: (docId: string) => Promise<{ chunks: DocChunk[]; allowFullText: boolean }>
   searchDocChunks: (docId: string, query: string, limit?: number) => Promise<DocChunk[]>
   updateScrollPos: (docId: string, scrollPos: number, pdfPage?: number, readingPercent?: number) => Promise<void>
   updateOutline: (docId: string, outlineMd: string) => Promise<void>
@@ -345,9 +488,12 @@ export interface BanduApi {
   exportNotes: (docId: string) => Promise<ExportNotesResult>
 
   // Chat
-  listChatMessages: (docId: string) => Promise<ChatMessage[]>
-  addChatMessage: (input: AddChatMessageInput) => Promise<ChatMessage>
-  clearChatMessages: (docId: string) => Promise<void>
+  listChatSessions: (docId: string) => Promise<ChatSession[]>
+  createChatSession: (docId: string) => Promise<ChatSession>
+  setChatSessionArchived: (sessionId: string, archived: boolean) => Promise<void>
+  deleteChatSession: (sessionId: string) => Promise<void>
+  listChatMessages: (sessionId: string) => Promise<ChatMessage[]>
+  startTutorChat: (req: TutorRequest) => Promise<void>
 
   // Settings & System
   platform: AppPlatform
@@ -358,6 +504,8 @@ export interface BanduApi {
   getDataDir: () => Promise<string>
   openDataDir: () => Promise<void>
   getAppVersion: () => Promise<string>
+  checkForUpdates: (force?: boolean) => Promise<UpdateCheckResult>
+  getContributors: () => Promise<ContributorInfo[]>
   openExternal: (url: string) => Promise<void>
   toggleFullscreen: () => Promise<boolean>
   minimizeWindow: () => Promise<void>
@@ -365,6 +513,22 @@ export interface BanduApi {
   closeWindow: () => Promise<void>
   isWindowMaximized: () => Promise<boolean>
   getPathForFile: (file: File) => string
+
+  // Plugins
+  listPlugins: () => Promise<InstalledPluginRecord[]>
+  readPluginBundle: (pluginId: string) => Promise<PluginBundle | null>
+  fetchPluginMarketplace: () => Promise<{ entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }>
+  installMarketplacePlugin: (entry: MarketplacePluginEntry) => Promise<InstalledPluginRecord>
+  installGithubPlugin: (repoInput: string) => Promise<InstalledPluginRecord>
+  installLocalPluginDialog: () => Promise<InstalledPluginRecord | null>
+  setPluginEnabled: (pluginId: string, enabled: boolean) => Promise<InstalledPluginRecord[]>
+  uninstallPlugin: (pluginId: string) => Promise<InstalledPluginRecord[]>
+  getPluginConfig: (pluginId: string) => Promise<Record<string, unknown>>
+  savePluginConfig: (pluginId: string, data: Record<string, unknown>) => Promise<void>
+  pluginHttpFetch: (pluginId: string, url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<PluginHttpFetchResponse>
+  pluginAiComplete: (pluginId: string, prompt: string, options?: { systemPrompt?: string; useFastModel?: boolean }) => Promise<PluginAiCompleteResponse>
+  checkPluginUpdates: (pluginId?: string) => Promise<PluginUpdateCheckResponse>
+  updatePlugin: (pluginId: string) => Promise<InstalledPluginRecord>
 
   // LLM Streaming
   startLlmStream: (req: LlmStreamRequest) => Promise<void>

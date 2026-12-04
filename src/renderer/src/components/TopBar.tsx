@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import {
+  ArrowUpCircle,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -13,6 +14,7 @@ import {
   MoveHorizontal,
   PanelLeft,
   PanelRight,
+  Search,
   Settings,
   Square,
   Sun,
@@ -20,6 +22,12 @@ import {
   ZoomIn,
   ZoomOut
 } from 'lucide-react'
+import {
+  TEXT_ENCODING_LABELS,
+  TEXT_ENCODING_OPTIONS,
+  type DetectedTextEncoding,
+  type TextEncodingOption
+} from '../../../shared/textEncoding'
 import type { DocumentRecord } from '../../../shared/types'
 import { BrandLogo } from './BrandLogo'
 
@@ -38,6 +46,10 @@ interface TopBarProps {
   zoomStep: number
   pdfFitWidth: boolean
   captureMode: boolean
+  findOpen: boolean
+  textEncoding?: TextEncodingOption
+  detectedEncoding?: DetectedTextEncoding
+  availableUpdateVersion?: string | null
   shelfSidebarExpanded: boolean
   onBackToBookshelf: () => void
   onToggleShelfSidebar: () => void
@@ -47,11 +59,14 @@ interface TopBarProps {
   onToggleTheme: () => void
   onToggleFavorite: () => void
   onOpenSettings: () => void
+  onOpenUpdateNotice?: () => void
   onToggleFullscreen: () => void
   onZoomChange: (nextZoom: number) => void
   onTogglePdfFitWidth: () => void
   onPdfJumpPage: (page: number) => void
   onToggleCaptureMode: () => void
+  onToggleFind: () => void
+  onTextEncodingChange?: (encoding: TextEncodingOption) => void
   onMinimizeWindow: () => void
   onToggleMaximizeWindow: () => void
   onCloseWindow: () => void
@@ -72,6 +87,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   zoomStep,
   pdfFitWidth,
   captureMode,
+  findOpen,
+  textEncoding = 'auto',
+  detectedEncoding,
+  availableUpdateVersion,
   shelfSidebarExpanded,
   onBackToBookshelf,
   onToggleShelfSidebar,
@@ -81,11 +100,14 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleTheme,
   onToggleFavorite,
   onOpenSettings,
+  onOpenUpdateNotice,
   onToggleFullscreen,
   onZoomChange,
   onTogglePdfFitWidth,
   onPdfJumpPage,
   onToggleCaptureMode,
+  onToggleFind,
+  onTextEncodingChange,
   onMinimizeWindow,
   onToggleMaximizeWindow,
   onCloseWindow
@@ -215,10 +237,55 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Crop size={13} />
             <span>框选识别</span>
           </button>
+
+          <button
+            className={`icon-btn ${findOpen ? 'active' : ''}`}
+            style={{ height: 24, padding: '0 7px', fontSize: 12 }}
+            onClick={onToggleFind}
+            title={`文档内查找 (${isMac ? '⌘F' : 'Ctrl+F'})`}
+            aria-label="文档内查找"
+          >
+            <Search size={13} />
+            <span>查找</span>
+          </button>
+
+          {(doc.format === 'txt' || (doc.format === 'md' && detectedEncoding && detectedEncoding !== 'utf-8')) &&
+            onTextEncodingChange && (
+              <select
+                className="encoding-select"
+                value={textEncoding}
+                onChange={(e) => onTextEncodingChange(e.target.value as TextEncodingOption)}
+                aria-label="文档字符编码"
+                title={
+                  detectedEncoding
+                    ? `当前识别编码：${TEXT_ENCODING_LABELS[detectedEncoding] ?? detectedEncoding}`
+                    : '切换字符编码'
+                }
+              >
+                {TEXT_ENCODING_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.value === 'auto' && detectedEncoding
+                      ? `自动 (${detectedEncoding.toUpperCase()})`
+                      : opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
         </div>
       )}
 
       <div className="topbar-group topbar-actions">
+        {availableUpdateVersion && onOpenUpdateNotice && (
+          <button
+            type="button"
+            className="update-pill-btn"
+            onClick={onOpenUpdateNotice}
+            title={`发现新版本 v${availableUpdateVersion}，点击查看更新说明与下载`}
+          >
+            <ArrowUpCircle size={13} />
+            <span>新版本 v{availableUpdateVersion}</span>
+          </button>
+        )}
         {doc && (
           <>
             <button

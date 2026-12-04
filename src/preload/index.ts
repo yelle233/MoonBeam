@@ -1,6 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
-  AddChatMessageInput,
   AppSettingsUpdate,
   BanduApi,
   CreateNoteInput,
@@ -8,7 +7,9 @@ import type {
   DocumentRecord,
   LlmStreamEvent,
   LlmStreamRequest,
+  MarketplacePluginEntry,
   PageRegionRect,
+  TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
 
@@ -23,6 +24,7 @@ const api: BanduApi = {
   chooseDocumentCover: (docId) => ipcRenderer.invoke('doc:choose-cover', docId),
   resetDocumentCover: (docId) => ipcRenderer.invoke('doc:reset-cover', docId),
   setDocumentFavorite: (docId, isFavorite) => ipcRenderer.invoke('doc:set-favorite', docId, isFavorite),
+  renameDocument: (docId, title) => ipcRenderer.invoke('doc:rename', docId, title),
   markDocumentOpened: (docId) => ipcRenderer.invoke('doc:mark-opened', docId),
   recordReadingInterval: (docId, start, end) =>
     ipcRenderer.invoke('reading:record-interval', docId, start, end),
@@ -30,6 +32,10 @@ const api: BanduApi = {
   getDocChunks: (docId: string) => ipcRenderer.invoke('doc:get-chunks', docId),
   saveDocChunks: (docId: string, chunks: DocChunkInput[]) =>
     ipcRenderer.invoke('doc:save-chunks', docId, chunks),
+  getPdfIndexNextPage: (docId) => ipcRenderer.invoke('doc:pdf-index-next-page', docId),
+  appendPdfIndexBatch: (docId, firstPage, pages, totalPages) =>
+    ipcRenderer.invoke('doc:pdf-index-append', docId, firstPage, pages, totalPages),
+  getPdfOutlineContext: (docId) => ipcRenderer.invoke('doc:pdf-outline-context', docId),
   searchDocChunks: (docId: string, query: string, limit?: number) =>
     ipcRenderer.invoke('doc:search-chunks', docId, query, limit),
   updateScrollPos: (docId, scrollPos, pdfPage, readingPercent) =>
@@ -50,9 +56,12 @@ const api: BanduApi = {
   exportNotes: (docId: string) => ipcRenderer.invoke('note:export', docId),
 
   // Chat
-  listChatMessages: (docId: string) => ipcRenderer.invoke('chat:list', docId),
-  addChatMessage: (input: AddChatMessageInput) => ipcRenderer.invoke('chat:add', input),
-  clearChatMessages: (docId: string) => ipcRenderer.invoke('chat:clear', docId),
+  listChatSessions: (docId: string) => ipcRenderer.invoke('chat:sessions', docId),
+  createChatSession: (docId: string) => ipcRenderer.invoke('chat:create', docId),
+  setChatSessionArchived: (sessionId, archived) => ipcRenderer.invoke('chat:archive', sessionId, archived),
+  deleteChatSession: (sessionId) => ipcRenderer.invoke('chat:delete', sessionId),
+  listChatMessages: (sessionId) => ipcRenderer.invoke('chat:list', sessionId),
+  startTutorChat: (req: TutorRequest) => ipcRenderer.invoke('chat:start', req),
 
   // Settings & System
   platform: process.platform,
@@ -65,6 +74,8 @@ const api: BanduApi = {
   getDataDir: () => ipcRenderer.invoke('settings:get-data-dir'),
   openDataDir: () => ipcRenderer.invoke('settings:open-data-dir'),
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
+  checkForUpdates: (force?: boolean) => ipcRenderer.invoke('app:check-updates', force),
+  getContributors: () => ipcRenderer.invoke('app:get-contributors'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
   minimizeWindow: () => ipcRenderer.invoke('window:minimize'),
@@ -72,6 +83,34 @@ const api: BanduApi = {
   closeWindow: () => ipcRenderer.invoke('window:close'),
   isWindowMaximized: () => ipcRenderer.invoke('window:is-maximized'),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
+
+  // Plugins
+  listPlugins: () => ipcRenderer.invoke('plugin:list'),
+  readPluginBundle: (pluginId: string) => ipcRenderer.invoke('plugin:read-bundle', pluginId),
+  fetchPluginMarketplace: () => ipcRenderer.invoke('plugin:marketplace-index'),
+  installMarketplacePlugin: (entry: MarketplacePluginEntry) =>
+    ipcRenderer.invoke('plugin:install-marketplace', entry),
+  installGithubPlugin: (repoInput: string) =>
+    ipcRenderer.invoke('plugin:install-github', repoInput),
+  installLocalPluginDialog: () => ipcRenderer.invoke('plugin:install-local-dialog'),
+  setPluginEnabled: (pluginId: string, enabled: boolean) =>
+    ipcRenderer.invoke('plugin:set-enabled', pluginId, enabled),
+  uninstallPlugin: (pluginId: string) => ipcRenderer.invoke('plugin:uninstall', pluginId),
+  checkPluginUpdates: (pluginId?: string) => ipcRenderer.invoke('plugin:check-updates', pluginId),
+  updatePlugin: (pluginId: string) => ipcRenderer.invoke('plugin:update', pluginId),
+  getPluginConfig: (pluginId: string) => ipcRenderer.invoke('plugin:get-config', pluginId),
+  savePluginConfig: (pluginId: string, data: Record<string, unknown>) =>
+    ipcRenderer.invoke('plugin:save-config', pluginId, data),
+  pluginHttpFetch: (
+    pluginId: string,
+    url: string,
+    init?: { method?: string; headers?: Record<string, string>; body?: string }
+  ) => ipcRenderer.invoke('plugin:http-fetch', pluginId, url, init),
+  pluginAiComplete: (
+    pluginId: string,
+    prompt: string,
+    options?: { systemPrompt?: string; useFastModel?: boolean }
+  ) => ipcRenderer.invoke('plugin:ai-complete', pluginId, prompt, options),
 
   // LLM Streaming
   startLlmStream: (req: LlmStreamRequest) => ipcRenderer.invoke('llm:stream-start', req),

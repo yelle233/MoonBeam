@@ -7,6 +7,7 @@ export interface AppPaths {
   filesDir: string
   capturesDir: string
   exportsDir: string
+  pluginsDir: string
   dbPath: string
   settingsPath: string
 }
@@ -21,17 +22,20 @@ export function getAppPaths(): AppPaths {
   const filesDir = path.join(rootDir, 'files')
   const capturesDir = path.join(rootDir, 'captures')
   const exportsDir = path.join(rootDir, 'exports')
+  const pluginsDir = path.join(rootDir, 'plugins')
 
   fs.mkdirSync(rootDir, { recursive: true })
   fs.mkdirSync(filesDir, { recursive: true })
   fs.mkdirSync(capturesDir, { recursive: true })
   fs.mkdirSync(exportsDir, { recursive: true })
+  fs.mkdirSync(pluginsDir, { recursive: true })
 
   cachedPaths = {
     rootDir,
     filesDir,
     capturesDir,
     exportsDir,
+    pluginsDir,
     dbPath: path.join(rootDir, 'library.db'),
     settingsPath: path.join(rootDir, 'settings.json')
   }

@@ -8,6 +8,9 @@ files:
   - resources/icon.png
   - resources/trayTemplate*.png
   - package.json
+extraResources:
+  - from: examples/reading-companion-plugin
+    to: examples/reading-companion-plugin
 asar: true
 publish: null
 afterPack: scripts/after-pack.mjs

@@ -4,25 +4,31 @@ import path from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type {
-  AddChatMessageInput,
   AppSettingsUpdate,
   CloseBehavior,
+  ContributorInfo,
   CreateNoteInput,
   DocChunkInput,
   DocFormat,
   DocumentRecord,
   ImportResult,
   LlmStreamRequest,
+  MarketplacePluginEntry,
   PageRegionRect,
+  TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
+import { decodeTextBytes } from '../shared/textEncoding'
 import type { LibraryDatabase } from './db'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
-import { bundleMarkdownLocalImages } from './markdownAssets'
+import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markdownAssets'
 import type { AppPaths } from './paths'
+import { PluginManager } from './pluginManager'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
+import { TutorChat } from './tutorChat'
+import { checkLatestRelease, fetchRepoContributors } from './updater'
 
 const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt'])
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
@@ -82,66 +88,122 @@ export function importLocalFiles(
     return { imported, skipped }
   }
 
-  for (const filePath of files) {
-    try {
-      const ext = path.extname(filePath).toLowerCase()
-      const format = extToFormat(ext)
-      if (!format) {
-        skipped.push({ filePath, reason: '不支持的文件格式' })
-        continue
-      }
+  const visitedByPath = new Map<string, string>()
+  const MAX_LINKED_DOCS = 50
+  let totalProcessedCount = 0
 
-      const buf = fs.readFileSync(filePath)
-      const fileHash = crypto.createHash('sha256').update(buf).digest('hex')
-      const existing = db.findDocumentByHash(fileHash)
-      if (existing) {
-        if (format === 'md' && existing.filePath) {
-          const existingAssetsDir = path.join(paths.filesDir, `${existing.id}-assets`)
-          if (!fs.existsSync(existingAssetsDir)) {
-            const bundled = bundleMarkdownLocalImages({
-              markdown: buf.toString('utf8'),
-              sourceFilePath: filePath,
-              docId: existing.id,
-              filesDir: paths.filesDir
-            })
-            if (bundled.copiedCount > 0) {
-              const existingArchiveAbs = path.isAbsolute(existing.filePath)
-                ? existing.filePath
-                : path.join(paths.rootDir, existing.filePath)
-              fs.writeFileSync(existingArchiveAbs, bundled.markdown, 'utf8')
-            }
+  const importSingleFile = (filePath: string, isPrimary: boolean): DocumentRecord | null => {
+    const canonicalPath = path.resolve(filePath)
+    const cachedDocId = visitedByPath.get(canonicalPath)
+    if (cachedDocId) {
+      return db.getDocument(cachedDocId)
+    }
+
+    if (!isPrimary && totalProcessedCount >= MAX_LINKED_DOCS) {
+      return null
+    }
+    totalProcessedCount += 1
+
+    const ext = path.extname(filePath).toLowerCase()
+    const format = extToFormat(ext)
+    if (!format) {
+      if (isPrimary) skipped.push({ filePath, reason: '不支持的文件格式' })
+      return null
+    }
+
+    const buf = fs.readFileSync(filePath)
+    const fileHash = crypto.createHash('sha256').update(buf).digest('hex')
+    const existing = db.findDocumentByHash(fileHash)
+
+    if (existing) {
+      visitedByPath.set(canonicalPath, existing.id)
+      if (format === 'md' && existing.filePath) {
+        const existingArchiveAbs = path.isAbsolute(existing.filePath)
+          ? existing.filePath
+          : path.join(paths.rootDir, existing.filePath)
+        const existingAssetsDir = path.join(paths.filesDir, `${existing.id}-assets`)
+        const currentArchiveText = fs.existsSync(existingArchiveAbs)
+          ? fs.readFileSync(existingArchiveAbs, 'utf8')
+          : decodeTextBytes(buf).text
+        let nextArchiveText = currentArchiveText
+        let changed = false
+
+        if (!currentArchiveText.includes('moonbeam-doc://')) {
+          const rewritten = rewriteMarkdownLocalDocLinks({
+            markdown: nextArchiveText,
+            sourceFilePath: canonicalPath,
+            resolveDocId: (targetPath) => importSingleFile(targetPath, false)?.id ?? null
+          })
+          if (rewritten.linkedCount > 0) {
+            nextArchiveText = rewritten.markdown
+            changed = true
           }
         }
-        db.touchDocument(existing.id)
-        imported.push(db.getDocument(existing.id) ?? existing)
-        continue
-      }
 
-      const docId = crypto.randomUUID()
-      const archiveExt = ext === '.markdown' ? '.md' : ext
-      const relArchivePath = path.join('files', `${docId}${archiveExt}`)
-      const absArchivePath = path.join(paths.rootDir, relArchivePath)
-      if (format === 'md') {
-        const bundled = bundleMarkdownLocalImages({
-          markdown: buf.toString('utf8'),
-          sourceFilePath: filePath,
-          docId,
-          filesDir: paths.filesDir
-        })
-        fs.writeFileSync(absArchivePath, bundled.markdown, 'utf8')
-      } else {
-        fs.writeFileSync(absArchivePath, buf)
-      }
+        if (!fs.existsSync(existingAssetsDir)) {
+          const bundled = bundleMarkdownLocalImages({
+            markdown: nextArchiveText,
+            sourceFilePath: canonicalPath,
+            docId: existing.id,
+            filesDir: paths.filesDir
+          })
+          if (bundled.copiedCount > 0) {
+            nextArchiveText = bundled.markdown
+            changed = true
+          }
+        }
 
-      const title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
-      const record = db.insertDocument({
-        id: docId,
-        title,
-        format,
-        filePath: relArchivePath,
-        fileHash
+        if (changed) {
+          fs.writeFileSync(existingArchiveAbs, nextArchiveText, 'utf8')
+        }
+      }
+      db.touchDocument(existing.id)
+      return db.getDocument(existing.id) ?? existing
+    }
+
+    const docId = crypto.randomUUID()
+    visitedByPath.set(canonicalPath, docId)
+
+    const archiveExt = ext === '.markdown' ? '.md' : ext
+    const relArchivePath = path.join('files', `${docId}${archiveExt}`)
+    const absArchivePath = path.join(paths.rootDir, relArchivePath)
+    if (format === 'md') {
+      const sourceText = decodeTextBytes(buf).text
+      const linked = rewriteMarkdownLocalDocLinks({
+        markdown: sourceText,
+        sourceFilePath: canonicalPath,
+        resolveDocId: (targetPath) => {
+          const canonTarget = path.resolve(targetPath)
+          const cycleHit = visitedByPath.get(canonTarget)
+          if (cycleHit) return cycleHit
+          return importSingleFile(targetPath, false)?.id ?? null
+        }
       })
-      imported.push(record)
+      const bundled = bundleMarkdownLocalImages({
+        markdown: linked.markdown,
+        sourceFilePath: canonicalPath,
+        docId,
+        filesDir: paths.filesDir
+      })
+      fs.writeFileSync(absArchivePath, bundled.markdown, 'utf8')
+    } else {
+      fs.writeFileSync(absArchivePath, buf)
+    }
+
+    const title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
+    return db.insertDocument({
+      id: docId,
+      title,
+      format,
+      filePath: relArchivePath,
+      fileHash
+    })
+  }
+
+  for (const filePath of files) {
+    try {
+      const record = importSingleFile(filePath, true)
+      if (record) imported.push(record)
     } catch (err) {
       skipped.push({
         filePath,
@@ -279,6 +341,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     db.setDocumentFavorite(docId, isFavorite)
   })
 
+  ipcMain.handle('doc:rename', (_e, docId: string, title: string) => db.renameDocument(docId, title))
+
   ipcMain.handle('doc:mark-opened', (_e, docId: string) => {
     return db.markDocumentOpened(docId)
   })
@@ -298,6 +362,13 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('doc:save-chunks', (_e, docId: string, chunks: DocChunkInput[]) => {
     db.replaceChunks(docId, chunks)
   })
+
+  ipcMain.handle('doc:pdf-index-next-page', (_e, docId: string) => db.getPdfIndexNextPage(docId))
+
+  ipcMain.handle('doc:pdf-index-append', (_e, docId: string, firstPage: number, pages: string[], totalPages: number) =>
+    db.appendPdfIndexBatch(docId, firstPage, pages, totalPages))
+
+  ipcMain.handle('doc:pdf-outline-context', (_e, docId: string) => db.getTutorChunks(docId, true, 6_000))
 
   ipcMain.handle('doc:search-chunks', (_e, docId: string, query: string, limit?: number) => {
     return db.searchChunks(docId, query, limit ?? 3)
@@ -375,9 +446,26 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return { canceled: false, filePath: saveRes.filePath }
   })
 
-  ipcMain.handle('chat:list', (_e, docId: string) => db.listChatMessages(docId))
-  ipcMain.handle('chat:add', (_e, input: AddChatMessageInput) => db.addChatMessage(input))
-  ipcMain.handle('chat:clear', (_e, docId: string) => db.clearChatMessages(docId))
+  const tutor = new TutorChat(db, llm, settingsStore)
+  ipcMain.handle('chat:sessions', (_e, docId: string) => db.listChatSessions(docId))
+  ipcMain.handle('chat:create', (_e, docId: string) => db.createChatSession(docId))
+  ipcMain.handle('chat:archive', (_e, sessionId: string, archived: boolean) => {
+    tutor.abortSession(sessionId)
+    db.setChatSessionArchived(sessionId, archived)
+  })
+  ipcMain.handle('chat:delete', (_e, sessionId: string) => {
+    tutor.abortSession(sessionId)
+    db.deleteChatSession(sessionId)
+  })
+  ipcMain.handle('chat:list', (_e, sessionId: string) => db.listChatMessages(sessionId))
+  ipcMain.handle('chat:start', (event, req: TutorRequest) => {
+    const sender = event.sender
+    const abort = () => tutor.abort(req.requestId)
+    sender.once('destroyed', abort)
+    void tutor.start(req, (message) => {
+      if (!sender.isDestroyed()) sender.send('llm:stream-event', message)
+    }).finally(() => sender.removeListener('destroyed', abort))
+  })
 
   ipcMain.handle('settings:get', () => settingsStore.getPublicSettings())
   ipcMain.handle('settings:save', (_e, patch: AppSettingsUpdate) => {
@@ -402,6 +490,121 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('settings:get-data-dir', () => paths.rootDir)
   ipcMain.handle('app:get-version', () => app.getVersion())
 
+  const UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000
+  ipcMain.handle('app:check-updates', async (_e, force = false) => {
+    const currentVersion = app.getVersion()
+    const currentSettings = settingsStore.getPublicSettings()
+    if (!force) {
+      if (!currentSettings.autoCheckUpdates) {
+        return {
+          status: 'up-to-date',
+          currentVersion,
+          checkedAt: currentSettings.lastUpdateCheckAt,
+          skippedByCooldown: true
+        }
+      }
+      if (
+        currentSettings.lastUpdateCheckAt > 0 &&
+        Date.now() - currentSettings.lastUpdateCheckAt < UPDATE_COOLDOWN_MS
+      ) {
+        return {
+          status: 'up-to-date',
+          currentVersion,
+          checkedAt: currentSettings.lastUpdateCheckAt,
+          skippedByCooldown: true
+        }
+      }
+    }
+    const result = await checkLatestRelease({
+      currentVersion,
+      platform: process.platform,
+      arch: process.arch
+    })
+    if (result.status !== 'error') {
+      settingsStore.saveSettings({ lastUpdateCheckAt: result.checkedAt })
+    }
+    return result
+  })
+
+  const CONTRIBUTORS_CACHE_TTL_MS = 10 * 60 * 1000
+  let cachedContributors: { list: ContributorInfo[]; fetchedAt: number; fromNetwork: boolean } | null =
+    null
+  ipcMain.handle('app:get-contributors', async () => {
+    if (
+      cachedContributors &&
+      cachedContributors.fromNetwork &&
+      Date.now() - cachedContributors.fetchedAt < CONTRIBUTORS_CACHE_TTL_MS
+    ) {
+      return cachedContributors.list
+    }
+    const fetched = await fetchRepoContributors({ currentVersion: app.getVersion() })
+    cachedContributors = {
+      list: fetched.list,
+      fetchedAt: Date.now(),
+      fromNetwork: fetched.fromNetwork
+    }
+    return fetched.list
+  })
+
+  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
+  ipcMain.handle('plugin:list', () => pluginManager.listInstalled())
+  ipcMain.handle('plugin:read-bundle', (_e, pluginId: string) =>
+    pluginManager.readBundle(pluginId)
+  )
+  ipcMain.handle('plugin:marketplace-index', () => pluginManager.fetchMarketplaceIndex())
+  ipcMain.handle('plugin:install-marketplace', (_e, entry: MarketplacePluginEntry) =>
+    pluginManager.installFromMarketplace(entry)
+  )
+  ipcMain.handle('plugin:install-github', (_e, repoInput: string) =>
+    pluginManager.installFromGithubRepo(repoInput)
+  )
+  ipcMain.handle('plugin:install-local-dialog', async () => {
+    const win = getMainWindow()
+    const res = await dialog.showOpenDialog(win ?? undefined!, {
+      title: '选择本地插件压缩包 (.zip)',
+      filters: [{ name: 'MoonBeam 插件包', extensions: ['zip'] }],
+      properties: ['openFile']
+    })
+    if (res.canceled || res.filePaths.length === 0) return null
+    return pluginManager.installFromZipFile(res.filePaths[0], 'local')
+  })
+  ipcMain.handle('plugin:set-enabled', (_e, pluginId: string, enabled: boolean) =>
+    pluginManager.setEnabled(pluginId, enabled)
+  )
+  ipcMain.handle('plugin:uninstall', (_e, pluginId: string) =>
+    pluginManager.uninstall(pluginId)
+  )
+  ipcMain.handle('plugin:check-updates', (_e, pluginId?: string) =>
+    pluginManager.checkPluginUpdates({ pluginId })
+  )
+  ipcMain.handle('plugin:update', (_e, pluginId: string) =>
+    pluginManager.updateInstalledPlugin(pluginId)
+  )
+  ipcMain.handle('plugin:get-config', (_e, pluginId: string) =>
+    pluginManager.getConfig(pluginId)
+  )
+  ipcMain.handle('plugin:save-config', (_e, pluginId: string, data: Record<string, unknown>) => {
+    pluginManager.saveConfig(pluginId, data)
+  })
+  ipcMain.handle(
+    'plugin:http-fetch',
+    (
+      _e,
+      pluginId: string,
+      url: string,
+      init?: { method?: string; headers?: Record<string, string>; body?: string }
+    ) => pluginManager.proxyFetch(pluginId, url, init)
+  )
+  ipcMain.handle(
+    'plugin:ai-complete',
+    (
+      _e,
+      pluginId: string,
+      prompt: string,
+      options?: { systemPrompt?: string; useFastModel?: boolean }
+    ) => pluginManager.proxyAiComplete(pluginId, prompt, options)
+  )
+
   ipcMain.handle('llm:stream-start', (event, req: LlmStreamRequest) => {
     void llm.streamChat(req, (ev) => {
       if (!event.sender.isDestroyed()) {
@@ -411,6 +614,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   ipcMain.handle('llm:stream-abort', (_e, requestId: string) => {
+    tutor.abort(requestId)
     llm.abort(requestId)
   })
 

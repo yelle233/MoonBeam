@@ -5,20 +5,14 @@ import type {
   FetchModelsResult,
   LlmStreamEvent,
   LlmStreamRequest,
+  LlmUsage,
+  LlmWireMessage,
   SearchSource,
   TestConnectionResult
 } from '../shared/types'
 import { performWebSearch } from './search'
 import type { SettingsStore } from './settings'
-
-type ContentPart =
-  | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string } }
-
-interface OpenAiMessage {
-  role: 'system' | 'user' | 'assistant'
-  content: string | ContentPart[]
-}
+import { clipTokens, estimateMessageTokens } from './tutorContext'
 
 function buildCompletionsUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '')
@@ -43,7 +37,12 @@ function isLocalEndpoint(baseUrl: string): boolean {
   return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])/i.test(baseUrl.trim())
 }
 
-function formatHttpError(status: number, bodyText: string, hasImage: boolean): string {
+function formatHttpError(
+  status: number,
+  bodyText: string,
+  hasImage: boolean,
+  isDedicatedVision = false
+): string {
   const lower = bodyText.toLowerCase()
   if (status === 401) {
     return '鉴权失败 (401)：请检查设置中的 API Key 是否正确或已过期。'
@@ -65,16 +64,46 @@ function formatHttpError(status: number, bodyText: string, hasImage: boolean): s
       lower.includes('multimodal') ||
       lower.includes('content'))
   ) {
-    return '当前主力模型不支持图片输入，请在「设置」中切换为支持视觉的模型（如 gpt-4o、gemini-2.5-flash、claude-3-5-sonnet、qwen-vl-max）。'
+    return isDedicatedVision
+      ? '当前视觉模型不支持该图片输入或请求参数有误，请在「设置 → 模型接口 → 视觉模型」中核对支持多模态的模型名称。'
+      : '当前主力模型不支持图片输入，请在「设置 → 模型接口」中单独配置支持识图的视觉模型（如 gpt-4o、gemini-2.5-flash、claude-3-5-sonnet、qwen-vl-max）。'
   }
   const snippet = bodyText.trim().slice(0, 240)
   return `模型接口返回错误 (${status})${snippet ? `：${snippet}` : ''}`
+}
+
+function isUnsupportedStreamOptionsError(status: number, bodyText: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const lower = bodyText.toLowerCase()
+  return (
+    lower.includes('stream_options') ||
+    lower.includes('include_usage') ||
+    lower.includes('extra_forbidden') ||
+    lower.includes('additional properties are not allowed') ||
+    lower.includes('unknown field') ||
+    lower.includes('unrecognized')
+  )
+}
+
+function parseUsage(value: unknown): LlmUsage | undefined {
+  if (typeof value !== 'object' || value == null) return undefined
+  const raw = value as Record<string, unknown>
+  const count = (item: unknown) => typeof item === 'number' && Number.isSafeInteger(item) && item >= 0 ? item : null
+  const inputTokens = count(raw.prompt_tokens)
+  if (inputTokens == null) return undefined
+  const details = raw.prompt_tokens_details as { cached_tokens?: unknown } | undefined
+  return {
+    inputTokens,
+    cachedInputTokens: count(details?.cached_tokens) ?? count(raw.prompt_cache_hit_tokens) ?? count(raw.cache_read_input_tokens),
+    outputTokens: count(raw.completion_tokens)
+  }
 }
 
 export class LlmGateway {
   private settingsStore: SettingsStore
   private rootDir: string
   private activeRequests = new Map<string, AbortController>()
+  private unsupportedStreamOptionsUrls = new Set<string>()
 
   constructor(settingsStore: SettingsStore, rootDir: string) {
     this.settingsStore = settingsStore
@@ -116,23 +145,38 @@ export class LlmGateway {
 
   async streamChat(
     req: LlmStreamRequest,
-    emit: (ev: LlmStreamEvent) => void
+    emit: (ev: LlmStreamEvent) => void,
+    onPrepared?: (messages: LlmWireMessage[]) => void
   ): Promise<void> {
     const controller = new AbortController()
     this.activeRequests.set(req.requestId, controller)
 
     const cfg = this.settingsStore.getRuntimeConfig()
-    const targetModel = req.useFastModel ? cfg.fastModel || cfg.model : cfg.model
-    const url = buildCompletionsUrl(cfg.baseUrl)
     const imageDataUrl = this.resolveImageDataUrl(req)
     const hasImage = Boolean(imageDataUrl)
+    const visionCfg =
+      hasImage && typeof this.settingsStore.getVisionRuntimeConfig === 'function'
+        ? this.settingsStore.getVisionRuntimeConfig()
+        : null
 
-    if (!cfg.apiKey && !isLocalEndpoint(cfg.baseUrl)) {
+    const effectiveBaseUrl = visionCfg ? visionCfg.baseUrl : cfg.baseUrl
+    const effectiveApiKey = visionCfg ? visionCfg.apiKey : cfg.apiKey
+    const targetModel = visionCfg
+      ? visionCfg.model
+      : req.useFastModel
+        ? cfg.fastModel || cfg.model
+        : cfg.model
+    const isDedicatedVision = Boolean(visionCfg?.isDedicatedVision)
+    const url = buildCompletionsUrl(effectiveBaseUrl)
+
+    if (!effectiveApiKey && !isLocalEndpoint(effectiveBaseUrl)) {
       this.activeRequests.delete(req.requestId)
       emit({
         requestId: req.requestId,
         type: 'error',
-        error: '尚未配置 API Key，请前往「设置」填写接口密钥。'
+        error: visionCfg
+          ? `视觉服务商「${visionCfg.providerLabel}」尚未配置 API Key，请前往「设置 → 模型接口」填写密钥。`
+          : '尚未配置 API Key，请前往「设置」填写接口密钥。'
       })
       return
     }
@@ -171,7 +215,7 @@ export class LlmGateway {
 
       if (controller.signal.aborted) return
 
-      const openAiMessages: OpenAiMessage[] = req.messages.map((m) => ({
+      const openAiMessages: LlmWireMessage[] = req.messages.map((m) => ({
         role: m.role,
         content: m.content
       }))
@@ -187,11 +231,12 @@ export class LlmGateway {
         const searchInstruction =
           `以下是联网检索到的外部参考资料，请结合这些资料补充说明，并在回答末尾用 Markdown 列出可点击引用 [来源标题](URL)：\n\n${formatted}`
 
+        const content = req.webContextBytes == null ? searchInstruction : clipTokens(searchInstruction, req.webContextBytes)
         const lastIdx = openAiMessages.length - 1
         if (lastIdx >= 0 && openAiMessages[lastIdx].role === 'user') {
-          openAiMessages.splice(lastIdx, 0, { role: 'system', content: searchInstruction })
+          openAiMessages.splice(lastIdx, 0, { role: 'system', content })
         } else {
-          openAiMessages.push({ role: 'system', content: searchInstruction })
+          openAiMessages.push({ role: 'system', content })
         }
       }
 
@@ -212,35 +257,70 @@ export class LlmGateway {
         }
       }
 
+      if (req.inputBudget !== undefined) {
+        const estimate = openAiMessages.reduce((sum, message) => sum + estimateMessageTokens({
+          role: message.role,
+          content: typeof message.content === 'string' ? message.content
+            : message.content.filter((part) => part.type === 'text').map((part) => part.text).join('')
+        }), 0)
+        if (estimate > req.inputBudget) {
+          emit({ requestId: req.requestId, type: 'error', error: '本轮上下文超过模型预算，请缩短问题或移除附件。' })
+          return
+        }
+      }
+      onPrepared?.(openAiMessages)
+
       const headers: Record<string, string> = {
         'Content-Type': 'application/json'
       }
-      if (cfg.apiKey) {
-        headers.Authorization = `Bearer ${cfg.apiKey}`
+      if (effectiveApiKey) {
+        headers.Authorization = `Bearer ${effectiveApiKey}`
       }
 
       const effectiveMaxTokens = req.maxTokens ?? cfg.maxTokens ?? undefined
-      const resp = await fetch(url, {
+      const makeBody = (withStreamOptions: boolean) => JSON.stringify({
+        model: targetModel,
+        messages: openAiMessages,
+        stream: true,
+        ...(withStreamOptions ? { stream_options: { include_usage: true } } : {}),
+        temperature: req.temperature ?? cfg.temperature ?? 0.35,
+        ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {})
+      })
+      const includeStreamOptions = Boolean(req.usageRequested) && !this.unsupportedStreamOptionsUrls.has(url)
+      let resp = await fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          model: targetModel,
-          messages: openAiMessages,
-          stream: true,
-          temperature: req.temperature ?? cfg.temperature ?? 0.35,
-          ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {})
-        }),
+        body: makeBody(includeStreamOptions),
         signal: controller.signal
       })
 
       if (!resp.ok) {
-        const errText = await resp.text().catch(() => '')
-        emit({
-          requestId: req.requestId,
-          type: 'error',
-          error: formatHttpError(resp.status, errText, hasImage)
-        })
-        return
+        let errText = await resp.text().catch(() => '')
+        if (includeStreamOptions && isUnsupportedStreamOptionsError(resp.status, errText)) {
+          this.unsupportedStreamOptionsUrls.add(url)
+          resp = await fetch(url, {
+            method: 'POST',
+            headers,
+            body: makeBody(false),
+            signal: controller.signal
+          })
+          if (!resp.ok) {
+            errText = await resp.text().catch(() => '')
+            emit({
+              requestId: req.requestId,
+              type: 'error',
+              error: formatHttpError(resp.status, errText, hasImage, isDedicatedVision)
+            })
+            return
+          }
+        } else {
+          emit({
+            requestId: req.requestId,
+            type: 'error',
+            error: formatHttpError(resp.status, errText, hasImage, isDedicatedVision)
+          })
+          return
+        }
       }
 
       if (!resp.body) {
@@ -256,6 +336,8 @@ export class LlmGateway {
       const decoder = new TextDecoder('utf-8')
       let buffer = ''
       let fullText = ''
+      let usage: LlmUsage | undefined
+      let receivedFinish = false
 
       while (true) {
         const { done, value } = await reader.read()
@@ -272,7 +354,7 @@ export class LlmGateway {
 
           const dataStr = line.slice(5).trim()
           if (dataStr === '[DONE]') {
-            emit({ requestId: req.requestId, type: 'done', fullText, sources })
+            emit({ requestId: req.requestId, type: 'done', fullText, sources, usage })
             return
           }
 
@@ -281,9 +363,13 @@ export class LlmGateway {
               choices?: Array<{
                 delta?: { content?: string; reasoning_content?: string }
                 message?: { content?: string }
+                finish_reason?: string | null
               }>
               error?: { message?: string }
+              usage?: unknown
             }
+            usage = parseUsage(parsed.usage) ?? usage
+            if (parsed.choices?.[0]?.finish_reason) receivedFinish = true
             if (parsed.error?.message) {
               emit({ requestId: req.requestId, type: 'error', error: parsed.error.message })
               return
@@ -300,7 +386,12 @@ export class LlmGateway {
         }
       }
 
-      emit({ requestId: req.requestId, type: 'done', fullText, sources })
+      if (controller.signal.aborted) return
+      if (req.usageRequested && !receivedFinish) {
+        emit({ requestId: req.requestId, type: 'error', error: '回答在完成前中断，请重试。' })
+        return
+      }
+      emit({ requestId: req.requestId, type: 'done', fullText, sources, usage })
     } catch (err) {
       if (controller.signal.aborted) {
         return

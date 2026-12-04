@@ -129,6 +129,54 @@ test('Remote Ollama and LM Studio settings expose the API key input', async () =
   }
 })
 
+test('Renaming a document persists only the title and keeps its reading history and related records', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-rename-'))
+  const dbPath = path.join(root, 'library.db')
+  let library = new LibraryDatabase(dbPath, root)
+  try {
+    library.insertDocument({
+      id: 'doc', title: '2405.12345', format: 'pdf', filePath: 'files/paper.pdf', fileHash: 'hash'
+    })
+    library.updateScrollPos('doc', 820, 4, 50)
+    library.updateOutline('doc', '# Existing outline')
+    library.markDocumentOpened('doc')
+    library.setDocumentFavorite('doc', true)
+    const png = Uint8Array.of(1, 2, 3)
+    const coverId = library.setDocumentCover('doc', png)
+    const note = library.createNote({ docId: 'doc', contentMd: 'Existing note' })
+    const session = library.createChatSession('doc')
+    const message = library.addChatMessage({ sessionId: session.id, role: 'user', content: 'Existing question' })
+    const recordedSession = library.getChatSession(session.id)
+    const start = new Date(2026, 8, 1, 12).getTime()
+    library.recordReadingInterval('doc', start, start + 5000)
+    const before = library.getDocument('doc')
+
+    assert.throws(() => library.renameDocument('doc', ' \t\n '), /标题不能为空/)
+    assert.throws(() => library.renameDocument('doc', null), /标题不能为空/)
+    assert.throws(() => library.renameDocument('missing', 'New title'), /找不到文档/)
+    assert.deepEqual(library.getDocument('doc'), before)
+    assert.equal(library.renameDocument('doc', '  阅读笔记: Attention  '), '阅读笔记: Attention')
+    library.close()
+    library = null
+
+    library = new LibraryDatabase(dbPath, root)
+    const renamed = { ...before, title: '阅读笔记: Attention' }
+    assert.deepEqual(library.listDocuments(), [renamed])
+    assert.deepEqual(library.findDocumentByHash('hash'), renamed)
+    assert.deepEqual(library.readDocumentCover('doc', coverId), png)
+    assert.deepEqual(library.listNotes('doc'), [note])
+    assert.deepEqual(library.getChatSession(session.id), recordedSession)
+    assert.deepEqual(library.listChatMessages(session.id), [message])
+    assert.deepEqual(library.listReadingDays('2026-09'), [
+      { day: '2026-09-01', docId: 'doc', title: renamed.title, durationMs: 5000 }
+    ])
+  } finally {
+    library?.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('Existing libraries preserve reading position and persist progress, covers, and favorites', async () => {
   const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-bookshelf-'))
@@ -741,7 +789,7 @@ test('Linux packaging config, AppArmor/purge maintainer scripts, and cross-platf
   )
 })
 
-test('PDF horizontal pan (#22), /models fetch (#19), active capture box (#18), and tutor full-text context (#20)', async () => {
+test('PDF horizontal pan (#22), /models fetch (#19), and active capture box (#18)', () => {
   // #22: PDF horizontal scroll & panning
   const pdfCss = fs.readFileSync(path.resolve('src/renderer/src/styles/pdf.css'), 'utf8')
   const pdfReaderSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PdfReader.tsx'), 'utf8')
@@ -770,66 +818,6 @@ test('PDF horizontal pan (#22), /models fetch (#19), active capture box (#18), a
   assert.ok(pdfReaderSrc.includes('pdf-active-capture') && pdfReaderSrc.includes('activeCaptureRects'))
   assert.ok(flowReaderSrc.includes('flowCaptureBox') && flowReaderSrc.includes('flow-active-capture'))
   assert.ok(appSrc.includes('activeCapture={') && appSrc.includes('activeCaptureBox={'))
-
-  // #20: Tutor full-text context, long-doc degradation, and zero-recall fallback
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
-  try {
-    const { buildDocumentContextForTutor, buildTutorMessages } = await server.ssrLoadModule(
-      '/src/renderer/src/engine/prompts.ts'
-    )
-    const shortChunks = [
-      { id: 'c1', docId: 'd1', chunkIndex: 0, pageNumber: 1, headingPath: '第 1 页', content: 'Attention is all you need.' },
-      { id: 'c2', docId: 'd1', chunkIndex: 1, pageNumber: 2, headingPath: '第 2 页', content: 'Self-attention connects all positions.' }
-    ]
-    const toc = [{ id: 't1', title: 'Introduction', level: 1, pageNumber: 1 }]
-
-    const fullCtx = buildDocumentContextForTutor({
-      toc,
-      allChunks: shortChunks,
-      retrievedChunks: [],
-      outlineMd: null,
-      includeFullText: true,
-      maxFullTextChars: 500
-    })
-    assert.equal(fullCtx.mode, 'full')
-    const fullJoined = fullCtx.sections.join('\n')
-    assert.ok(fullJoined.includes('【文档全文】') && fullJoined.includes('Attention is all you need.'))
-
-    const longCtx = buildDocumentContextForTutor({
-      toc,
-      allChunks: [
-        ...shortChunks,
-        { id: 'c3', docId: 'd1', chunkIndex: 2, pageNumber: 3, headingPath: '第 3 页', content: 'A'.repeat(600) }
-      ],
-      retrievedChunks: [shortChunks[1]],
-      outlineMd: '论文概要',
-      currentPage: 2,
-      includeFullText: true,
-      maxFullTextChars: 300
-    })
-    assert.equal(longCtx.mode, 'degraded')
-    const longJoined = longCtx.sections.join('\n')
-    assert.ok(longJoined.includes('【当前阅读周边正文】') && longJoined.includes('【本地全文检索召回的相关原文】'))
-
-    const fallbackMessages = buildTutorMessages({
-      docTitle: 'Paper',
-      outlineMd: null,
-      toc,
-      allChunks: shortChunks,
-      currentPage: 1,
-      includeFullText: false,
-      retrievedChunks: [],
-      history: [],
-      userQuestion: '这篇论文讲什么'
-    })
-    assert.ok(fallbackMessages[0].content.includes('【文档节选参考】') && fallbackMessages[0].content.includes('Attention is all you need.'))
-  } finally {
-    await server.close()
-  }
 })
 
 test('Resizable drawers (#24) and draggable/resizable floating right drawer (#23)', async () => {
@@ -1319,7 +1307,7 @@ test('Markdown local image bundling (#27), strict asset path checks, and orphan 
       false
     )
 
-    // Orphan capture cleanup & doc-assets deletion on deleteNote / clearChatMessages / deleteDocument
+    // Orphan capture cleanup & doc-assets deletion on deleteNote / deleteChatSession / deleteDocument
     library = new LibraryDatabase(path.join(dataRoot, 'library.db'), dataRoot)
     const archivedMd = path.join(filesDir, 'doc-md-1.md')
     fs.writeFileSync(archivedMd, bundled.markdown, 'utf8')
@@ -1340,7 +1328,8 @@ test('Markdown local image bundling (#27), strict asset path checks, and orphan 
 
     const noteA = library.createNote({ docId: 'doc-md-1', imagePath: 'captures/note-only.png', contentMd: 'n1' })
     const noteB = library.createNote({ docId: 'doc-md-1', imagePath: 'captures/shared.png', contentMd: 'n2' })
-    library.addChatMessage({ docId: 'doc-md-1', role: 'user', content: 'q', imagePath: 'captures/shared.png' })
+    const session = library.createChatSession('doc-md-1')
+    library.addChatMessage({ sessionId: session.id, role: 'user', content: 'q', imagePath: 'captures/shared.png' })
 
     assert.equal(library.cleanupOrphanCaptures(0), 1)
     assert.equal(fs.existsSync(orphanCap), false)
@@ -1353,12 +1342,90 @@ test('Markdown local image bundling (#27), strict asset path checks, and orphan 
     library.deleteNote(noteB.id)
     assert.equal(fs.existsSync(sharedCap), true, 'Shared capture still referenced by chat must remain')
 
-    library.clearChatMessages('doc-md-1')
-    assert.equal(fs.existsSync(sharedCap), false, 'Capture unreferenced after clearing chat must be removed')
+    library.deleteChatSession(session.id)
+    assert.equal(fs.existsSync(sharedCap), false, 'Capture unreferenced after deleting chat session must be removed')
 
     library.deleteDocument('doc-md-1')
     assert.equal(fs.existsSync(path.join(filesDir, 'doc-md-1-assets')), false, 'Bundled md assets dir must be cleaned up')
   } finally {
+    library?.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor keeps a stable document prefix and budgets long documents and conversations', async () => {
+  const { buildTutorContext, estimateMessageTokens } = await importTypeScript('../src/main/tutorContext.ts')
+  const chunks = Array.from({ length: 50 }, (_, chunkIndex) => ({
+    chunkIndex, pageNumber: chunkIndex + 1, headingPath: `Chapter ${Math.floor(chunkIndex / 5) + 1}`,
+    content: `Evidence ${chunkIndex} ` + '内容'.repeat(420)
+  }))
+  const history = Array.from({ length: 22 }, (_, i) => ({
+    id: `${i}`, role: i % 2 ? 'assistant' : 'user', content: `Turn ${i} ` + 'word '.repeat(85), quoteText: null
+  }))
+  const common = {
+    title: 'Long paper', instruction: 'Read carefully', chunks, history, includeFullText: true,
+    inputBudget: 6200, checkpoint: { summary: '', throughId: null }
+  }
+  const first = buildTutorContext({ ...common, question: 'Compare results', currentPage: 1, retrieve: () => [chunks[10]] })
+  const second = buildTutorContext({ ...common, question: 'Explain evidence', currentPage: 32, retrieve: () => [chunks[33]] })
+  assert.equal(first.mode, 'retrieval')
+  assert.equal(first.messages[0].content, second.messages[0].content)
+  assert.notEqual(first.messages.at(-1).content, second.messages.at(-1).content)
+  assert.ok(first.messages.reduce((sum, message) => sum + estimateMessageTokens(message), 0) <= common.inputBudget)
+  assert.ok(first.checkpoint.throughId)
+  assert.ok(first.evidence.some((item) => item.pageNumber === 11))
+  assert.ok(second.evidence.some((item) => item.pageNumber === 34))
+  const resumed = buildTutorContext({ ...common, checkpoint: first.checkpoint, question: 'Continue', retrieve: () => [] })
+  assert.deepEqual(resumed.checkpoint, first.checkpoint)
+  const short = buildTutorContext({ ...common, chunks: chunks.slice(0, 1), history: [], question: 'Why?', retrieve: () => [] })
+  assert.equal(short.mode, 'full')
+  assert.ok(short.messages[0].content.includes(chunks[0].content))
+  const broad = buildTutorContext({ ...common, history: [], question: '概括全文', retrieve: () => [] })
+  assert.ok(broad.evidence.some((item) => item.pageNumber >= 40))
+  const noRecall = buildTutorContext({ ...common, history: [], question: 'Zebras?', currentPage: 31, retrieve: () => [] })
+  assert.ok(noRecall.evidence.some((item) => item.pageNumber === 31))
+})
+
+test('Legacy tutor messages migrate once and independent sessions resume after reopening SQLite', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const legacy = new DatabaseSync(':memory:')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-tutor-'))
+  const dbPath = path.join(root, 'library.db')
+  let library
+  try {
+    legacy.exec(`ATTACH DATABASE '${dbPath.replaceAll("'", "''")}' AS fixture;
+      CREATE TABLE fixture.documents (id TEXT PRIMARY KEY, title TEXT NOT NULL, format TEXT NOT NULL,
+        file_path TEXT, file_hash TEXT NOT NULL, outline_md TEXT, last_scroll_pos REAL DEFAULT 0,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+      INSERT INTO fixture.documents VALUES ('doc', 'Legacy', 'pdf', 'files/doc.pdf', 'revision', NULL, 0, 1, 1);
+      CREATE TABLE fixture.chat_messages (id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        role TEXT NOT NULL, content TEXT NOT NULL, quote_text TEXT, image_path TEXT, sources_json TEXT, created_at INTEGER NOT NULL);
+      INSERT INTO fixture.chat_messages VALUES ('legacy', 'doc', 'user', 'Original question', NULL, NULL, NULL, 2);`)
+    legacy.exec('DETACH DATABASE fixture')
+    library = new LibraryDatabase(dbPath, root)
+    const [imported] = library.listChatSessions('doc')
+    assert.equal(imported.documentVersion, 'revision')
+    assert.equal(library.listChatMessages(imported.id)[0].id, 'legacy')
+    const fresh = library.createChatSession('doc')
+    assert.deepEqual(library.listChatMessages(fresh.id), [])
+    const question = library.addChatMessage({ sessionId: fresh.id, role: 'user', content: 'New question' })
+    const answer = library.addChatMessage({ sessionId: fresh.id, role: 'assistant', content: 'New answer' })
+    assert.equal(question.docId, 'doc')
+    library.saveChatCheckpoint(fresh.id, { summary: 'Prior discussion', throughId: answer.id })
+    library.setChatSessionArchived(imported.id, true)
+    library.close()
+    library = new LibraryDatabase(dbPath, root)
+    assert.equal(library.listChatSessions('doc').length, 2)
+    assert.ok(library.getChatSession(imported.id).archivedAt)
+    assert.equal(library.getChatSession(fresh.id).checkpoint.summary, 'Prior discussion')
+    assert.equal(library.listChatMessages(fresh.id).length, 2)
+    assert.throws(() => library.addChatMessage({ sessionId: imported.id, role: 'user', content: 'Archived' }), /归档/)
+    library.setChatSessionArchived(imported.id, false)
+    library.deleteChatSession(imported.id)
+    assert.deepEqual(library.listChatMessages(imported.id), [])
+    assert.equal(library.listChatMessages(fresh.id).length, 2)
+  } finally {
+    legacy.close()
     library?.close()
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -1372,9 +1439,7 @@ test('Markdown rendering sanitizes unsafe HTML/CSS (#34), protects display math 
   })
   try {
     const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
-    const { buildDocumentContextForTutor, getFormattedFullTextLength } = await server.ssrLoadModule(
-      '/src/renderer/src/engine/prompts.ts'
-    )
+    const { buildTutorContext, estimateTextTokens } = await server.ssrLoadModule('/src/main/tutorContext.ts')
 
     const dirty = [
       '<style>body { background: red !important; }</style>',
@@ -1409,15 +1474,18 @@ test('Markdown rendering sanitizes unsafe HTML/CSS (#34), protects display math 
       { id: 'c1', docId: 'd1', chunkIndex: 0, pageNumber: null, headingPath: '第一章 概述', content: 'A'.repeat(120) },
       { id: 'c2', docId: 'd1', chunkIndex: 1, pageNumber: null, headingPath: '第二章 方法', content: 'B'.repeat(120) }
     ]
-    const formattedLen = getFormattedFullTextLength(boundaryChunks)
-    const ctx = buildDocumentContextForTutor({
-      allChunks: boundaryChunks,
-      retrievedChunks: [],
-      outlineMd: null,
+    const chunkTokens = boundaryChunks.reduce((sum, c) => sum + estimateTextTokens(c.content) + 20, 0)
+    const ctx = buildTutorContext({
+      title: 'Boundary',
+      instruction: 'Read carefully',
+      chunks: boundaryChunks,
+      history: [],
       includeFullText: true,
-      maxFullTextChars: formattedLen
+      inputBudget: Math.max(1200, chunkTokens * 3),
+      checkpoint: { summary: '', throughId: null },
+      question: 'Overview?',
+      retrieve: () => []
     })
-    assert.equal(ctx.totalChars, formattedLen)
     assert.equal(ctx.mode, 'full')
   } finally {
     await server.close()
@@ -1447,7 +1515,10 @@ test('Virtualization (#29-#31, #35), streaming races (#36), PDF lifecycle (#37),
 
   const pdfSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PdfReader.tsx'), 'utf8')
   assert.ok(pdfSrc.includes('setIsVisible(entry.isIntersecting)') && pdfSrc.includes('canvas.width = 0'), '#37 off-screen PDF page canvas release')
-  assert.ok(pdfSrc.includes('getDocChunks(docId)') && pdfSrc.includes('onParsed(toc, null, total)'), '#37 PDF chunks reused without wiping FTS5')
+  assert.ok(
+    pdfSrc.includes('getPdfIndexNextPage(docId)') && pdfSrc.includes('appendPdfIndexBatch') && pdfSrc.includes('onParsed(toc, total)'),
+    '#37 PDF uses incremental resumable batch indexing without wiping FTS5'
+  )
   assert.ok(
     pdfSrc.includes("addEventListener('wheel', onWheel, { passive: false })") &&
       !pdfSrc.includes('onWheel={') &&
@@ -1460,11 +1531,11 @@ test('Virtualization (#29-#31, #35), streaming races (#36), PDF lifecycle (#37),
 
   const rightSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
   assert.ok(
-    rightSrc.includes('handleClearChatClick') &&
-      rightSrc.includes('sendingRef') &&
-      rightSrc.includes('streamingTextRef') &&
-      rightSrc.includes('getFormattedFullTextLength'),
-    '#36/#38 RightDrawer abort-on-clear, preserve-on-stop, send lock, and unified full-text length'
+    rightSrc.includes('abortLlmStream') &&
+      rightSrc.includes('sessionOpRef') &&
+      rightSrc.includes('activeReqRef') &&
+      rightSrc.includes('startTutorChat'),
+    '#36/#38 RightDrawer uses main-process TutorChat with session locking and unmount abort'
   )
 
   const outlineSrc = fs.readFileSync(path.resolve('src/renderer/src/components/ReaderOutline.tsx'), 'utf8')
@@ -1586,4 +1657,1208 @@ test('Settings modal and shared appearance controls align with desktop UI font s
   assert.match(globalCss, /\.preset-chip\s*\{[^}]*font-size:\s*13px/)
   assert.match(globalCss, /\.font-tile-name\s*\{[^}]*font-size:\s*12\.5px/)
   assert.match(globalCss, /\.paper-swatch\s*\{[^}]*font-size:\s*12\.5px/)
+})
+
+// Replay is tested at the actual HTTP boundary, not just the prompt builder.
+test('Tutor replays the exact previous request after restart and rolls over before the input cap', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-replay-'))
+  const dbPath = path.join(root, 'library.db')
+  const originalFetch = globalThis.fetch
+  let db
+  try {
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const { estimateMessageTokens, tutorBudget } = await server.ssrLoadModule('/src/main/tutorContext.ts')
+    const { DEFAULT_PROMPTS } = await server.ssrLoadModule('/src/shared/defaultPrompts.ts')
+    const config = { baseUrl: 'http://localhost:4000/v1', model: 'fixture', apiKey: '', maxTokens: null }
+    const settings = { getRuntimeConfig: () => config, getPublicSettings: () => ({ customPrompts: DEFAULT_PROMPTS }) }
+    const requests = []
+    let failNext = false
+    let waitForAbort
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body))
+      if (failNext) { failNext = false; return new Response('temporary error', { status: 503 }) }
+      if (waitForAbort) return new Promise((_resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+        waitForAbort()
+      })
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: 'Fixture answer [原文 1]. ' + 'result '.repeat(63) }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    }
+    db = new LibraryDatabase(dbPath, root)
+    const doc = db.insertDocument({ id: 'fixture', title: 'Fixture', format: 'pdf', filePath: 'files/book.pdf', fileHash: 'v1' })
+    db.replaceChunks(doc.id, Array.from({ length: 100 }, (_, i) => ({
+      chunkIndex: i, pageNumber: i + 1, headingPath: `Page ${i + 1}`,
+      content: `chapter${i + 1} evidence phrase ` + 'repeat '.repeat(57)
+    })))
+    const session = db.createChatSession(doc.id)
+    const gateway = new LlmGateway(settings, root)
+    const ask = async (question, page = 1, error = false) => {
+      const events = []
+      await new TutorChat(db, gateway, settings).start({ requestId: crypto.randomUUID(), sessionId: session.id,
+        question, currentPage: page, includeFullText: true, enableWebSearch: false }, (event) => events.push(event))
+      assert.equal(events.at(-1).type, error ? 'error' : 'done', JSON.stringify(events.at(-1)))
+    }
+    await ask('What is chapter1?')
+    db.close()
+    db = new LibraryDatabase(dbPath, root)
+    await ask('Follow up on chapter1')
+    assert.deepEqual(requests[1].messages.slice(0, requests[0].messages.length), requests[0].messages)
+    assert.equal(requests[1].messages.at(-1).content.includes('chapter1 evidence phrase'), false)
+    assert.ok(requests[1].messages.at(-1).content.includes('[原文 1]'))
+    failNext = true
+    await ask('chapter1 temporary failure', 1, true)
+    await ask('chapter1 continue')
+    assert.deepEqual(requests[3].messages.slice(0, requests[1].messages.length), requests[1].messages,
+      JSON.stringify({ sizes: requests.map(({ messages }) => messages.map(estimateMessageTokens)),
+        budget: tutorBudget(config.model, null, false, false).inputBudget }))
+    assert.ok(!JSON.stringify(requests[3].messages).includes('temporary failure'))
+    const saved = db.getTutorReplay(session.id)
+    const tutor = new TutorChat(db, gateway, settings)
+    const started = new Promise((resolve) => { waitForAbort = resolve })
+    const canceledEvents = []
+    const pending = tutor.start({ requestId: 'cancel-this-turn', sessionId: session.id,
+      question: 'cancel marker', currentPage: 1, includeFullText: true, enableWebSearch: false },
+    (event) => canceledEvents.push(event))
+    await started
+    tutor.abort('cancel-this-turn')
+    await pending
+    waitForAbort = undefined
+    assert.ok(canceledEvents.every(({ type }) => type !== 'done'))
+    assert.deepEqual(db.getTutorReplay(session.id), saved)
+    for (let i = 0; i < 18; i++) await ask(`chapter${i + 5} ${'detail '.repeat(25)}`, i + 5)
+    const budget = tutorBudget(config.model, null, false, false).inputBudget
+    assert.ok(requests.every(({ messages }) => messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0) <= budget))
+    const firstRollover = requests.find(({ messages }) => messages.some((m) => m.content.includes('较早对话摘录')))
+    assert.ok(firstRollover)
+    assert.ok(firstRollover.messages.slice(1, -1).every((message) => !message.content.includes('[原文 1]')))
+    assert.ok(requests.slice(5).every(({ messages }) => !JSON.stringify(messages).includes('cancel marker')))
+    assert.ok(db.getTutorReplay(session.id).generation > 1)
+    assert.ok(db.listChatMessages(session.id).length > 30)
+  } finally {
+    globalThis.fetch = originalFetch
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('PDF batch index resumes, keeps page references, and never returns an oversized document as full context', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-pdf-index-'))
+  const dbPath = path.join(root, 'library.sqlite')
+  let db = new LibraryDatabase(dbPath, root)
+  try {
+    const doc = db.insertDocument({ id: 'long', title: 'Long PDF', format: 'pdf', filePath: 'files/book.pdf', fileHash: 'hash' })
+    db.replaceChunks(doc.id, [{ chunkIndex: 0, pageNumber: 1, headingPath: null, content: 'legacy text' }])
+    assert.equal(db.getPdfIndexNextPage(doc.id), 1)
+    assert.equal(db.appendPdfIndexBatch(doc.id, 1, Array(9).fill('oversized batch')), false)
+    assert.equal(db.getChunks(doc.id)[0].content, 'legacy text')
+    for (let first = 1; first <= 1200; first += 8) {
+      const batch = Array.from({ length: 8 }, (_, i) => `${'chapter text '.repeat(150)} markerpage${first + i} 超长文档索引`)
+      assert.equal(db.appendPdfIndexBatch(doc.id, first, batch, 1200), true)
+      if (first === 1) {
+        db.close()
+        db = new LibraryDatabase(dbPath, root)
+        assert.equal(db.getPdfIndexNextPage(doc.id), 9)
+        assert.equal(db.getTutorChunks(doc.id, true, 100_000).allowFullText, false)
+      }
+    }
+    assert.equal(db.getPdfIndexNextPage(doc.id), 1201)
+    assert.equal(db.appendPdfIndexBatch(doc.id, 17, ['stale batch']), false)
+    assert.equal(db.getChunks(doc.id).some((c) => c.content.includes('legacy text')), false)
+    const context = db.getTutorChunks(doc.id, true, 4200)
+    assert.equal(context.allowFullText, false)
+    assert.ok(context.chunks.length <= 14)
+    assert.ok(context.chunks.some((c) => c.pageNumber > 1100))
+    assert.ok(db.searchChunks(doc.id, 'markerpage1198', 3).some((c) => c.pageNumber === 1198))
+    assert.ok(db.getPageChunks(doc.id, 1198, 4).some((c) => c.pageNumber === 1198))
+    assert.ok(db.searchChunks(doc.id, '文档索引在哪里', 3).length > 0)
+    const short = db.insertDocument({ id: 'short', title: 'Short PDF', format: 'pdf', filePath: 'files/short.pdf', fileHash: 'short' })
+    assert.equal(db.appendPdfIndexBatch(short.id, 1, ['a short page', ''], 2), true)
+    assert.equal(db.getPdfIndexNextPage(short.id), 3)
+    assert.equal(db.getTutorChunks(short.id, true, 4200).allowFullText, true)
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor estimates tokens without UTF-8 byte inflation and keeps 20KB multi-chunk docs in full-text mode', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { buildTutorContext, clipTokens, estimateTextTokens, tutorBudget } = await importTypeScript('../src/main/tutorContext.ts')
+  assert.ok(tutorBudget('deepseek-flash', null, false, false).inputBudget > 40_000)
+  assert.ok(tutorBudget('openai/gpt-4o', null, false, false).inputBudget > 40_000)
+  assert.ok(tutorBudget('fixture', null, false, false).inputBudget < 8_000)
+
+  const chineseSample = '深度缓存与上下文窗口预算测试。'.repeat(440) // ~20KB UTF-8, ~6.6K chars
+  assert.ok(Buffer.byteLength(chineseSample, 'utf8') > 18_000)
+  assert.ok(estimateTextTokens(chineseSample) < 8_000)
+  assert.ok(estimateTextTokens(clipTokens(chineseSample, 120)) <= 120)
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-fulltext-budget-'))
+  const dbPath = path.join(root, 'library.sqlite')
+  const db = new LibraryDatabase(dbPath, root)
+  try {
+    const doc = db.insertDocument({ id: 'md-60', title: 'Large Markdown', format: 'markdown', filePath: 'files/doc.md', fileHash: 'm1' })
+    const chunks = Array.from({ length: 60 }, (_, chunkIndex) => ({
+      chunkIndex, pageNumber: null, headingPath: `Section ${Math.floor(chunkIndex / 5) + 1}`,
+      content: `第 ${chunkIndex + 1} 段：` + '文档正文内容验证前缀缓存命中。'.repeat(8)
+    }))
+    db.replaceChunks(doc.id, chunks)
+    const budget = tutorBudget('deepseek-flash', null, false, false)
+    const fetched = db.getTutorChunks(doc.id, true, Math.floor(budget.inputBudget * 0.55) * 4)
+    assert.equal(fetched.allowFullText, true)
+    assert.equal(fetched.chunks.length, 60)
+
+    const result = buildTutorContext({
+      title: doc.title, instruction: 'Read carefully', chunks: fetched.chunks, history: [],
+      includeFullText: fetched.allowFullText, inputBudget: budget.inputBudget,
+      checkpoint: { summary: '', throughId: null }, question: '总结全篇要点', retrieve: () => []
+    })
+    assert.equal(result.mode, 'full')
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Screenshot turns preserve TutorReplay text prefix without persisting base64 image payloads', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-image-replay-'))
+  const dbPath = path.join(root, 'library.db')
+  const originalFetch = globalThis.fetch
+  let db
+  try {
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const { DEFAULT_PROMPTS } = await server.ssrLoadModule('/src/shared/defaultPrompts.ts')
+    const capturesDir = path.join(root, 'captures')
+    fs.mkdirSync(capturesDir, { recursive: true })
+    fs.writeFileSync(path.join(capturesDir, 'crop.png'), Buffer.from('fake-png-binary-payload'))
+
+    const config = { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', apiKey: 'test-key', maxTokens: null }
+    const settings = { getRuntimeConfig: () => config, getPublicSettings: () => ({ customPrompts: DEFAULT_PROMPTS }) }
+    const requests = []
+    globalThis.fetch = async (_url, init) => {
+      requests.push(JSON.parse(init.body))
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: `Answer ${requests.length}` }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    }
+
+    db = new LibraryDatabase(dbPath, root)
+    const doc = db.insertDocument({ id: 'img-doc', title: 'Formula Doc', format: 'markdown', filePath: 'files/doc.md', fileHash: 'v1' })
+    db.replaceChunks(doc.id, [{ chunkIndex: 0, pageNumber: 1, headingPath: 'Sec 1', content: 'Core equation E = mc^2.' }])
+    const session = db.createChatSession(doc.id)
+    const gateway = new LlmGateway(settings, root)
+    const ask = async (question, imagePath = null) => {
+      const events = []
+      await new TutorChat(db, gateway, settings).start({
+        requestId: crypto.randomUUID(), sessionId: session.id, question,
+        imagePath, currentPage: 1, includeFullText: true, enableWebSearch: false
+      }, (event) => events.push(event))
+      assert.equal(events.at(-1).type, 'done', JSON.stringify(events.at(-1)))
+    }
+
+    await ask('Turn 1 text question')
+    await ask('Turn 2 explain this screenshot', 'captures/crop.png')
+    await ask('Turn 3 follow up')
+
+    assert.equal(requests.length, 3)
+    assert.ok(Array.isArray(requests[1].messages.at(-1).content))
+    assert.ok(requests[1].messages.at(-1).content.some((part) => part.type === 'image_url'))
+
+    const replay = db.getTutorReplay(session.id)
+    assert.ok(replay)
+    assert.equal(replay.generation, 1)
+    assert.ok(!JSON.stringify(replay).includes('data:image'))
+    assert.ok(!JSON.stringify(replay).includes(Buffer.from('fake-png-binary-payload').toString('base64')))
+    assert.ok(JSON.stringify(replay).includes('本轮曾附带框选截图'))
+    assert.ok(JSON.stringify(replay).includes('Answer 2'))
+
+    assert.deepEqual(requests[2].messages.slice(0, requests[0].messages.length), requests[0].messages)
+    assert.ok(requests[2].messages.every((m) => typeof m.content === 'string'))
+    assert.ok(requests[2].messages.some((m) => m.role === 'assistant' && m.content === 'Answer 2'))
+  } finally {
+    globalThis.fetch = originalFetch
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('LlmGateway sends stream_options.include_usage for OpenAI-compatible endpoints and falls back on 400', async () => {
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-usage-stream-'))
+  const originalFetch = globalThis.fetch
+  try {
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    let runtimeConfig = { baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: 'test-key', maxTokens: null }
+    const gateway = new LlmGateway({ getRuntimeConfig: () => runtimeConfig }, root)
+    const calls = []
+
+    globalThis.fetch = async (url, init) => {
+      const body = JSON.parse(init.body)
+      calls.push({ url, body })
+      if (String(url).includes('strict-proxy.example') && body.stream_options) {
+        return new Response('unknown field: stream_options', { status: 400 })
+      }
+      return new Response(
+        'data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 120, completion_tokens: 15, prompt_cache_hit_tokens: 96 } }) + '\n\ndata: [DONE]\n\n'
+      )
+    }
+
+    const runOne = async (requestId) => {
+      const events = []
+      await gateway.streamChat({
+        requestId,
+        messages: [{ role: 'user', content: 'hi' }],
+        usageRequested: true
+      }, (ev) => events.push(ev))
+      return events
+    }
+
+    // Case A: Non-OpenAI compatible provider (DeepSeek) receives stream_options and parses cache hit usage
+    const dsEvents = await runOne('req-ds')
+    const dsDone = dsEvents.find((e) => e.type === 'done')
+    assert.ok(dsDone)
+    assert.deepEqual(calls[0].body.stream_options, { include_usage: true })
+    assert.deepEqual(dsDone.usage, { inputTokens: 120, cachedInputTokens: 96, outputTokens: 15 })
+
+    // Case B: Strict endpoint rejecting stream_options retries automatically and remembers URL
+    runtimeConfig = { baseUrl: 'https://strict-proxy.example/v1', model: 'custom-model', apiKey: 'test-key', maxTokens: null }
+    const strict1 = await runOne('req-strict-1')
+    assert.equal(strict1.at(-1).type, 'done')
+    assert.equal(calls.length, 3)
+    assert.deepEqual(calls[1].body.stream_options, { include_usage: true })
+    assert.equal(calls[2].body.stream_options, undefined)
+
+    const strict2 = await runOne('req-strict-2')
+    assert.equal(strict2.at(-1).type, 'done')
+    assert.equal(calls.length, 4)
+    assert.equal(calls[3].body.stream_options, undefined)
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Desktop package dependencies stay lean: renderer-only libraries are in devDependencies so app.asar excludes unused node_modules', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'))
+  const runtimeDeps = new Set(Object.keys(pkg.dependencies ?? {}))
+
+  // Renderer libraries are bundled by Vite into out/renderer and must not be duplicated into app.asar/node_modules
+  for (const rendererOnly of ['mermaid', 'pdfjs-dist', 'lucide-react', 'react', 'react-dom', 'katex', 'mammoth', 'marked']) {
+    assert.ok(!runtimeDeps.has(rendererOnly), `${rendererOnly} should live in devDependencies, not dependencies`)
+    assert.ok(pkg.devDependencies?.[rendererOnly], `${rendererOnly} must remain in devDependencies`)
+  }
+
+  // Every non-builtin external runtime import in src/main or src/preload must be declared in dependencies
+  const mainPreloadFiles = [
+    ...fs.readdirSync(path.resolve('src/main')).map((f) => path.resolve('src/main', f)),
+    ...fs.readdirSync(path.resolve('src/preload')).map((f) => path.resolve('src/preload', f))
+  ].filter((f) => f.endsWith('.ts'))
+
+  for (const file of mainPreloadFiles) {
+    const src = fs.readFileSync(file, 'utf8')
+    for (const m of src.matchAll(/^import\s+(?!type\b)[^;\n]*?\s+from\s+['"]([^.'"][^'"]*)['"]/gm)) {
+      const mod = m[1]
+      if (mod === 'electron' || mod.startsWith('node:')) continue
+      const pkgName = mod.startsWith('@') ? mod.split('/').slice(0, 2).join('/') : mod.split('/')[0]
+      assert.ok(runtimeDeps.has(pkgName), `${path.basename(file)} runtime import "${pkgName}" must be listed in dependencies`)
+    }
+  }
+})
+
+test('Markdown upward scroll hysteresis and anchor-none stability (#49)', async () => {
+  const { computeVisibleRange } = await importTypeScript('../src/renderer/src/engine/flowVirtualizer.ts')
+  const offsets = [0, 200, 400, 600, 800, 1000, 1200, 1400, 1600, 1800]
+  const heights = Array(10).fill(200)
+  const totalHeight = 2000
+
+  // Initially scrolled at y=1000..1500
+  const prevRange = computeVisibleRange({ offsets, heights, totalHeight, scrollTop: 1000, viewportHeight: 500, overscanPx: 300 })
+  // Simulate minor scroll shift within hysteresis band (overscan 300, hysteresis 400): edge sections stay mounted
+  const stabilized = computeVisibleRange({
+    offsets, heights, totalHeight, scrollTop: 1150, viewportHeight: 500, overscanPx: 300, hysteresisPx: 400, prevRange
+  })
+  assert.equal(stabilized.startIndex, prevRange.startIndex)
+  assert.ok(stabilized.endIndex >= prevRange.endIndex)
+
+  const paperCss = fs.readFileSync(path.resolve('src/renderer/src/styles/paper.css'), 'utf8')
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  assert.match(paperCss, /overflow-anchor:\s*none/)
+  assert.ok(flowSrc.includes('wasAboveViewport') && flowSrc.includes('compensatedScrollTopRef'))
+})
+
+test('Markdown-to-Markdown local links auto-import cleanly without cycles or blank-page navigation', async () => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const app = { getVersion: () => "1.0.4", getPath: () => "" }; export const BrowserWindow = class {}; export const dialog = {}; export const ipcMain = { handle() {} }; export const nativeImage = {}; export const shell = {}; export const safeStorage = { isEncryptionAvailable: () => false }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-md-links-'))
+  const srcDir = path.join(root, 'source')
+  const filesDir = path.join(root, 'data', 'files')
+  const capturesDir = path.join(root, 'data', 'captures')
+  const exportsDir = path.join(root, 'data', 'exports')
+  const pluginsDir = path.join(root, 'data', 'plugins')
+  fs.mkdirSync(path.join(srcDir, 'sub'), { recursive: true })
+  fs.mkdirSync(filesDir, { recursive: true })
+  fs.mkdirSync(capturesDir, { recursive: true })
+  fs.mkdirSync(exportsDir, { recursive: true })
+  fs.mkdirSync(pluginsDir, { recursive: true })
+
+  let db
+  try {
+    const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+    const { importLocalFiles } = await server.ssrLoadModule('/src/main/ipc.ts')
+    const { sanitizeHtml } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+
+    const noteA = path.join(srcDir, 'a.md')
+    const noteB = path.join(srcDir, 'sub', '笔记 B.md')
+    fs.writeFileSync(noteA, '# A\nSee [Note B](./sub/%E7%AC%94%E8%AE%B0%20B.md#核心要点)\nAnd [[sub/笔记 B|B别名]]', 'utf8')
+    fs.writeFileSync(noteB, '# B\n## 核心要点\nBack to [Note A](../a.md)', 'utf8')
+
+    db = new LibraryDatabase(path.join(root, 'data', 'library.db'), path.join(root, 'data'))
+    const result = importLocalFiles([noteA], db, {
+      rootDir: path.join(root, 'data'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      dbPath: path.join(root, 'data', 'library.db'),
+      settingsPath: path.join(root, 'data', 'settings.json')
+    })
+    assert.equal(result.imported.length, 1)
+    assert.equal(result.imported[0].title, 'a')
+
+    const allDocs = db.listDocuments()
+    assert.equal(allDocs.length, 2, 'Linked B.md must be auto-imported into library without infinite cycle')
+    const docB = allDocs.find((d) => d.title === '笔记 B')
+    assert.ok(docB)
+
+    const archivedA = fs.readFileSync(path.join(root, 'data', result.imported[0].filePath), 'utf8')
+    const archivedB = fs.readFileSync(path.join(root, 'data', docB.filePath), 'utf8')
+    assert.ok(archivedA.includes(`moonbeam-doc://${docB.id}#`))
+    assert.ok(archivedB.includes(`moonbeam-doc://${result.imported[0].id}`))
+
+    const sanitized = sanitizeHtml(`<a href="moonbeam-doc://${docB.id}#sec">Link</a>`)
+    assert.ok(sanitized.includes(`href="moonbeam-doc://${docB.id}#sec"`))
+
+    const mainIndexSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8')
+    assert.ok(mainIndexSrc.includes("on('will-navigate'") && mainIndexSrc.includes('setWindowOpenHandler'))
+  } finally {
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Character encoding detector decodes UTF-8, BOM, UTF-16LE/BE, and GB18030 Chinese TXT (#41)', async () => {
+  const { decodeTextBytes } = await importTypeScript('../src/shared/textEncoding.ts')
+
+  const utf8Bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('月光阅读器 UTF-8', 'utf8')])
+  assert.deepEqual(decodeTextBytes(utf8Bom), { text: '月光阅读器 UTF-8', encoding: 'utf-8', bomDetected: true })
+
+  const utf16le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('月光 UTF-16LE', 'utf16le')])
+  assert.deepEqual(decodeTextBytes(utf16le), { text: '月光 UTF-16LE', encoding: 'utf-16le', bomDetected: true })
+
+  // Valid GBK/GB18030 Chinese text ("中文测试内容") encoded directly without UTF-8: D6 D0 CE C4 B2 E2 CA D4 C4 DA C8 DD
+  const gbkBytes = Uint8Array.from([0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4, 0xc4, 0xda, 0xc8, 0xdd])
+  const decodedGbk = decodeTextBytes(gbkBytes)
+  assert.equal(decodedGbk.encoding, 'gb18030')
+  assert.equal(decodedGbk.text, '中文测试内容')
+
+  const manualGbk = decodeTextBytes(gbkBytes, 'gb18030')
+  assert.equal(manualGbk.text, '中文测试内容')
+})
+
+test('In-document search engine finds matches across flow blocks and PDF pages (#42)', async () => {
+  const { findAllTextMatches, searchFlowBlockRecords, searchPdfPageTexts } = await importTypeScript('../src/renderer/src/engine/findInDocument.ts')
+
+  assert.deepEqual(findAllTextMatches('MoonBeam moonbeam', 'moon', false), [
+    { start: 0, end: 4 },
+    { start: 9, end: 13 }
+  ])
+  assert.deepEqual(findAllTextMatches('MoonBeam moonbeam', 'moon', true), [{ start: 9, end: 13 }])
+
+  const flowHits = searchFlowBlockRecords([
+    { sectionIndex: 0, blockIndex: 0, text: 'Alpha beta gamma' },
+    { sectionIndex: 5, blockIndex: 12, text: 'Delta Beta epsilon Beta' }
+  ], 'Beta', true)
+  assert.equal(flowHits.length, 2)
+  assert.equal(flowHits[0].sectionIndex, 5)
+  assert.equal(flowHits[1].globalIndex, 1)
+
+  const pdfHits = searchPdfPageTexts(['Page one', 'Page two Attention mechanism', 'Attention again'], 'attention', false)
+  assert.equal(pdfHits.length, 2)
+  assert.equal(pdfHits[0].pageNumber, 2)
+  assert.equal(pdfHits[1].pageNumber, 3)
+
+  const appSrc = fs.readFileSync(path.resolve('src/renderer/src/App.tsx'), 'utf8')
+  assert.ok(appSrc.includes("key === 'f'") && appSrc.includes('FindBar'))
+})
+
+test('Independent vision model routes image requests without disturbing text models (#43)', async () => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-safe-storage',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const safeStorage = { isEncryptionAvailable: () => false }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-vision-route-'))
+  const originalFetch = globalThis.fetch
+  const calls = []
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const store = new SettingsStore(path.join(root, 'settings.json'))
+    store.saveSettings({
+      activeProviderId: 'deepseek',
+      modelProviders: [
+        { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', fastModel: 'deepseek-chat', apiKey: 'ds-key', builtin: true },
+        { id: 'qwen', label: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-plus', fastModel: 'qwen-plus', visionModel: 'qwen-vl-max', apiKey: 'qwen-key', builtin: true }
+      ],
+      visionProviderId: 'qwen',
+      visionModelOverride: 'qwen-vl-max-latest'
+    })
+
+    const visionCfg = store.getVisionRuntimeConfig()
+    assert.equal(visionCfg.providerId, 'qwen')
+    assert.equal(visionCfg.model, 'qwen-vl-max-latest')
+    assert.equal(visionCfg.apiKey, 'qwen-key')
+
+    const gateway = new LlmGateway(store, root)
+    globalThis.fetch = async (url, init) => {
+      calls.push({ url: String(url), auth: init.headers.Authorization, body: JSON.parse(init.body) })
+      return new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    }
+
+    await gateway.streamChat({ requestId: 'txt-1', messages: [{ role: 'user', content: 'hi' }] }, () => {})
+    await gateway.streamChat({ requestId: 'img-1', messages: [{ role: 'user', content: 'explain' }], imageBase64: 'data:image/png;base64,AAAA' }, () => {})
+
+    assert.equal(calls.length, 2)
+    assert.equal(calls[0].body.model, 'deepseek-chat')
+    assert.equal(calls[0].auth, 'Bearer ds-key')
+    assert.ok(calls[0].url.includes('deepseek.com'))
+
+    assert.equal(calls[1].body.model, 'qwen-vl-max-latest')
+    assert.equal(calls[1].auth, 'Bearer qwen-key')
+    assert.ok(calls[1].url.includes('dashscope.aliyuncs.com'))
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Update checker compares semver, selects platform assets, and contributors metadata exist (#39, #51)', async () => {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { compareSemver, selectPlatformReleaseAsset, checkLatestRelease, fetchRepoContributors } = await server.ssrLoadModule('/src/main/updater.ts')
+    const { CORE_CONTRIBUTORS } = await server.ssrLoadModule('/src/shared/contributors.ts')
+
+    assert.equal(compareSemver('v1.0.5', '1.0.4'), 1)
+    assert.equal(compareSemver('1.0.4', 'v1.0.4'), 0)
+    assert.equal(compareSemver('1.0.3', '1.0.4'), -1)
+
+    const sampleAssets = [
+      { name: 'MoonBeam-1.0.5-windows-x64.exe', browser_download_url: 'https://example.com/win.exe', size: 100 },
+      { name: 'MoonBeam-1.0.5-macos-arm64.dmg', browser_download_url: 'https://example.com/mac-arm.dmg', size: 100 },
+      { name: 'MoonBeam-1.0.5-macos-x64.dmg', browser_download_url: 'https://example.com/mac-x64.dmg', size: 100 },
+      { name: 'MoonBeam-1.0.5-linux-amd64.deb', browser_download_url: 'https://example.com/linux.deb', size: 100 }
+    ]
+    assert.equal(selectPlatformReleaseAsset(sampleAssets, 'win32', 'x64')?.name, 'MoonBeam-1.0.5-windows-x64.exe')
+    assert.equal(selectPlatformReleaseAsset(sampleAssets, 'darwin', 'arm64')?.name, 'MoonBeam-1.0.5-macos-arm64.dmg')
+    assert.equal(selectPlatformReleaseAsset(sampleAssets, 'darwin', 'x64')?.name, 'MoonBeam-1.0.5-macos-x64.dmg')
+    assert.equal(selectPlatformReleaseAsset(sampleAssets, 'linux', 'x64')?.name, 'MoonBeam-1.0.5-linux-amd64.deb')
+
+    const updateRes = await checkLatestRelease({
+      currentVersion: '1.0.4',
+      platform: 'win32',
+      arch: 'x64',
+      fetchImpl: async () => new Response(JSON.stringify({
+        tag_name: 'v1.0.5',
+        name: 'v1.0.5',
+        body: 'Release notes',
+        html_url: 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.5',
+        assets: sampleAssets
+      }), { status: 200 })
+    })
+    assert.equal(updateRes.status, 'update-available')
+    assert.equal(updateRes.latestVersion, '1.0.5')
+    assert.equal(updateRes.asset?.name, 'MoonBeam-1.0.5-windows-x64.exe')
+
+    const offlineRes = await checkLatestRelease({
+      currentVersion: '1.0.4',
+      fetchImpl: async () => { throw new Error('offline') }
+    })
+    assert.equal(offlineRes.status, 'error')
+    assert.ok(CORE_CONTRIBUTORS.some((c) => c.login === 'yelle233'))
+
+    const liveContributors = await fetchRepoContributors({
+      currentVersion: '1.0.4',
+      fetchImpl: async () => new Response(JSON.stringify([
+        { login: 'yelle233', html_url: 'https://github.com/yelle233', type: 'User' },
+        { login: 'dependabot[bot]', html_url: 'https://github.com/apps/dependabot', type: 'Bot' },
+        { login: 'new-contributor', html_url: 'https://github.com/new-contributor', type: 'User' }
+      ]), { status: 200 })
+    })
+    assert.equal(liveContributors.fromNetwork, true)
+    assert.deepEqual(liveContributors.list.map((c) => c.login), ['yelle233', 'new-contributor'])
+
+    const fallbackContributors = await fetchRepoContributors({
+      currentVersion: '1.0.4',
+      fetchImpl: async () => new Response('rate limited', { status: 403 })
+    })
+    assert.equal(fallbackContributors.fromNetwork, false)
+    assert.deepEqual(fallbackContributors.list.map((c) => c.login), CORE_CONTRIBUTORS.map((c) => c.login))
+
+    const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+    assert.ok(settingsSrc.includes('segmented-control') && settingsSrc.includes('主力模型') && settingsSrc.includes('视觉模型'))
+    assert.ok(settingsSrc.includes('沿用主力模型'))
+    assert.ok(settingsSrc.includes('is-spinning') && settingsSrc.includes('正在检查') && !settingsSrc.includes('正在检查…'))
+    assert.ok(settingsSrc.includes('getContributors'))
+  } finally {
+    await server.close()
+  }
+})
+
+test('Cross-platform plugin validation, lifecycle, permissions, and official example (#52)', async () => {
+  const { validatePluginManifest } = await importTypeScript('../src/shared/plugins.ts')
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const app = { getAppPath: () => process.cwd() }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+
+  const badManifest = validatePluginManifest({ id: '../evil', name: 'Bad', version: '1.0.0', permissions: [] })
+  assert.equal(badManifest.ok, false)
+
+  const exampleManifestPath = path.resolve('examples/reading-companion-plugin/manifest.json')
+  const exampleManifest = JSON.parse(fs.readFileSync(exampleManifestPath, 'utf8'))
+  const validatedExample = validatePluginManifest(exampleManifest)
+  assert.equal(validatedExample.ok, true)
+
+  assert.ok(fs.existsSync(path.resolve('docs/plugins/SDK_REFERENCE.md')))
+  assert.ok(fs.existsSync(path.resolve('docs/plugins/TUTORIAL.md')))
+  assert.ok(fs.existsSync(path.resolve('docs/plugins/registry.json')))
+
+  const tempPluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-plugins-'))
+  try {
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    let safeMode = false
+    const mockSettings = { getPublicSettings: () => ({ pluginSafeMode: safeMode, pluginRegistryUrl: '' }) }
+    const mockLlm = { streamChat: async () => {} }
+    const manager = new PluginManager(tempPluginsDir, mockSettings, mockLlm)
+
+    const installed = manager.installFromLocalDir(path.resolve('examples/reading-companion-plugin'), 'local')
+    assert.equal(installed.manifest.id, 'moonbeam-reading-companion')
+    assert.equal(manager.listInstalled().length, 1)
+
+    const bundle = manager.readBundle('moonbeam-reading-companion')
+    assert.ok(bundle && bundle.mainCode.includes('registerPopoverAction'))
+
+    manager.saveConfig('moonbeam-reading-companion', { count: 3 })
+    assert.deepEqual(manager.getConfig('moonbeam-reading-companion'), { count: 3 })
+
+    // Permission check: example plugin does NOT declare network:fetch
+    const blockedFetch = await manager.proxyFetch('moonbeam-reading-companion', 'https://example.com')
+    assert.equal(blockedFetch.ok, false)
+    assert.equal(blockedFetch.status, 403)
+
+    // Safe mode blocks privileged proxy calls even with permission
+    safeMode = true
+    const safeBlockedAi = await manager.proxyAiComplete('moonbeam-reading-companion', 'hello')
+    assert.equal(safeBlockedAi.ok, false)
+    safeMode = false
+
+    manager.setEnabled('moonbeam-reading-companion', false)
+    assert.equal(manager.listInstalled()[0].enabled, false)
+
+    manager.uninstall('moonbeam-reading-companion')
+    assert.equal(manager.listInstalled().length, 0)
+
+    const zlib = await import('node:zlib')
+    const buildZip = (files) => {
+      const localChunks = []
+      const cdChunks = []
+      let offset = 0
+      for (const [name, content] of files) {
+        const nameBuf = Buffer.from(name, 'utf8')
+        const raw = Buffer.from(content, 'utf8')
+        const deflated = zlib.deflateRawSync(raw)
+        const lh = Buffer.alloc(30)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(8, 8)
+        lh.writeUInt32LE(deflated.length, 18)
+        lh.writeUInt32LE(raw.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        localChunks.push(lh, nameBuf, deflated)
+
+        const cd = Buffer.alloc(46)
+        cd.writeUInt32LE(0x02014b50, 0)
+        cd.writeUInt16LE(20, 4)
+        cd.writeUInt16LE(20, 6)
+        cd.writeUInt16LE(8, 10)
+        cd.writeUInt32LE(deflated.length, 20)
+        cd.writeUInt32LE(raw.length, 24)
+        cd.writeUInt16LE(nameBuf.length, 28)
+        cd.writeUInt32LE(offset, 42)
+        cdChunks.push(cd, nameBuf)
+        offset += 30 + nameBuf.length + deflated.length
+      }
+      const cdBuf = Buffer.concat(cdChunks)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(files.length, 8)
+      eocd.writeUInt16LE(files.length, 10)
+      eocd.writeUInt32LE(cdBuf.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...localChunks, cdBuf, eocd])
+    }
+
+    const zipPath = path.join(tempPluginsDir, 'sample-zip-plugin.zip')
+    fs.writeFileSync(
+      zipPath,
+      buildZip([
+        [
+          'wrapped-plugin/manifest.json',
+          JSON.stringify({
+            id: 'zip-sample-plugin',
+            name: 'ZIP 示例插件',
+            version: '1.0.0',
+            description: 'zip install check',
+            author: 'yelle233',
+            permissions: ['ui:popover']
+          })
+        ],
+        ['wrapped-plugin/main.js', 'module.exports = { onload() {} }']
+      ])
+    )
+    const zipInstalled = manager.installFromZipFile(zipPath, 'local')
+    assert.equal(zipInstalled.manifest.id, 'zip-sample-plugin')
+    assert.ok(manager.readBundle('zip-sample-plugin')?.mainCode.includes('onload'))
+    manager.uninstall('zip-sample-plugin')
+
+    const badZipPath = path.join(tempPluginsDir, 'evil.zip')
+    fs.writeFileSync(badZipPath, buildZip([['../evil.js', 'bad']]))
+    assert.throws(() => manager.installFromZipFile(badZipPath, 'local'))
+
+    // Marketplace zipUrl install + GitHub direct install + jsDelivr CDN fallback
+    const { normalizeGithubRepoInput } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    assert.equal(normalizeGithubRepoInput('https://github.com/yelle233/MoonBeam-Plugins.git'), 'yelle233/MoonBeam-Plugins')
+    assert.equal(normalizeGithubRepoInput('owner/my-plugin'), 'owner/my-plugin')
+    assert.equal(normalizeGithubRepoInput('invalid'), null)
+
+    const remoteZipBytes = fs.readFileSync(zipPath)
+    const zipMarketInstalled = await manager.installFromMarketplace(
+      {
+        id: 'zip-sample-plugin',
+        name: 'ZIP 示例插件',
+        version: '1.0.0',
+        description: 'zip url test',
+        author: 'yelle233',
+        permissions: ['ui:popover'],
+        zipUrl: 'https://github.com/yelle233/sample-plugin/releases/download/v1.0.0/plugin.zip'
+      },
+      async () => new Response(remoteZipBytes, { status: 200 })
+    )
+    assert.equal(zipMarketInstalled.manifest.id, 'zip-sample-plugin')
+    assert.equal(zipMarketInstalled.installSource, 'marketplace')
+    manager.uninstall('zip-sample-plugin')
+
+    const githubInstalled = await manager.installFromGithubRepo(
+      'https://github.com/owner/zip-demo-plugin',
+      async (url) => {
+        if (String(url).endsWith('/releases/latest')) {
+          return new Response(
+            JSON.stringify({
+              assets: [
+                {
+                  name: 'zip-demo-plugin.zip',
+                  browser_download_url: 'https://github.com/owner/zip-demo-plugin/releases/download/v1.0.0/zip-demo-plugin.zip'
+                }
+              ]
+            }),
+            { status: 200 }
+          )
+        }
+        if (String(url).endsWith('.zip')) {
+          return new Response(remoteZipBytes, { status: 200 })
+        }
+        return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 })
+      }
+    )
+    assert.equal(githubInstalled.manifest.id, 'zip-sample-plugin')
+    manager.uninstall('zip-sample-plugin')
+
+    const cdnManager = new PluginManager(
+      tempPluginsDir,
+      {
+        getPublicSettings: () => ({
+          pluginSafeMode: false,
+          pluginRegistryUrl: 'https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json'
+        })
+      },
+      mockLlm
+    )
+    const marketResult = await cdnManager.fetchMarketplaceIndex(async (url) => {
+      if (String(url).includes('raw.githubusercontent.com')) {
+        return new Response('blocked', { status: 503 })
+      }
+      return new Response(
+        JSON.stringify({
+          plugins: [
+            {
+              id: 'cdn-demo',
+              name: 'CDN Demo',
+              version: '1.0.0',
+              description: 'from jsdelivr',
+              author: 'dev',
+              permissions: []
+            }
+          ]
+        }),
+        { status: 200 }
+      )
+    })
+    assert.equal(marketResult.fromFallback, false)
+    assert.equal(marketResult.entries[0]?.id, 'cdn-demo')
+
+    const rightDrawerSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
+    assert.ok(!rightDrawerSrc.includes('window.confirm'), 'RightDrawer must not block Electron focus with window.confirm')
+    assert.ok(rightDrawerSrc.includes('confirmDeleteSession') && rightDrawerSrc.includes('is-confirming'))
+    const popoverSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
+    assert.ok(popoverSrc.includes('moonbeam:popover-action'))
+    const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+    assert.ok(settingsSrc.includes('role="switch"') && settingsSrc.includes('mb-switch') && settingsSrc.includes('PluginMarketplaceModal'))
+    assert.ok(settingsSrc.includes('checkPluginUpdates') && settingsSrc.includes('openExternal'))
+    const marketModalSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PluginMarketplaceModal.tsx'), 'utf8')
+    assert.ok(marketModalSrc.includes('installGithubPlugin') && marketModalSrc.includes('MoonBeam-Plugins'))
+    assert.ok(marketModalSrc.includes('PAGE_SIZE') && marketModalSrc.includes('createPortal'))
+    assert.ok(marketModalSrc.includes('openExternal') && marketModalSrc.includes('checkPluginUpdates'))
+  } finally {
+    await server.close()
+    fs.rmSync(tempPluginsDir, { recursive: true, force: true })
+  }
+})
+
+test('Plugin semver comparison, homepage resolution, dual-source update checking and upgrading', async () => {
+  const {
+    comparePluginSemver,
+    extractGithubRepoFromUrl,
+    resolvePluginHomepageUrl
+  } = await importTypeScript('../src/shared/plugins.ts')
+
+  // 1. comparePluginSemver
+  assert.equal(comparePluginSemver('1.2.0', '1.1.9'), 1)
+  assert.equal(comparePluginSemver('v1.0.4', '1.0.4'), 0)
+  assert.equal(comparePluginSemver('1.0.0', '1.0.0-beta.1'), 1)
+  assert.equal(comparePluginSemver('1.0.0-beta.2', '1.0.0-beta.1'), 1)
+  assert.equal(comparePluginSemver('1.0.0', '1.0.1'), -1)
+
+  // 2. extractGithubRepoFromUrl & resolvePluginHomepageUrl
+  assert.equal(extractGithubRepoFromUrl('https://github.com/owner/repo'), 'owner/repo')
+  assert.equal(extractGithubRepoFromUrl('https://github.com/owner/repo.git'), 'owner/repo')
+  assert.equal(extractGithubRepoFromUrl('https://github.com/owner/repo/releases'), 'owner/repo')
+  assert.equal(
+    extractGithubRepoFromUrl('https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin'),
+    null,
+    'monorepo /tree/ subdirectory URLs must NOT resolve to the app repo'
+  )
+  assert.equal(extractGithubRepoFromUrl('https://github.com/yelle233/MoonBeam/blob/main/x.md'), null)
+  assert.equal(extractGithubRepoFromUrl('javascript:alert(1)'), null)
+  assert.equal(extractGithubRepoFromUrl('https://gitlab.com/owner/repo'), null)
+  assert.equal(resolvePluginHomepageUrl({ repo: 'owner/repo' }), 'https://github.com/owner/repo')
+  assert.equal(resolvePluginHomepageUrl({ homepage: 'https://example.com/p' }), 'https://example.com/p')
+  assert.equal(resolvePluginHomepageUrl({}), null)
+
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const app = { getAppPath: () => process.cwd() }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+
+  const tempPluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-plugin-updates-'))
+  try {
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const zlib2 = await import('node:zlib')
+    const buildZip = (files) => {
+      const localChunks = []
+      const cdChunks = []
+      let offset = 0
+      for (const [name, content] of files) {
+        const nameBuf = Buffer.from(name, 'utf8')
+        const raw = Buffer.from(content, 'utf8')
+        const deflated = zlib2.deflateRawSync(raw)
+        const lh = Buffer.alloc(30)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(8, 8)
+        lh.writeUInt32LE(deflated.length, 18)
+        lh.writeUInt32LE(raw.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        localChunks.push(lh, nameBuf, deflated)
+        const cd = Buffer.alloc(46)
+        cd.writeUInt32LE(0x02014b50, 0)
+        cd.writeUInt16LE(20, 4)
+        cd.writeUInt16LE(20, 6)
+        cd.writeUInt16LE(8, 10)
+        cd.writeUInt32LE(deflated.length, 20)
+        cd.writeUInt32LE(raw.length, 24)
+        cd.writeUInt16LE(nameBuf.length, 28)
+        cd.writeUInt32LE(offset, 42)
+        cdChunks.push(cd, nameBuf)
+        offset += 30 + nameBuf.length + deflated.length
+      }
+      const cdBuf = Buffer.concat(cdChunks)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(files.length, 8)
+      eocd.writeUInt16LE(files.length, 10)
+      eocd.writeUInt32LE(cdBuf.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...localChunks, cdBuf, eocd])
+    }
+    const buildPluginZip = (id, version, permissions = []) =>
+      buildZip([
+        [
+          'manifest.json',
+          JSON.stringify({
+            id,
+            name: `插件 ${id}`,
+            version,
+            description: 'update test',
+            author: 'tester',
+            permissions
+          })
+        ],
+        ['main.js', 'module.exports = { onload() {} }']
+      ])
+
+    const mockLlm = { streamChat: async () => {} }
+    const offlineFetch = async () => new Response('offline', { status: 503 })
+
+    // 3a. Marketplace source: update-available + newPermissions
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm1'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('mkt-plugin', '1.0.0', ['ui:popover']), 'marketplace')
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: offlineFetch,
+        marketIndex: {
+          entries: [{
+            id: 'mkt-plugin',
+            name: '插件 mkt-plugin',
+            version: '2.0.0',
+            description: 'newer',
+            author: 'tester',
+            permissions: ['ui:popover', 'network:fetch'],
+            repo: 'octo/mkt-plugin'
+          }],
+          fromFallback: false
+        }
+      })
+      const item = res.items['mkt-plugin']
+      assert.equal(item.status, 'update-available')
+      assert.equal(item.source, 'marketplace')
+      assert.equal(item.latestVersion, '2.0.0')
+      assert.deepEqual(item.newPermissions, ['network:fetch'])
+      assert.equal(item.homepageUrl, 'https://github.com/octo/mkt-plugin')
+    }
+
+    // 3b. Marketplace source: up-to-date
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm2'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('mkt-plugin', '2.0.0'), 'marketplace')
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: offlineFetch,
+        marketIndex: {
+          entries: [{
+            id: 'mkt-plugin', name: 'x', version: '2.0.0', description: '', author: 'a', permissions: []
+          }],
+          fromFallback: false
+        }
+      })
+      assert.equal(res.items['mkt-plugin'].status, 'up-to-date')
+    }
+
+    // 3c. GitHub source: update-available via releases/latest
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm3'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('gh-plugin', '1.0.0'), 'github', {
+        repo: 'octo/gh-plugin',
+        homepage: 'https://github.com/octo/gh-plugin'
+      })
+      const ghFetch = async (url) => {
+        const u = String(url)
+        if (u.endsWith('/releases/latest')) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v2.1.0',
+              html_url: 'https://github.com/octo/gh-plugin/releases/tag/v2.1.0',
+              assets: [{ name: 'gh-plugin.zip', browser_download_url: 'https://example.com/x.zip' }]
+            }),
+            { status: 200 }
+          )
+        }
+        return new Response('not found', { status: 404 })
+      }
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: ghFetch,
+        marketIndex: { entries: [], fromFallback: false }
+      })
+      const item = res.items['gh-plugin']
+      assert.equal(item.status, 'update-available')
+      assert.equal(item.source, 'github')
+      assert.equal(item.latestVersion, '2.1.0')
+      assert.equal(item.githubRepo, 'octo/gh-plugin')
+      assert.equal(item.releaseUrl, 'https://github.com/octo/gh-plugin/releases/tag/v2.1.0')
+    }
+
+    // 3c-ii. GitHub source: raw manifest.json fallback when no release
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm3b'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('gh-raw-plugin', '1.0.0'), 'github', {
+        repo: 'octo/gh-raw-plugin'
+      })
+      const ghFetch = async (url) => {
+        const u = String(url)
+        if (u.endsWith('/releases/latest')) return new Response('none', { status: 404 })
+        if (u === 'https://api.github.com/repos/octo/gh-raw-plugin') {
+          return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 })
+        }
+        if (u.includes('raw.githubusercontent.com/octo/gh-raw-plugin/main/manifest.json')) {
+          return new Response(
+            JSON.stringify({
+              id: 'gh-raw-plugin', name: 'x', version: '1.5.0',
+              description: '', author: 'a', permissions: ['ui:panel']
+            }),
+            { status: 200 }
+          )
+        }
+        return new Response('not found', { status: 404 })
+      }
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: ghFetch,
+        marketIndex: { entries: [], fromFallback: false }
+      })
+      const item = res.items['gh-raw-plugin']
+      assert.equal(item.status, 'update-available')
+      assert.equal(item.latestVersion, '1.5.0')
+      assert.deepEqual(item.newPermissions, ['ui:panel'])
+    }
+
+    // 3d. Local plugin without repo/marketplace → unsupported
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm4'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('local-only', '1.0.0'), 'local')
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: offlineFetch,
+        marketIndex: { entries: [], fromFallback: true }
+      })
+      assert.equal(res.items['local-only'].status, 'unsupported')
+    }
+
+    // 3e. GitHub fetch error → error status
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm5'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('gh-err', '1.0.0'), 'github', { repo: 'octo/gh-err' })
+      const res = await manager.checkPluginUpdates({
+        fetchImpl: async () => { throw new Error('network down') },
+        marketIndex: { entries: [], fromFallback: false }
+      })
+      const item = res.items['gh-err']
+      assert.equal(item.status, 'error')
+      assert.ok(item.error.length > 0)
+    }
+
+    // 4a. updateInstalledPlugin: marketplace upgrade preserves enabled:false, configs, repo/homepage
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm6'),
+        {
+          getPublicSettings: () => ({
+            pluginSafeMode: false,
+            pluginRegistryUrl: 'https://example.com/registry.json'
+          })
+        },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('mkt-upg', '1.0.0'), 'marketplace', {
+        repo: 'octo/mkt-upg',
+        homepage: 'https://github.com/octo/mkt-upg'
+      })
+      manager.setEnabled('mkt-upg', false)
+      manager.saveConfig('mkt-upg', { token: 'keep-me', nested: { a: 1 } })
+      const newZip = buildPluginZip('mkt-upg', '2.0.0', ['ui:popover'])
+      const fetchImpl = async (url) => {
+        const u = String(url)
+        if (u === 'https://example.com/registry.json') {
+          return new Response(
+            JSON.stringify({
+              plugins: [{
+                id: 'mkt-upg', name: 'x', version: '2.0.0', description: '', author: 'a',
+                permissions: ['ui:popover'], repo: 'octo/mkt-upg',
+                zipUrl: 'https://example.com/mkt-upg.zip'
+              }]
+            }),
+            { status: 200 }
+          )
+        }
+        if (u === 'https://example.com/mkt-upg.zip') {
+          return new Response(newZip, { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      }
+      const updated = await manager.updateInstalledPlugin('mkt-upg', fetchImpl)
+      assert.equal(updated.manifest.version, '2.0.0')
+      assert.equal(updated.enabled, false, 'upgrade must preserve enabled:false')
+      assert.deepEqual(manager.getConfig('mkt-upg'), { token: 'keep-me', nested: { a: 1 } })
+      const rec = manager.listInstalled().find((p) => p.manifest.id === 'mkt-upg')
+      assert.equal(rec.repo, 'octo/mkt-upg')
+      assert.equal(rec.homepage, 'https://github.com/octo/mkt-upg')
+    }
+
+    // 4b. updateInstalledPlugin: GitHub-installed plugin upgrades via persisted repo
+    {
+      const manager = new PluginManager(
+        path.join(tempPluginsDir, 'm7'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      manager.installFromZipBuffer(buildPluginZip('gh-upg', '1.0.0'), 'github', {
+        repo: 'octo/gh-upg',
+        homepage: 'https://github.com/octo/gh-upg'
+      })
+      const newZip = buildPluginZip('gh-upg', '2.0.0')
+      const fetchImpl = async (url) => {
+        const u = String(url)
+        if (u.endsWith('/releases/latest')) {
+          return new Response(
+            JSON.stringify({
+              tag_name: 'v2.0.0',
+              html_url: 'https://github.com/octo/gh-upg/releases/tag/v2.0.0',
+              assets: [{ name: 'gh-upg.zip', browser_download_url: 'https://example.com/gh-upg.zip' }]
+            }),
+            { status: 200 }
+          )
+        }
+        if (u === 'https://example.com/gh-upg.zip') return new Response(newZip, { status: 200 })
+        if (u === 'https://api.github.com/repos/octo/gh-upg') {
+          return new Response(JSON.stringify({ default_branch: 'main' }), { status: 200 })
+        }
+        return new Response('not found', { status: 404 })
+      }
+      const updated = await manager.updateInstalledPlugin('gh-upg', fetchImpl)
+      assert.equal(updated.manifest.version, '2.0.0')
+      assert.equal(updated.installSource, 'github')
+      assert.equal(updated.repo, 'octo/gh-upg')
+    }
+
+    // 5. SSR sanity: SettingsModal renders without document crash
+    {
+      const { SettingsModal } = await server.ssrLoadModule('/src/renderer/src/components/SettingsModal.tsx')
+      const html = renderToStaticMarkup(createElement(SettingsModal, {
+        open: true,
+        initialTab: 'plugins',
+        onClose: () => {},
+        onSave: async () => {},
+        settings: {
+          activeProviderId: 'openai',
+          modelProviders: [{ id: 'openai', label: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'm', fastModel: 'm', hasApiKey: false, apiKeyPreview: '', builtin: true }],
+          searchProvider: 'duckduckgo', searxngUrl: '', closeBehavior: 'tray', customPrompts: {}, temperature: 0.5, maxTokens: null
+        }
+      }))
+      assert.ok(html.includes('已安装'), 'plugins tab should render installed-plugins management view')
+      assert.ok(html.includes('浏览社区市场'))
+    }
+  } finally {
+    await server.close()
+    fs.rmSync(tempPluginsDir, { recursive: true, force: true })
+  }
 })

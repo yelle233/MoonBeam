@@ -1,175 +1,255 @@
 <div align="center">
-  <img src="./resources/icon.png" width="84" alt="MoonBeam Logo" />
-  <h1>MoonBeam (月光)</h1>
-  <p><strong>A "Paper-First, Tools-Hidden" immersive AI study workspace — point-and-ask, annotate in place, and dismiss without friction across <code>.pdf</code>, <code>.md</code>, <code>.docx</code>, and <code>.txt</code>.</strong></p>
+  <img src="./resources/icon.png" width="88" alt="MoonBeam Logo" />
+  <h1>MoonBeam</h1>
+  <p><strong>A local-first, paper-first AI study reader for research papers, technical docs, and long-form reading.</strong></p>
+  <p>Point-and-ask in place · Capture equations &amp; figures · Keep notes anchored to the text · Dismiss without friction</p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v1.0.3-2f5e4e?style=flat-square" alt="Version" />
+    <a href="https://github.com/yelle233/MoonBeam/releases">
+      <img src="https://img.shields.io/github/v/release/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="Latest Release" />
+    </a>
+    <a href="https://github.com/yelle233/MoonBeam/actions/workflows/build.yml">
+      <img src="https://img.shields.io/github/actions/workflow/status/yelle233/MoonBeam/build.yml?branch=main&amp;label=build&amp;style=flat-square" alt="Build Status" />
+    </a>
     <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Ubuntu-2f5e4e?style=flat-square" alt="Platform" />
-    <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron" />
-    <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square" alt="React" />
-    <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="License" />
+    <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" />
+    <img src="https://img.shields.io/badge/React-19-20232A?style=flat-square" alt="React 19" />
+    <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
   </p>
 
   <p>
-    <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a> · <a href="https://github.com/yelle233/MoonBeam/releases">Download Releases</a>
+    <a href="https://moonbeamapp.app/"><strong>Website &amp; Docs</strong></a> ·
+    <a href="https://github.com/yelle233/MoonBeam/releases"><strong>Download</strong></a> ·
+    <a href="https://github.com/yelle233/MoonBeam-Plugins"><strong>Plugin Registry</strong></a> ·
+    <a href="#features">Features</a> ·
+    <a href="#quick-start">Quick Start</a> ·
+    <a href="#shortcuts">Shortcuts</a> ·
+    <a href="#architecture">Architecture</a> ·
+    <a href="#development">Development</a> ·
+    <a href="./README.zh-CN.md"><strong>简体中文</strong></a>
   </p>
 </div>
 
 <p align="center">
-  <img src="./docs/screenshots/01-overview-light.png" alt="MoonBeam Light Warm-Paper Overview" width="95%" /><br />
-  <sub>Clean warm-paper reading workspace — connect your own LLM API so AI feels like an always-ready teacher right beside your page.</sub>
+  <img src="./docs/screenshots/01-overview-light.png" alt="MoonBeam warm-paper reader showing Callouts, KaTeX formulas, CJK typography, highlights, and Mermaid diagrams" width="96%" />
+  <br />
+  <sub><strong>Paper-first, tools-hidden reading</strong> — rich Markdown with KaTeX, Mermaid diagrams, Callouts, and anchored highlights on a calm warm-paper sheet.</sub>
 </p>
 
-> **AI Assistance Disclosure**: This project was developed with AI assistance, including architecture scaffolding, renderer UI implementation, and bilingual documentation.
+---
+
+## Overview
+
+Reading papers, specs, and textbooks breaks down in small moments: an unfamiliar term, a dense equation, a diagram that cannot be copied, or a note detached from its source paragraph. Switching between a PDF viewer, translator, browser, AI chat, and note app repeatedly disrupts focus.
+
+**MoonBeam (月光)** brings **multi-format reading, in-place AI lookup, multimodal region capture, multi-session document Q&A, anchored annotations, and reading history** into a single local-first desktop workspace — built with Electron, React, and SQLite FTS5, with no cloud lock-in and full BYOK (Bring Your Own Key) / local model support.
 
 ---
 
-## Why MoonBeam?
+<a name="features"></a>
 
-When studying research papers, technical documentation, or specialized books, **comprehension roadblocks happen in a split second** — an unfamiliar English term, a convoluted sentence, a sudden mathematical symbol, or a confusing diagram.
+## Features
 
-In everyday study, getting stuck on those small moments creates constant friction: copying snippets out of the page, explaining background context over and over, hopping back and forth between reading, translating, searching, and note-taking, and losing your place on the page.
+### Reading & Document Engine
+- **Unified Multi-Format Support** — Read `.pdf`, `.md` / `.markdown`, `.docx`, and `.txt` in one library.
+- **Rich Markdown Rendering** — Built-in **KaTeX** inline & block math, **Mermaid** diagrams (auto-themed for Light/Dark), Obsidian-style **Callouts** (`[!note]`, `[!tip]`, `[!example]-/+`, etc.), **CJK bold boundary parsing**, local image bundling on import, and clickable `[[#Heading]]` / `#anchor` internal jumps.
+- **High-Performance Long Documents** — Viewport virtualization for large Markdown/DOCX/TXT documents; off-screen canvas recycling, continuous & single-page modes, fit-width scaling, smooth horizontal panning, and incremental FTS5 indexing for large PDFs.
+- **Calm, Customizable Typography** — Synchronized Light Warm-Paper and Dark Ink themes, 5 paper tints, custom accent colors, system/custom fonts, and adjustable paper width & margins.
 
-**MoonBeam (月光)** converges **reading, lookup, tutoring, structural outlines, web search, and anchored notes** into one calm digital sheet — removing every extra step between noticing a doubt and understanding it.
+### In-Place AI & Multimodal Tutoring
+- **Zero-Friction Selection Popover** — Select any term or paragraph for instant **Translate (`译`)**, **Explain (`释`)**, **Annotate (`记`)**, or **Inline Follow-up (`问`)** right beside the text.
+- **Region Vision Capture (`Alt + Drag`)** — Drag over any equation, chart, table, or scanned PDF area to capture and send directly to a vision-capable model.
+- **Multi-Session Document Q&A** — Independent persistent chat sessions per document with prompt-cache-friendly context budgeting, incremental PDF retrieval, optional **Web Search** (DuckDuckGo, Baidu, Tavily, Serper, Bocha, SearXNG, or custom AI search), and one-click provider switching.
+- **Dual-Model Routing & 12+ Providers** — Route lightweight translations to a fast model and deep reasoning/vision to your primary model across OpenAI, DeepSeek, Gemini, Claude, Qwen, GLM, Kimi, SiliconFlow, Volcengine, OpenRouter, Groq, custom gateways, and keyless local **Ollama / LM Studio**.
+
+### Knowledge Loop & Organization
+- **Bidirectional Anchored Notes** — 8 highlight colors, highlight or underline styles, instant hover preview cards, jump-back-to-source flashing (even across virtualized sections), and one-click Markdown export with image assets.
+- **Bookshelf, Outline & Reading Calendar** — Hardcover bookshelf with custom covers, favorites, search, filtering/sorting; collapsible nested outline tree + AI full-document reading guides; local Reading Calendar tracking daily reading time across documents.
+- **Open Plugin Ecosystem & Community Registry** — Install `.zip` plugin packages locally, install directly from any `owner/repo` GitHub URL, or browse the independent [MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins) registry (Issue-driven auto-PR validation, 6-hour metadata/Release `.zip` sync, and built-in jsDelivr fallback). See the [Plugin Tutorial](./docs/plugins/TUTORIAL.md) and [Documentation Site](https://moonbeamapp.app/).
+- **Local-First Privacy** — All documents, FTS5 indexes, notes, sessions, and reading logs live locally in SQLite. API keys are encrypted with OS-native credential storage (`safeStorage`).
 
 ---
 
-## Core Pain Points & How MoonBeam Solves Them
+## Interface Tour
 
-### 1. High Friction for Small Questions
+### Bookshelf & Library Management
+<p align="center">
+  <img src="./docs/screenshots/02-bookshelf.png" alt="MoonBeam Bookshelf with continue reading banner, hardcover cards, favorites, and progress" width="94%" />
+  <br />
+  <sub>Resume your last read in one click, customize book covers, filter by format, and track reading progress across PDF, Markdown, Word, and TXT.</sub>
+</p>
 
-Even when you are simply stuck on a single phrase like `gradient saturation` on page 14, asking for help often turns into a heavy chore:
+### In-Place Selection Popover & Anchored Note Cards
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/05-selection-popover.png" alt="Selection Popover with Translate, Explain, Note, and Ask" width="100%" /><br />
+      <sub><strong>In-place micro-popover</strong> — translate, explain, annotate, or ask follow-ups without leaving the paragraph.</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/screenshots/06-note-hover.png" alt="Anchored Note Hover Card" width="100%" /><br />
+      <sub><strong>Hover note card</strong> — preview Markdown &amp; math notes, switch 8 colors or underline style, and jump back anytime.</sub>
+    </td>
+  </tr>
+</table>
 
-1. **Moving the whole context manually**: Switching windows, copying or uploading dozens of pages just to ask one tiny question.
-2. **Typing boilerplate explanations**: Having to explain *"Look at the last paragraph of Section 2.1 — what does X refer to here?"* every time.
-3. **Slow, heavy turnaround**: Feeding huge chunks of text repeatedly just for a quick definition or translation.
-4. **Skipping doubts out of fatigue**: Letting small questions slide until blind spots accumulate and derail the rest of the paper.
-
-#### How MoonBeam Solves It
-
-- **Inline Micro-Popover**: Selecting text immediately surfaces `[译]` `[释]` `[记]` `[问]` right beside the cursor — compressing the act of asking under one second.
-- **Automatic Tiered Context Engineering**: Silently packages the document title, global outline digest, and surrounding paragraphs without asking you to write repetitive prompts.
-- **Dual-Model Routing**: Routes quick translations to a fast, lightweight model while reserving your flagship or vision model for deep derivations and diagram analysis.
+### Full Study Workspace — Light & Dark Themes
+<p align="center">
+  <img src="./docs/screenshots/03-workspace-light.png" alt="MoonBeam Light Workspace with Library, Reader, Multi-Session Q&A, and Outline" width="94%" />
+  <br />
+  <sub><strong>Light Warm-Paper Workspace</strong> — resizable library drawer, multi-session AI Q&amp;A with web sources &amp; KaTeX rendering, and docked nested outline tree.</sub>
+</p>
 
 <p align="center">
-  <img src="./docs/screenshots/02-selection-popover.png" alt="Selection Popover & Inline Follow-Up" width="90%" /><br />
-  <sub>Inline popover with <code>[译]</code> Translate, <code>[释]</code> Explain, <code>[记]</code> Note, and <code>[问]</code> multi-turn follow-up right next to the selection.</sub>
+  <img src="./docs/screenshots/04-workspace-dark.png" alt="MoonBeam Dark Ink Workspace with Mermaid diagram and Reading Calendar" width="94%" />
+  <br />
+  <sub><strong>Dark Ink Workspace &amp; Reading Calendar</strong> — synchronized dark theme across paper, Mermaid diagrams, and daily reading history dock.</sub>
+</p>
+
+### Multi-Provider Model Settings
+<p align="center">
+  <img src="./docs/screenshots/07-settings.png" alt="MoonBeam Settings modal with independent provider profiles, Fetch Models, and Test Connection" width="88%" />
+  <br />
+  <sub><strong>Independent Model Providers</strong> — per-provider OS-encrypted API keys, one-click model discovery, connection testing, custom prompts, and keyless local Ollama/LM Studio.</sub>
 </p>
 
 ---
 
-### 2. Scattered Workflow Breaking Reading Flow
+<a name="quick-start"></a>
 
-Deep reading relies on **Flow** — holding earlier derivations and definitions in working memory. When translation, AI Q&A, web lookup, and note-taking live in separate windows, every switch flushes working memory and forces you to relocate the line you were reading.
+## Quick Start
 
-```mermaid
-flowchart LR
-    S1["Centered Paper Reading"] -->|"Select text or Alt+Drag capture"| S2["Inline Translate / Explain / Vision"]
-    S2 -->|"Click blank area to dismiss"| S1
-    S2 -->|"Slide out on demand"| S3["Q&A Drawer and Web Search"]
-    S3 -->|"One-click anchor to passage"| S4["In-Place Document Notes"]
+### 1. Download & Install
+
+Grab the installer for your platform from [GitHub Releases](https://github.com/yelle233/MoonBeam/releases):
+
+| Platform | Artifact | Installation |
+| :--- | :--- | :--- |
+| **Windows 10/11 (x64)** | `MoonBeam-1.0.5-windows-x64.exe` | Run the NSIS installer and follow the wizard. |
+| **macOS Apple Silicon** | `MoonBeam-1.0.5-macos-arm64.dmg` / `.zip` | Open the DMG (or extract ZIP) and move `MoonBeam.app` to `Applications`. |
+| **macOS Intel (x64)** | `MoonBeam-1.0.5-macos-x64.dmg` / `.zip` | Open the DMG (or extract ZIP) and move `MoonBeam.app` to `Applications`. |
+| **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)** | `MoonBeam-1.0.5-linux-amd64.deb` | Run `sudo apt install ./MoonBeam-1.0.5-linux-amd64.deb` in your download directory. |
+
+> Reading, highlighting, manual note-taking, outline navigation, and Markdown export work completely offline without configuring an AI model.
+
+### 2. Import a Document
+- Drag and drop `.pdf`, `.md`, `.docx`, or `.txt` files onto the window, click **Import (`导入文档`)**, or open the built-in sample guide from an empty bookshelf.
+
+### 3. Connect Your AI Model (Optional)
+1. Open **Settings (`设置`) → Model API (`模型接口`)**.
+2. Pick a built-in provider (or click **+ Add Provider**) and enter your **Base URL** and **API Key** *(local loopback `Ollama` / `LM Studio` require no key)*.
+3. Click **Fetch Models (`获取模型`)** or enter your **Primary Model** and **Fast Model** IDs, click **Test Connection (`测试连接`)**, then **Save (`保存设置`)**.
+
+---
+
+<a name="shortcuts"></a>
+
+## Keyboard Shortcuts
+
+| Action | Windows / Linux | macOS |
+| :--- | :--- | :--- |
+| Import document | `Ctrl + O` | `⌘ + O` |
+| Toggle left library drawer | `Ctrl + B` | `⌘ + B` |
+| Toggle right Q&A & notes drawer | `Ctrl + L` | `⌘ + L` |
+| Zoom reader viewport | `Ctrl + Mouse Wheel` | `⌘ + Mouse Wheel` |
+| Capture region for vision AI | `Alt + Mouse Drag` | `⌥ + Mouse Drag` |
+| Pan zoomed PDF | `Space + Drag` / `Middle Drag` / `Shift + Wheel` | `Space + Drag` / `Middle Drag` / `Shift + Wheel` |
+| Toggle full screen | `F11` | `⌃ + ⌘ + F` |
+| Open settings | Top bar gear icon | `⌘ + ,` |
+| Dismiss popover / exit capture | `Esc` | `Esc` |
+
+---
+
+<a name="architecture"></a>
+
+## Tech Stack & Architecture
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Desktop Runtime** | Electron 35, electron-vite 3, electron-builder |
+| **Frontend & Rendering** | React 19, TypeScript, Vite 6, `pdfjs-dist`, `marked`, `katex`, `mermaid`, `mammoth`, `lucide-react` |
+| **Local Storage & Search** | Node built-in `node:sqlite` (WAL + FTS5 full-text search & CJK bigram scoring), Electron `safeStorage` |
+
+```text
+MoonBeam/
+├── src/
+│   ├── main/           # Electron main process: SQLite DB, IPC, LLM streaming, web search, settings, asset bundling
+│   ├── preload/        # Context-isolated window.api bridge
+│   ├── shared/         # Shared TypeScript types, model providers, appearance tokens, prompts, highlight colors
+│   └── renderer/src/
+│       ├── components/ # Bookshelf, FlowReader, PdfReader, RightDrawer, SelectionPopover, ReaderDock, SettingsModal
+│       ├── engine/     # docParser, flowVirtualizer, mermaidRenderer, anchorUtils, prompts, readingClock
+│       └── styles/     # Theme tokens, warm-paper typography, PDF, bookshelf, and global styles
+├── tests/              # Automated Node smoke & regression test suite (41 tests)
+├── scripts/            # Icon generation, Linux AppArmor scripts, CI package validation
+└── .github/workflows/  # 4-platform CI build, parallel Ubuntu .deb verification, and tag release pipeline
 ```
 
-#### Three-Tier Progressive Interaction
-
-1. **Lightweight doubts (Inline Popover)**: Click `[译]` or `[释]` for a compact streaming card right beside your cursor; click any blank area to dismiss without ever leaving the line.
-2. **Deep follow-ups (Inline `[问]` or Q&A Drawer `Ctrl + L`)**: Continue multi-turn discussions inside the popover or slide out the Q&A drawer with full-text retrieval and web search support.
-3. **Knowledge capture (One-Click Save Note)**: Save any explanation directly to the passage (with hover preview cards and 8 highlight colors) inside the same window.
-
-<p align="center">
-  <img src="./docs/screenshots/03-note-hover.png" alt="Inline Note Hover Preview" width="90%" /><br />
-  <sub>Hover over any highlight to preview, edit, or recolor anchored notes right beside the original text.</sub>
-</p>
-
-<p align="center">
-  <img src="./docs/screenshots/04-workspace-light.png" alt="MoonBeam Unified Warm-Paper Workspace" width="90%" /><br />
-  <sub>Unified warm-paper workspace featuring the collapsible Document Outline (left) and web-grounded Q&amp;A drawer (right) — synchronized Dark Mode is one click away.</sub>
-</p>
-
 ---
 
-## 5 Extended Learning Barriers Solved
+## Privacy & Local Data
 
-1. **Garbled Math Formulas & Diagrams on Copy**: Hold `Alt + Drag` (or click **框选识别** in the top bar across PDF, Markdown, Word, or TXT) to send a crisp region capture directly to a multimodal model.
-2. **Getting Lost in Long Documents**: Open the Left Drawer (`Ctrl + B`) to generate a collapsible **AI Full-Document Guide (`全文导读`)** mapping core theses, progression logic, and prerequisites.
-3. **Missing External Prerequisites**: Toggle **Web Search** inside the Q&A drawer (supporting **Baidu**, **Custom AI Search**, **DuckDuckGo**, **Tavily**, **Serper**, **Bocha**, and **SearXNG**) to fetch cited background context.
-4. **Disconnected Notes**: Notes anchor bidirectionally to exact flow offsets or normalized PDF coordinates — click any note to jump and flash back to the original passage, or export to Markdown.
-5. **Multi-Format Reading & Flexible Model Choices**: Drag `.pdf`, `.md`, `.docx`, or `.txt` into one unified workspace with **12+ model presets and custom OpenAI-compatible endpoints** (including local **Ollama** and **LM Studio**).
+All imported documents, notes, chat sessions, FTS5 indexes, and reading history are stored exclusively on your machine:
 
----
-
-## Key Capabilities
-
-| Capability | Design & Benefit |
+| Platform | Default Data Directory |
 | :--- | :--- |
-| **Distraction-Free Paper-First Workspace** | Drawers collapsed by default, frameless titlebar, synchronized light and dark warm-paper themes, KaTeX math, and dual PDF layout modes (scroll / paged). |
-| **Zero-Friction Context Asking** | Micro-popover + tiered context assembly + `Alt + Drag` region capture lets you point and ask wherever a doubt appears. |
-| **Balanced Speed, Quality & Cost** | Dual-model routing pairs a fast model for instant word translation with a flagship or vision model for derivations, outlines, and screenshots. |
-| **Unified Multi-Format Base & Anchored Notes** | `.pdf`, `.md`, `.docx`, and `.txt` share one outline, Q&A, and anchored note workflow with one-click `.md` export. |
-| **Local-First Privacy & Desktop Performance** | Built on Electron + `node:sqlite` FTS5 full-text search + OS-backed key storage (`safeStorage`) key encryption, with system tray / Menu Bar minimization. |
+| **Windows** | `%APPDATA%\MoonBeam\` |
+| **macOS** | `~/Library/Application Support/MoonBeam/` |
+| **Linux** | `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` |
 
-<p align="center">
-  <img src="./docs/screenshots/05-settings.png" alt="MoonBeam Settings & Model Presets" width="90%" /><br />
-  <sub>12+ built-in model presets, custom preset saving, customizable system prompts, and pluggable web search engines.</sub>
-</p>
+- Override the location at any time via the `MOONBEAM_DATA_DIR` environment variable.
+- Network requests occur **only** when you explicitly invoke an AI action (sending the relevant context/selection/screenshot to your configured endpoint) or enable **Web Search** (sending the query to your chosen search provider).
 
 ---
 
-## Typical Study Scenarios
+<a name="development"></a>
 
-- **Scenario A · Reading Top-Tier English PDF Papers**: Import a PDF, click **生成脉络** for an architectural overview, select unfamiliar terms for instant `[译]`, use `Alt + Drag` on complex equations or diagrams for symbol-by-symbol breakdown, and save key takeaways as anchored notes.
-- **Scenario B · Learning Open-Source Docs & Markdown Guides**: Drop in `.md` tutorials with KaTeX math and code highlighting, select abstract concepts for contextual `[释]` examples, and continue `[问]` multi-turn follow-ups or toggle web search until clear.
-- **Scenario C · Digesting Long Word / TXT Reports**: Import `.docx` or `.txt` files for clean book-like typography and heading extraction, use the collapsible outline to target key chapters, annotate in place, and export a clean Markdown summary.
+## Development & Building
 
----
-
-## Shortcuts, Download & Build
-
-| Shortcut (Windows / macOS) | Action |
-| :--- | :--- |
-| `Ctrl + B` / `⌘ + B` | Toggle Left Drawer (Outline & Library) |
-| `Ctrl + L` / `⌘ + L` | Toggle Right Drawer (Q&A & Notes) |
-| `Ctrl + O` / `⌘ + O` | Import local document(s) (`PDF` / `MD` / `DOCX` / `TXT`) |
-| `Alt + Drag` / `⌥ + Drag` | Capture a region to translate or explain |
-| `F11` / `⌃ + ⌘ + F` | Toggle fullscreen distraction-free reading |
-| `⌘ + ,` (macOS) | Open Settings |
-| `Esc` | Close settings, popover, hover preview, or capture mode |
-
-### Download or Build
-
-Choose your platform on [GitHub Releases](https://github.com/yelle233/MoonBeam/releases).
-
-| Platform | Package |
-| :--- | :--- |
-| Windows 10/11 x64 | NSIS installer (`.exe`) |
-| macOS Apple Silicon (`arm64`) | `.dmg` or `.zip` for `arm64` |
-| macOS Intel (`x64`) | `.dmg` or `.zip` for `x64` |
-| Ubuntu 22.04 / 24.04 / 26.04 (`amd64`) | `.deb` |
-
-On Ubuntu, run `sudo apt install ./<downloaded-package>.deb` with the downloaded filename. Use `sudo apt purge moonbeam` to remove the package. Closing the window exits by default and can be switched to system tray in **Settings**. If the desktop reserves `Alt + Drag`, use the region capture button in the top bar. Set `ELECTRON_OZONE_PLATFORM_HINT=auto` to enable native Wayland scaling.
-
-To build from source, use Node.js 22 or newer and run the matching command on the target OS.
+Requires **Node.js 22+**.
 
 ```bash
 git clone https://github.com/yelle233/MoonBeam.git
 cd MoonBeam
 npm ci
-npm run dev              # Development mode
-npm run typecheck        # Typecheck
-npm test                 # Smoke tests
-npm run build:win        # Windows x64 .exe
-npm run build:mac:apple  # Apple Silicon .dmg and .zip
-npm run build:mac:intel  # Intel Mac .dmg and .zip
-npm run build:linux      # Ubuntu amd64 .deb
+npm run dev
 ```
 
-Local data lives in `%APPDATA%\MoonBeam\` on Windows, `~/Library/Application Support/MoonBeam/` on macOS, and `~/.config/MoonBeam/` on Linux. Use `MOONBEAM_DATA_DIR` to override the directory.
+### Verification & Platform Packaging
 
-### CI and Releases
+```bash
+npm run typecheck         # TypeScript checks for main, preload, and renderer
+npm test                  # Run smoke & regression test suite
+npm run build             # Build production bundles into out/
 
-Pushes to `dev` or `main` and pull requests targeting either branch run the four platform builds. Download the packages from the workflow run's **Artifacts** section. Each filename ends in the 12-character commit SHA before the extension.
+npm run build:win         # Windows x64 NSIS installer (.exe)
+npm run build:mac:apple   # macOS Apple Silicon (.dmg & .zip)
+npm run build:mac:intel   # macOS Intel x64 (.dmg & .zip)
+npm run build:linux       # Ubuntu/Debian amd64 package (.deb)
+```
 
-For a release, update the version in `package.json` and `package-lock.json`, merge the version commit into `main`, and push the matching `v` tag. For example, use `v1.0.4` for version `1.0.4`. Actions publishes a single GitHub Release after all four builds pass and all six packages are present.
+<details>
+<summary><strong>CI &amp; Release Pipeline Details</strong></summary>
 
-Released under the MIT License.
+- Pushes to `main`, `dev`, or `fix/**` and pull requests targeting `main` or `dev` automatically run `typecheck`, `npm test`, and builds across Windows x64, macOS arm64, macOS x64, and Ubuntu amd64 (with parallel Docker install/AppArmor/purge verification on Ubuntu 22.04, 24.04, and 26.04).
+- To publish a release, bump `version` in `package.json` and `package-lock.json` and push a matching tag (e.g. `v1.0.6`) on `main`. GitHub Actions verifies all 6 platform artifacts before publishing the GitHub Release.
+
+</details>
+
+---
+
+## FAQ
+
+- **Why isn't AI responding even though reading works?** — Check your **Base URL**, **API Key**, and **Model ID** in **Settings → Model API**, then click **Test Connection**. If screenshot recognition fails while text Q&A succeeds, switch your **Primary Model** to a vision-capable model (e.g. `gpt-4o`, `gemini-2.5-flash`, `claude-3-5-sonnet`, `qwen-vl-max`).
+- **Cannot select text in a scanned PDF?** — Use **Capture Region (`框选识别`)** in the top bar (or `Alt + Drag`) to box formulas, tables, or scanned paragraphs for direct vision translation/explanation.
+- **Ubuntu close behavior & uninstall:** — Closing the window quits by default (configurable to minimize-to-tray in **Settings → Web & Window**). Uninstall cleanly with `sudo apt purge moonbeam` (your personal library in `~/.config/MoonBeam/` is preserved).
+
+---
+
+## Contributing & License
+
+Issues, bug reports, and pull requests are welcome! Please run `npm run typecheck && npm test` before submitting a PR.
+
+Licensed under the **MIT License** (see `package.json`).
+
+<sub>Transparency note: Portions of MoonBeam's architecture, UI implementation, and bilingual documentation were developed with AI assistance.</sub>
