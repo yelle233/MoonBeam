@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="site-root" content="/" />
+    <title>页面未找到 — MoonBeam 月光</title>
+    <link rel="icon" type="image/png" href="/assets/icon.png" />
+    <link rel="stylesheet" href="/assets/site.css?v=20261204f" />
+  </head>
+  <body>
+    <header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      
+      <a class="brand-link" href="/index.html">
+        <img src="/assets/icon.png" alt="MoonBeam 图标" />
+        <span>MoonBeam 月光</span>
+      </a>
+    </div>
+    <button type="button" id="searchOpenBtn" class="search-trigger" aria-label="搜索文档">
+      <span class="search-trigger-left">搜索文档</span>
+      <kbd class="search-trigger-key">Ctrl K</kbd>
+    </button>
+    <div class="topbar-right">
+      <nav class="topbar-nav" aria-label="主导航">
+        <a href="/docs/index.html" class="">使用文档</a>
+        <a href="https://github.com/yelle233/MoonBeam/releases" target="_blank" rel="noopener noreferrer">下载</a>
+        <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <button type="button" id="themeToggle" class="theme-icon-btn" title="深色模式" aria-label="深色模式">
+        <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+        <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2" /><path d="M12 20v2" />
+          <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+          <path d="M2 12h2" /><path d="M20 12h2" />
+          <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+    <main class="container" style="padding: 80px 24px; text-align: center;">
+      <div class="card" style="max-width: 540px; margin: 0 auto; padding: 36px 28px;">
+        <span class="card-tag">404</span>
+        <h1 style="margin: 6px 0 12px;">页面未找到</h1>
+        <p style="color: var(--text-secondary); margin-bottom: 24px;">页面不存在或已移动。</p>
+        <div style="display: flex; justify-content: center; gap: 12px; flex-wrap: wrap;">
+          <a class="btn-primary" href="/index.html">返回首页</a>
+          <a class="btn-secondary" href="/docs/index.html">查看文档</a>
+        </div>
+      </div>
+    </main>
+    <footer class="site-footer">
+  <div class="site-footer-inner">
+    <span>© 2026 MoonBeam · MIT License</span>
+    <span>
+      <a href="/docs/index.html">文档总览</a> ·
+      <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> ·
+      <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+    </span>
+  </div>
+</footer>
+    <div id="searchModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="站内文档搜索">
+  <div class="search-dialog">
+    <div class="search-input-row">
+      <span>🔍</span>
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索文档" autocomplete="off" />
+      <button type="button" id="searchCloseBtn" class="icon-btn">Esc</button>
+    </div>
+    <div id="searchResults" class="search-results"></div>
+  </div>
+</div>
+    <script src="/assets/site.js?v=20261204f"></script>
+  </body>
+</html>

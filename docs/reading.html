@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="site-root" content="../" />
+    <meta name="description" content="书架、四种格式、查找与阅读日历" />
+    <title>书架与阅读 — MoonBeam 月光使用文档</title>
+    <link rel="icon" type="image/png" href="../assets/icon.png" />
+    <link rel="stylesheet" href="../assets/site.css?v=20261204f" />
+  </head>
+  <body>
+    <header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      <button type="button" id="mobileMenuBtn" class="icon-btn mobile-menu-btn" aria-label="展开文档目录" aria-expanded="false">☰</button>
+      <a class="brand-link" href="../index.html">
+        <img src="../assets/icon.png" alt="MoonBeam 图标" />
+        <span>MoonBeam 月光</span>
+      </a>
+    </div>
+    <button type="button" id="searchOpenBtn" class="search-trigger" aria-label="搜索文档">
+      <span class="search-trigger-left">搜索文档</span>
+      <kbd class="search-trigger-key">Ctrl K</kbd>
+    </button>
+    <div class="topbar-right">
+      <nav class="topbar-nav" aria-label="主导航">
+        <a href="../docs/index.html" class="active">使用文档</a>
+        <a href="https://github.com/yelle233/MoonBeam/releases" target="_blank" rel="noopener noreferrer">下载</a>
+        <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <button type="button" id="themeToggle" class="theme-icon-btn" title="深色模式" aria-label="深色模式">
+        <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+        <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2" /><path d="M12 20v2" />
+          <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+          <path d="M2 12h2" /><path d="M20 12h2" />
+          <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+    <div id="sidebarScrim" class="sidebar-scrim"></div>
+    <div class="docs-shell">
+      <aside id="docsSidebar" class="docs-sidebar" aria-label="文档章节导航">
+        <section class="sidebar-group">
+  <div class="sidebar-group-static">开始</div>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./index.html">概览</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开始使用</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./quick-start.html">快速开始</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>核心功能</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link active" href="./reading.html">书架与阅读</a>
+<a class="sidebar-link " href="./markdown-syntax.html">Markdown 增强</a>
+<a class="sidebar-link " href="./ai-tutor.html">AI 伴读</a>
+<a class="sidebar-link " href="./notes-and-export.html">笔记与导出</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>配置</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./models-and-search.html">模型与搜索</a>
+<a class="sidebar-link " href="./shortcuts-and-appearance.html">快捷键与外观</a>
+<a class="sidebar-link " href="./privacy-and-faq.html">数据与常见问题</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开发</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./plugins.html">插件开发</a>
+<a class="sidebar-link " href="./development.html">源码构建</a>
+  </div>
+</section>
+      </aside>
+      <main class="docs-main">
+        <article class="paper-article prose">
+          <div class="article-meta">
+            <span class="article-category">核心功能</span>
+            <span>第 02 章</span>
+          </div>
+          <h1>书架与阅读</h1>
+<figure><img src="../assets/screenshots/02-bookshelf.png" alt="MoonBeam 书架" loading="lazy" /><figcaption>MoonBeam 书架</figcaption></figure>
+<h2 id="书架">书架<a class="heading-anchor" href="#书架" aria-label="锚点链接">#</a></h2>
+<div class="feature-grid"><div class="feature-card"><div class="feature-card-title">继续阅读</div><p>一键回到上次位置与进度</p></div><div class="feature-card"><div class="feature-card-title">封面与收藏</div><p>自定义封面，星标常读资料</p></div><div class="feature-card"><div class="feature-card-title">筛选排序</div><p>按格式、收藏、标题与时间筛选</p></div><div class="feature-card"><div class="feature-card-title">干净删除</div><p>同步清理副本、图片与截图</p></div></div>
+<div class="callout callout-note"><div class="callout-title">导入即归档</div><p>文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔记与对话。</p></div>
+<h2 id="支持格式">支持格式<a class="heading-anchor" href="#支持格式" aria-label="锚点链接">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>格式</th><th>扩展名</th><th>特性</th></tr></thead><tbody><tr><td>PDF</td><td><code>.pdf</code></td><td>可选中文本层、书签大纲、后台增量索引</td></tr><tr><td>Markdown</td><td><code>.md</code> <code>.markdown</code></td><td>公式、Mermaid、Callout、图片打包、文档互链</td></tr><tr><td>Word</td><td><code>.docx</code></td><td>保留标题层级，自动生成目录</td></tr><tr><td>纯文本</td><td><code>.txt</code></td><td>自动识别 UTF-8、UTF-16、GBK 等编码</td></tr></tbody></table></div>
+<h2 id="pdf-阅读">PDF 阅读<a class="heading-anchor" href="#pdf-阅读" aria-label="锚点链接">#</a></h2>
+<ul><li><strong>视图</strong>：连续滚动与单页切换，支持适应宽度</li><li><strong>缩放</strong>：<kbd>Ctrl</kbd>+滚轮</li><li><strong>平移</strong>：<kbd>Space</kbd>+拖拽、中键拖拽或 <kbd>Shift</kbd>+滚轮</li><li><strong>大文件</strong>：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑</li></ul>
+<h2 id="长文档">长文档<a class="heading-anchor" href="#长文档" aria-label="锚点链接">#</a></h2>
+<p>Markdown、DOCX、TXT 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。</p>
+<h2 id="文档内查找">文档内查找<a class="heading-anchor" href="#文档内查找" aria-label="锚点链接">#</a></h2>
+<p>按 <kbd>Ctrl</kbd>+<kbd>F</kbd> 查找全文，高亮全部匹配并显示计数，支持上下跳转，<kbd>Esc</kbd> 关闭。</p>
+<h2 id="目录与阅读日历">目录与阅读日历<a class="heading-anchor" href="#目录与阅读日历" aria-label="锚点链接">#</a></h2>
+<ul><li><strong>目录树</strong>：按标题层级折叠展开</li><li><strong>AI 脉络</strong>：一键生成全文导读，超长文档分段汇总</li><li><strong>阅读日历</strong>：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停</li></ul>
+<figure><img src="../assets/screenshots/04-workspace-dark.png" alt="阅读日历" loading="lazy" /><figcaption>阅读日历</figcaption></figure>
+          <nav class="pager" aria-label="章节翻页">
+          <a class="pager-link" href="./quick-start.html"><span class="pager-label">← 上一章</span><span class="pager-title">01 · 快速开始</span></a>
+          <a class="pager-link pager-next" href="./markdown-syntax.html"><span class="pager-label">下一章 →</span><span class="pager-title">03 · Markdown 增强</span></a>
+        </nav>
+        </article>
+      </main>
+      <aside class="docs-toc" aria-label="本页目录">
+        <div class="toc-title">本页目录</div>
+        <ul class="toc-list">
+          <li class="toc-item toc-h2"><a href="#书架">书架</a></li>
+<li class="toc-item toc-h2"><a href="#支持格式">支持格式</a></li>
+<li class="toc-item toc-h2"><a href="#pdf-阅读">PDF 阅读</a></li>
+<li class="toc-item toc-h2"><a href="#长文档">长文档</a></li>
+<li class="toc-item toc-h2"><a href="#文档内查找">文档内查找</a></li>
+<li class="toc-item toc-h2"><a href="#目录与阅读日历">目录与阅读日历</a></li>
+        </ul>
+      </aside>
+    </div>
+    <footer class="site-footer">
+  <div class="site-footer-inner">
+    <span>© 2026 MoonBeam · MIT License</span>
+    <span>
+      <a href="../docs/index.html">文档总览</a> ·
+      <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> ·
+      <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+    </span>
+  </div>
+</footer>
+    <div id="searchModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="站内文档搜索">
+  <div class="search-dialog">
+    <div class="search-input-row">
+      <span>🔍</span>
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索文档" autocomplete="off" />
+      <button type="button" id="searchCloseBtn" class="icon-btn">Esc</button>
+    </div>
+    <div id="searchResults" class="search-results"></div>
+  </div>
+</div>
+    <script src="../assets/site.js?v=20261204f"></script>
+  </body>
+</html>

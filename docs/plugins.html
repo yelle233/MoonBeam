@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="site-root" content="../" />
+    <meta name="description" content="Manifest、权限、API 与发布流程" />
+    <title>插件开发 — MoonBeam 月光使用文档</title>
+    <link rel="icon" type="image/png" href="../assets/icon.png" />
+    <link rel="stylesheet" href="../assets/site.css?v=20261204f" />
+  </head>
+  <body>
+    <header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      <button type="button" id="mobileMenuBtn" class="icon-btn mobile-menu-btn" aria-label="展开文档目录" aria-expanded="false">☰</button>
+      <a class="brand-link" href="../index.html">
+        <img src="../assets/icon.png" alt="MoonBeam 图标" />
+        <span>MoonBeam 月光</span>
+      </a>
+    </div>
+    <button type="button" id="searchOpenBtn" class="search-trigger" aria-label="搜索文档">
+      <span class="search-trigger-left">搜索文档</span>
+      <kbd class="search-trigger-key">Ctrl K</kbd>
+    </button>
+    <div class="topbar-right">
+      <nav class="topbar-nav" aria-label="主导航">
+        <a href="../docs/index.html" class="active">使用文档</a>
+        <a href="https://github.com/yelle233/MoonBeam/releases" target="_blank" rel="noopener noreferrer">下载</a>
+        <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <button type="button" id="themeToggle" class="theme-icon-btn" title="深色模式" aria-label="深色模式">
+        <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+        <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2" /><path d="M12 20v2" />
+          <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+          <path d="M2 12h2" /><path d="M20 12h2" />
+          <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+    <div id="sidebarScrim" class="sidebar-scrim"></div>
+    <div class="docs-shell">
+      <aside id="docsSidebar" class="docs-sidebar" aria-label="文档章节导航">
+        <section class="sidebar-group">
+  <div class="sidebar-group-static">开始</div>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./index.html">概览</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开始使用</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./quick-start.html">快速开始</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>核心功能</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./reading.html">书架与阅读</a>
+<a class="sidebar-link " href="./markdown-syntax.html">Markdown 增强</a>
+<a class="sidebar-link " href="./ai-tutor.html">AI 伴读</a>
+<a class="sidebar-link " href="./notes-and-export.html">笔记与导出</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>配置</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./models-and-search.html">模型与搜索</a>
+<a class="sidebar-link " href="./shortcuts-and-appearance.html">快捷键与外观</a>
+<a class="sidebar-link " href="./privacy-and-faq.html">数据与常见问题</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开发</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link active" href="./plugins.html">插件开发</a>
+<a class="sidebar-link " href="./development.html">源码构建</a>
+  </div>
+</section>
+      </aside>
+      <main class="docs-main">
+        <article class="paper-article prose">
+          <div class="article-meta">
+            <span class="article-category">开发</span>
+            <span>第 09 章</span>
+          </div>
+          <h1>插件开发</h1>
+<p>插件由 <code>manifest.json</code>、<code>main.js</code> 与可选的 <code>styles.css</code> 组成，打包为 <code>.zip</code> 即可分发。</p>
+<div class="feature-grid"><div class="feature-card"><div class="feature-card-title">最小权限</div><p>只能调用已声明的能力</p></div><div class="feature-card"><div class="feature-card-title">密钥隔离</div><p>无法读取 API Key，AI 请求由宿主代理</p></div><div class="feature-card"><div class="feature-card-title">免跨域请求</div><p>网络请求经宿主转发</p></div><div class="feature-card"><div class="feature-card-title">HTML 净化</div><p>插件输出的 HTML 自动过滤脚本</p></div></div>
+<h2 id="目录结构">目录结构<a class="heading-anchor" href="#目录结构" aria-label="锚点链接">#</a></h2>
+<div class="code-block"><div class="code-header"><span>text</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>my-plugin/
+├── manifest.json   # 元数据与权限
+├── main.js         # 入口脚本
+└── styles.css      # 可选样式</code></pre></div>
+<h2 id="manifestjson">manifest.json<a class="heading-anchor" href="#manifestjson" aria-label="锚点链接">#</a></h2>
+<div class="code-block"><div class="code-header"><span>json</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>{
+  &quot;id&quot;: &quot;my-vocab-helper&quot;,
+  &quot;name&quot;: &quot;生词速查&quot;,
+  &quot;version&quot;: &quot;1.0.0&quot;,
+  &quot;description&quot;: &quot;划词生成释义与例句卡片&quot;,
+  &quot;author&quot;: &quot;your-github-id&quot;,
+  &quot;minAppVersion&quot;: &quot;1.0.4&quot;,
+  &quot;isDesktopOnly&quot;: false,
+  &quot;main&quot;: &quot;main.js&quot;,
+  &quot;styles&quot;: &quot;styles.css&quot;,
+  &quot;permissions&quot;: [&quot;ui:popover&quot;, &quot;ui:styles&quot;, &quot;ai:chat&quot;]
+}</code></pre></div>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>必填</th><th>说明</th></tr></thead><tbody><tr><td><code>id</code></td><td>是</td><td>唯一标识，2–63 位小写字母、数字、<code>.</code> <code>_</code> <code>-</code></td></tr><tr><td><code>name</code></td><td>是</td><td>显示名称</td></tr><tr><td><code>version</code></td><td>是</td><td>语义化版本</td></tr><tr><td><code>description</code></td><td>是</td><td>简短描述</td></tr><tr><td><code>author</code></td><td>是</td><td>作者或 GitHub 用户名</td></tr><tr><td><code>permissions</code></td><td>是</td><td>权限数组</td></tr><tr><td><code>minAppVersion</code></td><td>否</td><td>最低兼容版本</td></tr><tr><td><code>isDesktopOnly</code></td><td>否</td><td>仅桌面端可用</td></tr><tr><td><code>main</code></td><td>否</td><td>入口路径，默认 <code>main.js</code></td></tr><tr><td><code>styles</code></td><td>否</td><td>样式文件路径</td></tr><tr><td><code>homepage</code></td><td>否</td><td>主页或仓库地址</td></tr></tbody></table></div>
+<h2 id="权限">权限<a class="heading-anchor" href="#权限" aria-label="锚点链接">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>权限</th><th>能力</th></tr></thead><tbody><tr><td><code>ui:popover</code></td><td>划词与框选浮窗按钮</td></tr><tr><td><code>ui:panel</code></td><td>右侧栏或设置面板</td></tr><tr><td><code>ui:styles</code></td><td>注入 <code>styles.css</code></td></tr><tr><td><code>ui:commands</code></td><td>注册命令</td></tr><tr><td><code>markdown:transform</code></td><td>Markdown 预处理、代码块渲染、HTML 后处理</td></tr><tr><td><code>notes:export</code></td><td>自定义笔记导出格式</td></tr><tr><td><code>network:fetch</code></td><td>宿主代理网络请求</td></tr><tr><td><code>ai:chat</code></td><td>宿主代理模型补全</td></tr></tbody></table></div>
+<h2 id="api">API<a class="heading-anchor" href="#api" aria-label="锚点链接">#</a></h2>
+<p><code>main.js</code> 导出 <code>onload(ctx)</code> 与可选的 <code>onunload()</code>。</p>
+<h3 id="扩展点">扩展点<a class="heading-anchor" href="#扩展点" aria-label="锚点链接">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>方法</th><th>权限</th><th>参数</th></tr></thead><tbody><tr><td><code>ctx.registerPopoverAction(def)</code></td><td><code>ui:popover</code></td><td><code>id</code> <code>label</code> <code>badge</code> <code>when</code> <code>onTrigger</code></td></tr><tr><td><code>ctx.registerPanel(def)</code></td><td><code>ui:panel</code></td><td><code>id</code> <code>title</code> <code>placement</code> <code>render</code></td></tr><tr><td><code>ctx.registerMarkdownPreprocessor(fn)</code></td><td><code>markdown:transform</code></td><td><code>(markdown) =&gt; string</code></td></tr><tr><td><code>ctx.registerCodeBlockRenderer(def)</code></td><td><code>markdown:transform</code></td><td><code>lang</code> <code>render</code></td></tr><tr><td><code>ctx.registerHtmlPostprocessor(fn)</code></td><td><code>markdown:transform</code></td><td><code>(html) =&gt; string</code></td></tr><tr><td><code>ctx.registerNoteExporter(def)</code></td><td><code>notes:export</code></td><td><code>id</code> <code>label</code> <code>extension</code> <code>format</code></td></tr><tr><td><code>ctx.registerCommand(def)</code></td><td><code>ui:commands</code></td><td><code>id</code> <code>title</code> <code>run</code></td></tr></tbody></table></div>
+<p><code>onTrigger(input)</code> 接收 <code>{ kind, quote, docId, docTitle, surroundingText }</code>，返回字符串或 <code>{ title, markdown }</code>。<code>render(container, host)</code> 中的 <code>host</code> 提供 <code>getActiveDoc()</code>、<code>getNotes()</code>、<code>showToast(msg)</code>。</p>
+<h3 id="宿主能力">宿主能力<a class="heading-anchor" href="#宿主能力" aria-label="锚点链接">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>方法</th><th>权限</th><th>返回</th></tr></thead><tbody><tr><td><code>ctx.storage.get()</code> / <code>ctx.storage.set(data)</code></td><td>—</td><td>插件私有配置</td></tr><tr><td><code>ctx.http.fetch(url, init)</code></td><td><code>network:fetch</code></td><td><code>{ ok, status, body, error }</code></td></tr><tr><td><code>ctx.ai.complete(prompt, options)</code></td><td><code>ai:chat</code></td><td><code>{ ok, text, error }</code></td></tr><tr><td><code>ctx.ui.showToast(msg)</code></td><td>—</td><td>轻提示</td></tr><tr><td><code>ctx.utils.escapeHtml(text)</code></td><td>—</td><td>转义后的字符串</td></tr></tbody></table></div>
+<p><code>ctx.ai.complete</code> 的 <code>options</code> 支持 <code>systemPrompt</code> 与 <code>useFastModel</code>。</p>
+<h3 id="主题变量">主题变量<a class="heading-anchor" href="#主题变量" aria-label="锚点链接">#</a></h3>
+<ul><li><strong>背景</strong>：<code>--bg-app</code> <code>--bg-paper</code> <code>--bg-elevated</code> <code>--bg-muted</code> <code>--bg-hover</code></li><li><strong>文字</strong>：<code>--text-primary</code> <code>--text-secondary</code> <code>--text-muted</code></li><li><strong>强调与边框</strong>：<code>--accent</code> <code>--accent-soft</code> <code>--accent-ring</code> <code>--accent-text</code> <code>--border-subtle</code> <code>--border-strong</code> <code>--danger</code></li></ul>
+<h2 id="示例">示例<a class="heading-anchor" href="#示例" aria-label="锚点链接">#</a></h2>
+<div class="code-block"><div class="code-header"><span>js</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>module.exports = {
+  onload(ctx) {
+    ctx.registerPopoverAction({
+      id: 'lookup',
+      label: '速查',
+      badge: '查',
+      when: (input) =&gt; input.kind === 'text' &amp;&amp; input.quote.length &lt;= 80,
+      async onTrigger(input) {
+        const res = await ctx.ai.complete(
+          `请给出「${input.quote}」的中文释义、常见搭配及 1 个双语例句。`,
+          { useFastModel: true }
+        )
+        return res.ok
+          ? { title: '生词卡片', markdown: res.text || '' }
+          : { title: '查询失败', markdown: res.error || '请检查模型设置' }
+      }
+    })
+  }
+}</code></pre></div>
+<p>完整示例见 <a href="https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin" target="_blank" rel="noopener noreferrer">reading-companion-plugin</a>。</p>
+<h2 id="安装调试">安装调试<a class="heading-anchor" href="#安装调试" aria-label="锚点链接">#</a></h2>
+<ol class="steps"><li class="step-item"><div class="step-title">打包</div><p>将 <code>manifest.json</code>、<code>main.js</code>、<code>styles.css</code> 压缩为 <code>.zip</code></p></li><li class="step-item"><div class="step-title">安装</div><p>「设置 → 插件市场 → 本地安装」选择压缩包</p></li><li class="step-item"><div class="step-title">启用</div><p>打开插件开关，点击 <strong>保存</strong> 生效</p></li></ol>
+<h2 id="发布到插件市场">发布到插件市场<a class="heading-anchor" href="#发布到插件市场" aria-label="锚点链接">#</a></h2>
+<p>索引仓库：<a href="https://github.com/yelle233/MoonBeam-Plugins" target="_blank" rel="noopener noreferrer">MoonBeam-Plugins</a>，无需向主仓库提交代码。</p>
+<ol class="steps"><li class="step-item"><div class="step-title">发布仓库</div><p>推送到公开 GitHub 仓库，推荐在 Releases 附带 <code>.zip</code></p></li><li class="step-item"><div class="step-title">直装自测</div><p>「社区市场」输入 <code>owner/repo</code>，点击 <strong>仓库安装</strong></p></li><li class="step-item"><div class="step-title">提交收录</div><p>点击 <strong>提交插件</strong>，填写仓库地址</p></li><li class="step-item"><div class="step-title">自动上架</div><p>校验通过后自动发起 PR，合并后每 6 小时同步版本与下载地址</p></li></ol>
+          <nav class="pager" aria-label="章节翻页">
+          <a class="pager-link" href="./privacy-and-faq.html"><span class="pager-label">← 上一章</span><span class="pager-title">08 · 数据与常见问题</span></a>
+          <a class="pager-link pager-next" href="./development.html"><span class="pager-label">下一章 →</span><span class="pager-title">10 · 源码构建</span></a>
+        </nav>
+        </article>
+      </main>
+      <aside class="docs-toc" aria-label="本页目录">
+        <div class="toc-title">本页目录</div>
+        <ul class="toc-list">
+          <li class="toc-item toc-h2"><a href="#目录结构">目录结构</a></li>
+<li class="toc-item toc-h2"><a href="#manifestjson">manifest.json</a></li>
+<li class="toc-item toc-h2"><a href="#权限">权限</a></li>
+<li class="toc-item toc-h2"><a href="#api">API</a></li>
+<li class="toc-item toc-h3"><a href="#扩展点">扩展点</a></li>
+<li class="toc-item toc-h3"><a href="#宿主能力">宿主能力</a></li>
+<li class="toc-item toc-h3"><a href="#主题变量">主题变量</a></li>
+<li class="toc-item toc-h2"><a href="#示例">示例</a></li>
+<li class="toc-item toc-h2"><a href="#安装调试">安装调试</a></li>
+<li class="toc-item toc-h2"><a href="#发布到插件市场">发布到插件市场</a></li>
+        </ul>
+      </aside>
+    </div>
+    <footer class="site-footer">
+  <div class="site-footer-inner">
+    <span>© 2026 MoonBeam · MIT License</span>
+    <span>
+      <a href="../docs/index.html">文档总览</a> ·
+      <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> ·
+      <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+    </span>
+  </div>
+</footer>
+    <div id="searchModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="站内文档搜索">
+  <div class="search-dialog">
+    <div class="search-input-row">
+      <span>🔍</span>
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索文档" autocomplete="off" />
+      <button type="button" id="searchCloseBtn" class="icon-btn">Esc</button>
+    </div>
+    <div id="searchResults" class="search-results"></div>
+  </div>
+</div>
+    <script src="../assets/site.js?v=20261204f"></script>
+  </body>
+</html>

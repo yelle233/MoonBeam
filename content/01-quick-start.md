@@ -1,0 +1,45 @@
+# 快速开始
+
+本地优先的 AI 精读工作空间。阅读、批注与导出全部离线可用，AI 功能按需接入。
+
+![MoonBeam 阅读界面](../assets/screenshots/01-overview-light.png)
+
+## 下载安装
+
+前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。
+
+| 平台 | 架构 | 安装包 |
+| :--- | :--- | :--- |
+| Windows 10 / 11 | `x64` | `.exe` |
+| macOS | Apple Silicon `arm64` | `.dmg` / `.zip` |
+| macOS | Intel `x64` | `.dmg` / `.zip` |
+| Ubuntu 22.04 / 24.04 / 26.04 | `amd64` | `.deb` |
+| Android | — | 开发中 |
+
+### macOS 提示「已损坏」
+
+先在「系统设置 → 隐私与安全性」点击「仍要打开」，无效时执行：
+
+```bash
+xattr -cr /Applications/MoonBeam.app
+```
+
+### Ubuntu 安装与卸载
+
+```bash
+sudo apt install ./MoonBeam-*-linux-amd64.deb   # 安装
+sudo apt purge moonbeam                          # 卸载，保留个人数据
+```
+
+## 三步上手
+
+:::steps
+- **导入文档** | 拖入窗口或按 <kbd>Ctrl</kbd>+<kbd>O</kbd>，支持 PDF、Markdown、DOCX、TXT
+- **划词或框选** | 选中文字弹出 译 / 释 / 记 / 问，按住 <kbd>Alt</kbd> 拖拽框选公式与图表
+- **接入模型** | 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存
+:::
+
+macOS 下 <kbd>Ctrl</kbd> 对应 <kbd>⌘</kbd>，<kbd>Alt</kbd> 对应 <kbd>⌥</kbd>。
+
+> [!tip] 本地模型免密钥
+> 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search.html)。

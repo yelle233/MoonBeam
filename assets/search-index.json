@@ -1,0 +1,546 @@
+[
+  {
+    "title": "快速开始",
+    "category": "01 · 开始使用",
+    "section": "",
+    "url": "docs/quick-start.html",
+    "summary": "安装、导入与接入模型",
+    "text": " 本地优先的 AI 精读工作空间。阅读、批注与导出全部离线可用，AI 功能按需接入。 MoonBeam 阅读界面 下载安装 前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 安装包 Windows 10 / 11 `x64` `.exe` macOS Apple Silicon `arm64` `.dmg` / `.zip` macOS Intel `x64` `.dmg` / `.zip` Ubuntu 22.04 / 24.04 / 26.04 `amd64` `.deb` Android — 开发中 macOS 提示「已损坏」 先在「系统设置 → 隐私与安全性」点击「仍要打开」，无效时执行： xattr -cr /Applications/MoonBeam.app Ubuntu 安装与卸载 sudo apt install ./MoonBeam-*-linux-amd64.deb # 安装 sudo apt purge moonbeam # 卸载，保留个人数据 三步上手 导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search.html)。"
+  },
+  {
+    "title": "快速开始",
+    "category": "01 · 开始使用",
+    "section": "下载安装",
+    "url": "docs/quick-start.html#下载安装",
+    "summary": "前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 安装包 Windows 10 / 11 `x64` `.exe` macO",
+    "text": "前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 安装包 Windows 10 / 11 `x64` `.exe` macOS Apple Silicon `arm64` `.dmg` / `.zip` macOS Intel `x64` `.dmg` / `.zip` Ubuntu 22.04 / 24.04 / 26.04 `amd64` `.deb` Android — 开发中"
+  },
+  {
+    "title": "快速开始",
+    "category": "01 · 开始使用",
+    "section": "macOS 提示「已损坏」",
+    "url": "docs/quick-start.html#macos-提示已损坏",
+    "summary": "先在「系统设置 → 隐私与安全性」点击「仍要打开」，无效时执行： xattr -cr /Applications/MoonBeam.app",
+    "text": "先在「系统设置 → 隐私与安全性」点击「仍要打开」，无效时执行： xattr -cr /Applications/MoonBeam.app"
+  },
+  {
+    "title": "快速开始",
+    "category": "01 · 开始使用",
+    "section": "Ubuntu 安装与卸载",
+    "url": "docs/quick-start.html#ubuntu-安装与卸载",
+    "summary": "sudo apt install ./MoonBeam-*-linux-amd64.deb # 安装 sudo apt purge moonbeam # 卸载，保留个人数据",
+    "text": "sudo apt install ./MoonBeam-*-linux-amd64.deb # 安装 sudo apt purge moonbeam # 卸载，保留个人数据"
+  },
+  {
+    "title": "快速开始",
+    "category": "01 · 开始使用",
+    "section": "三步上手",
+    "url": "docs/quick-start.html#三步上手",
+    "summary": "导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key",
+    "text": "导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search.html)。"
+  },
+  {
+    "title": "书架与阅读",
+    "category": "02 · 核心功能",
+    "section": "",
+    "url": "docs/reading.html",
+    "summary": "书架、四种格式、查找与阅读日历",
+    "text": " MoonBeam 书架 书架 继续阅读 一键回到上次位置与进度 封面与收藏 自定义封面，星标常读资料 筛选排序 按格式、收藏、标题与时间筛选 干净删除 同步清理副本、图片与截图 导入即归档 文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔记与对话。 支持格式 格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成目录 纯文本 `.txt` 自动识别 UTF-8、UTF-16、GBK 等编码 PDF 阅读 **视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮 **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑 长文档 Markdown、DOCX、TXT 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。 文档内查找 按 Ctrl+F 查找全文，高亮全部匹配并显示计数，支持上下跳转，Esc 关闭。 目录与阅读日历 **目录树**：按标题层级折叠展开 **AI 脉络**：一键生成全文导读，超长文档分段汇总 **阅读日历**：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停 阅读日历"
+  },
+  {
+    "title": "书架与阅读",
+    "category": "02 · 核心功能",
+    "section": "书架",
+    "url": "docs/reading.html#书架",
+    "summary": "继续阅读 一键回到上次位置与进度 封面与收藏 自定义封面，星标常读资料 筛选排序 按格式、收藏、标题与时间筛选 干净删除 同步清理副本、图片与截图 导入即归档 文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔",
+    "text": "继续阅读 一键回到上次位置与进度 封面与收藏 自定义封面，星标常读资料 筛选排序 按格式、收藏、标题与时间筛选 干净删除 同步清理副本、图片与截图 导入即归档 文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔记与对话。"
+  },
+  {
+    "title": "书架与阅读",
+    "category": "02 · 核心功能",
+    "section": "支持格式",
+    "url": "docs/reading.html#支持格式",
+    "summary": "格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成",
+    "text": "格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成目录 纯文本 `.txt` 自动识别 UTF-8、UTF-16、GBK 等编码"
+  },
+  {
+    "title": "书架与阅读",
+    "category": "02 · 核心功能",
+    "section": "PDF 阅读",
+    "url": "docs/reading.html#pdf-阅读",
+    "summary": "**视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮 **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑",
+    "text": "**视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮 **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑"
+  },
+  {
+    "title": "书架与阅读",
+    "category": "02 · 核心功能",
+    "section": "长文档",
+    "url": "docs/reading.html#长文档",
+    "summary": "Markdown、DOCX、TXT 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。",
+    "text": "Markdown、DOCX、TXT 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。"
+  },
+  {
+    "title": "书架与阅读",
+    "category": "02 · 核心功能",
+    "section": "文档内查找",
+    "url": "docs/reading.html#文档内查找",
+    "summary": "按 Ctrl+F 查找全文，高亮全部匹配并显示计数，支持上下跳转，Esc 关闭。",
+    "text": "按 Ctrl+F 查找全文，高亮全部匹配并显示计数，支持上下跳转，Esc 关闭。"
+  },
+  {
+    "title": "书架与阅读",
+    "category": "02 · 核心功能",
+    "section": "目录与阅读日历",
+    "url": "docs/reading.html#目录与阅读日历",
+    "summary": "**目录树**：按标题层级折叠展开 **AI 脉络**：一键生成全文导读，超长文档分段汇总 **阅读日历**：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停 阅读日历",
+    "text": "**目录树**：按标题层级折叠展开 **AI 脉络**：一键生成全文导读，超长文档分段汇总 **阅读日历**：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停 阅读日历"
+  },
+  {
+    "title": "Markdown 增强",
+    "category": "03 · 核心功能",
+    "section": "",
+    "url": "docs/markdown-syntax.html",
+    "summary": "图片打包、文档互链、公式与图表",
+    "text": "本地图片打包 导入时自动收集引用的本地图片并归档，离线打开不裂图。 写法 示例 标准语法 `![图](./img.png)` 参考链接 `[id]: ./img.png` HTML `<img src=\"./img.png\">` Obsidian 嵌入 `![[img.png]]` 支持中文与空格路径，自动跳过代码块与网络图片，删除文档时一并清理。 文档互链 链接指向另一个本地 `.md` 时，导入会自动收录被引用的文档，点击即可在 MoonBeam 内打开。 写法 效果 `[第二章](./chapter-2.md)` 打开另一篇本地文档 `[[#概述]]` 跳转到本文标题 `[跳转](#anchor)` 标准页内锚点 `[[其他笔记]]` 标记为跨文档引用 双链支持 `[[#标题|别名]]` 自定义显示文字。 数学公式 KaTeX 渲染。公式内的 `_` 与 `*` 不会被误解析，`$100` 这类价格文本不会触发公式。 行内：$e^{i\\pi} + 1 = 0$ $$ \\text{Attention}(Q, K, V) = \\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V $$ Callout 兼容 Obsidian 与 GitHub 语法，`-` 默认折叠，`+` 默认展开。 > [!tip] 实用技巧 > 按住 Alt 拖拽可框选公式。 > [!example]- 推导过程 > 默认折叠的内容。 支持 `note` `tip` `info` `example` `warning` `caution` `important` `question`。 Mermaid 图表 ```mermaid flowchart LR A[导入] --> B{遇到卡点} B -- 文字 --> C[划词] B -- 图表 --> D[框选] ``` 支持流程图、时序图、状态图、类图与 ER 图，随深浅主题自动配色。 中文加粗 修复标点与全角字符相邻时加粗失效的问题。 写法 效果 `**“重要概念”**的说明` **“重要概念”**的说明 `参考**（附录 A）**内容` 参考**（附录 A）**内容"
+  },
+  {
+    "title": "Markdown 增强",
+    "category": "03 · 核心功能",
+    "section": "本地图片打包",
+    "url": "docs/markdown-syntax.html#本地图片打包",
+    "summary": "导入时自动收集引用的本地图片并归档，离线打开不裂图。 写法 示例 标准语法 `![图](./img.png)` 参考链接 `[id]: ./img.png` HTML `<img src=\"./img.png\">` Obsidian 嵌入 ",
+    "text": "导入时自动收集引用的本地图片并归档，离线打开不裂图。 写法 示例 标准语法 `![图](./img.png)` 参考链接 `[id]: ./img.png` HTML `<img src=\"./img.png\">` Obsidian 嵌入 `![[img.png]]` 支持中文与空格路径，自动跳过代码块与网络图片，删除文档时一并清理。"
+  },
+  {
+    "title": "Markdown 增强",
+    "category": "03 · 核心功能",
+    "section": "文档互链",
+    "url": "docs/markdown-syntax.html#文档互链",
+    "summary": "链接指向另一个本地 `.md` 时，导入会自动收录被引用的文档，点击即可在 MoonBeam 内打开。 写法 效果 `[第二章](./chapter-2.md)` 打开另一篇本地文档 `[[#概述]]` 跳转到本文标题 `[跳转](#anc",
+    "text": "链接指向另一个本地 `.md` 时，导入会自动收录被引用的文档，点击即可在 MoonBeam 内打开。 写法 效果 `[第二章](./chapter-2.md)` 打开另一篇本地文档 `[[#概述]]` 跳转到本文标题 `[跳转](#anchor)` 标准页内锚点 `[[其他笔记]]` 标记为跨文档引用 双链支持 `[[#标题|别名]]` 自定义显示文字。"
+  },
+  {
+    "title": "Markdown 增强",
+    "category": "03 · 核心功能",
+    "section": "数学公式",
+    "url": "docs/markdown-syntax.html#数学公式",
+    "summary": "KaTeX 渲染。公式内的 `_` 与 `*` 不会被误解析，`$100` 这类价格文本不会触发公式。 行内：$e^{i\\pi} + 1 = 0$ $$ \\text{Attention}(Q, K, V) = \\text{softmax}\\",
+    "text": "KaTeX 渲染。公式内的 `_` 与 `*` 不会被误解析，`$100` 这类价格文本不会触发公式。 行内：$e^{i\\pi} + 1 = 0$ $$ \\text{Attention}(Q, K, V) = \\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V $$"
+  },
+  {
+    "title": "Markdown 增强",
+    "category": "03 · 核心功能",
+    "section": "Callout",
+    "url": "docs/markdown-syntax.html#callout",
+    "summary": "兼容 Obsidian 与 GitHub 语法，`-` 默认折叠，`+` 默认展开。 > [!tip] 实用技巧 > 按住 Alt 拖拽可框选公式。 > [!example]- 推导过程 > 默认折叠的内容。 支持 `note` `tip`",
+    "text": "兼容 Obsidian 与 GitHub 语法，`-` 默认折叠，`+` 默认展开。 > [!tip] 实用技巧 > 按住 Alt 拖拽可框选公式。 > [!example]- 推导过程 > 默认折叠的内容。 支持 `note` `tip` `info` `example` `warning` `caution` `important` `question`。"
+  },
+  {
+    "title": "Markdown 增强",
+    "category": "03 · 核心功能",
+    "section": "Mermaid 图表",
+    "url": "docs/markdown-syntax.html#mermaid-图表",
+    "summary": "```mermaid flowchart LR A[导入] --> B{遇到卡点} B -- 文字 --> C[划词] B -- 图表 --> D[框选] ``` 支持流程图、时序图、状态图、类图与 ER 图，随深浅主题自动配色。",
+    "text": "```mermaid flowchart LR A[导入] --> B{遇到卡点} B -- 文字 --> C[划词] B -- 图表 --> D[框选] ``` 支持流程图、时序图、状态图、类图与 ER 图，随深浅主题自动配色。"
+  },
+  {
+    "title": "Markdown 增强",
+    "category": "03 · 核心功能",
+    "section": "中文加粗",
+    "url": "docs/markdown-syntax.html#中文加粗",
+    "summary": "修复标点与全角字符相邻时加粗失效的问题。 写法 效果 `**“重要概念”**的说明` **“重要概念”**的说明 `参考**（附录 A）**内容` 参考**（附录 A）**内容",
+    "text": "修复标点与全角字符相邻时加粗失效的问题。 写法 效果 `**“重要概念”**的说明` **“重要概念”**的说明 `参考**（附录 A）**内容` 参考**（附录 A）**内容"
+  },
+  {
+    "title": "AI 伴读",
+    "category": "04 · 核心功能",
+    "section": "",
+    "url": "docs/ai-tutor.html",
+    "summary": "划词气泡、框选识图与多会话问答",
+    "text": "划词气泡 划词气泡 按钮 作用 模型 **译** 翻译选区 快速模型 **释** 结合上下文解释 主力模型 **记** 保存为锚定笔记 — **问** 带入右侧会话继续追问 主力模型 框选识图 框选 按住 Alt 拖拽，或点击顶栏「框选识别」 选择动作 识图解释、识别翻译、保存为图片笔记或带入问答 视觉模型作答 优先使用单独设置的视觉模型，未设置时沿用主力模型 适用于公式、图表、伪代码截图与扫描版 PDF。 多会话问答 按 Ctrl+L 打开右侧栏。 多会话问答 多会话 每篇文档可建多个主题会话，支持归档与恢复 原文溯源 回答附带 `[原文 N]` 引用，点击跳回原文 前缀缓存 多轮追问复用缓存，显示输入、命中与输出 Token 联网搜索 一键开启，回答附带网页来源 上下文策略 模式 适用 方式 全文 中短篇文档 完整原文作为稳定前缀 检索 长书与大 PDF 文档骨架、全文检索与当前页周边原文 会话安全 文档内容变更后旧会话自动只读。生成中切换文档或删除会话会立即中止请求。"
+  },
+  {
+    "title": "AI 伴读",
+    "category": "04 · 核心功能",
+    "section": "划词气泡",
+    "url": "docs/ai-tutor.html#划词气泡",
+    "summary": "划词气泡 按钮 作用 模型 **译** 翻译选区 快速模型 **释** 结合上下文解释 主力模型 **记** 保存为锚定笔记 — **问** 带入右侧会话继续追问 主力模型",
+    "text": "划词气泡 按钮 作用 模型 **译** 翻译选区 快速模型 **释** 结合上下文解释 主力模型 **记** 保存为锚定笔记 — **问** 带入右侧会话继续追问 主力模型"
+  },
+  {
+    "title": "AI 伴读",
+    "category": "04 · 核心功能",
+    "section": "框选识图",
+    "url": "docs/ai-tutor.html#框选识图",
+    "summary": "框选 按住 Alt 拖拽，或点击顶栏「框选识别」 选择动作 识图解释、识别翻译、保存为图片笔记或带入问答 视觉模型作答 优先使用单独设置的视觉模型，未设置时沿用主力模型 适用于公式、图表、伪代码截图与扫描版 PDF。",
+    "text": "框选 按住 Alt 拖拽，或点击顶栏「框选识别」 选择动作 识图解释、识别翻译、保存为图片笔记或带入问答 视觉模型作答 优先使用单独设置的视觉模型，未设置时沿用主力模型 适用于公式、图表、伪代码截图与扫描版 PDF。"
+  },
+  {
+    "title": "AI 伴读",
+    "category": "04 · 核心功能",
+    "section": "多会话问答",
+    "url": "docs/ai-tutor.html#多会话问答",
+    "summary": "按 Ctrl+L 打开右侧栏。 多会话问答 多会话 每篇文档可建多个主题会话，支持归档与恢复 原文溯源 回答附带 `[原文 N]` 引用，点击跳回原文 前缀缓存 多轮追问复用缓存，显示输入、命中与输出 Token 联网搜索 一键开启，回答附",
+    "text": "按 Ctrl+L 打开右侧栏。 多会话问答 多会话 每篇文档可建多个主题会话，支持归档与恢复 原文溯源 回答附带 `[原文 N]` 引用，点击跳回原文 前缀缓存 多轮追问复用缓存，显示输入、命中与输出 Token 联网搜索 一键开启，回答附带网页来源"
+  },
+  {
+    "title": "AI 伴读",
+    "category": "04 · 核心功能",
+    "section": "上下文策略",
+    "url": "docs/ai-tutor.html#上下文策略",
+    "summary": "模式 适用 方式 全文 中短篇文档 完整原文作为稳定前缀 检索 长书与大 PDF 文档骨架、全文检索与当前页周边原文 会话安全 文档内容变更后旧会话自动只读。生成中切换文档或删除会话会立即中止请求。",
+    "text": "模式 适用 方式 全文 中短篇文档 完整原文作为稳定前缀 检索 长书与大 PDF 文档骨架、全文检索与当前页周边原文 会话安全 文档内容变更后旧会话自动只读。生成中切换文档或删除会话会立即中止请求。"
+  },
+  {
+    "title": "笔记与导出",
+    "category": "05 · 核心功能",
+    "section": "",
+    "url": "docs/notes-and-export.html",
+    "summary": "锚定标注、悬停编辑与 Markdown 导出",
+    "text": " 笔记悬停卡片 标注样式 选中文字或框选区域后点击 **记**。 高亮 半透明色带，适合定义与论点 下划线 轻量线条，适合整段重点 颜色 建议用途 琥珀黄 核心结论 竹叶青 示例与数据 晴空蓝 术语定义 珊瑚红 疑问待查 丁香紫 方法框架 松石青 实现细节 落日橙 对比与警示 水墨灰 一般备忘 悬停编辑 鼠标悬停高亮即可预览笔记，支持 Markdown 与公式渲染，可直接换色、切换样式、编辑或删除。 精准回跳 点击右侧笔记即回到原文并闪烁定位。PDF 按页码与坐标锚定，流式文档按段落偏移与上下文指纹锚定，跨段落划词与未渲染段落同样精准。 导出 Markdown 打开笔记页 右侧栏切换到「笔记」 点击导出 默认文件名为 `文档名-MoonBeam-notes.md` 直接使用 包含出处、原文摘录与批注，截图自动随附，可导入 Obsidian、Typora、Notion"
+  },
+  {
+    "title": "笔记与导出",
+    "category": "05 · 核心功能",
+    "section": "标注样式",
+    "url": "docs/notes-and-export.html#标注样式",
+    "summary": "选中文字或框选区域后点击 **记**。 高亮 半透明色带，适合定义与论点 下划线 轻量线条，适合整段重点 颜色 建议用途 琥珀黄 核心结论 竹叶青 示例与数据 晴空蓝 术语定义 珊瑚红 疑问待查 丁香紫 方法框架 松石青 实现细节 落日橙 ",
+    "text": "选中文字或框选区域后点击 **记**。 高亮 半透明色带，适合定义与论点 下划线 轻量线条，适合整段重点 颜色 建议用途 琥珀黄 核心结论 竹叶青 示例与数据 晴空蓝 术语定义 珊瑚红 疑问待查 丁香紫 方法框架 松石青 实现细节 落日橙 对比与警示 水墨灰 一般备忘"
+  },
+  {
+    "title": "笔记与导出",
+    "category": "05 · 核心功能",
+    "section": "悬停编辑",
+    "url": "docs/notes-and-export.html#悬停编辑",
+    "summary": "鼠标悬停高亮即可预览笔记，支持 Markdown 与公式渲染，可直接换色、切换样式、编辑或删除。",
+    "text": "鼠标悬停高亮即可预览笔记，支持 Markdown 与公式渲染，可直接换色、切换样式、编辑或删除。"
+  },
+  {
+    "title": "笔记与导出",
+    "category": "05 · 核心功能",
+    "section": "精准回跳",
+    "url": "docs/notes-and-export.html#精准回跳",
+    "summary": "点击右侧笔记即回到原文并闪烁定位。PDF 按页码与坐标锚定，流式文档按段落偏移与上下文指纹锚定，跨段落划词与未渲染段落同样精准。",
+    "text": "点击右侧笔记即回到原文并闪烁定位。PDF 按页码与坐标锚定，流式文档按段落偏移与上下文指纹锚定，跨段落划词与未渲染段落同样精准。"
+  },
+  {
+    "title": "笔记与导出",
+    "category": "05 · 核心功能",
+    "section": "导出 Markdown",
+    "url": "docs/notes-and-export.html#导出-markdown",
+    "summary": "打开笔记页 右侧栏切换到「笔记」 点击导出 默认文件名为 `文档名-MoonBeam-notes.md` 直接使用 包含出处、原文摘录与批注，截图自动随附，可导入 Obsidian、Typora、Notion",
+    "text": "打开笔记页 右侧栏切换到「笔记」 点击导出 默认文件名为 `文档名-MoonBeam-notes.md` 直接使用 包含出处、原文摘录与批注，截图自动随附，可导入 Obsidian、Typora、Notion"
+  },
+  {
+    "title": "模型与搜索",
+    "category": "06 · 配置",
+    "section": "",
+    "url": "docs/models-and-search.html",
+    "summary": "主力、快速与视觉模型，本地模型与联网搜索",
+    "text": " 自带密钥直连服务商，密钥仅加密保存在本机。 设置界面 模型分工 模型 用途 推荐 主力模型 解释、问答、导读 `gpt-4o` `gemini-2.5-flash` `deepseek-chat` 快速模型 划词翻译、分段摘要 `gpt-4o-mini` `gemini-2.5-flash-lite` `qwen-plus` 视觉模型 框选识图 `gpt-4o` `qwen-vl-max` `glm-4v-plus` 在「设置 → 模型接口」顶部切换 **主力模型** 与 **视觉模型**。视觉模型默认沿用主力模型，单独设置后识图优先使用。 服务商相互独立 每个服务商单独保存地址、模型与密钥，切换时不会串用。右侧栏顶部可随时切换。 内置服务商 服务商 Base URL 主力 快速 OpenAI `https://api.openai.com/v1` `gpt-4o` `gpt-4o-mini` Google Gemini `https://generativelanguage.googleapis.com/v1beta/openai` `gemini-2.5-flash` `gemini-2.5-flash-lite` OpenRouter `https://openrouter.ai/api/v1` `anthropic/claude-sonnet-4` `openai/gpt-4o-mini` DeepSeek `https://api.deepseek.com/v1` `deepseek-chat` `deepseek-chat` 通义千问 `https://dashscope.aliyuncs.com/compatible-mode/v1` `qwen-vl-max` `qwen-plus` 智谱 GLM `https://open.bigmodel.cn/api/paas/v4` `glm-4v-plus` `glm-4-flash` Kimi `https://api.moonshot.cn/v1` `moonshot-v1-auto` `moonshot-v1-8k` 火山方舟 `https://ark.cn-beijing.volces.com/api/v3` `doubao-1-5-vision-pro-32k` `doubao-1-5-lite-32k` 硅基流动 `https://api.siliconflow.cn/v1` `Qwen/Qwen2.5-VL-72B-Instruct` `Qwen/Qwen2.5-7B-Instruct` Groq `https://api.groq.com/openai/v1` `llama-3.3-70b-versatile` `llama-3.1-8b-instant` 本地 Ollama `http://127.0.0.1:11434/v1` `qwen2.5:14b` `qwen2.5:7b` LM Studio `http://127.0.0.1:1234/v1` `local-model` `local-model` 自定义接口 点击 **+ 新增服务商**，填写名称与以 `/v1` 结尾的 Base URL，测试连接后保存。兼容 One API、New API 等 OpenAI 协议网关。 本地模型 ollama pull qwen2.5:14b ollama pull llama3.2-vision:11b ollama serve 选择「本地 Ollama」，保持默认地址，点击 **获取模型** 选择后保存。本机地址无需 API Key，连接局域网远程实例时会显示密钥输入框。 联网搜索 在「设置 → 联网与窗口」配置。 引擎 密钥 特点 DuckDuckGo 无需 开箱即用 百度搜索 可选 填写千帆 Key 更稳定 Tavily 需要 面向大模型的正文摘要 Serper 需要 Google 搜索结果 博查 Bocha 需要 中文实时搜索 SearXNG 自建地址 开源聚合搜索 自定义 AI 搜索 可选 独立地址、模型与密钥 提示词 在「设置 → 提示词与参数」自定义翻译、解释、问答、导读与识图提示词，支持一键恢复默认。"
+  },
+  {
+    "title": "模型与搜索",
+    "category": "06 · 配置",
+    "section": "模型分工",
+    "url": "docs/models-and-search.html#模型分工",
+    "summary": "模型 用途 推荐 主力模型 解释、问答、导读 `gpt-4o` `gemini-2.5-flash` `deepseek-chat` 快速模型 划词翻译、分段摘要 `gpt-4o-mini` `gemini-2.5-flash-lite` ",
+    "text": "模型 用途 推荐 主力模型 解释、问答、导读 `gpt-4o` `gemini-2.5-flash` `deepseek-chat` 快速模型 划词翻译、分段摘要 `gpt-4o-mini` `gemini-2.5-flash-lite` `qwen-plus` 视觉模型 框选识图 `gpt-4o` `qwen-vl-max` `glm-4v-plus` 在「设置 → 模型接口」顶部切换 **主力模型** 与 **视觉模型**。视觉模型默认沿用主力模型，单独设置后识图优先使用。 服务商相互独立 每个服务商单独保存地址、模型与密钥，切换时不会串用。右侧栏顶部可随时切换。"
+  },
+  {
+    "title": "模型与搜索",
+    "category": "06 · 配置",
+    "section": "内置服务商",
+    "url": "docs/models-and-search.html#内置服务商",
+    "summary": "服务商 Base URL 主力 快速 OpenAI `https://api.openai.com/v1` `gpt-4o` `gpt-4o-mini` Google Gemini `https://generativelanguage.g",
+    "text": "服务商 Base URL 主力 快速 OpenAI `https://api.openai.com/v1` `gpt-4o` `gpt-4o-mini` Google Gemini `https://generativelanguage.googleapis.com/v1beta/openai` `gemini-2.5-flash` `gemini-2.5-flash-lite` OpenRouter `https://openrouter.ai/api/v1` `anthropic/claude-sonnet-4` `openai/gpt-4o-mini` DeepSeek `https://api.deepseek.com/v1` `deepseek-chat` `deepseek-chat` 通义千问 `https://dashscope.aliyuncs.com/compatible-mode/v1` `qwen-vl-max` `qwen-plus` 智谱 GLM `https://open.bigmodel.cn/api/paas/v4` `glm-4v-plus` `glm-4-flash` Kimi `https://api.moonshot.cn/v1` `moonshot-v1-auto` `moonshot-v1-8k` 火山方舟 `https://ark.cn-beijing.volces.com/api/v3` `doubao-1-5-vision-pro-32k` `doubao-1-5-lite-32k` 硅基流动 `https://api.siliconflow.cn/v1` `Qwen/Qwen2.5-VL-72B-Instruct` `Qwen/Qwen2.5-7B-Instruct` Groq `https://api.groq.com/openai/v1` `llama-3.3-70b-versatile` `llama-3.1-8b-instant` 本地 Ollama `http://127.0.0.1:11434/v1` `qwen2.5:14b` `qwen2.5:7b` LM Studio `http://127.0.0.1:1234/v1` `local-model` `local-model`"
+  },
+  {
+    "title": "模型与搜索",
+    "category": "06 · 配置",
+    "section": "自定义接口",
+    "url": "docs/models-and-search.html#自定义接口",
+    "summary": "点击 **+ 新增服务商**，填写名称与以 `/v1` 结尾的 Base URL，测试连接后保存。兼容 One API、New API 等 OpenAI 协议网关。",
+    "text": "点击 **+ 新增服务商**，填写名称与以 `/v1` 结尾的 Base URL，测试连接后保存。兼容 One API、New API 等 OpenAI 协议网关。"
+  },
+  {
+    "title": "模型与搜索",
+    "category": "06 · 配置",
+    "section": "本地模型",
+    "url": "docs/models-and-search.html#本地模型",
+    "summary": "ollama pull qwen2.5:14b ollama pull llama3.2-vision:11b ollama serve 选择「本地 Ollama」，保持默认地址，点击 **获取模型** 选择后保存。本机地址无需 API K",
+    "text": "ollama pull qwen2.5:14b ollama pull llama3.2-vision:11b ollama serve 选择「本地 Ollama」，保持默认地址，点击 **获取模型** 选择后保存。本机地址无需 API Key，连接局域网远程实例时会显示密钥输入框。"
+  },
+  {
+    "title": "模型与搜索",
+    "category": "06 · 配置",
+    "section": "联网搜索",
+    "url": "docs/models-and-search.html#联网搜索",
+    "summary": "在「设置 → 联网与窗口」配置。 引擎 密钥 特点 DuckDuckGo 无需 开箱即用 百度搜索 可选 填写千帆 Key 更稳定 Tavily 需要 面向大模型的正文摘要 Serper 需要 Google 搜索结果 博查 Bocha 需要",
+    "text": "在「设置 → 联网与窗口」配置。 引擎 密钥 特点 DuckDuckGo 无需 开箱即用 百度搜索 可选 填写千帆 Key 更稳定 Tavily 需要 面向大模型的正文摘要 Serper 需要 Google 搜索结果 博查 Bocha 需要 中文实时搜索 SearXNG 自建地址 开源聚合搜索 自定义 AI 搜索 可选 独立地址、模型与密钥"
+  },
+  {
+    "title": "模型与搜索",
+    "category": "06 · 配置",
+    "section": "提示词",
+    "url": "docs/models-and-search.html#提示词",
+    "summary": "在「设置 → 提示词与参数」自定义翻译、解释、问答、导读与识图提示词，支持一键恢复默认。",
+    "text": "在「设置 → 提示词与参数」自定义翻译、解释、问答、导读与识图提示词，支持一键恢复默认。"
+  },
+  {
+    "title": "快捷键与外观",
+    "category": "07 · 配置",
+    "section": "",
+    "url": "docs/shortcuts-and-appearance.html",
+    "summary": "快捷键、纸张预设、排版与工作区",
+    "text": "快捷键 操作 Windows / Linux macOS 导入文档 <kbd>Ctrl</kbd>+<kbd>O</kbd> <kbd>⌘</kbd>+<kbd>O</kbd> 左侧栏 <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>⌘</kbd>+<kbd>B</kbd> 右侧栏 <kbd>Ctrl</kbd>+<kbd>L</kbd> <kbd>⌘</kbd>+<kbd>L</kbd> 文档内查找 <kbd>Ctrl</kbd>+<kbd>F</kbd> <kbd>⌘</kbd>+<kbd>F</kbd> 缩放 <kbd>Ctrl</kbd>+滚轮 <kbd>⌘</kbd>+滚轮 框选识图 <kbd>Alt</kbd>+拖拽 <kbd>⌥</kbd>+拖拽 PDF 平移 <kbd>Space</kbd>+拖拽 <kbd>Space</kbd>+拖拽 全屏 <kbd>F11</kbd> <kbd>⌃</kbd>+<kbd>⌘</kbd>+<kbd>F</kbd> 设置 顶栏齿轮 <kbd>⌘</kbd>+<kbd>,</kbd> 关闭浮窗 <kbd>Esc</kbd> <kbd>Esc</kbd> 外观 书架右上角外观面板与「设置 → 外观与排版」同步生效。 纸张预设 预设 色调 场景 默认暖纸 米白 日常精读 极简素白 冷白 图表文档 古籍羊皮 羊皮纸 人文长篇 护眼豆绿 淡绿 长时间阅读 冷灰墨纸 石板灰 代码与技术 每套预设均含深色版本，Mermaid 图表同步切换配色。 排版 强调色 预设色板或任意十六进制色值 字号 滑块实时调节 纸宽 640 – 1400 px 页边距 16 – 96 px 正文字体 宋体、楷体、黑体等预设 界面字体 可选本机已安装字体 工作区 工作区布局 **拖拽调宽**：拖动侧栏边缘，窗口缩放后保持比例 **悬浮窗**：右侧栏可脱离为可拖动、可缩放的浮动卡片 **专注模式**：Ctrl+B 与 Ctrl+L 收起两侧，F11 全屏"
+  },
+  {
+    "title": "快捷键与外观",
+    "category": "07 · 配置",
+    "section": "快捷键",
+    "url": "docs/shortcuts-and-appearance.html#快捷键",
+    "summary": "操作 Windows / Linux macOS 导入文档 <kbd>Ctrl</kbd>+<kbd>O</kbd> <kbd>⌘</kbd>+<kbd>O</kbd> 左侧栏 <kbd>Ctrl</kbd>+<kbd>B</kbd> <k",
+    "text": "操作 Windows / Linux macOS 导入文档 <kbd>Ctrl</kbd>+<kbd>O</kbd> <kbd>⌘</kbd>+<kbd>O</kbd> 左侧栏 <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>⌘</kbd>+<kbd>B</kbd> 右侧栏 <kbd>Ctrl</kbd>+<kbd>L</kbd> <kbd>⌘</kbd>+<kbd>L</kbd> 文档内查找 <kbd>Ctrl</kbd>+<kbd>F</kbd> <kbd>⌘</kbd>+<kbd>F</kbd> 缩放 <kbd>Ctrl</kbd>+滚轮 <kbd>⌘</kbd>+滚轮 框选识图 <kbd>Alt</kbd>+拖拽 <kbd>⌥</kbd>+拖拽 PDF 平移 <kbd>Space</kbd>+拖拽 <kbd>Space</kbd>+拖拽 全屏 <kbd>F11</kbd> <kbd>⌃</kbd>+<kbd>⌘</kbd>+<kbd>F</kbd> 设置 顶栏齿轮 <kbd>⌘</kbd>+<kbd>,</kbd> 关闭浮窗 <kbd>Esc</kbd> <kbd>Esc</kbd>"
+  },
+  {
+    "title": "快捷键与外观",
+    "category": "07 · 配置",
+    "section": "外观",
+    "url": "docs/shortcuts-and-appearance.html#外观",
+    "summary": "书架右上角外观面板与「设置 → 外观与排版」同步生效。",
+    "text": "书架右上角外观面板与「设置 → 外观与排版」同步生效。"
+  },
+  {
+    "title": "快捷键与外观",
+    "category": "07 · 配置",
+    "section": "纸张预设",
+    "url": "docs/shortcuts-and-appearance.html#纸张预设",
+    "summary": "预设 色调 场景 默认暖纸 米白 日常精读 极简素白 冷白 图表文档 古籍羊皮 羊皮纸 人文长篇 护眼豆绿 淡绿 长时间阅读 冷灰墨纸 石板灰 代码与技术 每套预设均含深色版本，Mermaid 图表同步切换配色。",
+    "text": "预设 色调 场景 默认暖纸 米白 日常精读 极简素白 冷白 图表文档 古籍羊皮 羊皮纸 人文长篇 护眼豆绿 淡绿 长时间阅读 冷灰墨纸 石板灰 代码与技术 每套预设均含深色版本，Mermaid 图表同步切换配色。"
+  },
+  {
+    "title": "快捷键与外观",
+    "category": "07 · 配置",
+    "section": "排版",
+    "url": "docs/shortcuts-and-appearance.html#排版",
+    "summary": "强调色 预设色板或任意十六进制色值 字号 滑块实时调节 纸宽 640 – 1400 px 页边距 16 – 96 px 正文字体 宋体、楷体、黑体等预设 界面字体 可选本机已安装字体",
+    "text": "强调色 预设色板或任意十六进制色值 字号 滑块实时调节 纸宽 640 – 1400 px 页边距 16 – 96 px 正文字体 宋体、楷体、黑体等预设 界面字体 可选本机已安装字体"
+  },
+  {
+    "title": "快捷键与外观",
+    "category": "07 · 配置",
+    "section": "工作区",
+    "url": "docs/shortcuts-and-appearance.html#工作区",
+    "summary": "工作区布局 **拖拽调宽**：拖动侧栏边缘，窗口缩放后保持比例 **悬浮窗**：右侧栏可脱离为可拖动、可缩放的浮动卡片 **专注模式**：Ctrl+B 与 Ctrl+L 收起两侧，F11 全屏",
+    "text": "工作区布局 **拖拽调宽**：拖动侧栏边缘，窗口缩放后保持比例 **悬浮窗**：右侧栏可脱离为可拖动、可缩放的浮动卡片 **专注模式**：Ctrl+B 与 Ctrl+L 收起两侧，F11 全屏"
+  },
+  {
+    "title": "数据与常见问题",
+    "category": "08 · 配置",
+    "section": "",
+    "url": "docs/privacy-and-faq.html",
+    "summary": "数据目录、隐私与故障排查",
+    "text": "数据目录 书库、索引、归档文件、截图与配置均保存在本机。 平台 路径 Windows `%APPDATA%\\MoonBeam\\` macOS `~/Library/Application Support/MoonBeam/` Linux `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` 备份与迁移 - 在「设置」中点击 **打开数据目录** - 复制整个目录即可迁移书库、笔记与会话 - 环境变量 `MOONBEAM_DATA_DIR` 可自定义位置 - API Key 绑定本机加密，换机后需重新填写 隐私 离线不外发 未使用 AI 时不发送任何内容 密钥加密 系统级 safeStorage 加密存储 最小发送 仅发送选区、上下文或截图 直连端点 不经过任何中转服务器 常见问题  AI 请求报错 状态码 原因 处理 401 密钥错误或失效 重新粘贴后测试连接 403 权限或地区限制 检查账号模型权限 404 地址或模型名错误 Base URL 以 `/v1` 结尾，用「获取模型」选择 429 限流或余额不足 稍后重试或更换服务商 框选识图报错 当前模型不支持图片输入。在「设置 → 模型接口 → 视觉模型」选择支持视觉的模型，如 `gpt-4o`、`gemini-2.5-flash`、`qwen-vl-max`、`glm-4v-plus`、`llama3.2-vision:11b`。 扫描版 PDF 无法划词 扫描件本质是图片，按住 Alt 拖拽框选即可识别。 大 PDF 搜不到后半部分 文本索引在后台分批写入，等待完成即可。出现暂停提示时点击 **继续索引**。 Linux 关闭窗口与卸载 关闭窗口默认退出，可在「设置 → 联网与窗口」改为最小化到托盘。`sudo apt purge moonbeam` 不会删除个人数据。 其他问题 前往 [GitHub Issues](https://github.com/yelle233/MoonBeam/issues) 反馈，附上版本号与复现步骤。"
+  },
+  {
+    "title": "数据与常见问题",
+    "category": "08 · 配置",
+    "section": "数据目录",
+    "url": "docs/privacy-and-faq.html#数据目录",
+    "summary": "书库、索引、归档文件、截图与配置均保存在本机。 平台 路径 Windows `%APPDATA%\\MoonBeam\\` macOS `~/Library/Application Support/MoonBeam/` Linux `${XDG",
+    "text": "书库、索引、归档文件、截图与配置均保存在本机。 平台 路径 Windows `%APPDATA%\\MoonBeam\\` macOS `~/Library/Application Support/MoonBeam/` Linux `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` 备份与迁移 - 在「设置」中点击 **打开数据目录** - 复制整个目录即可迁移书库、笔记与会话 - 环境变量 `MOONBEAM_DATA_DIR` 可自定义位置 - API Key 绑定本机加密，换机后需重新填写"
+  },
+  {
+    "title": "数据与常见问题",
+    "category": "08 · 配置",
+    "section": "隐私",
+    "url": "docs/privacy-and-faq.html#隐私",
+    "summary": "离线不外发 未使用 AI 时不发送任何内容 密钥加密 系统级 safeStorage 加密存储 最小发送 仅发送选区、上下文或截图 直连端点 不经过任何中转服务器",
+    "text": "离线不外发 未使用 AI 时不发送任何内容 密钥加密 系统级 safeStorage 加密存储 最小发送 仅发送选区、上下文或截图 直连端点 不经过任何中转服务器"
+  },
+  {
+    "title": "数据与常见问题",
+    "category": "08 · 配置",
+    "section": "AI 请求报错",
+    "url": "docs/privacy-and-faq.html#ai-请求报错",
+    "summary": "状态码 原因 处理 401 密钥错误或失效 重新粘贴后测试连接 403 权限或地区限制 检查账号模型权限 404 地址或模型名错误 Base URL 以 `/v1` 结尾，用「获取模型」选择 429 限流或余额不足 稍后重试或更换服务商",
+    "text": "状态码 原因 处理 401 密钥错误或失效 重新粘贴后测试连接 403 权限或地区限制 检查账号模型权限 404 地址或模型名错误 Base URL 以 `/v1` 结尾，用「获取模型」选择 429 限流或余额不足 稍后重试或更换服务商"
+  },
+  {
+    "title": "数据与常见问题",
+    "category": "08 · 配置",
+    "section": "框选识图报错",
+    "url": "docs/privacy-and-faq.html#框选识图报错",
+    "summary": "当前模型不支持图片输入。在「设置 → 模型接口 → 视觉模型」选择支持视觉的模型，如 `gpt-4o`、`gemini-2.5-flash`、`qwen-vl-max`、`glm-4v-plus`、`llama3.2-vision:11b`",
+    "text": "当前模型不支持图片输入。在「设置 → 模型接口 → 视觉模型」选择支持视觉的模型，如 `gpt-4o`、`gemini-2.5-flash`、`qwen-vl-max`、`glm-4v-plus`、`llama3.2-vision:11b`。"
+  },
+  {
+    "title": "数据与常见问题",
+    "category": "08 · 配置",
+    "section": "扫描版 PDF 无法划词",
+    "url": "docs/privacy-and-faq.html#扫描版-pdf-无法划词",
+    "summary": "扫描件本质是图片，按住 Alt 拖拽框选即可识别。",
+    "text": "扫描件本质是图片，按住 Alt 拖拽框选即可识别。"
+  },
+  {
+    "title": "数据与常见问题",
+    "category": "08 · 配置",
+    "section": "大 PDF 搜不到后半部分",
+    "url": "docs/privacy-and-faq.html#大-pdf-搜不到后半部分",
+    "summary": "文本索引在后台分批写入，等待完成即可。出现暂停提示时点击 **继续索引**。",
+    "text": "文本索引在后台分批写入，等待完成即可。出现暂停提示时点击 **继续索引**。"
+  },
+  {
+    "title": "数据与常见问题",
+    "category": "08 · 配置",
+    "section": "Linux 关闭窗口与卸载",
+    "url": "docs/privacy-and-faq.html#linux-关闭窗口与卸载",
+    "summary": "关闭窗口默认退出，可在「设置 → 联网与窗口」改为最小化到托盘。`sudo apt purge moonbeam` 不会删除个人数据。",
+    "text": "关闭窗口默认退出，可在「设置 → 联网与窗口」改为最小化到托盘。`sudo apt purge moonbeam` 不会删除个人数据。"
+  },
+  {
+    "title": "数据与常见问题",
+    "category": "08 · 配置",
+    "section": "其他问题",
+    "url": "docs/privacy-and-faq.html#其他问题",
+    "summary": "前往 [GitHub Issues](https://github.com/yelle233/MoonBeam/issues) 反馈，附上版本号与复现步骤。",
+    "text": "前往 [GitHub Issues](https://github.com/yelle233/MoonBeam/issues) 反馈，附上版本号与复现步骤。"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "",
+    "url": "docs/plugins.html",
+    "summary": "Manifest、权限、API 与发布流程",
+    "text": " 插件由 `manifest.json`、`main.js` 与可选的 `styles.css` 组成，打包为 `.zip` 即可分发。 最小权限 只能调用已声明的能力 密钥隔离 无法读取 API Key，AI 请求由宿主代理 免跨域请求 网络请求经宿主转发 HTML 净化 插件输出的 HTML 自动过滤脚本 目录结构 my-plugin/ ├── manifest.json # 元数据与权限 ├── main.js # 入口脚本 └── styles.css # 可选样式 manifest.json { \"id\": \"my-vocab-helper\", \"name\": \"生词速查\", \"version\": \"1.0.0\", \"description\": \"划词生成释义与例句卡片\", \"author\": \"your-github-id\", \"minAppVersion\": \"1.0.4\", \"isDesktopOnly\": false, \"main\": \"main.js\", \"styles\": \"styles.css\", \"permissions\": [\"ui:popover\", \"ui:styles\", \"ai:chat\"] } 字段 必填 说明 `id` 是 唯一标识，2–63 位小写字母、数字、`.` `_` `-` `name` 是 显示名称 `version` 是 语义化版本 `description` 是 简短描述 `author` 是 作者或 GitHub 用户名 `permissions` 是 权限数组 `minAppVersion` 否 最低兼容版本 `isDesktopOnly` 否 仅桌面端可用 `main` 否 入口路径，默认 `main.js` `styles` 否 样式文件路径 `homepage` 否 主页或仓库地址 权限 权限 能力 `ui:popover` 划词与框选浮窗按钮 `ui:panel` 右侧栏或设置面板 `ui:styles` 注入 `styles.css` `ui:commands` 注册命令 `markdown:transform` Markdown 预处理、代码块渲染、HTML 后处理 `notes:export` 自定义笔记导出格式 `network:fetch` 宿主代理网络请求 `ai:chat` 宿主代理模型补全 API `main.js` 导出 `onload(ctx)` 与可选的 `onunload()`。 扩展点 方法 权限 参数 `ctx.registerPopoverAction(def)` `ui:popover` `id` `label` `badge` `when` `onTrigger` `ctx.registerPanel(def)` `ui:panel` `id` `title` `placement` `render` `ctx.registerMarkdownPreprocessor(fn)` `markdown:transform` `(markdown) => string` `ctx.registerCodeBlockRenderer(def)` `markdown:transform` `lang` `render` `ctx.registerHtmlPostprocessor(fn)` `markdown:transform` `(html) => string` `ctx.registerNoteExporter(def)` `notes:export` `id` `label` `extension` `format` `ctx.registerCommand(def)` `ui:commands` `id` `title` `run` `onTrigger(input)` 接收 `{ kind, quote, docId, docTitle, surroundingText }`，返回字符串或 `{ title, markdown }`。`render(container, host)` 中的 `host` 提供 `getActiveDoc()`、`getNotes()`、`showToast(msg)`。 宿主能力 方法 权限 返回 `ctx.storage.get()` / `ctx.storage.set(data)` — 插件私有配置 `ctx.http.fetch(url, init)` `network:fetch` `{ ok, status, body, error }` `ctx.ai.complete(prompt, options)` `ai:chat` `{ ok, text, error }` `ctx.ui.showToast(msg)` — 轻提示 `ctx.utils.escapeHtml(text)` — 转义后的字符串 `ctx.ai.complete` 的 `options` 支持 `systemPrompt` 与 `useFastModel`。 主题变量 **背景**：`--bg-app` `--bg-paper` `--bg-elevated` `--bg-muted` `--bg-hover` **文字**：`--text-primary` `--text-secondary` `--text-muted` **强调与边框**：`--accent` `--accent-soft` `--accent-ring` `--accent-text` `--border-subtle` `--border-strong` `--danger` 示例 module.exports = { onload(ctx) { ctx.registerPopoverAction({ id: 'lookup', label: '速查', badge: '查', when: (input) => input.kind === 'text' && input.quote.length <= 80, async onTrigger(input) { const res = await ctx.ai.complete( `请给出「${input.quote}」的中文释义、常见搭配及 1 个双语例句。`, { useFastModel: true } ) return res.ok ? { title: '生词卡片', markdown: res.text || '' } : { title: '查询失败', markdown: res.error || '请检查模型设置' } } }) } } 完整示例见 [reading-companion-plugin](https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin)。 安装调试 打包 将 `manifest.json`、`main.js`、`styles.css` 压缩为 `.zip` 安装 「设置 → 插件市场 → 本地安装」选择压缩包 启用 打开插件开关，点击 **保存** 生效 发布到插件市场 索引仓库：[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)，无需向主仓库提交代码。 发布仓库 推送到公开 GitHub 仓库，推荐在 Releases 附带 `.zip` 直装自测 「社区市场」输入 `owner/repo`，点击 **仓库安装** 提交收录 点击 **提交插件**，填写仓库地址 自动上架 校验通过后自动发起 PR，合并后每 6 小时同步版本与下载地址"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "目录结构",
+    "url": "docs/plugins.html#目录结构",
+    "summary": "my-plugin/ ├── manifest.json # 元数据与权限 ├── main.js # 入口脚本 └── styles.css # 可选样式",
+    "text": "my-plugin/ ├── manifest.json # 元数据与权限 ├── main.js # 入口脚本 └── styles.css # 可选样式"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "manifest.json",
+    "url": "docs/plugins.html#manifestjson",
+    "summary": "{ \"id\": \"my-vocab-helper\", \"name\": \"生词速查\", \"version\": \"1.0.0\", \"description\": \"划词生成释义与例句卡片\", \"author\": \"your-github-id\",",
+    "text": "{ \"id\": \"my-vocab-helper\", \"name\": \"生词速查\", \"version\": \"1.0.0\", \"description\": \"划词生成释义与例句卡片\", \"author\": \"your-github-id\", \"minAppVersion\": \"1.0.4\", \"isDesktopOnly\": false, \"main\": \"main.js\", \"styles\": \"styles.css\", \"permissions\": [\"ui:popover\", \"ui:styles\", \"ai:chat\"] } 字段 必填 说明 `id` 是 唯一标识，2–63 位小写字母、数字、`.` `_` `-` `name` 是 显示名称 `version` 是 语义化版本 `description` 是 简短描述 `author` 是 作者或 GitHub 用户名 `permissions` 是 权限数组 `minAppVersion` 否 最低兼容版本 `isDesktopOnly` 否 仅桌面端可用 `main` 否 入口路径，默认 `main.js` `styles` 否 样式文件路径 `homepage` 否 主页或仓库地址"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "权限",
+    "url": "docs/plugins.html#权限",
+    "summary": "权限 能力 `ui:popover` 划词与框选浮窗按钮 `ui:panel` 右侧栏或设置面板 `ui:styles` 注入 `styles.css` `ui:commands` 注册命令 `markdown:transform` Mar",
+    "text": "权限 能力 `ui:popover` 划词与框选浮窗按钮 `ui:panel` 右侧栏或设置面板 `ui:styles` 注入 `styles.css` `ui:commands` 注册命令 `markdown:transform` Markdown 预处理、代码块渲染、HTML 后处理 `notes:export` 自定义笔记导出格式 `network:fetch` 宿主代理网络请求 `ai:chat` 宿主代理模型补全"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "API",
+    "url": "docs/plugins.html#api",
+    "summary": "`main.js` 导出 `onload(ctx)` 与可选的 `onunload()`。",
+    "text": "`main.js` 导出 `onload(ctx)` 与可选的 `onunload()`。"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "扩展点",
+    "url": "docs/plugins.html#扩展点",
+    "summary": "方法 权限 参数 `ctx.registerPopoverAction(def)` `ui:popover` `id` `label` `badge` `when` `onTrigger` `ctx.registerPanel(def)` ",
+    "text": "方法 权限 参数 `ctx.registerPopoverAction(def)` `ui:popover` `id` `label` `badge` `when` `onTrigger` `ctx.registerPanel(def)` `ui:panel` `id` `title` `placement` `render` `ctx.registerMarkdownPreprocessor(fn)` `markdown:transform` `(markdown) => string` `ctx.registerCodeBlockRenderer(def)` `markdown:transform` `lang` `render` `ctx.registerHtmlPostprocessor(fn)` `markdown:transform` `(html) => string` `ctx.registerNoteExporter(def)` `notes:export` `id` `label` `extension` `format` `ctx.registerCommand(def)` `ui:commands` `id` `title` `run` `onTrigger(input)` 接收 `{ kind, quote, docId, docTitle, surroundingText }`，返回字符串或 `{ title, markdown }`。`render(container, host)` 中的 `host` 提供 `getActiveDoc()`、`getNotes()`、`showToast(msg)`。"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "宿主能力",
+    "url": "docs/plugins.html#宿主能力",
+    "summary": "方法 权限 返回 `ctx.storage.get()` / `ctx.storage.set(data)` — 插件私有配置 `ctx.http.fetch(url, init)` `network:fetch` `{ ok, statu",
+    "text": "方法 权限 返回 `ctx.storage.get()` / `ctx.storage.set(data)` — 插件私有配置 `ctx.http.fetch(url, init)` `network:fetch` `{ ok, status, body, error }` `ctx.ai.complete(prompt, options)` `ai:chat` `{ ok, text, error }` `ctx.ui.showToast(msg)` — 轻提示 `ctx.utils.escapeHtml(text)` — 转义后的字符串 `ctx.ai.complete` 的 `options` 支持 `systemPrompt` 与 `useFastModel`。"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "主题变量",
+    "url": "docs/plugins.html#主题变量",
+    "summary": "**背景**：`--bg-app` `--bg-paper` `--bg-elevated` `--bg-muted` `--bg-hover` **文字**：`--text-primary` `--text-secondary` `--t",
+    "text": "**背景**：`--bg-app` `--bg-paper` `--bg-elevated` `--bg-muted` `--bg-hover` **文字**：`--text-primary` `--text-secondary` `--text-muted` **强调与边框**：`--accent` `--accent-soft` `--accent-ring` `--accent-text` `--border-subtle` `--border-strong` `--danger`"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "示例",
+    "url": "docs/plugins.html#示例",
+    "summary": "module.exports = { onload(ctx) { ctx.registerPopoverAction({ id: 'lookup', label: '速查', badge: '查', when: (input) => inp",
+    "text": "module.exports = { onload(ctx) { ctx.registerPopoverAction({ id: 'lookup', label: '速查', badge: '查', when: (input) => input.kind === 'text' && input.quote.length <= 80, async onTrigger(input) { const res = await ctx.ai.complete( `请给出「${input.quote}」的中文释义、常见搭配及 1 个双语例句。`, { useFastModel: true } ) return res.ok ? { title: '生词卡片', markdown: res.text || '' } : { title: '查询失败', markdown: res.error || '请检查模型设置' } } }) } } 完整示例见 [reading-companion-plugin](https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin)。"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "安装调试",
+    "url": "docs/plugins.html#安装调试",
+    "summary": "打包 将 `manifest.json`、`main.js`、`styles.css` 压缩为 `.zip` 安装 「设置 → 插件市场 → 本地安装」选择压缩包 启用 打开插件开关，点击 **保存** 生效",
+    "text": "打包 将 `manifest.json`、`main.js`、`styles.css` 压缩为 `.zip` 安装 「设置 → 插件市场 → 本地安装」选择压缩包 启用 打开插件开关，点击 **保存** 生效"
+  },
+  {
+    "title": "插件开发",
+    "category": "09 · 开发",
+    "section": "发布到插件市场",
+    "url": "docs/plugins.html#发布到插件市场",
+    "summary": "索引仓库：[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)，无需向主仓库提交代码。 发布仓库 推送到公开 GitHub 仓库，推荐在 Releases 附带 `",
+    "text": "索引仓库：[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)，无需向主仓库提交代码。 发布仓库 推送到公开 GitHub 仓库，推荐在 Releases 附带 `.zip` 直装自测 「社区市场」输入 `owner/repo`，点击 **仓库安装** 提交收录 点击 **提交插件**，填写仓库地址 自动上架 校验通过后自动发起 PR，合并后每 6 小时同步版本与下载地址"
+  },
+  {
+    "title": "源码构建",
+    "category": "10 · 开发",
+    "section": "",
+    "url": "docs/development.html",
+    "summary": "技术栈、构建命令与贡献流程",
+    "text": "技术栈 层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 25 前端 React 19 · TypeScript · Vite 6 渲染 pdfjs-dist · marked · KaTeX · Mermaid · mammoth 数据 node:sqlite · FTS5 · safeStorage 本地开发 需要 Node.js 22+。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm ci npm run dev 测试与打包 npm run typecheck # 类型检查 npm test # 冒烟与回归测试 npm run build # 生产构建 npm run build:win # Windows x64 .exe npm run build:mac:apple # macOS arm64 .dmg / .zip npm run build:mac:intel # macOS x64 .dmg / .zip npm run build:linux # Ubuntu amd64 .deb 目录结构 MoonBeam/ ├── src/ │ ├── main/ # 主进程：数据库、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 共享类型与预设 │ └── renderer/ # React 界面与阅读引擎 ├── examples/ # 官方示例插件 ├── tests/ # 自动化测试 └── .github/ # CI 与发布流水线 参与贡献 反馈 在 [Issues](https://github.com/yelle233/MoonBeam/issues) 提交问题或建议 开发 Fork 后基于 `dev` 分支新建特性分支 自测 通过 `npm run typecheck` 与 `npm test` 提交 PR CI 自动完成四平台构建验证"
+  },
+  {
+    "title": "源码构建",
+    "category": "10 · 开发",
+    "section": "技术栈",
+    "url": "docs/development.html#技术栈",
+    "summary": "层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 25 前端 React 19 · TypeScript · Vite 6 渲染 pdfjs-dist · marked · ",
+    "text": "层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 25 前端 React 19 · TypeScript · Vite 6 渲染 pdfjs-dist · marked · KaTeX · Mermaid · mammoth 数据 node:sqlite · FTS5 · safeStorage"
+  },
+  {
+    "title": "源码构建",
+    "category": "10 · 开发",
+    "section": "本地开发",
+    "url": "docs/development.html#本地开发",
+    "summary": "需要 Node.js 22+。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm ci npm run dev",
+    "text": "需要 Node.js 22+。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm ci npm run dev"
+  },
+  {
+    "title": "源码构建",
+    "category": "10 · 开发",
+    "section": "测试与打包",
+    "url": "docs/development.html#测试与打包",
+    "summary": "npm run typecheck # 类型检查 npm test # 冒烟与回归测试 npm run build # 生产构建 npm run build:win # Windows x64 .exe npm run build:mac:",
+    "text": "npm run typecheck # 类型检查 npm test # 冒烟与回归测试 npm run build # 生产构建 npm run build:win # Windows x64 .exe npm run build:mac:apple # macOS arm64 .dmg / .zip npm run build:mac:intel # macOS x64 .dmg / .zip npm run build:linux # Ubuntu amd64 .deb"
+  },
+  {
+    "title": "源码构建",
+    "category": "10 · 开发",
+    "section": "目录结构",
+    "url": "docs/development.html#目录结构",
+    "summary": "MoonBeam/ ├── src/ │ ├── main/ # 主进程：数据库、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 共享类型与预设 │ └── r",
+    "text": "MoonBeam/ ├── src/ │ ├── main/ # 主进程：数据库、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 共享类型与预设 │ └── renderer/ # React 界面与阅读引擎 ├── examples/ # 官方示例插件 ├── tests/ # 自动化测试 └── .github/ # CI 与发布流水线"
+  },
+  {
+    "title": "源码构建",
+    "category": "10 · 开发",
+    "section": "参与贡献",
+    "url": "docs/development.html#参与贡献",
+    "summary": "反馈 在 [Issues](https://github.com/yelle233/MoonBeam/issues) 提交问题或建议 开发 Fork 后基于 `dev` 分支新建特性分支 自测 通过 `npm run typecheck` ",
+    "text": "反馈 在 [Issues](https://github.com/yelle233/MoonBeam/issues) 提交问题或建议 开发 Fork 后基于 `dev` 分支新建特性分支 自测 通过 `npm run typecheck` 与 `npm test` 提交 PR CI 自动完成四平台构建验证"
+  }
+]

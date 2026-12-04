@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="MoonBeam（月光）—— 低割裂感的本地 AI 精读工作空间，专注沉浸阅读、阅读日历沉淀与开放插件扩展。"
+    />
+    <title>MoonBeam 月光 — 开源 AI 精读工作空间</title>
+    <link rel="icon" type="image/png" href="./assets/icon.png" />
+    <link rel="stylesheet" href="./assets/home.css?v=20261204h" />
+  </head>
+  <body>
+    <header class="topbar" id="topbar">
+      <div class="topbar-inner">
+        <a class="brand-link" href="./index.html" aria-label="MoonBeam 首页">
+          <img src="./assets/icon.png" alt="MoonBeam 图标" />
+          <span>MoonBeam 月光</span>
+          <span id="latestVersionBadge" class="nav-version">v1.0.4</span>
+        </a>
+
+        <div class="topbar-right">
+          <nav class="topbar-nav" aria-label="主导航">
+            <a href="./docs/index.html">使用文档</a>
+            <a href="#workbench">核心体验</a>
+            <a href="#capabilities">能力清单</a>
+            <a href="#download">下载</a>
+          </nav>
+          <button type="button" id="themeToggle" class="theme-icon-btn" title="深色模式" aria-label="深色模式">
+            <svg class="icon-moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+            </svg>
+            <svg class="icon-sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4" />
+              <path d="M12 2v2" /><path d="M12 20v2" />
+              <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+              <path d="M2 12h2" /><path d="M20 12h2" />
+              <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+            </svg>
+          </button>
+          <a class="github-link" href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.72-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.04 0 0 .96-.31 3.15 1.18a10.95 10.95 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.04.77 2.1 0 1.52-.01 2.74-.01 3.11 0 .3.21.67.8.55A11.52 11.52 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" /></svg>
+            GitHub
+          </a>
+          <button type="button" id="mobileNavToggle" class="mobile-nav-toggle" aria-label="打开导航" aria-expanded="false" aria-controls="mobileNavPanel">
+            <span></span><span></span><span></span>
+          </button>
+        </div>
+      </div>
+      <nav id="mobileNavPanel" class="mobile-nav-panel" aria-label="移动端导航">
+        <a href="./docs/index.html">使用文档</a>
+        <a href="#workbench">核心体验</a>
+        <a href="#capabilities">能力清单</a>
+        <a href="#download">下载</a>
+        <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+    </header>
+
+    <main>
+      <section class="hero" id="top">
+        <div class="hero-atmosphere" aria-hidden="true">
+          <span class="ambient-orb orb-one"></span>
+          <span class="ambient-orb orb-two"></span>
+        </div>
+        <div class="container hero-spread">
+          <div class="hero-copy reveal is-visible">
+            <div class="editorial-eyebrow"><span>OPEN SOURCE LOCAL AI READER</span></div>
+            <h1 class="hero-title">
+              <span>静心深读，让每次阅读</span>
+              <span class="hero-reel-line">都 <span class="word-reel" id="heroWordReel">低割裂</span></span>
+            </h1>
+            <p class="hero-subtitle">
+              MoonBeam（月光）是一款本地优先的 AI 精读工作空间。平时隐去工具专注纸面，按需原位划词、框选识图，用阅读日历与开放插件沉淀每次深度思考。
+            </p>
+            <div class="hero-cta">
+              <a class="btn-primary" href="./docs/index.html">立即开始 →</a>
+              <a id="heroDownloadBtn" class="btn-secondary" href="#download">下载桌面版</a>
+              <a class="hero-github-text" href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub 仓库 ↗</a>
+            </div>
+            <div class="hero-facts" aria-label="项目速览">
+              <div><span>协议</span><strong>MIT 开源</strong></div>
+              <div><span>格式</span><strong>PDF · MD · DOCX · TXT</strong></div>
+              <div><span>平台</span><strong>Win / macOS / Linux</strong></div>
+            </div>
+          </div>
+
+          <div class="showcase-stage reveal is-visible">
+            <div class="stage-glow" aria-hidden="true"></div>
+            <div class="app-frame" id="appFrame">
+              <div class="app-chrome">
+                <div class="traffic-dots" aria-hidden="true">
+                  <span class="dot-red"></span><span class="dot-yellow"></span><span class="dot-green"></span>
+                </div>
+                <span id="stageTitle" class="app-chrome-title">本地书架 · 藏书管理与继续阅读</span>
+                <span class="app-chrome-zoom">点击放大</span>
+              </div>
+              <div id="stageViewport" class="stage-viewport" role="button" tabindex="0" aria-label="放大当前界面截图">
+                <img id="stageImg" src="./assets/screenshots/02-bookshelf.png" alt="MoonBeam 本地书架" />
+              </div>
+            </div>
+            <div class="scene-index" role="tablist" aria-label="界面预览">
+              <button type="button" class="stage-tab active" role="tab" aria-selected="true" data-scene-key="bookshelf" data-scene-src="./assets/screenshots/02-bookshelf.png" data-scene-title="本地书架 · 藏书管理与继续阅读"><span>01</span>书架</button>
+              <button type="button" class="stage-tab" role="tab" aria-selected="false" data-scene-key="workspace" data-scene-src="./assets/screenshots/03-workspace-light.png" data-scene-dark-src="./assets/screenshots/04-workspace-dark.png" data-scene-title="精读工作区 · 目录、正文与多会话 AI 伴读"><span>02</span>工作区</button>
+              <button type="button" class="stage-tab" role="tab" aria-selected="false" data-scene-key="selection" data-scene-src="./assets/screenshots/05-selection-popover.png" data-scene-title="划词微气泡 · 译 / 释 / 记 / 问"><span>03</span>划词</button>
+              <button type="button" class="stage-tab" role="tab" aria-selected="false" data-scene-key="note" data-scene-src="./assets/screenshots/06-note-hover.png" data-scene-title="悬停批注 · 原位回顾笔记"><span>04</span>批注</button>
+              <button type="button" class="stage-tab" role="tab" aria-selected="false" data-scene-key="settings" data-scene-src="./assets/screenshots/07-settings.png" data-scene-title="模型与外观 · 本地个性化设置"><span>05</span>设置</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="workbench-section" id="workbench">
+        <div class="container">
+          <div class="workbench-head reveal">
+            <div>
+              <div class="editorial-eyebrow"><span>INTERACTIVE WORKBENCH</span></div>
+              <h2>三大核心体验，在此直接上手试玩</h2>
+            </div>
+            <div class="workbench-tabs" role="tablist" aria-label="核心体验章节">
+              <button type="button" class="workbench-tab active" role="tab" aria-selected="true" data-workbench-tab="reading"><span>01</span>原位 AI 伴读</button>
+              <button type="button" class="workbench-tab" role="tab" aria-selected="false" data-workbench-tab="rhythm"><span>02</span>阅读日历与脉络</button>
+              <button type="button" class="workbench-tab" role="tab" aria-selected="false" data-workbench-tab="studio"><span>03</span>插件与纸面定制</button>
+            </div>
+          </div>
+
+          <div class="workbench-spread reveal">
+            <div class="workbench-narrative">
+              <article class="workbench-copy-pane active" data-workbench-pane="reading">
+                <span class="chapter-numeral">01</span>
+                <h3>低割裂感的原位 AI 伴读</h3>
+                <p>选词、翻译、解释、笔记与追问都发生在纸面旁边，不把阅读切成两块屏幕。</p>
+                <ul>
+                  <li>原位划词微气泡，译 / 释 / 记 / 问一键切换。</li>
+                  <li>Alt 框选识图，图表公式就地拆解。</li>
+                  <li>多会话上下文问答，讨论随章节延续。</li>
+                </ul>
+                <button type="button" class="next-chapter" data-workbench-next>下一体验 →</button>
+              </article>
+              <article class="workbench-copy-pane" data-workbench-pane="rhythm">
+                <span class="chapter-numeral">02</span>
+                <h3>把每次深读沉淀为长期脉络</h3>
+                <p>阅读节奏、全文脉络与锚定笔记被同步沉淀，下一次回到书页时立刻接续思考。</p>
+                <ul>
+                  <li>有效阅读时长统计，识别空转与暂停。</li>
+                  <li>结构化全文脉络，目录批注统一跳读。</li>
+                  <li>8 色锚定笔记与 Markdown 导出。</li>
+                </ul>
+                <button type="button" class="next-chapter" data-workbench-next>下一体验 →</button>
+              </article>
+              <article class="workbench-copy-pane" data-workbench-pane="studio">
+                <span class="chapter-numeral">03</span>
+                <h3>安全沙箱与自由外观定制</h3>
+                <p>开放插件能力、纸张色、字体与强调色都可定制，同时保持密钥与权限边界可控。</p>
+                <ul>
+                  <li>最小权限与密钥零暴露。</li>
+                  <li>社区市场与 GitHub 仓库直装。</li>
+                  <li>多纸张色、字体与主题强调色定制。</li>
+                </ul>
+                <button type="button" class="next-chapter" data-workbench-next>回到第一体验 →</button>
+              </article>
+            </div>
+
+            <div class="workbench-demo-pane">
+              <div class="workbench-demo active" data-workbench-demo="reading">
+                <div class="demo-window paper-demo-window" id="selectionDemo">
+                  <div class="demo-window-bar">
+                    <span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-dot"></span>
+                    <span class="demo-window-title">MoonBeam · 原位划词微气泡</span>
+                  </div>
+                  <div class="paper-document">
+                    <div class="paper-heading">
+                      <span class="paper-kicker">Transformer 精读指南</span>
+                      <h3>2. 缩放点积注意力</h3>
+                    </div>
+                    <p class="paper-serif">
+                      在实践中，点积注意力会随着维度增大而产生过大的内积值。论文引入
+                      <mark id="demoHighlight" class="paper-highlight hl-amber">缩放因子 √dₖ</mark>
+                      将 logits 控制在稳定区间，使 softmax 的梯度保持平滑，也让长序列训练更容易收敛。
+                    </p>
+                    <div class="selection-popover-demo">
+                      <div class="popover-tabs" role="tablist" aria-label="划词操作演示">
+                        <button type="button" class="popover-tab active" data-popover-mode="translate" role="tab" aria-selected="true"><b>译</b> 翻译</button>
+                        <button type="button" class="popover-tab" data-popover-mode="explain" role="tab" aria-selected="false"><b>释</b> 解释</button>
+                        <button type="button" class="popover-tab" data-popover-mode="note" role="tab" aria-selected="false"><b>记</b> 记笔记</button>
+                        <button type="button" class="popover-tab" data-popover-mode="ask" role="tab" aria-selected="false"><b>问</b> 追问</button>
+                      </div>
+                      <div id="popoverOutput" class="popover-output" aria-live="polite">scaling factor √dₖ：缩放因子，根号下键向量维度。</div>
+                      <div class="popover-color-row" aria-label="高亮颜色">
+                        <button type="button" class="color-dot active" data-highlight-color="amber" aria-label="琥珀色"></button>
+                        <button type="button" class="color-dot" data-highlight-color="green" aria-label="绿色"></button>
+                        <button type="button" class="color-dot" data-highlight-color="blue" aria-label="蓝色"></button>
+                        <button type="button" class="color-dot" data-highlight-color="rose" aria-label="玫瑰色"></button>
+                        <button type="button" class="color-dot" data-highlight-color="purple" aria-label="紫色"></button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="workbench-demo" data-workbench-demo="rhythm">
+                <div class="demo-window dock-demo-window" id="readerDockDemo">
+                  <div class="demo-window-bar">
+                    <span class="demo-dot"></span><span class="demo-dot"></span><span class="demo-dot"></span>
+                    <span class="demo-window-title">MoonBeam · 右侧栏</span>
+                  </div>
+                  <div class="reader-dock-demo">
+                    <div class="dock-tabs" role="tablist" aria-label="阅读节奏演示">
+                      <button type="button" class="dock-tab active" data-dock-panel="calendar" role="tab" aria-selected="true">日历</button>
+                      <button type="button" class="dock-tab" data-dock-panel="outline" role="tab" aria-selected="false">脉络</button>
+                    </div>
+                    <div id="dockCalendarPanel" class="dock-panel active">
+                      <div class="calendar-head">
+                        <strong>2026 年 12 月</strong>
+                        <span>阅读日历</span>
+                      </div>
+                      <div class="calendar-weekdays" aria-hidden="true">
+                        <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+                      </div>
+                      <div id="calendarGrid" class="calendar-grid"></div>
+                      <div class="reading-day-card">
+                        <span id="readingDateLabel">12 月 4 日</span>
+                        <strong id="readingTotal">共 1 小时 24 分钟</strong>
+                        <ul id="readingBooks">
+                          <li>Transformer 精读指南</li>
+                          <li>Attention Is All You Need</li>
+                        </ul>
+                      </div>
+                    </div>
+                    <div id="dockOutlinePanel" class="dock-panel">
+                      <div class="outline-tree">
+                        <div class="outline-node root"><span></span>全文导读</div>
+                        <div class="outline-node level-1"><span></span>1. 为什么需要自注意力机制</div>
+                        <div class="outline-node level-1 active"><span></span>2. 缩放点积注意力</div>
+                        <div class="outline-node level-2"><span></span>2.1 为什么要除以 √dₖ</div>
+                        <div class="outline-node level-1"><span></span>3. 多头注意力</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="workbench-demo" data-workbench-demo="studio">
+                <div class="demo-window studio-demo-window" id="appearanceStudio" data-tone="ivory" data-accent="#2f5e4e">
+                  <div class="studio-toolbar">
+                    <div class="tone-group" aria-label="纸张色调">
+                      <button type="button" class="tone-pill active" data-tone="ivory">象牙纸</button>
+                      <button type="button" class="tone-pill" data-tone="warm">护眼暖纸</button>
+                      <button type="button" class="tone-pill" data-tone="ink">夜间墨黑</button>
+                    </div>
+                    <div class="accent-group" aria-label="强调色">
+                      <button type="button" class="accent-swatch active" data-accent="#2f5e4e" style="--swatch:#2f5e4e" aria-label="松玉色"></button>
+                      <button type="button" class="accent-swatch" data-accent="#357fd6" style="--swatch:#357fd6" aria-label="蓝色"></button>
+                      <button type="button" class="accent-swatch" data-accent="#b87d14" style="--swatch:#b87d14" aria-label="琥珀色"></button>
+                      <button type="button" class="accent-swatch" data-accent="#7c5cc4" style="--swatch:#7c5cc4" aria-label="紫色"></button>
+                    </div>
+                  </div>
+                  <div class="studio-preview">
+                    <div class="studio-preview-head">
+                      <strong>插件市场</strong>
+                      <a href="./docs/plugins.html">开发教程 →</a>
+                    </div>
+                    <article class="plugin-card-demo">
+                      <div>
+                        <strong>月光伴读增强示例</strong>
+                        <span>v1.0.0 · yelle233</span>
+                        <div class="permission-row"><code>ui:styles</code><code>ai:chat</code></div>
+                      </div>
+                      <button type="button" class="demo-switch active" aria-label="切换月光伴读增强示例"><span></span></button>
+                    </article>
+                    <article class="plugin-card-demo">
+                      <div>
+                        <strong>右侧栏弹球小游戏</strong>
+                        <span>v1.1.0 · yelle233</span>
+                        <div class="permission-row"><code>ui:styles</code><code>ui:commands</code></div>
+                      </div>
+                      <button type="button" class="demo-switch" aria-label="切换右侧栏弹球小游戏"><span></span></button>
+                    </article>
+                    <div class="studio-links">
+                      <a href="./docs/plugins.html">插件文档</a>
+                      <a href="https://github.com/yelle233/MoonBeam-Plugins" target="_blank" rel="noopener noreferrer">社区索引仓库</a>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="capabilities-section" id="capabilities">
+        <div class="container">
+          <div class="folio-head reveal">
+            <div>
+              <div class="editorial-eyebrow"><span>LOCAL-FIRST ARCHITECTURE</span></div>
+              <h2>为长篇精读打磨的全栈能力</h2>
+            </div>
+            <div class="folio-links">
+              <a href="./docs/index.html">阅读完整文档 →</a>
+              <a href="./docs/plugins.html">插件开发指南 →</a>
+            </div>
+          </div>
+
+          <div class="folio-grid reveal">
+            <div class="folio-left">
+              <article class="bento-card folio-local-card">
+                <strong>四种原生格式与本地隐私</strong>
+                <div class="format-tiles">
+                  <span>PDF</span><span>MD</span><span>DOCX</span><span>TXT</span>
+                </div>
+                <p>智能编码识别、书签目录与清晰排版，书库、笔记与配置始终留在本机。</p>
+                <ul class="local-checklist">
+                  <li>SQLite 本机书库</li>
+                  <li>API Key 仅存本地</li>
+                  <li>插件安全模式隔离</li>
+                  <li>一键导出标准 Markdown</li>
+                </ul>
+              </article>
+            </div>
+
+            <div class="folio-right">
+              <article class="bento-card provider-card">
+                <div class="bento-copy">
+                  <strong>10+ 主流与本地大模型兼容</strong>
+                  <span>云端旗舰与本地推理可以并存，按任务自由切换。</span>
+                </div>
+                <div class="provider-marquee-stack">
+                  <div class="provider-marquee" aria-label="兼容模型服务商">
+                    <div class="provider-track">
+                      <span>OpenAI</span><span>Google Gemini</span><span>Anthropic Claude</span><span>DeepSeek</span><span>通义千问</span><span>智谱 GLM</span><span>Kimi</span><span>火山方舟</span><span>硅基流动</span><span>Groq</span><span>本地 Ollama</span><span>LM Studio</span>
+                      <span aria-hidden="true">OpenAI</span><span aria-hidden="true">Google Gemini</span><span aria-hidden="true">Anthropic Claude</span><span aria-hidden="true">DeepSeek</span><span aria-hidden="true">通义千问</span><span aria-hidden="true">智谱 GLM</span><span aria-hidden="true">Kimi</span><span aria-hidden="true">火山方舟</span><span aria-hidden="true">硅基流动</span><span aria-hidden="true">Groq</span><span aria-hidden="true">本地 Ollama</span><span aria-hidden="true">LM Studio</span>
+                    </div>
+                  </div>
+                  <div class="provider-marquee" aria-label="模型工作流能力">
+                    <div class="provider-track is-reverse">
+                      <span>主力模型</span><span>快速模型</span><span>视觉识图模型</span><span>联网搜索增强</span><span>OpenAI 兼容接口</span><span>流式伴读响应</span><span>自定义提示词</span><span>本地隐私推理</span>
+                      <span aria-hidden="true">主力模型</span><span aria-hidden="true">快速模型</span><span aria-hidden="true">视觉识图模型</span><span aria-hidden="true">联网搜索增强</span><span aria-hidden="true">OpenAI 兼容接口</span><span aria-hidden="true">流式伴读响应</span><span aria-hidden="true">自定义提示词</span><span aria-hidden="true">本地隐私推理</span>
+                    </div>
+                  </div>
+                </div>
+              </article>
+
+              <div class="folio-bottom-split">
+                <article class="bento-card markdown-card">
+                  <strong>学术级 Markdown 增强</strong>
+                  <div class="markdown-feature-list">
+                    <span>LaTeX 公式</span><span>Mermaid 流程图</span><span>Callouts 提示框</span><span>Wiki 双链</span>
+                  </div>
+                  <p>支持数学公式、流程图与本地图片资源自动打包。</p>
+                </article>
+                <article class="bento-card vision-card">
+                  <strong>Alt 框选识图与多会话</strong>
+                  <div class="vision-key"><kbd>Alt</kbd><span>+ 拖拽</span></div>
+                  <p>框选图表、公式与页面区域交由视觉模型拆解；不同主题在隔离会话中并行追问。</p>
+                </article>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="download" class="download-section">
+        <div class="container">
+          <div class="download-ledger-spread reveal">
+            <div class="download-sheet">
+              <div class="sheet-head">
+                <div class="editorial-eyebrow"><span>DOWNLOAD DESKTOP</span></div>
+                <h2>即刻开始你的月光精读</h2>
+                <p><span id="downloadVersionTag">v1.0.4</span> · MIT 开源 · Android 测试开发中</p>
+              </div>
+
+              <div class="installer-list">
+                <a id="dlWin" class="installer-row" data-os-card="win" href="https://github.com/yelle233/MoonBeam/releases/latest" target="_blank" rel="noopener noreferrer">
+                  <span class="installer-main"><strong>Windows</strong><span class="recommend-badge">推荐</span><em>x64 · .exe</em></span>
+                  <span class="installer-action">下载安装包 ↓</span>
+                </a>
+
+                <div id="macCard" class="installer-row mac-card" data-os-card="mac">
+                  <div class="installer-row-main">
+                    <span class="installer-main"><strong>macOS</strong><span class="recommend-badge">推荐</span><em>Apple Silicon / Intel · .dmg</em></span>
+                    <button type="button" id="macToggleBtn" class="mac-toggle-btn" aria-expanded="false" aria-controls="macArchList">
+                      <span>选择架构</span><span class="mac-chevron" aria-hidden="true">▾</span>
+                    </button>
+                  </div>
+                  <div id="macArchList" class="mac-arch-list">
+                    <a id="dlMacArm" class="mac-arch-item" href="https://github.com/yelle233/MoonBeam/releases/latest" target="_blank" rel="noopener noreferrer">
+                      <span>Apple Silicon (M 系列)</span><span class="mac-arch-tag">arm64 ↓</span>
+                    </a>
+                    <a id="dlMacX64" class="mac-arch-item" href="https://github.com/yelle233/MoonBeam/releases/latest" target="_blank" rel="noopener noreferrer">
+                      <span>Intel 芯片</span><span class="mac-arch-tag">x86_64 ↓</span>
+                    </a>
+                  </div>
+                </div>
+
+                <a id="dlLinux" class="installer-row" data-os-card="linux" href="https://github.com/yelle233/MoonBeam/releases/latest" target="_blank" rel="noopener noreferrer">
+                  <span class="installer-main"><strong>Linux</strong><span class="recommend-badge">推荐</span><em>Ubuntu / Debian · .deb</em></span>
+                  <span class="installer-action">下载安装包 ↓</span>
+                </a>
+              </div>
+
+              <div class="download-actions">
+                <a href="https://github.com/yelle233/MoonBeam/releases" target="_blank" rel="noopener noreferrer">查看全部 Release →</a>
+                <a href="./docs/quick-start.html">快速开始指南 →</a>
+              </div>
+            </div>
+
+            <aside class="oss-ledger">
+              <div class="editorial-eyebrow"><span>OPEN SOURCE</span></div>
+              <h2>开源共建，持续演进</h2>
+              <p>每一颗 Star、每一次 PR 与每一条 Issue，都让这片月光照得更远。</p>
+
+              <div class="ledger-grid">
+                <div class="ledger-cell"><strong id="statStars" data-target="10" data-suffix="+">10+</strong><span>GitHub Stars</span></div>
+                <div class="ledger-cell"><strong data-target="10" data-suffix="+">10+</strong><span>兼容模型服务商</span></div>
+                <div class="ledger-cell"><strong data-target="4" data-suffix="">4</strong><span>原生文档格式</span></div>
+                <div class="ledger-cell"><strong id="statContributors" data-target="4" data-suffix="+">4+</strong><span>开源贡献者</span></div>
+              </div>
+
+              <div class="contributors-block">
+                <span class="contributors-label">贡献者</span>
+                <div id="contributorsList" class="contributors-list">
+                  <a class="contrib-pill" href="https://github.com/yelle233" target="_blank" rel="noopener noreferrer"><img class="contrib-avatar" src="https://github.com/yelle233.png?size=48" alt="yelle233" loading="lazy" /><span>@yelle233</span></a>
+                  <a class="contrib-pill" href="https://github.com/llLeo306" target="_blank" rel="noopener noreferrer"><img class="contrib-avatar" src="https://github.com/llLeo306.png?size=48" alt="llLeo306" loading="lazy" /><span>@llLeo306</span></a>
+                  <a class="contrib-pill" href="https://github.com/BandieraRosa" target="_blank" rel="noopener noreferrer"><img class="contrib-avatar" src="https://github.com/BandieraRosa.png?size=48" alt="BandieraRosa" loading="lazy" /><span>@BandieraRosa</span></a>
+                  <a class="contrib-pill" href="https://github.com/mikemikimike" target="_blank" rel="noopener noreferrer"><img class="contrib-avatar" src="https://github.com/mikemikimike.png?size=48" alt="mikemikimike" loading="lazy" /><span>@mikemikimike</span></a>
+                </div>
+              </div>
+              <div class="ledger-links">
+                <a href="https://github.com/yelle233/MoonBeam-Plugins" target="_blank" rel="noopener noreferrer">社区插件市场 →</a>
+                <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">提交 Issue →</a>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-colophon">
+        <div class="footer-row footer-row-main">
+          <a class="brand-link" href="./index.html">
+            <img src="./assets/icon.png" alt="MoonBeam 图标" />
+            <span>MoonBeam 月光</span>
+          </a>
+          <span class="footer-tagline">静心深读，月光相伴</span>
+          <nav class="footer-links" aria-label="页脚链接">
+            <a href="./docs/index.html">使用文档</a>
+            <a href="./docs/quick-start.html">快速开始</a>
+            <a href="./docs/ai-tutor.html">AI 伴读</a>
+            <a href="./docs/plugins.html">插件开发</a>
+            <a href="https://github.com/yelle233/MoonBeam-Plugins" target="_blank" rel="noopener noreferrer">社区插件市场</a>
+            <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub</a>
+            <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+          </nav>
+        </div>
+        <div class="footer-row footer-row-bottom">
+          <span>© 2026 MoonBeam（月光） · MIT License</span>
+          <a href="#top">回到顶部 ↑</a>
+        </div>
+      </div>
+    </footer>
+
+    <div id="lightboxModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="截图预览">
+      <img id="lightboxImg" class="lightbox-img" alt="" />
+    </div>
+
+    <script src="./assets/home.js?v=20261204h"></script>
+  </body>
+</html>

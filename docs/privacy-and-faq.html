@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="site-root" content="../" />
+    <meta name="description" content="数据目录、隐私与故障排查" />
+    <title>数据与常见问题 — MoonBeam 月光使用文档</title>
+    <link rel="icon" type="image/png" href="../assets/icon.png" />
+    <link rel="stylesheet" href="../assets/site.css?v=20261204f" />
+  </head>
+  <body>
+    <header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      <button type="button" id="mobileMenuBtn" class="icon-btn mobile-menu-btn" aria-label="展开文档目录" aria-expanded="false">☰</button>
+      <a class="brand-link" href="../index.html">
+        <img src="../assets/icon.png" alt="MoonBeam 图标" />
+        <span>MoonBeam 月光</span>
+      </a>
+    </div>
+    <button type="button" id="searchOpenBtn" class="search-trigger" aria-label="搜索文档">
+      <span class="search-trigger-left">搜索文档</span>
+      <kbd class="search-trigger-key">Ctrl K</kbd>
+    </button>
+    <div class="topbar-right">
+      <nav class="topbar-nav" aria-label="主导航">
+        <a href="../docs/index.html" class="active">使用文档</a>
+        <a href="https://github.com/yelle233/MoonBeam/releases" target="_blank" rel="noopener noreferrer">下载</a>
+        <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <button type="button" id="themeToggle" class="theme-icon-btn" title="深色模式" aria-label="深色模式">
+        <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+        <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2" /><path d="M12 20v2" />
+          <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+          <path d="M2 12h2" /><path d="M20 12h2" />
+          <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+    <div id="sidebarScrim" class="sidebar-scrim"></div>
+    <div class="docs-shell">
+      <aside id="docsSidebar" class="docs-sidebar" aria-label="文档章节导航">
+        <section class="sidebar-group">
+  <div class="sidebar-group-static">开始</div>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./index.html">概览</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开始使用</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./quick-start.html">快速开始</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>核心功能</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./reading.html">书架与阅读</a>
+<a class="sidebar-link " href="./markdown-syntax.html">Markdown 增强</a>
+<a class="sidebar-link " href="./ai-tutor.html">AI 伴读</a>
+<a class="sidebar-link " href="./notes-and-export.html">笔记与导出</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>配置</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./models-and-search.html">模型与搜索</a>
+<a class="sidebar-link " href="./shortcuts-and-appearance.html">快捷键与外观</a>
+<a class="sidebar-link active" href="./privacy-and-faq.html">数据与常见问题</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开发</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./plugins.html">插件开发</a>
+<a class="sidebar-link " href="./development.html">源码构建</a>
+  </div>
+</section>
+      </aside>
+      <main class="docs-main">
+        <article class="paper-article prose">
+          <div class="article-meta">
+            <span class="article-category">配置</span>
+            <span>第 08 章</span>
+          </div>
+          <h1>数据与常见问题</h1>
+<h2 id="数据目录">数据目录<a class="heading-anchor" href="#数据目录" aria-label="锚点链接">#</a></h2>
+<p>书库、索引、归档文件、截图与配置均保存在本机。</p>
+<div class="table-wrap"><table><thead><tr><th>平台</th><th>路径</th></tr></thead><tbody><tr><td>Windows</td><td><code>%APPDATA%\MoonBeam\</code></td></tr><tr><td>macOS</td><td><code>~/Library/Application Support/MoonBeam/</code></td></tr><tr><td>Linux</td><td><code>${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/</code></td></tr></tbody></table></div>
+<div class="callout callout-tip"><div class="callout-title">备份与迁移</div><ul><li>在「设置」中点击 <strong>打开数据目录</strong></li><li>复制整个目录即可迁移书库、笔记与会话</li><li>环境变量 <code>MOONBEAM_DATA_DIR</code> 可自定义位置</li><li>API Key 绑定本机加密，换机后需重新填写</li></ul></div>
+<h2 id="隐私">隐私<a class="heading-anchor" href="#隐私" aria-label="锚点链接">#</a></h2>
+<div class="feature-grid"><div class="feature-card"><div class="feature-card-title">离线不外发</div><p>未使用 AI 时不发送任何内容</p></div><div class="feature-card"><div class="feature-card-title">密钥加密</div><p>系统级 safeStorage 加密存储</p></div><div class="feature-card"><div class="feature-card-title">最小发送</div><p>仅发送选区、上下文或截图</p></div><div class="feature-card"><div class="feature-card-title">直连端点</div><p>不经过任何中转服务器</p></div></div>
+<h2 id="常见问题">常见问题<a class="heading-anchor" href="#常见问题" aria-label="锚点链接">#</a></h2>
+<h3 id="ai-请求报错">AI 请求报错<a class="heading-anchor" href="#ai-请求报错" aria-label="锚点链接">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>状态码</th><th>原因</th><th>处理</th></tr></thead><tbody><tr><td>401</td><td>密钥错误或失效</td><td>重新粘贴后测试连接</td></tr><tr><td>403</td><td>权限或地区限制</td><td>检查账号模型权限</td></tr><tr><td>404</td><td>地址或模型名错误</td><td>Base URL 以 <code>/v1</code> 结尾，用「获取模型」选择</td></tr><tr><td>429</td><td>限流或余额不足</td><td>稍后重试或更换服务商</td></tr></tbody></table></div>
+<h3 id="框选识图报错">框选识图报错<a class="heading-anchor" href="#框选识图报错" aria-label="锚点链接">#</a></h3>
+<p>当前模型不支持图片输入。在「设置 → 模型接口 → 视觉模型」选择支持视觉的模型，如 <code>gpt-4o</code>、<code>gemini-2.5-flash</code>、<code>qwen-vl-max</code>、<code>glm-4v-plus</code>、<code>llama3.2-vision:11b</code>。</p>
+<h3 id="扫描版-pdf-无法划词">扫描版 PDF 无法划词<a class="heading-anchor" href="#扫描版-pdf-无法划词" aria-label="锚点链接">#</a></h3>
+<p>扫描件本质是图片，按住 <kbd>Alt</kbd> 拖拽框选即可识别。</p>
+<h3 id="大-pdf-搜不到后半部分">大 PDF 搜不到后半部分<a class="heading-anchor" href="#大-pdf-搜不到后半部分" aria-label="锚点链接">#</a></h3>
+<p>文本索引在后台分批写入，等待完成即可。出现暂停提示时点击 <strong>继续索引</strong>。</p>
+<h3 id="linux-关闭窗口与卸载">Linux 关闭窗口与卸载<a class="heading-anchor" href="#linux-关闭窗口与卸载" aria-label="锚点链接">#</a></h3>
+<p>关闭窗口默认退出，可在「设置 → 联网与窗口」改为最小化到托盘。<code>sudo apt purge moonbeam</code> 不会删除个人数据。</p>
+<h3 id="其他问题">其他问题<a class="heading-anchor" href="#其他问题" aria-label="锚点链接">#</a></h3>
+<p>前往 <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">GitHub Issues</a> 反馈，附上版本号与复现步骤。</p>
+          <nav class="pager" aria-label="章节翻页">
+          <a class="pager-link" href="./shortcuts-and-appearance.html"><span class="pager-label">← 上一章</span><span class="pager-title">07 · 快捷键与外观</span></a>
+          <a class="pager-link pager-next" href="./plugins.html"><span class="pager-label">下一章 →</span><span class="pager-title">09 · 插件开发</span></a>
+        </nav>
+        </article>
+      </main>
+      <aside class="docs-toc" aria-label="本页目录">
+        <div class="toc-title">本页目录</div>
+        <ul class="toc-list">
+          <li class="toc-item toc-h2"><a href="#数据目录">数据目录</a></li>
+<li class="toc-item toc-h2"><a href="#隐私">隐私</a></li>
+<li class="toc-item toc-h2"><a href="#常见问题">常见问题</a></li>
+<li class="toc-item toc-h3"><a href="#ai-请求报错">AI 请求报错</a></li>
+<li class="toc-item toc-h3"><a href="#框选识图报错">框选识图报错</a></li>
+<li class="toc-item toc-h3"><a href="#扫描版-pdf-无法划词">扫描版 PDF 无法划词</a></li>
+<li class="toc-item toc-h3"><a href="#大-pdf-搜不到后半部分">大 PDF 搜不到后半部分</a></li>
+<li class="toc-item toc-h3"><a href="#linux-关闭窗口与卸载">Linux 关闭窗口与卸载</a></li>
+<li class="toc-item toc-h3"><a href="#其他问题">其他问题</a></li>
+        </ul>
+      </aside>
+    </div>
+    <footer class="site-footer">
+  <div class="site-footer-inner">
+    <span>© 2026 MoonBeam · MIT License</span>
+    <span>
+      <a href="../docs/index.html">文档总览</a> ·
+      <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> ·
+      <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+    </span>
+  </div>
+</footer>
+    <div id="searchModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="站内文档搜索">
+  <div class="search-dialog">
+    <div class="search-input-row">
+      <span>🔍</span>
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索文档" autocomplete="off" />
+      <button type="button" id="searchCloseBtn" class="icon-btn">Esc</button>
+    </div>
+    <div id="searchResults" class="search-results"></div>
+  </div>
+</div>
+    <script src="../assets/site.js?v=20261204f"></script>
+  </body>
+</html>

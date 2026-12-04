@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="site-root" content="../" />
+    <meta name="description" content="快捷键、纸张预设、排版与工作区" />
+    <title>快捷键与外观 — MoonBeam 月光使用文档</title>
+    <link rel="icon" type="image/png" href="../assets/icon.png" />
+    <link rel="stylesheet" href="../assets/site.css?v=20261204f" />
+  </head>
+  <body>
+    <header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      <button type="button" id="mobileMenuBtn" class="icon-btn mobile-menu-btn" aria-label="展开文档目录" aria-expanded="false">☰</button>
+      <a class="brand-link" href="../index.html">
+        <img src="../assets/icon.png" alt="MoonBeam 图标" />
+        <span>MoonBeam 月光</span>
+      </a>
+    </div>
+    <button type="button" id="searchOpenBtn" class="search-trigger" aria-label="搜索文档">
+      <span class="search-trigger-left">搜索文档</span>
+      <kbd class="search-trigger-key">Ctrl K</kbd>
+    </button>
+    <div class="topbar-right">
+      <nav class="topbar-nav" aria-label="主导航">
+        <a href="../docs/index.html" class="active">使用文档</a>
+        <a href="https://github.com/yelle233/MoonBeam/releases" target="_blank" rel="noopener noreferrer">下载</a>
+        <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <button type="button" id="themeToggle" class="theme-icon-btn" title="深色模式" aria-label="深色模式">
+        <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+        <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2" /><path d="M12 20v2" />
+          <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+          <path d="M2 12h2" /><path d="M20 12h2" />
+          <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+    <div id="sidebarScrim" class="sidebar-scrim"></div>
+    <div class="docs-shell">
+      <aside id="docsSidebar" class="docs-sidebar" aria-label="文档章节导航">
+        <section class="sidebar-group">
+  <div class="sidebar-group-static">开始</div>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./index.html">概览</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开始使用</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./quick-start.html">快速开始</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>核心功能</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./reading.html">书架与阅读</a>
+<a class="sidebar-link " href="./markdown-syntax.html">Markdown 增强</a>
+<a class="sidebar-link " href="./ai-tutor.html">AI 伴读</a>
+<a class="sidebar-link " href="./notes-and-export.html">笔记与导出</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>配置</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./models-and-search.html">模型与搜索</a>
+<a class="sidebar-link active" href="./shortcuts-and-appearance.html">快捷键与外观</a>
+<a class="sidebar-link " href="./privacy-and-faq.html">数据与常见问题</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开发</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./plugins.html">插件开发</a>
+<a class="sidebar-link " href="./development.html">源码构建</a>
+  </div>
+</section>
+      </aside>
+      <main class="docs-main">
+        <article class="paper-article prose">
+          <div class="article-meta">
+            <span class="article-category">配置</span>
+            <span>第 07 章</span>
+          </div>
+          <h1>快捷键与外观</h1>
+<h2 id="快捷键">快捷键<a class="heading-anchor" href="#快捷键" aria-label="锚点链接">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>操作</th><th>Windows / Linux</th><th>macOS</th></tr></thead><tbody><tr><td>导入文档</td><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td><kbd>⌘</kbd>+<kbd>O</kbd></td></tr><tr><td>左侧栏</td><td><kbd>Ctrl</kbd>+<kbd>B</kbd></td><td><kbd>⌘</kbd>+<kbd>B</kbd></td></tr><tr><td>右侧栏</td><td><kbd>Ctrl</kbd>+<kbd>L</kbd></td><td><kbd>⌘</kbd>+<kbd>L</kbd></td></tr><tr><td>文档内查找</td><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td><kbd>⌘</kbd>+<kbd>F</kbd></td></tr><tr><td>缩放</td><td><kbd>Ctrl</kbd>+滚轮</td><td><kbd>⌘</kbd>+滚轮</td></tr><tr><td>框选识图</td><td><kbd>Alt</kbd>+拖拽</td><td><kbd>⌥</kbd>+拖拽</td></tr><tr><td>PDF 平移</td><td><kbd>Space</kbd>+拖拽</td><td><kbd>Space</kbd>+拖拽</td></tr><tr><td>全屏</td><td><kbd>F11</kbd></td><td><kbd>⌃</kbd>+<kbd>⌘</kbd>+<kbd>F</kbd></td></tr><tr><td>设置</td><td>顶栏齿轮</td><td><kbd>⌘</kbd>+<kbd>,</kbd></td></tr><tr><td>关闭浮窗</td><td><kbd>Esc</kbd></td><td><kbd>Esc</kbd></td></tr></tbody></table></div>
+<h2 id="外观">外观<a class="heading-anchor" href="#外观" aria-label="锚点链接">#</a></h2>
+<p>书架右上角外观面板与「设置 → 外观与排版」同步生效。</p>
+<h3 id="纸张预设">纸张预设<a class="heading-anchor" href="#纸张预设" aria-label="锚点链接">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>预设</th><th>色调</th><th>场景</th></tr></thead><tbody><tr><td>默认暖纸</td><td>米白</td><td>日常精读</td></tr><tr><td>极简素白</td><td>冷白</td><td>图表文档</td></tr><tr><td>古籍羊皮</td><td>羊皮纸</td><td>人文长篇</td></tr><tr><td>护眼豆绿</td><td>淡绿</td><td>长时间阅读</td></tr><tr><td>冷灰墨纸</td><td>石板灰</td><td>代码与技术</td></tr></tbody></table></div>
+<p>每套预设均含深色版本，Mermaid 图表同步切换配色。</p>
+<h3 id="排版">排版<a class="heading-anchor" href="#排版" aria-label="锚点链接">#</a></h3>
+<div class="feature-grid"><div class="feature-card"><div class="feature-card-title">强调色</div><p>预设色板或任意十六进制色值</p></div><div class="feature-card"><div class="feature-card-title">字号</div><p>滑块实时调节</p></div><div class="feature-card"><div class="feature-card-title">纸宽</div><p>640 – 1400 px</p></div><div class="feature-card"><div class="feature-card-title">页边距</div><p>16 – 96 px</p></div><div class="feature-card"><div class="feature-card-title">正文字体</div><p>宋体、楷体、黑体等预设</p></div><div class="feature-card"><div class="feature-card-title">界面字体</div><p>可选本机已安装字体</p></div></div>
+<h2 id="工作区">工作区<a class="heading-anchor" href="#工作区" aria-label="锚点链接">#</a></h2>
+<figure><img src="../assets/screenshots/03-workspace-light.png" alt="工作区布局" loading="lazy" /><figcaption>工作区布局</figcaption></figure>
+<ul><li><strong>拖拽调宽</strong>：拖动侧栏边缘，窗口缩放后保持比例</li><li><strong>悬浮窗</strong>：右侧栏可脱离为可拖动、可缩放的浮动卡片</li><li><strong>专注模式</strong>：<kbd>Ctrl</kbd>+<kbd>B</kbd> 与 <kbd>Ctrl</kbd>+<kbd>L</kbd> 收起两侧，<kbd>F11</kbd> 全屏</li></ul>
+          <nav class="pager" aria-label="章节翻页">
+          <a class="pager-link" href="./models-and-search.html"><span class="pager-label">← 上一章</span><span class="pager-title">06 · 模型与搜索</span></a>
+          <a class="pager-link pager-next" href="./privacy-and-faq.html"><span class="pager-label">下一章 →</span><span class="pager-title">08 · 数据与常见问题</span></a>
+        </nav>
+        </article>
+      </main>
+      <aside class="docs-toc" aria-label="本页目录">
+        <div class="toc-title">本页目录</div>
+        <ul class="toc-list">
+          <li class="toc-item toc-h2"><a href="#快捷键">快捷键</a></li>
+<li class="toc-item toc-h2"><a href="#外观">外观</a></li>
+<li class="toc-item toc-h3"><a href="#纸张预设">纸张预设</a></li>
+<li class="toc-item toc-h3"><a href="#排版">排版</a></li>
+<li class="toc-item toc-h2"><a href="#工作区">工作区</a></li>
+        </ul>
+      </aside>
+    </div>
+    <footer class="site-footer">
+  <div class="site-footer-inner">
+    <span>© 2026 MoonBeam · MIT License</span>
+    <span>
+      <a href="../docs/index.html">文档总览</a> ·
+      <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> ·
+      <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+    </span>
+  </div>
+</footer>
+    <div id="searchModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="站内文档搜索">
+  <div class="search-dialog">
+    <div class="search-input-row">
+      <span>🔍</span>
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索文档" autocomplete="off" />
+      <button type="button" id="searchCloseBtn" class="icon-btn">Esc</button>
+    </div>
+    <div id="searchResults" class="search-results"></div>
+  </div>
+</div>
+    <script src="../assets/site.js?v=20261204f"></script>
+  </body>
+</html>

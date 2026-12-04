@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="site-root" content="../" />
+    <meta name="description" content="图片打包、文档互链、公式与图表" />
+    <title>Markdown 增强 — MoonBeam 月光使用文档</title>
+    <link rel="icon" type="image/png" href="../assets/icon.png" />
+    <link rel="stylesheet" href="../assets/site.css?v=20261204f" />
+  </head>
+  <body>
+    <header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      <button type="button" id="mobileMenuBtn" class="icon-btn mobile-menu-btn" aria-label="展开文档目录" aria-expanded="false">☰</button>
+      <a class="brand-link" href="../index.html">
+        <img src="../assets/icon.png" alt="MoonBeam 图标" />
+        <span>MoonBeam 月光</span>
+      </a>
+    </div>
+    <button type="button" id="searchOpenBtn" class="search-trigger" aria-label="搜索文档">
+      <span class="search-trigger-left">搜索文档</span>
+      <kbd class="search-trigger-key">Ctrl K</kbd>
+    </button>
+    <div class="topbar-right">
+      <nav class="topbar-nav" aria-label="主导航">
+        <a href="../docs/index.html" class="active">使用文档</a>
+        <a href="https://github.com/yelle233/MoonBeam/releases" target="_blank" rel="noopener noreferrer">下载</a>
+        <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </nav>
+      <button type="button" id="themeToggle" class="theme-icon-btn" title="深色模式" aria-label="深色模式">
+        <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+        <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2" /><path d="M12 20v2" />
+          <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+          <path d="M2 12h2" /><path d="M20 12h2" />
+          <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+        </svg>
+      </button>
+    </div>
+  </div>
+</header>
+    <div id="sidebarScrim" class="sidebar-scrim"></div>
+    <div class="docs-shell">
+      <aside id="docsSidebar" class="docs-sidebar" aria-label="文档章节导航">
+        <section class="sidebar-group">
+  <div class="sidebar-group-static">开始</div>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./index.html">概览</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开始使用</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./quick-start.html">快速开始</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>核心功能</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./reading.html">书架与阅读</a>
+<a class="sidebar-link active" href="./markdown-syntax.html">Markdown 增强</a>
+<a class="sidebar-link " href="./ai-tutor.html">AI 伴读</a>
+<a class="sidebar-link " href="./notes-and-export.html">笔记与导出</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>配置</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./models-and-search.html">模型与搜索</a>
+<a class="sidebar-link " href="./shortcuts-and-appearance.html">快捷键与外观</a>
+<a class="sidebar-link " href="./privacy-and-faq.html">数据与常见问题</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开发</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./plugins.html">插件开发</a>
+<a class="sidebar-link " href="./development.html">源码构建</a>
+  </div>
+</section>
+      </aside>
+      <main class="docs-main">
+        <article class="paper-article prose">
+          <div class="article-meta">
+            <span class="article-category">核心功能</span>
+            <span>第 03 章</span>
+          </div>
+          <h1>Markdown 增强</h1>
+<h2 id="本地图片打包">本地图片打包<a class="heading-anchor" href="#本地图片打包" aria-label="锚点链接">#</a></h2>
+<p>导入时自动收集引用的本地图片并归档，离线打开不裂图。</p>
+<div class="table-wrap"><table><thead><tr><th>写法</th><th>示例</th></tr></thead><tbody><tr><td>标准语法</td><td><code>![图](./img.png)</code></td></tr><tr><td>参考链接</td><td><code>[id]: ./img.png</code></td></tr><tr><td>HTML</td><td><code>&lt;img src=&quot;./img.png&quot;&gt;</code></td></tr><tr><td>Obsidian 嵌入</td><td><code>![[img.png]]</code></td></tr></tbody></table></div>
+<p>支持中文与空格路径，自动跳过代码块与网络图片，删除文档时一并清理。</p>
+<h2 id="文档互链">文档互链<a class="heading-anchor" href="#文档互链" aria-label="锚点链接">#</a></h2>
+<p>链接指向另一个本地 <code>.md</code> 时，导入会自动收录被引用的文档，点击即可在 MoonBeam 内打开。</p>
+<div class="table-wrap"><table><thead><tr><th>写法</th><th>效果</th></tr></thead><tbody><tr><td><code>[第二章](./chapter-2.md)</code></td><td>打开另一篇本地文档</td></tr><tr><td><code>[[#概述]]</code></td><td>跳转到本文标题</td></tr><tr><td><code>[跳转](#anchor)</code></td><td>标准页内锚点</td></tr><tr><td><code>[[其他笔记]]</code></td><td>标记为跨文档引用</td></tr></tbody></table></div>
+<p>双链支持 <code>[[#标题|别名]]</code> 自定义显示文字。</p>
+<h2 id="数学公式">数学公式<a class="heading-anchor" href="#数学公式" aria-label="锚点链接">#</a></h2>
+<p>KaTeX 渲染。公式内的 <code>_</code> 与 <code>*</code> 不会被误解析，<code>$100</code> 这类价格文本不会触发公式。</p>
+<div class="code-block"><div class="code-header"><span>markdown</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>行内：$e^{i\pi} + 1 = 0$
+
+$$
+\text{Attention}(Q, K, V) = \text{softmax}\left(\frac{QK^T}{\sqrt{d_k}}\right)V
+$$</code></pre></div>
+<h2 id="callout">Callout<a class="heading-anchor" href="#callout" aria-label="锚点链接">#</a></h2>
+<p>兼容 Obsidian 与 GitHub 语法，<code>-</code> 默认折叠，<code>+</code> 默认展开。</p>
+<div class="code-block"><div class="code-header"><span>markdown</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>&gt; [!tip] 实用技巧
+&gt; 按住 Alt 拖拽可框选公式。
+
+&gt; [!example]- 推导过程
+&gt; 默认折叠的内容。</code></pre></div>
+<p>支持 <code>note</code> <code>tip</code> <code>info</code> <code>example</code> <code>warning</code> <code>caution</code> <code>important</code> <code>question</code>。</p>
+<h2 id="mermaid-图表">Mermaid 图表<a class="heading-anchor" href="#mermaid-图表" aria-label="锚点链接">#</a></h2>
+<div class="code-block"><div class="code-header"><span>markdown</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>```mermaid
+flowchart LR
+  A[导入] --&gt; B{遇到卡点}
+  B -- 文字 --&gt; C[划词]
+  B -- 图表 --&gt; D[框选]
+```</code></pre></div>
+<p>支持流程图、时序图、状态图、类图与 ER 图，随深浅主题自动配色。</p>
+<h2 id="中文加粗">中文加粗<a class="heading-anchor" href="#中文加粗" aria-label="锚点链接">#</a></h2>
+<p>修复标点与全角字符相邻时加粗失效的问题。</p>
+<div class="table-wrap"><table><thead><tr><th>写法</th><th>效果</th></tr></thead><tbody><tr><td><code>**“重要概念”**的说明</code></td><td><strong>“重要概念”</strong>的说明</td></tr><tr><td><code>参考**（附录 A）**内容</code></td><td>参考<strong>（附录 A）</strong>内容</td></tr></tbody></table></div>
+          <nav class="pager" aria-label="章节翻页">
+          <a class="pager-link" href="./reading.html"><span class="pager-label">← 上一章</span><span class="pager-title">02 · 书架与阅读</span></a>
+          <a class="pager-link pager-next" href="./ai-tutor.html"><span class="pager-label">下一章 →</span><span class="pager-title">04 · AI 伴读</span></a>
+        </nav>
+        </article>
+      </main>
+      <aside class="docs-toc" aria-label="本页目录">
+        <div class="toc-title">本页目录</div>
+        <ul class="toc-list">
+          <li class="toc-item toc-h2"><a href="#本地图片打包">本地图片打包</a></li>
+<li class="toc-item toc-h2"><a href="#文档互链">文档互链</a></li>
+<li class="toc-item toc-h2"><a href="#数学公式">数学公式</a></li>
+<li class="toc-item toc-h2"><a href="#callout">Callout</a></li>
+<li class="toc-item toc-h2"><a href="#mermaid-图表">Mermaid 图表</a></li>
+<li class="toc-item toc-h2"><a href="#中文加粗">中文加粗</a></li>
+        </ul>
+      </aside>
+    </div>
+    <footer class="site-footer">
+  <div class="site-footer-inner">
+    <span>© 2026 MoonBeam · MIT License</span>
+    <span>
+      <a href="../docs/index.html">文档总览</a> ·
+      <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> ·
+      <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+    </span>
+  </div>
+</footer>
+    <div id="searchModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="站内文档搜索">
+  <div class="search-dialog">
+    <div class="search-input-row">
+      <span>🔍</span>
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索文档" autocomplete="off" />
+      <button type="button" id="searchCloseBtn" class="icon-btn">Esc</button>
+    </div>
+    <div id="searchResults" class="search-results"></div>
+  </div>
+</div>
+    <script src="../assets/site.js?v=20261204f"></script>
+  </body>
+</html>
