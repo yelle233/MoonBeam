@@ -7,8 +7,8 @@
 | 入口 | 地址 |
 | --- | --- |
 | 官方网站 | https://moonbeamapp.app/ |
-| 使用文档 | https://moonbeamapp.app/docs/index.html |
-| 插件开发指南 | https://moonbeamapp.app/docs/plugins.html |
+| 使用文档 | https://moonbeamapp.app/docs/ |
+| 插件开发指南 | https://moonbeamapp.app/docs/plugins |
 | 主程序仓库 | https://github.com/yelle233/MoonBeam |
 | 社区插件索引 | https://github.com/yelle233/MoonBeam-Plugins |
 
@@ -50,10 +50,10 @@ node scripts/build.mjs
 
 ## 本地预览
 
-在仓库根目录启动任意静态文件服务器即可预览首页与文档：
+在仓库根目录启动支持无后缀 URL 的静态文件服务器：
 
 ```bash
-python3 -m http.server 8080
+npx --yes serve@14 --listen 8080
 ```
 
 随后在浏览器打开 `http://localhost:8080/`。

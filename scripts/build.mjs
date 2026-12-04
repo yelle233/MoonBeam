@@ -6,6 +6,7 @@ const CONTENT_DIR = path.join(ROOT, 'content')
 const DOCS_DIR = path.join(ROOT, 'docs')
 const SEARCH_INDEX_PATH = path.join(ROOT, 'assets', 'search-index.json')
 const ASSET_VERSION = '20261204f'
+const SITE_ORIGIN = 'https://moonbeamapp.app'
 
 const CHAPTERS = [
   {
@@ -435,7 +436,7 @@ function renderTopbar(siteRoot, activeNav) {
   <div class="topbar-inner">
     <div class="topbar-left">
       ${activeNav === 'docs' ? '<button type="button" id="mobileMenuBtn" class="icon-btn mobile-menu-btn" aria-label="展开文档目录" aria-expanded="false">☰</button>' : ''}
-      <a class="brand-link" href="${siteRoot}index.html">
+      <a class="brand-link" href="${siteRoot}">
         <img src="${siteRoot}assets/icon.png" alt="MoonBeam 图标" />
         <span>MoonBeam 月光</span>
       </a>
@@ -446,7 +447,7 @@ function renderTopbar(siteRoot, activeNav) {
     </button>
     <div class="topbar-right">
       <nav class="topbar-nav" aria-label="主导航">
-        <a href="${siteRoot}docs/index.html" class="${activeNav === 'docs' ? 'active' : ''}">使用文档</a>
+        <a href="${siteRoot}docs/" class="${activeNav === 'docs' ? 'active' : ''}">使用文档</a>
         <a href="https://github.com/yelle233/MoonBeam/releases" target="_blank" rel="noopener noreferrer">下载</a>
         <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub</a>
       </nav>
@@ -485,7 +486,7 @@ function renderFooter(siteRoot) {
   <div class="site-footer-inner">
     <span>© 2026 MoonBeam · MIT License</span>
     <span>
-      <a href="${siteRoot}docs/index.html">文档总览</a> ·
+      <a href="${siteRoot}docs/">文档总览</a> ·
       <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> ·
       <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
     </span>
@@ -502,7 +503,7 @@ function renderSidebar(activeSlug) {
   const overviewHtml = `<section class="sidebar-group">
   <div class="sidebar-group-static">开始</div>
   <div class="sidebar-group-items">
-    <a class="sidebar-link ${activeSlug === 'index' ? 'active' : ''}" href="./index.html">概览</a>
+    <a class="sidebar-link ${activeSlug === 'index' ? 'active' : ''}" href="./">概览</a>
   </div>
 </section>`
 
@@ -511,7 +512,7 @@ function renderSidebar(activeSlug) {
     const itemsHtml = list
       .map(
         (item) =>
-          `<a class="sidebar-link ${activeSlug === item.slug ? 'active' : ''}" href="./${item.slug}.html">${escapeHtml(item.title)}</a>`
+          `<a class="sidebar-link ${activeSlug === item.slug ? 'active' : ''}" href="./${item.slug}">${escapeHtml(item.title)}</a>`
       )
       .join('\n')
     parts.push(`<section class="sidebar-group">
@@ -528,6 +529,7 @@ function renderSidebar(activeSlug) {
 }
 
 function wrapDocPage({ title, description, activeSlug, category, num, bodyHtml, toc, prev, next }) {
+  const canonicalPath = activeSlug === 'index' ? '/docs/' : `/docs/${activeSlug}`
   const tocHtml = toc.length
     ? `<aside class="docs-toc" aria-label="本页目录">
         <div class="toc-title">本页目录</div>
@@ -547,12 +549,12 @@ function wrapDocPage({ title, description, activeSlug, category, num, bodyHtml, 
       ? `<nav class="pager" aria-label="章节翻页">
           ${
             prev
-              ? `<a class="pager-link" href="./${prev.slug}.html"><span class="pager-label">← 上一章</span><span class="pager-title">${prev.num} · ${escapeHtml(prev.title)}</span></a>`
+              ? `<a class="pager-link" href="./${prev.slug}"><span class="pager-label">← 上一章</span><span class="pager-title">${prev.num} · ${escapeHtml(prev.title)}</span></a>`
               : '<span></span>'
           }
           ${
             next
-              ? `<a class="pager-link pager-next" href="./${next.slug}.html"><span class="pager-label">下一章 →</span><span class="pager-title">${next.num} · ${escapeHtml(next.title)}</span></a>`
+              ? `<a class="pager-link pager-next" href="./${next.slug}"><span class="pager-label">下一章 →</span><span class="pager-title">${next.num} · ${escapeHtml(next.title)}</span></a>`
               : ''
           }
         </nav>`
@@ -566,6 +568,7 @@ function wrapDocPage({ title, description, activeSlug, category, num, bodyHtml, 
     <meta name="site-root" content="../" />
     <meta name="description" content="${escapeHtml(description)}" />
     <title>${escapeHtml(title)} — MoonBeam 月光使用文档</title>
+    <link rel="canonical" href="${SITE_ORIGIN}${canonicalPath}" />
     <link rel="icon" type="image/png" href="../assets/icon.png" />
     <link rel="stylesheet" href="../assets/site.css?v=${ASSET_VERSION}" />
   </head>
@@ -625,7 +628,7 @@ function buildDocs() {
       title: parsed.title || chapter.title,
       category: `${chapter.num} · ${chapter.category}`,
       section: '',
-      url: `docs/${chapter.slug}.html`,
+      url: `docs/${chapter.slug}`,
       summary: chapter.summary,
       text: parsed.sections.map((s) => `${s.heading} ${s.text}`).join(' ')
     })
@@ -635,7 +638,7 @@ function buildDocs() {
         title: parsed.title || chapter.title,
         category: `${chapter.num} · ${chapter.category}`,
         section: sec.heading,
-        url: `docs/${chapter.slug}.html#${sec.id}`,
+        url: `docs/${chapter.slug}#${sec.id}`,
         summary: sec.text.slice(0, 120),
         text: sec.text
       })
@@ -659,7 +662,7 @@ function buildDocs() {
     <h2 id="chapters">章节</h2>
     <div class="grid-2" style="margin-top: 16px;">
       ${CHAPTERS.map(
-        (ch) => `<a class="card card-link" href="./${ch.slug}.html">
+        (ch) => `<a class="card card-link" href="./${ch.slug}">
           <div>
             <span class="card-tag">${escapeHtml(ch.category)}</span>
             <h3>${escapeHtml(ch.title)}</h3>
@@ -712,8 +715,8 @@ function buildDocs() {
         <h1 style="margin: 6px 0 12px;">页面未找到</h1>
         <p style="color: var(--text-secondary); margin-bottom: 24px;">页面不存在或已移动。</p>
         <div style="display: flex; justify-content: center; gap: 12px; flex-wrap: wrap;">
-          <a class="btn-primary" href="/index.html">返回首页</a>
-          <a class="btn-secondary" href="/docs/index.html">查看文档</a>
+          <a class="btn-primary" href="/">返回首页</a>
+          <a class="btn-secondary" href="/docs/">查看文档</a>
         </div>
       </div>
     </main>

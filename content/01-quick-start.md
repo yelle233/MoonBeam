@@ -42,4 +42,4 @@ sudo apt purge moonbeam                          # 卸载，保留个人数据
 macOS 下 <kbd>Ctrl</kbd> 对应 <kbd>⌘</kbd>，<kbd>Alt</kbd> 对应 <kbd>⌥</kbd>。
 
 > [!tip] 本地模型免密钥
-> 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search.html)。
+> 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search)。
