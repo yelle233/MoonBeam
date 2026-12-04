@@ -29,6 +29,7 @@ export interface FlowVisibleRange {
 
 export const VIRTUALIZE_MIN_SECTIONS = 6
 export const DEFAULT_OVERSCAN_PX = 900
+export const DEFAULT_HYSTERESIS_PX = 400
 
 export function estimateSectionHeight(
   section: FlowVirtualSection,
@@ -67,7 +68,8 @@ export function buildHeightMetrics(
 
 /**
  * Computes the mounted section slice covering `[scrollTop - overscan, scrollTop + viewportHeight + overscan]`
- * in O(log N) time, expanding when needed to include a pinned jump target section.
+ * in O(log N) time, using optional hysteresis against `prevRange` to prevent boundary thrashing
+ * and expanding when needed to include a pinned jump target section.
  */
 export function computeVisibleRange(params: {
   offsets: number[]
@@ -76,6 +78,8 @@ export function computeVisibleRange(params: {
   scrollTop: number
   viewportHeight: number
   overscanPx?: number
+  hysteresisPx?: number
+  prevRange?: FlowVisibleRange | null
   pinnedSectionIndex?: number | null
 }): FlowVisibleRange {
   const {
@@ -85,6 +89,8 @@ export function computeVisibleRange(params: {
     scrollTop,
     viewportHeight,
     overscanPx = DEFAULT_OVERSCAN_PX,
+    hysteresisPx = DEFAULT_HYSTERESIS_PX,
+    prevRange,
     pinnedSectionIndex
   } = params
   const count = offsets.length
@@ -121,6 +127,49 @@ export function computeVisibleRange(params: {
       lo = mid + 1
     } else {
       hi = mid - 1
+    }
+  }
+
+  // Keep recently mounted edge sections within an extra hysteresis band so minor height
+  // adjustments above the viewport cannot trigger repeated mount/unmount bounce loops.
+  if (
+    prevRange &&
+    prevRange.endIndex >= prevRange.startIndex &&
+    prevRange.startIndex >= 0 &&
+    prevRange.endIndex < count
+  ) {
+    if (prevRange.startIndex < startIndex && hysteresisPx > 0) {
+      const keepStartY = Math.max(0, scrollTop - (overscanPx + hysteresisPx))
+      let kLo = prevRange.startIndex
+      let kHi = startIndex
+      let keptStart = startIndex
+      while (kLo <= kHi) {
+        const mid = (kLo + kHi) >> 1
+        if (offsets[mid] + heights[mid] >= keepStartY) {
+          keptStart = mid
+          kHi = mid - 1
+        } else {
+          kLo = mid + 1
+        }
+      }
+      startIndex = Math.min(startIndex, keptStart)
+    }
+
+    if (prevRange.endIndex > endIndex && hysteresisPx > 0) {
+      const keepEndY = scrollTop + safeViewport + (overscanPx + hysteresisPx)
+      let kLo = endIndex
+      let kHi = prevRange.endIndex
+      let keptEnd = endIndex
+      while (kLo <= kHi) {
+        const mid = (kLo + kHi) >> 1
+        if (offsets[mid] <= keepEndY) {
+          keptEnd = mid
+          kLo = mid + 1
+        } else {
+          kHi = mid - 1
+        }
+      }
+      endIndex = Math.max(endIndex, keptEnd)
     }
   }
 

@@ -7,6 +7,7 @@ import {
 } from '../../shared/appearance'
 import { DEFAULT_PROMPTS } from '../../shared/defaultPrompts'
 import { BUILTIN_MODEL_PROVIDERS } from '../../shared/modelProviders'
+import type { DetectedTextEncoding, TextEncodingOption } from '../../shared/textEncoding'
 import type {
   AppSettings,
   AppSettingsUpdate,
@@ -19,13 +20,15 @@ import type {
   NoteMarkStyle,
   NoteRecord,
   ReadingPosition,
-  TocItem
+  TocItem,
+  UpdateCheckResult
 } from '../../shared/types'
 import type { AppearanceSettings } from './components/AppearanceControls'
 import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
 import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
 import type { BookshelfFilters } from './components/BookshelfControls'
+import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
 import { LeftDrawer } from './components/LeftDrawer'
 import { NoteHoverCard } from './components/NoteHoverCard'
@@ -36,8 +39,9 @@ import { RightDrawer } from './components/RightDrawer'
 import type { AttachedTutorContext } from './components/RightDrawer'
 import { SelectionPopover } from './components/SelectionPopover'
 import type { PopoverSelectionPayload } from './components/SelectionPopover'
-import { SettingsModal } from './components/SettingsModal'
+import { SettingsModal, type SettingsTab } from './components/SettingsModal'
 import { TopBar } from './components/TopBar'
+import { PluginRuntimeManager, type LoadedPluginSnapshot } from './engine/pluginRuntime'
 import {
   clampDrawerWidths,
   clampFloatingRect,
@@ -82,7 +86,49 @@ const DEFAULT_SETTINGS: AppSettings = {
   maxTokens: null,
   closeBehavior:
     typeof navigator !== 'undefined' && navigator.userAgent.includes('Linux') ? 'quit' : 'tray',
-  pdfLayoutMode: 'scroll'
+  pdfLayoutMode: 'scroll',
+  visionProviderId: '',
+  visionModel: '',
+  autoCheckUpdates: true,
+  ignoredUpdateVersion: '',
+  lastUpdateCheckAt: 0,
+  pluginSafeMode: false,
+  pluginRegistryUrl:
+    'https://raw.githubusercontent.com/yelle233/MoonBeam/main/docs/plugins/registry.json'
+}
+
+function getStoredDocEncoding(docId: string): TextEncodingOption {
+  try {
+    const val = localStorage.getItem(`moonbeam:doc-encoding:${docId}`)
+    if (
+      val === 'auto' ||
+      val === 'utf-8' ||
+      val === 'gb18030' ||
+      val === 'utf-16le' ||
+      val === 'utf-16be' ||
+      val === 'big5' ||
+      val === 'shift_jis' ||
+      val === 'euc-kr' ||
+      val === 'windows-1252'
+    ) {
+      return val
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return 'auto'
+}
+
+const EMPTY_PLUGIN_SNAPSHOT: LoadedPluginSnapshot = {
+  safeMode: false,
+  installed: [],
+  errors: {},
+  popoverActions: [],
+  drawerPanels: [],
+  settingsPanels: [],
+  noteExporters: [],
+  commands: [],
+  markdownHooks: {}
 }
 
 export const App: React.FC = () => {
@@ -115,6 +161,22 @@ export const App: React.FC = () => {
   const [selection, setSelection] = useState<PopoverSelectionPayload | null>(null)
   const [attachedTutorContext, setAttachedTutorContext] = useState<AttachedTutorContext | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('model')
+  const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null)
+  const [pluginSnapshot, setPluginSnapshot] = useState<LoadedPluginSnapshot>(EMPTY_PLUGIN_SNAPSHOT)
+  const pluginRuntimeRef = useRef<PluginRuntimeManager | null>(null)
+
+  const [docEncoding, setDocEncoding] = useState<TextEncodingOption>('auto')
+  const [detectedEncoding, setDetectedEncoding] = useState<DetectedTextEncoding | undefined>(undefined)
+
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findCaseSensitive, setFindCaseSensitive] = useState(false)
+  const [findActiveIndex, setFindActiveIndex] = useState(0)
+  const [findTotalMatches, setFindTotalMatches] = useState(0)
+  const [findNavNonce, setFindNavNonce] = useState(0)
+  const [findFocusNonce, setFindFocusNonce] = useState(0)
+  const pendingLinkedHeadingRef = useRef<{ docId: string; headingTarget: string } | null>(null)
   const [previewAppearance, setPreviewAppearance] = useState<Partial<AppearanceSettings> | null>(null)
   const [quickAppearance, setQuickAppearance] = useState<Partial<AppearanceSettings> | null>(null)
   const appearanceQueue = useRef<{
@@ -397,6 +459,10 @@ export const App: React.FC = () => {
     setJumpTarget(null)
     setTocJumpTarget(null)
     setCaptureMode(false)
+    setFindOpen(false)
+    setFindActiveIndex(0)
+    setFindTotalMatches(0)
+    setDetectedEncoding(undefined)
   }, [])
 
   const openDoc = useCallback(
@@ -405,6 +471,7 @@ export const App: React.FC = () => {
       const navigation = ++navigationRef.current
       activeDocIdRef.current = doc.id
       resetReader()
+      setDocEncoding(getStoredDocEncoding(doc.id))
       const freshDoc = docsRef.current.find((d) => d.id === doc.id) ?? doc
       const openedAt = Date.now()
       const openedDoc: DocumentRecord = { ...freshDoc, lastOpenedAt: openedAt }
@@ -447,6 +514,30 @@ export const App: React.FC = () => {
     const list = await window.api.listDocuments()
     setDocs(list)
     return list
+  }, [])
+
+  const reloadPlugins = useCallback(
+    async (_safeModeFlag?: boolean) => {
+      if (!pluginRuntimeRef.current) {
+        pluginRuntimeRef.current = new PluginRuntimeManager()
+      }
+      const snapshot = await pluginRuntimeRef.current.reload({
+        safeMode: false,
+        showToast
+      })
+      setPluginSnapshot(snapshot)
+    },
+    [showToast]
+  )
+
+  useEffect(() => {
+    void reloadPlugins(false)
+  }, [reloadPlugins])
+
+  useEffect(() => {
+    return () => {
+      pluginRuntimeRef.current?.unloadAll()
+    }
   }, [])
 
   const handleImported = useCallback(async (result: ImportResult, fromReader: number | null) => {
@@ -511,11 +602,24 @@ export const App: React.FC = () => {
       void handleImportDialog()
     })
     const unsubSettings = window.api.onOpenSettings(() => {
+      setSettingsInitialTab('model')
       setSettingsOpen(true)
     })
 
+    const updateTimer = window.setTimeout(() => {
+      void window.api
+        .checkForUpdates(false)
+        .then((res) => {
+          if (!cancelled && res.status === 'update-available') {
+            setUpdateCheckResult(res)
+          }
+        })
+        .catch(() => undefined)
+    }, 4000)
+
     return () => {
       cancelled = true
+      window.clearTimeout(updateTimer)
       unsubOpen()
       unsubFs()
       unsubMax()
@@ -600,6 +704,20 @@ export const App: React.FC = () => {
     ) => {
       if (activeDocIdRef.current !== docId) return
       setToc(parsedToc)
+      const pendingLink = pendingLinkedHeadingRef.current
+      if (pendingLink && pendingLink.docId === docId) {
+        pendingLinkedHeadingRef.current = null
+        const targetLower = pendingLink.headingTarget.trim().toLowerCase()
+        const hit =
+          parsedToc.find((t) => t.title.trim().toLowerCase() === targetLower) ??
+          parsedToc.find((t) =>
+            t.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') ===
+            targetLower.replace(/[^\p{L}\p{N}]+/gu, '')
+          )
+        if (hit) {
+          setTocJumpTarget({ headingId: hit.id, nonce: Date.now() })
+        }
+      }
       if (parsedChunks === null) return
       const materialized: DocChunk[] = parsedChunks.map((c, idx) => ({
         id: `${docId}-${idx}`,
@@ -615,6 +733,75 @@ export const App: React.FC = () => {
       }
     },
     []
+  )
+
+  const handleOpenLinkedDoc = useCallback(
+    async (req: { docId?: string; headingTarget?: string; rawHref?: string }) => {
+      if (req.docId) {
+        if (req.docId === activeDocIdRef.current) {
+          if (req.headingTarget) {
+            const targetLower = req.headingTarget.trim().toLowerCase()
+            const hit = toc.find((t) => t.title.trim().toLowerCase() === targetLower)
+            if (hit) setTocJumpTarget({ headingId: hit.id, nonce: Date.now() })
+          }
+          return
+        }
+        let targetDoc = docsRef.current.find((d) => d.id === req.docId)
+        if (!targetDoc) {
+          const refreshed = await refreshLibrary().catch(() => [])
+          targetDoc = refreshed.find((d) => d.id === req.docId)
+        }
+        if (targetDoc) {
+          if (req.headingTarget) {
+            pendingLinkedHeadingRef.current = {
+              docId: targetDoc.id,
+              headingTarget: req.headingTarget
+            }
+          }
+          await openDoc(targetDoc)
+        } else {
+          showToast('关联文档已不在书架中')
+        }
+        return
+      }
+
+      if (req.rawHref) {
+        const cleanHref = req.rawHref.split('?')[0].trim()
+        const hashIdx = cleanHref.indexOf('#')
+        const pathPart = hashIdx >= 0 ? cleanHref.slice(0, hashIdx) : cleanHref
+        const fragment = hashIdx >= 0 ? cleanHref.slice(hashIdx + 1) : ''
+        const rawBase = pathPart.split(/[/\\]/).pop() ?? pathPart
+        let decodedBase = rawBase
+        try {
+          decodedBase = decodeURIComponent(rawBase)
+        } catch {
+          // ignore
+        }
+        const strippedTitle = decodedBase.replace(/\.(md|markdown)$/i, '').trim()
+        const matchDoc = strippedTitle
+          ? docsRef.current.find((d) => d.title.trim().toLowerCase() === strippedTitle.toLowerCase())
+          : undefined
+        if (matchDoc) {
+          if (fragment) {
+            let decodedFrag = fragment
+            try {
+              decodedFrag = decodeURIComponent(fragment)
+            } catch {
+              // ignore
+            }
+            pendingLinkedHeadingRef.current = { docId: matchDoc.id, headingTarget: decodedFrag }
+          }
+          await openDoc(matchDoc)
+        } else {
+          showToast(
+            strippedTitle
+              ? `无法直接打开本地链接「${strippedTitle}」：请重新导入该 Markdown 文档（将自动关联同目录引用文件）或先将该文档导入书架`
+              : '该本地链接无法打开'
+          )
+        }
+      }
+    },
+    [openDoc, refreshLibrary, showToast, toc]
   )
 
   const handleSaveNote = useCallback(
@@ -741,7 +928,7 @@ export const App: React.FC = () => {
   // Ctrl + Mouse Wheel zoom in reading viewport (#11)
   useEffect(() => {
     const el = readerMainRef.current
-    if (!el || !activeDoc) return
+    if (!el || !activeDoc || settingsOpen) return
     const isPdfDoc = activeDoc.format === 'pdf'
     const minZoom = isPdfDoc ? 0.6 : 0.75
     const maxZoom = isPdfDoc ? 2.4 : 1.65
@@ -762,22 +949,33 @@ export const App: React.FC = () => {
 
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [activeDoc, applyZoom, effectiveSettings.pdfFitWidth, flowZoom, pdfFitZoom, pdfZoom])
+  }, [activeDoc, applyZoom, effectiveSettings.pdfFitWidth, flowZoom, pdfFitZoom, pdfZoom, settingsOpen])
 
   const closeSettings = useCallback(() => {
     setPreviewAppearance(null)
     setSettingsOpen(false)
   }, [])
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts (disabled while Settings modal is open except Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (settingsOpen) {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          closeSettings()
+        }
+        return
+      }
       const mod = isMac ? e.metaKey : e.ctrlKey
       const key = e.key.toLowerCase()
       if (mod && key === 'b') {
         e.preventDefault()
         if (activeDoc) setLeftOpen((v) => !v)
         else setShelfSidebarExpanded((expanded) => !expanded)
+      } else if (activeDoc && mod && key === 'f') {
+        e.preventDefault()
+        setFindOpen(true)
+        setFindFocusNonce((n) => n + 1)
       } else if (activeDoc && mod && key === 'l') {
         e.preventDefault()
         setRightOpen((v) => !v)
@@ -788,8 +986,8 @@ export const App: React.FC = () => {
         e.preventDefault()
         void window.api.toggleFullscreen()
       } else if (e.key === 'Escape') {
-        if (settingsOpen) {
-          closeSettings()
+        if (findOpen) {
+          setFindOpen(false)
         } else if (selection) {
           setSelection(null)
         } else if (hoveredNote) {
@@ -801,7 +999,7 @@ export const App: React.FC = () => {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activeDoc, captureMode, closeSettings, handleImportDialog, hoveredNote, isMac, selection, settingsOpen])
+  }, [activeDoc, captureMode, closeSettings, findOpen, handleImportDialog, hoveredNote, isMac, selection, settingsOpen])
 
   // Drag & drop files or folders from Finder / Windows Explorer
   const handleDragEnter = (e: React.DragEvent): void => {
@@ -845,6 +1043,45 @@ export const App: React.FC = () => {
 
   const isPdf = activeDoc?.format === 'pdf'
   const isFullscreenReading = isFullscreen && activeDoc !== null
+  const availableUpdateVersion =
+    updateCheckResult?.status === 'update-available' &&
+    updateCheckResult.latestVersion &&
+    updateCheckResult.latestVersion !== settings.ignoredUpdateVersion
+      ? updateCheckResult.latestVersion
+      : null
+  const findState = useMemo(
+    () => ({
+      open: findOpen,
+      query: findQuery,
+      caseSensitive: findCaseSensitive,
+      activeIndex: findActiveIndex,
+      navNonce: findNavNonce
+    }),
+    [findOpen, findQuery, findCaseSensitive, findActiveIndex, findNavNonce]
+  )
+
+  const handleStepFind = useCallback(
+    (delta: 1 | -1) => {
+      if (findTotalMatches <= 0) return
+      setFindActiveIndex((prev) => (prev + delta + findTotalMatches) % findTotalMatches)
+      setFindNavNonce((n) => n + 1)
+    },
+    [findTotalMatches]
+  )
+
+  const handleTextEncodingChange = useCallback(
+    (next: TextEncodingOption) => {
+      setDocEncoding(next)
+      if (activeDoc?.id) {
+        try {
+          localStorage.setItem(`moonbeam:doc-encoding:${activeDoc.id}`, next)
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [activeDoc?.id]
+  )
 
   return (
     <div
@@ -891,6 +1128,10 @@ export const App: React.FC = () => {
           zoomStep={isPdf ? 0.15 : 0.1}
           pdfFitWidth={effectiveSettings.pdfFitWidth}
           captureMode={captureMode}
+          findOpen={findOpen}
+          textEncoding={docEncoding}
+          detectedEncoding={detectedEncoding}
+          availableUpdateVersion={availableUpdateVersion}
           shelfSidebarExpanded={shelfSidebarExpanded}
           onBackToBookshelf={returnToBookshelf}
           onToggleShelfSidebar={() => setShelfSidebarExpanded((expanded) => !expanded)}
@@ -901,12 +1142,27 @@ export const App: React.FC = () => {
           onToggleFavorite={() => {
             if (activeDoc) void handleToggleFavorite(activeDoc.id)
           }}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => {
+            setSettingsInitialTab('model')
+            setSettingsOpen(true)
+          }}
+          onOpenUpdateNotice={() => {
+            setSettingsInitialTab('about')
+            setSettingsOpen(true)
+          }}
           onToggleFullscreen={() => void window.api.toggleFullscreen()}
           onZoomChange={applyZoom}
           onTogglePdfFitWidth={handleTogglePdfFitWidth}
           onPdfJumpPage={(page) => setPdfPageJump({ page, nonce: Date.now() })}
           onToggleCaptureMode={() => setCaptureMode((v) => !v)}
+          onToggleFind={() => {
+            setFindOpen((prev) => {
+              const next = !prev
+              if (next) setFindFocusNonce((n) => n + 1)
+              return next
+            })
+          }}
+          onTextEncodingChange={handleTextEncodingChange}
           onMinimizeWindow={() => void window.api.minimizeWindow()}
           onToggleMaximizeWindow={() => void window.api.toggleMaximizeWindow()}
           onCloseWindow={() => void window.api.closeWindow()}
@@ -924,7 +1180,10 @@ export const App: React.FC = () => {
           onViewChange={setShelfView}
           onFiltersChange={setShelfFilters}
           onAppearanceChange={saveQuickAppearance}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={() => {
+            setSettingsInitialTab('model')
+            setSettingsOpen(true)
+          }}
           onImport={() => void handleImportDialog()}
           onOpenSample={() => void handleImportSample()}
           onOpen={(doc) => void openDoc(doc)}
@@ -935,6 +1194,11 @@ export const App: React.FC = () => {
           onFavoriteChange={(docId, isFavorite) => {
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, isFavorite } : doc))
             setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, isFavorite } : cur))
+          }}
+          onRename={async (docId, title) => {
+            const savedTitle = await window.api.renameDocument(docId, title)
+            setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, title: savedTitle } : doc))
+            setActiveDoc((current) => current?.id === docId ? { ...current, title: savedTitle } : current)
           }}
           onDelete={(docId) => handleDeleteDoc(docId)}
         />
@@ -972,6 +1236,26 @@ export const App: React.FC = () => {
           )}
 
           <main ref={readerMainRef} style={{ flex: 1, minWidth: 0, height: '100%', position: 'relative' }}>
+            <FindBar
+              open={findOpen}
+              focusNonce={findFocusNonce}
+              query={findQuery}
+              caseSensitive={findCaseSensitive}
+              activeIndex={findActiveIndex}
+              totalMatches={findTotalMatches}
+              onQueryChange={(next) => {
+                setFindQuery(next)
+                setFindActiveIndex(0)
+                setFindNavNonce((n) => n + 1)
+              }}
+              onToggleCaseSensitive={() => {
+                setFindCaseSensitive((v) => !v)
+                setFindActiveIndex(0)
+                setFindNavNonce((n) => n + 1)
+              }}
+              onStep={handleStepFind}
+              onClose={() => setFindOpen(false)}
+            />
             {activeDoc.format === 'pdf' ? (
               <PdfReader
                 key={activeDoc.id}
@@ -980,6 +1264,7 @@ export const App: React.FC = () => {
                 fitWidth={effectiveSettings.pdfFitWidth}
                 layoutMode={effectiveSettings.pdfLayoutMode}
                 captureMode={captureMode}
+                shortcutsDisabled={settingsOpen}
                 initialScrollPos={activeDoc.lastScrollPos}
                 initialPdfPage={activeDoc.lastPdfPage}
                 initialReadingPercent={activeDoc.readingPercent}
@@ -991,6 +1276,11 @@ export const App: React.FC = () => {
                 }
                 jumpTarget={jumpTarget}
                 pageJumpRequest={pdfPageJump}
+                findState={findState}
+                onFindMatchCount={(count) => {
+                  setFindTotalMatches(count)
+                  setFindActiveIndex((idx) => (count > 0 ? Math.min(idx, count - 1) : 0))
+                }}
                 onFitZoomChange={setPdfFitZoom}
                 onParsed={(parsedToc, totalPages) => {
                   if (activeDocIdRef.current !== activeDoc.id) return
@@ -1024,7 +1314,10 @@ export const App: React.FC = () => {
                 paperMarginX={effectiveSettings.paperMarginX}
                 fontSize={effectiveSettings.fontSize}
                 readerFontFamily={readerStack}
+                encoding={docEncoding}
+                markdownHooks={pluginSnapshot.markdownHooks}
                 captureMode={captureMode}
+                shortcutsDisabled={settingsOpen}
                 activeCaptureBox={
                   selection?.kind === 'capture' ? (selection.flowCaptureBox ?? null) : null
                 }
@@ -1033,6 +1326,13 @@ export const App: React.FC = () => {
                 notes={notes}
                 jumpTarget={jumpTarget}
                 tocJumpTarget={tocJumpTarget}
+                findState={findState}
+                onFindMatchCount={(count) => {
+                  setFindTotalMatches(count)
+                  setFindActiveIndex((idx) => (count > 0 ? Math.min(idx, count - 1) : 0))
+                }}
+                onEncodingDetected={setDetectedEncoding}
+                onOpenLinkedDoc={(req) => void handleOpenLinkedDoc(req)}
                 onParsed={(parsedToc, parsedChunks) =>
                   handleParsed(activeDoc.id, parsedToc, parsedChunks)
                 }
@@ -1131,6 +1431,10 @@ export const App: React.FC = () => {
             onFloatingRectChange={handleFloatingRectChange}
             onResetFloating={handleResetFloating}
             onCloseDrawer={() => setRightOpen(false)}
+            pluginPanels={pluginSnapshot.drawerPanels}
+            pluginNoteExporters={pluginSnapshot.noteExporters}
+            pluginCommands={pluginSnapshot.commands}
+            onShowToast={showToast}
           />
         </div>
       )}
@@ -1143,6 +1447,7 @@ export const App: React.FC = () => {
           customPrompts={settings.customPrompts}
           defaultMarkStyle={effectiveSettings.defaultMarkStyle}
           selection={selection}
+          pluginActions={pluginSnapshot.popoverActions}
           onClose={() => setSelection(null)}
           onSaveNote={handleSaveNote}
           onMoveToSidebar={(ctx) => {
@@ -1178,9 +1483,14 @@ export const App: React.FC = () => {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        initialTab={settingsInitialTab}
+        initialUpdateResult={updateCheckResult}
+        pluginErrors={pluginSnapshot.errors}
         onClose={closeSettings}
         onSave={handleSaveSettings}
         onPreviewChange={setPreviewAppearance}
+        onPluginsChanged={() => reloadPlugins(settings.pluginSafeMode)}
+        onUpdateResultChange={setUpdateCheckResult}
       />
 
       {isDraggingFiles && (

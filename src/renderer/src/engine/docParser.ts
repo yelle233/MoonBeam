@@ -2,8 +2,19 @@ import katex from 'katex'
 import mammoth from 'mammoth'
 import { Marked } from 'marked'
 import type { Tokens } from 'marked'
+import {
+  decodeTextBytes,
+  type DetectedTextEncoding,
+  type TextEncodingOption
+} from '../../../shared/textEncoding'
 import type { DocChunkInput, DocFormat, TocItem } from '../../../shared/types'
 import type { FlowVirtualSection } from './flowVirtualizer'
+
+export interface MarkdownRenderHooks {
+  preprocessors?: Array<(markdown: string) => string>
+  codeBlockRenderers?: Array<(params: { lang: string; code: string }) => string | null | undefined>
+  htmlPostprocessors?: Array<(html: string) => string>
+}
 
 export interface ParsedFlowDocument {
   html: string
@@ -11,6 +22,7 @@ export interface ParsedFlowDocument {
   toc: TocItem[]
   chunks: DocChunkInput[]
   plainTextLength: number
+  detectedEncoding?: DetectedTextEncoding
 }
 
 interface MathToken {
@@ -46,7 +58,12 @@ function isSafeUrlAttribute(attrName: string, rawValue: string): boolean {
   if (colonIdx === -1) return true
   const scheme = lower.slice(0, colonIdx + 1)
   if (attrName === 'href') {
-    return scheme === 'http:' || scheme === 'https:' || scheme === 'mailto:'
+    return (
+      scheme === 'http:' ||
+      scheme === 'https:' ||
+      scheme === 'mailto:' ||
+      scheme === 'moonbeam-doc:'
+    )
   }
   if (attrName === 'src') {
     if (scheme === 'http:' || scheme === 'https:' || scheme === 'moonbeam-asset:') return true
@@ -334,10 +351,25 @@ const markdownEngine = new Marked({
  * Protects fenced code blocks, inline code, and LaTeX math ($...$, $$...$$, \(...\), \[...\])
  * before passing Markdown to `marked`, ensuring underscores or asterisks in math are untouched.
  */
-export function renderMarkdownWithMath(mdSource: string): string {
+export function renderMarkdownWithMath(
+  mdSource: string,
+  hooks?: MarkdownRenderHooks
+): string {
+  let preProcessed = mdSource
+  if (hooks?.preprocessors?.length) {
+    for (const preprocess of hooks.preprocessors) {
+      try {
+        const next = preprocess(preProcessed)
+        if (typeof next === 'string') preProcessed = next
+      } catch {
+        // Isolate third-party markdown preprocessor errors
+      }
+    }
+  }
+
   const codeTokens: Array<{ placeholder: string; raw: string }> = []
   const mathTokens: MathToken[] = []
-  let text = mdSource.replace(/\r\n/g, '\n')
+  let text = preProcessed.replace(/\r\n/g, '\n')
 
   // 1. Protect fenced code blocks
   text = text.replace(/(^|\n)(```[\s\S]*?\n```|~~~[\s\S]*?\n~~~)/g, (_m, lead, block) => {
@@ -386,7 +418,40 @@ export function renderMarkdownWithMath(mdSource: string): string {
     text = text.replace(token.placeholder, () => token.raw)
   }
 
-  let html = markdownEngine.parse(text) as string
+  let html = ''
+  if (hooks?.codeBlockRenderers?.length) {
+    const customEngine = new Marked({
+      gfm: true,
+      breaks: false,
+      renderer: {
+        code({ text: codeText, lang }: Tokens.Code): string {
+          const normalizedLang = (lang || '').trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+          for (const renderer of hooks.codeBlockRenderers ?? []) {
+            try {
+              const rendered = renderer({ lang: normalizedLang, code: codeText })
+              if (typeof rendered === 'string' && rendered.trim()) {
+                return `${rendered}\n`
+              }
+            } catch {
+              // Isolate plugin code-block errors
+            }
+          }
+          if (normalizedLang === 'mermaid') {
+            const encoded = encodeURIComponent(codeText)
+            return `<div class="mb-mermaid-block" data-mermaid-source="${encoded}"><div class="mb-mermaid-loading">正在渲染 Mermaid 图表…</div><pre class="mb-mermaid-fallback"><code class="language-mermaid">${escapeHtml(codeText)}</code></pre></div>\n`
+          }
+          const classAttr = normalizedLang ? ` class="language-${escapeHtml(normalizedLang)}"` : ''
+          return `<pre><code${classAttr}>${escapeHtml(codeText)}</code></pre>\n`
+        },
+        blockquote(token: Tokens.Blockquote): string {
+          return markdownEngine.defaults.renderer?.blockquote?.call(this, token) ?? `<blockquote>\n${this.parser.parse(token.tokens)}</blockquote>\n`
+        }
+      }
+    })
+    html = customEngine.parse(text) as string
+  } else {
+    html = markdownEngine.parse(text) as string
+  }
 
   // 6. Replace math placeholders with KaTeX rendered HTML
   for (const token of mathTokens) {
@@ -406,6 +471,17 @@ export function renderMarkdownWithMath(mdSource: string): string {
       html = html.replace(token.placeholder, () => wrapped)
     } else {
       html = html.replace(token.placeholder, () => rendered)
+    }
+  }
+
+  if (hooks?.htmlPostprocessors?.length) {
+    for (const postprocess of hooks.htmlPostprocessors) {
+      try {
+        const next = postprocess(html)
+        if (typeof next === 'string') html = next
+      } catch {
+        // Isolate third-party postprocessor errors
+      }
     }
   }
 
@@ -496,6 +572,26 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
       anchorEl.classList.remove('is-unresolved')
     } else {
       anchorEl.classList.add('is-unresolved')
+    }
+  })
+
+  root.querySelectorAll('a[href^="moonbeam-doc://"]').forEach((anchorEl) => {
+    const rawHref = anchorEl.getAttribute('href') ?? ''
+    const rest = rawHref.slice('moonbeam-doc://'.length)
+    const hashIdx = rest.indexOf('#')
+    const targetDocId = (hashIdx >= 0 ? rest.slice(0, hashIdx) : rest).replace(/\/+$/, '').trim()
+    if (!targetDocId) return
+    const rawFrag = hashIdx >= 0 ? rest.slice(hashIdx + 1) : ''
+    let decodedFrag = rawFrag
+    try {
+      decodedFrag = decodeURIComponent(rawFrag)
+    } catch {
+      // keep raw fragment
+    }
+    anchorEl.classList.add('mb-doc-link')
+    anchorEl.setAttribute('data-linked-doc-id', targetDocId)
+    if (decodedFrag) {
+      anchorEl.setAttribute('data-linked-heading', decodedFrag)
     }
   })
 
@@ -656,12 +752,17 @@ function parsePlainTextToHtml(rawText: string): string {
 
 export async function parseFlowDocument(
   format: Exclude<DocFormat, 'pdf'>,
-  bytes: Uint8Array
+  bytes: Uint8Array,
+  options?: {
+    encoding?: TextEncodingOption
+    markdownHooks?: MarkdownRenderHooks
+  }
 ): Promise<ParsedFlowDocument> {
   if (format === 'md') {
-    const text = new TextDecoder('utf-8').decode(bytes)
-    const rawHtml = renderMarkdownWithMath(text)
-    return postProcessHtmlAndExtractChunks(rawHtml)
+    const decoded = decodeTextBytes(bytes, options?.encoding)
+    const rawHtml = renderMarkdownWithMath(decoded.text, options?.markdownHooks)
+    const parsed = postProcessHtmlAndExtractChunks(rawHtml)
+    return { ...parsed, detectedEncoding: decoded.encoding }
   }
 
   if (format === 'docx') {
@@ -671,9 +772,10 @@ export async function parseFlowDocument(
   }
 
   // txt
-  const text = new TextDecoder('utf-8').decode(bytes)
-  const rawHtml = parsePlainTextToHtml(text)
-  return postProcessHtmlAndExtractChunks(rawHtml)
+  const decoded = decodeTextBytes(bytes, options?.encoding)
+  const rawHtml = parsePlainTextToHtml(decoded.text)
+  const parsed = postProcessHtmlAndExtractChunks(rawHtml)
+  return { ...parsed, detectedEncoding: decoded.encoding }
 }
 
 /**

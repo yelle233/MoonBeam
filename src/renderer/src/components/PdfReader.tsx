@@ -10,6 +10,12 @@ import type {
   TocItem
 } from '../../../shared/types'
 import { extractSurroundingContext } from '../engine/docParser'
+import {
+  computePdfFindRects,
+  searchPdfPageTexts,
+  type PdfFindHighlightRect,
+  type PdfFindMatch
+} from '../engine/findInDocument'
 import { getDocument } from '../engine/pdf'
 import { calculateReadingPercent, getRestoredScrollTop, getScrollReadingPercent } from '../engine/readingPercent'
 import { useScrollSave } from '../engine/useScrollSave'
@@ -21,6 +27,7 @@ interface PdfReaderProps {
   fitWidth: boolean
   layoutMode: PdfLayoutMode
   captureMode: boolean
+  shortcutsDisabled?: boolean
   initialScrollPos: number
   initialPdfPage: number
   initialReadingPercent: number | null
@@ -28,6 +35,14 @@ interface PdfReaderProps {
   activeCapture?: Extract<DocumentAnchor, { kind: 'pdf' }> | null
   jumpTarget: { anchor: DocumentAnchor; noteId?: string; nonce: number } | null
   pageJumpRequest: { page: number; nonce: number } | null
+  findState?: {
+    open: boolean
+    query: string
+    caseSensitive: boolean
+    activeIndex: number
+    navNonce: number
+  }
+  onFindMatchCount?: (count: number) => void
   onFitZoomChange?: (zoom: number) => void
   onParsed: (toc: TocItem[], totalPages: number) => void
   onCurrentPageChange: (page: number) => void
@@ -62,6 +77,9 @@ interface PdfPageViewProps {
   pageNotes: NoteRecord[]
   activeCaptureRects?: Array<{ x: number; y: number; w: number; h: number }>
   flashNoteId: string | null
+  findQuery: string
+  findCaseSensitive: boolean
+  activeFindMatchIndexInPage: number
   registerShellRef: (pageNumber: number, el: HTMLDivElement | null) => void
   onSelect: (payload: PopoverSelectionPayload) => void
   onNoteClick: (noteId: string) => void
@@ -87,6 +105,7 @@ function findHitNoteRect(
 }
 
 const EMPTY_PAGE_NOTES: NoteRecord[] = []
+const EMPTY_FIND_RECTS: PdfFindHighlightRect[] = []
 
 const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   pdf,
@@ -99,6 +118,9 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   pageNotes,
   activeCaptureRects,
   flashNoteId,
+  findQuery,
+  findCaseSensitive,
+  activeFindMatchIndexInPage,
   registerShellRef,
   onSelect,
   onNoteClick,
@@ -110,6 +132,8 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   const textLayerRef = useRef<HTMLDivElement>(null)
   const pageTextRef = useRef('')
   const [isVisible, setIsVisible] = useState(Boolean(forceVisible) || meta.pageNumber <= 3)
+  const [textLayerVersion, setTextLayerVersion] = useState(0)
+  const [findRects, setFindRects] = useState<PdfFindHighlightRect[]>(EMPTY_FIND_RECTS)
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null)
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
@@ -202,6 +226,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
           viewport
         })
         await textLayerInstance.render()
+        if (!cancelled) setTextLayerVersion((v) => v + 1)
       } catch {
         // Ignore cancelled render tasks
       }
@@ -213,6 +238,16 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
       textLayerInstance?.cancel()
     }
   }, [isVisible, pdf, meta.pageNumber, zoom])
+
+  useLayoutEffect(() => {
+    const textLayerEl = textLayerRef.current
+    const shell = shellRef.current
+    if (!isVisible || !findQuery.trim() || !textLayerEl || !shell || textLayerEl.childNodes.length === 0) {
+      setFindRects(EMPTY_FIND_RECTS)
+      return
+    }
+    setFindRects(computePdfFindRects(textLayerEl, shell, findQuery, findCaseSensitive))
+  }, [isVisible, findQuery, findCaseSensitive, textLayerVersion])
 
   const isMarqueeActive = captureMode || altHeld
 
@@ -477,6 +512,25 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
 
       <div ref={textLayerRef} className="pdf-text-layer" />
 
+      {findRects.length > 0 && (
+        <div className="pdf-find-layer">
+          {findRects.map((r, idx) => (
+            <div
+              key={`find-${idx}`}
+              className={`pdf-find-box ${
+                r.matchIndexInPage === activeFindMatchIndexInPage ? 'is-current' : ''
+              }`}
+              style={{
+                left: `${r.x * 100}%`,
+                top: `${r.y * 100}%`,
+                width: `${r.w * 100}%`,
+                height: `${r.h * 100}%`
+              }}
+            />
+          ))}
+        </div>
+      )}
+
       {activeCaptureRects?.map((r, idx) => (
         <div
           key={`active-capture-${idx}`}
@@ -515,6 +569,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   fitWidth,
   layoutMode,
   captureMode,
+  shortcutsDisabled = false,
   initialScrollPos,
   initialPdfPage,
   initialReadingPercent,
@@ -522,6 +577,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   activeCapture,
   jumpTarget,
   pageJumpRequest,
+  findState,
+  onFindMatchCount,
   onFitZoomChange,
   onParsed,
   onCurrentPageChange,
@@ -533,6 +590,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 }) => {
   const stageRef = useRef<HTMLDivElement>(null)
   const pageShellsRef = useRef<Map<number, HTMLDivElement>>(new Map())
+  const pageTextsCacheRef = useRef<string[]>([])
   const saveScroll = useScrollSave(onScrollSave)
   const scrollRatioRef = useRef(0)
   const scrollXRatioRef = useRef(0.5)
@@ -549,6 +607,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null)
   const [pagesMeta, setPagesMeta] = useState<PageMeta[]>([])
+  const [pageTextsReadyCount, setPageTextsReadyCount] = useState(0)
   const [activePagedNumber, setActivePagedNumber] = useState(1)
   const [stageInnerWidth, setStageInnerWidth] = useState(0)
   const [loading, setLoading] = useState(true)
@@ -623,6 +682,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
 
   // Track Alt (marquee) and Space (pan) keys
   useEffect(() => {
+    if (shortcutsDisabled) {
+      setAltHeld(false)
+      setSpaceHeld(false)
+      panStartRef.current = null
+      setIsPanning(false)
+      return
+    }
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.key === 'Alt') setAltHeld(true)
       if (e.code === 'Space') {
@@ -650,7 +716,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       window.removeEventListener('keyup', onKeyUp)
       window.removeEventListener('blur', onBlur)
     }
-  }, [])
+  }, [shortcutsDisabled])
 
   const cancelHorizontalWheelGlide = useCallback((): void => {
     if (wheelGlideRafRef.current !== null) {
@@ -777,6 +843,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     setPagesMeta([])
     setPdfDoc(null)
     setActivePagedNumber(1)
+    pageTextsCacheRef.current = []
+    setPageTextsReadyCount(0)
 
     ;(async () => {
       try {
@@ -951,7 +1019,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   )
 
   useEffect(() => {
-    if (layoutMode !== 'paged' || pagesMeta.length === 0) return
+    if (shortcutsDisabled || layoutMode !== 'paged' || pagesMeta.length === 0) return
     const onKeyDown = (e: KeyboardEvent): void => {
       if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable]')) return
       if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return
@@ -965,7 +1033,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activePagedNumber, goToPage, layoutMode, pagesMeta.length])
+  }, [activePagedNumber, goToPage, layoutMode, pagesMeta.length, shortcutsDisabled])
 
   const goToPageRef = useRef(goToPage)
   useLayoutEffect(() => {
@@ -1001,6 +1069,82 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   useEffect(() => {
     if (pagesReady && pageJumpRequest) goToPageRef.current(pageJumpRequest.page)
   }, [pageJumpRequest, pagesReady])
+
+  // Lazily extract per-page text when Ctrl+F is active so cross-page search works instantaneously
+  useEffect(() => {
+    if (!pdfDoc || !findState?.open) return
+    if (pageTextsCacheRef.current.length >= pdfDoc.numPages) {
+      if (pageTextsReadyCount < pdfDoc.numPages) setPageTextsReadyCount(pdfDoc.numPages)
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      const next = [...pageTextsCacheRef.current]
+      for (let p = next.length + 1; p <= pdfDoc.numPages; p++) {
+        if (cancelled) return
+        const page = await pdfDoc.getPage(p)
+        const textContent = await page.getTextContent()
+        const text = textContent.items
+          .map((item) => ('str' in item ? item.str : ''))
+          .join(' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+        next[p - 1] = text
+        if (p % 10 === 0 || p === pdfDoc.numPages) {
+          pageTextsCacheRef.current = next
+          if (!cancelled) setPageTextsReadyCount(next.length)
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [pdfDoc, findState?.open, pageTextsReadyCount])
+
+  const activeFindQuery = findState?.open ? findState.query : ''
+  const pdfFindMatches = useMemo<PdfFindMatch[]>(() => {
+    void pageTextsReadyCount
+    if (!activeFindQuery.trim() || pageTextsCacheRef.current.length === 0) return []
+    return searchPdfPageTexts(
+      pageTextsCacheRef.current,
+      activeFindQuery,
+      Boolean(findState?.caseSensitive)
+    )
+  }, [activeFindQuery, findState?.caseSensitive, pageTextsReadyCount])
+
+  useEffect(() => {
+    onFindMatchCount?.(pdfFindMatches.length)
+  }, [pdfFindMatches.length, onFindMatchCount])
+
+  const activePdfFindMatch = useMemo(() => {
+    if (!findState?.open || pdfFindMatches.length === 0) return null
+    const idx =
+      ((findState.activeIndex % pdfFindMatches.length) + pdfFindMatches.length) %
+      pdfFindMatches.length
+    return pdfFindMatches[idx] ?? null
+  }, [findState?.open, findState?.activeIndex, pdfFindMatches])
+
+  useEffect(() => {
+    if (!pagesReady || !activePdfFindMatch) return
+    const targetPage = activePdfFindMatch.pageNumber
+    goToPageRef.current(targetPage)
+
+    const timer = window.setTimeout(() => {
+      const shell = pageShellsRef.current.get(targetPage)
+      const stage = stageRef.current
+      const currentBox = shell?.querySelector('.pdf-find-box.is-current') as HTMLElement | null
+      if (stage && currentBox) {
+        const stageRect = stage.getBoundingClientRect()
+        const boxRect = currentBox.getBoundingClientRect()
+        const desiredTop = Math.max(
+          0,
+          boxRect.top - stageRect.top + stage.scrollTop - stage.clientHeight * 0.42
+        )
+        stage.scrollTo({ top: desiredTop, behavior: 'smooth' })
+      }
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [pagesReady, activePdfFindMatch, findState?.navNonce])
 
   const getPageScrollTop = (stage: HTMLDivElement, page: number): number => {
     if (page === 1) return 0
@@ -1125,7 +1269,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         pdfDoc &&
         (layoutMode === 'paged' && pagedMeta ? (
           <div className="pdf-paged-stage">
-            <PdfPageView
+              <PdfPageView
               key={pagedMeta.pageNumber}
               pdf={pdfDoc}
               meta={pagedMeta}
@@ -1139,6 +1283,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                 activeCapture?.pageNumber === pagedMeta.pageNumber ? activeCapture.rects : undefined
               }
               flashNoteId={flashNoteId}
+              findQuery={activeFindQuery}
+              findCaseSensitive={Boolean(findState?.caseSensitive)}
+              activeFindMatchIndexInPage={
+                activePdfFindMatch?.pageNumber === pagedMeta.pageNumber
+                  ? activePdfFindMatch.matchIndexInPage
+                  : -1
+              }
               registerShellRef={registerShellRef}
               onSelect={onSelect}
               onNoteClick={onNoteClick}
@@ -1171,7 +1322,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         ) : (
           <div className="pdf-stack">
             {pagesMeta.map((meta) => (
-              <PdfPageView
+                <PdfPageView
                 key={meta.pageNumber}
                 pdf={pdfDoc}
                 meta={meta}
@@ -1184,6 +1335,13 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
                   activeCapture?.pageNumber === meta.pageNumber ? activeCapture.rects : undefined
                 }
                 flashNoteId={flashNoteId}
+                findQuery={activeFindQuery}
+                findCaseSensitive={Boolean(findState?.caseSensitive)}
+                activeFindMatchIndexInPage={
+                  activePdfFindMatch?.pageNumber === meta.pageNumber
+                    ? activePdfFindMatch.matchIndexInPage
+                    : -1
+                }
                 registerShellRef={registerShellRef}
                 onSelect={onSelect}
                 onNoteClick={onNoteClick}

@@ -1,6 +1,6 @@
 {
   "name": "moonbeam",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "MoonBeam (月光) — Distraction-free desktop study reader with local notes and AI assistance",
   "main": "./out/main/index.js",
   "desktopName": "moonbeam.desktop",

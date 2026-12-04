@@ -37,7 +37,12 @@ function isLocalEndpoint(baseUrl: string): boolean {
   return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])/i.test(baseUrl.trim())
 }
 
-function formatHttpError(status: number, bodyText: string, hasImage: boolean): string {
+function formatHttpError(
+  status: number,
+  bodyText: string,
+  hasImage: boolean,
+  isDedicatedVision = false
+): string {
   const lower = bodyText.toLowerCase()
   if (status === 401) {
     return '鉴权失败 (401)：请检查设置中的 API Key 是否正确或已过期。'
@@ -59,7 +64,9 @@ function formatHttpError(status: number, bodyText: string, hasImage: boolean): s
       lower.includes('multimodal') ||
       lower.includes('content'))
   ) {
-    return '当前主力模型不支持图片输入，请在「设置」中切换为支持视觉的模型（如 gpt-4o、gemini-2.5-flash、claude-3-5-sonnet、qwen-vl-max）。'
+    return isDedicatedVision
+      ? '当前视觉模型不支持该图片输入或请求参数有误，请在「设置 → 模型接口 → 视觉模型」中核对支持多模态的模型名称。'
+      : '当前主力模型不支持图片输入，请在「设置 → 模型接口」中单独配置支持识图的视觉模型（如 gpt-4o、gemini-2.5-flash、claude-3-5-sonnet、qwen-vl-max）。'
   }
   const snippet = bodyText.trim().slice(0, 240)
   return `模型接口返回错误 (${status})${snippet ? `：${snippet}` : ''}`
@@ -145,17 +152,31 @@ export class LlmGateway {
     this.activeRequests.set(req.requestId, controller)
 
     const cfg = this.settingsStore.getRuntimeConfig()
-    const targetModel = req.useFastModel ? cfg.fastModel || cfg.model : cfg.model
-    const url = buildCompletionsUrl(cfg.baseUrl)
     const imageDataUrl = this.resolveImageDataUrl(req)
     const hasImage = Boolean(imageDataUrl)
+    const visionCfg =
+      hasImage && typeof this.settingsStore.getVisionRuntimeConfig === 'function'
+        ? this.settingsStore.getVisionRuntimeConfig()
+        : null
 
-    if (!cfg.apiKey && !isLocalEndpoint(cfg.baseUrl)) {
+    const effectiveBaseUrl = visionCfg ? visionCfg.baseUrl : cfg.baseUrl
+    const effectiveApiKey = visionCfg ? visionCfg.apiKey : cfg.apiKey
+    const targetModel = visionCfg
+      ? visionCfg.model
+      : req.useFastModel
+        ? cfg.fastModel || cfg.model
+        : cfg.model
+    const isDedicatedVision = Boolean(visionCfg?.isDedicatedVision)
+    const url = buildCompletionsUrl(effectiveBaseUrl)
+
+    if (!effectiveApiKey && !isLocalEndpoint(effectiveBaseUrl)) {
       this.activeRequests.delete(req.requestId)
       emit({
         requestId: req.requestId,
         type: 'error',
-        error: '尚未配置 API Key，请前往「设置」填写接口密钥。'
+        error: visionCfg
+          ? `视觉服务商「${visionCfg.providerLabel}」尚未配置 API Key，请前往「设置 → 模型接口」填写密钥。`
+          : '尚未配置 API Key，请前往「设置」填写接口密钥。'
       })
       return
     }
@@ -252,8 +273,8 @@ export class LlmGateway {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json'
       }
-      if (cfg.apiKey) {
-        headers.Authorization = `Bearer ${cfg.apiKey}`
+      if (effectiveApiKey) {
+        headers.Authorization = `Bearer ${effectiveApiKey}`
       }
 
       const effectiveMaxTokens = req.maxTokens ?? cfg.maxTokens ?? undefined
@@ -288,7 +309,7 @@ export class LlmGateway {
             emit({
               requestId: req.requestId,
               type: 'error',
-              error: formatHttpError(resp.status, errText, hasImage)
+              error: formatHttpError(resp.status, errText, hasImage, isDedicatedVision)
             })
             return
           }
@@ -296,7 +317,7 @@ export class LlmGateway {
           emit({
             requestId: req.requestId,
             type: 'error',
-            error: formatHttpError(resp.status, errText, hasImage)
+            error: formatHttpError(resp.status, errText, hasImage, isDedicatedVision)
           })
           return
         }

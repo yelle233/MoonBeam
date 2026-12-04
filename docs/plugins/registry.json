@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-03",
+  "plugins": [
+    {
+      "id": "moonbeam-reading-companion",
+      "name": "月光伴读增强示例",
+      "version": "1.0.0",
+      "description": "官方示例插件：展示划词浮窗词汇制卡、:::companion 语法预处理、flashcard 代码块渲染、右栏阅读统计面板与 Anki TSV 导出扩展。",
+      "author": "MoonBeam Team",
+      "minAppVersion": "1.0.5",
+      "isDesktopOnly": false,
+      "permissions": [
+        "ui:popover",
+        "ui:panel",
+        "ui:styles",
+        "ui:commands",
+        "markdown:transform",
+        "notes:export",
+        "ai:chat"
+      ],
+      "homepage": "https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin",
+      "bundledExampleId": "reading-companion-plugin",
+      "tags": ["官方示例", "SDK v1", "跨端通用"]
+    }
+  ]
+}

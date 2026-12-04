@@ -1,8 +1,33 @@
 import type { PaperBgPreset } from './appearance'
+import type { ContributorInfo } from './contributors'
 import type { CustomPrompts } from './defaultPrompts'
 import type { HighlightColor, NoteMarkStyle } from './highlightColors'
+import type {
+  InstalledPluginRecord,
+  MarketplacePluginEntry,
+  PluginBundle,
+  PluginManifest,
+  PluginPermission,
+  PluginUpdateCheckItem,
+  PluginUpdateCheckResponse,
+  PluginUpdateStatus
+} from './plugins'
 
-export type { CustomPrompts, HighlightColor, NoteMarkStyle, PaperBgPreset }
+export type {
+  ContributorInfo,
+  CustomPrompts,
+  HighlightColor,
+  InstalledPluginRecord,
+  MarketplacePluginEntry,
+  NoteMarkStyle,
+  PaperBgPreset,
+  PluginBundle,
+  PluginManifest,
+  PluginPermission,
+  PluginUpdateCheckItem,
+  PluginUpdateCheckResponse,
+  PluginUpdateStatus
+}
 
 export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt'
 
@@ -35,6 +60,7 @@ export interface ModelProviderProfile {
   baseUrl: string
   model: string
   fastModel: string
+  visionModel?: string
   hasApiKey: boolean
   apiKeyPreview: string
   builtin?: boolean
@@ -46,6 +72,7 @@ export interface ModelProviderProfileUpdate {
   baseUrl: string
   model: string
   fastModel: string
+  visionModel?: string
   apiKey?: string
   clearApiKey?: boolean
   builtin?: boolean
@@ -274,6 +301,13 @@ export interface AppSettings {
   maxTokens: number | null
   closeBehavior: CloseBehavior
   pdfLayoutMode: PdfLayoutMode
+  visionProviderId: string
+  visionModel: string
+  autoCheckUpdates: boolean
+  ignoredUpdateVersion: string
+  lastUpdateCheckAt: number
+  pluginSafeMode: boolean
+  pluginRegistryUrl: string
 }
 
 export interface AppSettingsUpdate {
@@ -283,6 +317,7 @@ export interface AppSettingsUpdate {
   baseUrl?: string
   model?: string
   fastModel?: string
+  visionModel?: string
   apiKey?: string
   clearApiKey?: boolean
   customModelPresets?: CustomModelPreset[]
@@ -310,6 +345,46 @@ export interface AppSettingsUpdate {
   maxTokens?: number | null
   closeBehavior?: CloseBehavior
   pdfLayoutMode?: PdfLayoutMode
+  visionProviderId?: string
+  visionModelOverride?: string
+  autoCheckUpdates?: boolean
+  ignoredUpdateVersion?: string
+  lastUpdateCheckAt?: number
+  pluginSafeMode?: boolean
+  pluginRegistryUrl?: string
+}
+
+export interface ReleaseAssetInfo {
+  name: string
+  url: string
+  size: number
+}
+
+export interface UpdateCheckResult {
+  status: 'up-to-date' | 'update-available' | 'error'
+  currentVersion: string
+  latestVersion?: string
+  releaseName?: string
+  releaseNotes?: string
+  publishedAt?: string
+  htmlUrl?: string
+  asset?: ReleaseAssetInfo | null
+  checkedAt: number
+  skippedByCooldown?: boolean
+  error?: string
+}
+
+export interface PluginHttpFetchResponse {
+  ok: boolean
+  status: number
+  body: string
+  error?: string
+}
+
+export interface PluginAiCompleteResponse {
+  ok: boolean
+  text?: string
+  error?: string
 }
 
 export interface LlmChatMessagePayload {
@@ -387,6 +462,7 @@ export interface BanduApi {
   chooseDocumentCover: (docId: string) => Promise<string | null>
   resetDocumentCover: (docId: string) => Promise<void>
   setDocumentFavorite: (docId: string, isFavorite: boolean) => Promise<void>
+  renameDocument: (docId: string, title: string) => Promise<string>
   markDocumentOpened: (docId: string) => Promise<number>
   recordReadingInterval: (docId: string, start: number, end: number) => Promise<void>
   listReadingDays: (month: string) => Promise<ReadingDay[]>
@@ -428,6 +504,8 @@ export interface BanduApi {
   getDataDir: () => Promise<string>
   openDataDir: () => Promise<void>
   getAppVersion: () => Promise<string>
+  checkForUpdates: (force?: boolean) => Promise<UpdateCheckResult>
+  getContributors: () => Promise<ContributorInfo[]>
   openExternal: (url: string) => Promise<void>
   toggleFullscreen: () => Promise<boolean>
   minimizeWindow: () => Promise<void>
@@ -435,6 +513,22 @@ export interface BanduApi {
   closeWindow: () => Promise<void>
   isWindowMaximized: () => Promise<boolean>
   getPathForFile: (file: File) => string
+
+  // Plugins
+  listPlugins: () => Promise<InstalledPluginRecord[]>
+  readPluginBundle: (pluginId: string) => Promise<PluginBundle | null>
+  fetchPluginMarketplace: () => Promise<{ entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }>
+  installMarketplacePlugin: (entry: MarketplacePluginEntry) => Promise<InstalledPluginRecord>
+  installGithubPlugin: (repoInput: string) => Promise<InstalledPluginRecord>
+  installLocalPluginDialog: () => Promise<InstalledPluginRecord | null>
+  setPluginEnabled: (pluginId: string, enabled: boolean) => Promise<InstalledPluginRecord[]>
+  uninstallPlugin: (pluginId: string) => Promise<InstalledPluginRecord[]>
+  getPluginConfig: (pluginId: string) => Promise<Record<string, unknown>>
+  savePluginConfig: (pluginId: string, data: Record<string, unknown>) => Promise<void>
+  pluginHttpFetch: (pluginId: string, url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<PluginHttpFetchResponse>
+  pluginAiComplete: (pluginId: string, prompt: string, options?: { systemPrompt?: string; useFastModel?: boolean }) => Promise<PluginAiCompleteResponse>
+  checkPluginUpdates: (pluginId?: string) => Promise<PluginUpdateCheckResponse>
+  updatePlugin: (pluginId: string) => Promise<InstalledPluginRecord>
 
   // LLM Streaming
   startLlmStream: (req: LlmStreamRequest) => Promise<void>

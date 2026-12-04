@@ -648,6 +648,59 @@
   font-weight: 600;
 }
 
+.shelf-rename-dialog {
+  width: min(420px, calc(100% - 32px));
+  margin: auto;
+  padding: 20px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  background: var(--bg-paper);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-float);
+}
+
+.shelf-rename-dialog::backdrop {
+  background: rgb(0 0 0 / 35%);
+}
+
+.shelf-rename-dialog h2 {
+  margin: 0 0 16px;
+  font-size: 18px;
+}
+
+.shelf-rename-dialog label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 13px;
+}
+
+.shelf-rename-dialog input {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-muted);
+  color: inherit;
+  font: inherit;
+}
+
+.shelf-rename-dialog p {
+  margin: 6px 0 0;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.shelf-rename-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 18px;
+}
+
+.shelf-rename-actions button:disabled {
+  opacity: 0.6;
+}
+
 .shelf-empty {
   display: flex;
   flex-direction: column;

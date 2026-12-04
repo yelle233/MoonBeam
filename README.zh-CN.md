@@ -18,7 +18,9 @@
   </p>
 
   <p>
+    <a href="https://yelle233.github.io/"><strong>官网与使用文档</strong></a> ·
     <a href="https://github.com/yelle233/MoonBeam/releases"><strong>下载安装包</strong></a> ·
+    <a href="https://github.com/yelle233/MoonBeam-Plugins"><strong>插件市场索引</strong></a> ·
     <a href="#features">核心特性</a> ·
     <a href="#quick-start">快速上手</a> ·
     <a href="#shortcuts">快捷键</a> ·
@@ -63,6 +65,7 @@
 ### 知识沉淀与阅读习惯追踪
 - **双向锚定笔记**：8 种高亮配色、荧光高亮与下划线双样式、悬停预览编辑卡片、跨虚拟分段精准跳回原文并闪烁定位，支持一键导出标准 Markdown（自动携带截图资源）。
 - **书架、脉络与阅读日历**：支持自定义封面、收藏、搜索与格式/排序筛选的精装书架；可折叠层级目录树与 AI 全文架构导读；内置阅读日历按天统计每份文档的阅读时长。
+- **独立插件扩展与中央社区市场**：支持通过 `.zip` 插件包本地安装、输入 `owner/repo` 从 GitHub 仓库直接安装测试，或从 [MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins) 社区市场一键下载安装。市场索引由 Issue 自动校验生成 PR 并每 6 小时同步版本、Release 资产与 Star 数（含 jsDelivr CDN 回退）。开发者可查阅 [插件开发教程](./docs/plugins/TUTORIAL.md) 与 [官方使用文档](https://yelle233.github.io/)。
 - **本地优先与安全存储**：文档、检索索引、笔记、对话与阅读记录全部本地存储于 SQLite；API Key 通过操作系统级密钥库（`safeStorage`）加密保存。
 
 ---
@@ -122,10 +125,10 @@
 
 | 平台 | 安装包文件 | 安装方式 |
 | :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `MoonBeam-1.0.4-windows-x64.exe` | 双击运行安装向导即可。 |
-| **macOS Apple 芯片** | `MoonBeam-1.0.4-macos-arm64.dmg` / `.zip` | 打开 DMG（或解压 ZIP），将 `MoonBeam.app` 拖入「应用程序」。 |
-| **macOS Intel 芯片** | `MoonBeam-1.0.4-macos-x64.dmg` / `.zip` | 打开 DMG（或解压 ZIP），将 `MoonBeam.app` 拖入「应用程序」。 |
-| **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)** | `MoonBeam-1.0.4-linux-amd64.deb` | 在下载目录运行 `sudo apt install ./MoonBeam-1.0.4-linux-amd64.deb`。 |
+| **Windows 10/11 (x64)** | `MoonBeam-1.0.5-windows-x64.exe` | 双击运行安装向导即可。 |
+| **macOS Apple 芯片** | `MoonBeam-1.0.5-macos-arm64.dmg` / `.zip` | 打开 DMG（或解压 ZIP），将 `MoonBeam.app` 拖入「应用程序」。 |
+| **macOS Intel 芯片** | `MoonBeam-1.0.5-macos-x64.dmg` / `.zip` | 打开 DMG（或解压 ZIP），将 `MoonBeam.app` 拖入「应用程序」。 |
+| **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)** | `MoonBeam-1.0.5-linux-amd64.deb` | 在下载目录运行 `sudo apt install ./MoonBeam-1.0.5-linux-amd64.deb`。 |
 
 > 离线阅读、划词高亮、手写笔记、目录导航与导出 Markdown 均可直接使用，无需配置 AI 模型。
 
@@ -229,7 +232,7 @@ npm run build:linux       # 构建 Ubuntu / Debian amd64 安装包（.deb）
 <summary><strong>查看 CI 与版本发布流程</strong></summary>
 
 - 推送到 `main`、`dev` 或 `fix/**`，或向 `main` / `dev` 提交 PR 时，GitHub Actions 会自动执行类型检查、全部冒烟测试及四平台打包（Linux 端会在 Ubuntu 22.04 / 24.04 / 26.04 容器内并行验证安装、动态库、AppArmor 与 `apt purge`）。
-- 发布正式版本时，同步更新 `package.json` 与 `package-lock.json` 的 `version`，并在 `main` 推送匹配的 `v` Tag（例如 `v1.0.5`），待四端全部构建通过且 6 份安装包齐全后自动发布 GitHub Release。
+- 发布正式版本时，同步更新 `package.json` 与 `package-lock.json` 的 `version`，并在 `main` 推送匹配的 `v` Tag（例如 `v1.0.6`），待四端全部构建通过且 6 份安装包齐全后自动发布 GitHub Release。
 
 </details>
 

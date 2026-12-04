@@ -6,6 +6,7 @@ export interface BuiltinModelProvider {
   baseUrl: string
   model: string
   fastModel: string
+  visionModel?: string
 }
 
 export interface StoredModelProvider extends BuiltinModelProvider {
@@ -124,6 +125,10 @@ function sanitizeStoredProvider(raw: unknown): StoredModelProvider | null {
     typeof rec.fastModel === 'string' && rec.fastModel.trim()
       ? rec.fastModel.trim()
       : model || builtin?.fastModel || ''
+  const visionModel =
+    typeof rec.visionModel === 'string' && rec.visionModel.trim()
+      ? rec.visionModel.trim()
+      : builtin?.visionModel
   const encryptedApiKey =
     typeof rec.encryptedApiKey === 'string' && rec.encryptedApiKey ? rec.encryptedApiKey : undefined
   return {
@@ -132,6 +137,7 @@ function sanitizeStoredProvider(raw: unknown): StoredModelProvider | null {
     baseUrl,
     model,
     fastModel,
+    ...(visionModel ? { visionModel } : {}),
     ...(encryptedApiKey ? { encryptedApiKey } : {}),
     builtin: Boolean(builtin || rec.builtin)
   }
@@ -278,6 +284,10 @@ export function mergeModelProviderUpdates(
       model ||
       builtinDef?.fastModel ||
       ''
+    const visionModel =
+      typeof upd.visionModel === 'string'
+        ? upd.visionModel.trim()
+        : prev?.visionModel ?? builtinDef?.visionModel ?? ''
 
     let encryptedApiKey = prev?.encryptedApiKey
     if (upd.clearApiKey) {
@@ -293,6 +303,7 @@ export function mergeModelProviderUpdates(
       baseUrl,
       model,
       fastModel,
+      ...(visionModel ? { visionModel } : {}),
       ...(encryptedApiKey ? { encryptedApiKey } : {}),
       builtin: Boolean(builtinDef || upd.builtin)
     })
