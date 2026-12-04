@@ -7,6 +7,8 @@ export interface MobileSelectOption {
   value: string
   label: string
   subtitle?: string
+  previewText?: string
+  previewFontFamily?: string
 }
 
 export interface MobileSelectGroup {
@@ -99,7 +101,10 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
         aria-expanded={open}
         onClick={() => setOpen(true)}
       >
-        <span className="m-select-trigger-label">
+        <span
+          className="m-select-trigger-label"
+          style={selectedOption?.previewFontFamily ? { fontFamily: selectedOption.previewFontFamily } : undefined}
+        >
           {selectedOption ? selectedOption.label : placeholder}
         </span>
         <ChevronDown size={variant === 'pill' ? 14 : 17} className="m-select-trigger-chevron" />
@@ -150,6 +155,14 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
                         <span className="m-select-option-label">{opt.label}</span>
                         {opt.subtitle && (
                           <span className="m-select-option-sub">{opt.subtitle}</span>
+                        )}
+                        {opt.previewText && (
+                          <span
+                            className="m-select-option-preview"
+                            style={opt.previewFontFamily ? { fontFamily: opt.previewFontFamily } : undefined}
+                          >
+                            {opt.previewText}
+                          </span>
                         )}
                       </div>
                       {active && <Check size={17} className="m-select-option-check" />}

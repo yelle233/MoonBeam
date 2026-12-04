@@ -43,10 +43,22 @@ export const MobileFontPicker: React.FC<MobileFontPickerProps> = ({
   const groups = useMemo<MobileSelectGroup[]>(() => {
     const customOpts = fonts
       .filter((f) => f.source === 'custom')
-      .map((f) => ({ value: f.name, label: f.name, subtitle: '已导入字体' }))
+      .map((f) => ({
+        value: f.name,
+        label: f.name,
+        subtitle: '已导入字体',
+        previewText: '月光精读 · MoonBeam Aa 123',
+        previewFontFamily: `"${f.name.replace(/["\\]/g, '')}", ${resolveFontStack('', role)}`
+      }))
     const sysOpts = fonts
       .filter((f) => f.source === 'system')
-      .map((f) => ({ value: f.name, label: f.name, subtitle: f.fileName }))
+      .map((f) => ({
+        value: f.name,
+        label: f.name,
+        subtitle: f.fileName,
+        previewText: '月光精读 · MoonBeam Aa 123',
+        previewFontFamily: `"${f.name.replace(/["\\]/g, '')}", ${resolveFontStack('', role)}`
+      }))
 
     const result: MobileSelectGroup[] = []
     if (customOpts.length > 0) result.push({ label: '已导入字体', options: customOpts })
@@ -54,10 +66,18 @@ export const MobileFontPicker: React.FC<MobileFontPickerProps> = ({
     return result
   }, [fonts])
 
+  const hasKaiti = fonts.some((f) => /wenkai|kaiti|kai|楷/i.test(f.name))
+
   const getTilePreviewFamily = (presetId: string): string => {
     if (presetId === 'serif') return `"MoonBeamAndroidSerif", ${resolveFontStack('serif', role)}`
+    if (presetId === 'kaiti' && hasKaiti) return `"MoonBeamAndroidKaiti", ${resolveFontStack('kaiti', role)}`
     return resolveFontStack(presetId, role)
   }
+
+  const currentPreviewFamily = ((): string => {
+    if (isPreset) return getTilePreviewFamily(value)
+    return `"${value.replace(/["\\]/g, '')}", ${resolveFontStack('', role)}`
+  })()
 
   return (
     <div className="m-field">
@@ -86,7 +106,7 @@ export const MobileFontPicker: React.FC<MobileFontPickerProps> = ({
             onClick={() => onChange(f.id)}
           >
             <span style={{ fontSize: 17, fontWeight: 600, fontFamily: getTilePreviewFamily(f.id) }}>
-              Aa
+              文 Aa
             </span>
             <span style={{ fontSize: 12 }}>{f.label}</span>
           </button>
@@ -106,6 +126,10 @@ export const MobileFontPicker: React.FC<MobileFontPickerProps> = ({
           />
         </div>
       )}
+
+      <div className="m-font-preview-box" style={{ fontFamily: currentPreviewFamily }}>
+        月光精读，随读随记 · MoonBeam Aa 123
+      </div>
     </div>
   )
 }

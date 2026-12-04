@@ -578,6 +578,16 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
     const onSelChange = (): void => {
       if (timer !== null) window.clearTimeout(timer)
       timer = window.setTimeout(() => {
+        const activeEl = document.activeElement as HTMLElement | null
+        if (
+          activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            Boolean(activeEl.closest('.m-sheet-backdrop')) ||
+            Boolean(activeEl.closest('.m-selection-bar')))
+        ) {
+          return
+        }
         const sel = window.getSelection()
         if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
           onSelectTextRef.current(null)

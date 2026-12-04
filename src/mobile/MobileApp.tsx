@@ -182,12 +182,10 @@ export const MobileApp: React.FC = () => {
     const kaitiCandidate = fontInventory.fonts.find((f) => /wenkai|kaiti|kai|楷/i.test(f.name))
     if (kaitiCandidate) addFace('MoonBeamAndroidKaiti', kaitiCandidate.url)
 
-    for (const activeVal of [settings.uiFontFamily, settings.readerFontFamily]) {
-      if (!activeVal) continue
-      const match = fontInventory.fonts.find(
-        (f) => f.name.toLowerCase() === activeVal.trim().toLowerCase()
-      )
-      if (match) addFace(match.name, match.url)
+    // Register every curated/imported font so pickers can render live previews.
+    // Browsers lazy-fetch each font file only when it is actually rendered.
+    for (const font of fontInventory.fonts) {
+      addFace(font.name, font.url)
     }
 
     let styleEl = document.getElementById('mb-android-fonts') as HTMLStyleElement | null

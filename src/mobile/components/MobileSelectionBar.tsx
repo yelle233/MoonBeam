@@ -28,7 +28,7 @@ import {
   buildVisionFormulaMessages,
   buildVisionTranslateMessages
 } from '../../renderer/src/engine/prompts'
-import { resolveMobileAssetUrl } from '../nativeBridge'
+import { registerMobileBackHandler, resolveMobileAssetUrl } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import type { MobileTextSelection } from './MobileFlowReader'
 
@@ -46,6 +46,7 @@ interface MobileSelectionBarProps {
   defaultMarkStyle: NoteMarkStyle
   pluginActions?: RegisteredPopoverAction[]
   selection: MobileSelectionPayload
+  onSheetOpenChange?: (open: boolean) => void
   onClose: () => void
   onSaveNote: (params: {
     anchor: DocumentAnchor | null
@@ -69,6 +70,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
   defaultMarkStyle,
   pluginActions,
   selection,
+  onSheetOpenChange,
   onClose,
   onSaveNote,
   onMoveToTutor,
@@ -102,6 +104,35 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
       return false
     }
   })
+
+  const sheetOpen = mode !== 'closed' || Boolean(pluginResult)
+
+  useEffect(() => {
+    onSheetOpenChange?.(sheetOpen)
+    if (!sheetOpen) return
+    return registerMobileBackHandler(() => {
+      if (reqRef.current) {
+        void window.api.abortLlmStream(reqRef.current)
+        reqRef.current = null
+      }
+      setStreaming(false)
+      if (mode !== 'closed') {
+        setMode('closed')
+        return true
+      }
+      if (pluginResult) {
+        setPluginResult(null)
+        return true
+      }
+      return false
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sheetOpen, mode, Boolean(pluginResult)])
+
+  useEffect(() => {
+    return () => onSheetOpenChange?.(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const runPluginAction = async (action: RegisteredPopoverAction): Promise<void> => {
     if (pluginBusy) return
@@ -163,6 +194,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
 
   const runAction = (kind: 'translate' | 'explain'): void => {
     stopStream()
+    onSheetOpenChange?.(true)
     setMode(kind)
     setAiText('')
     aiTextRef.current = ''
@@ -292,6 +324,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
           type="button"
           className="m-sel-action"
           onClick={() => {
+            onSheetOpenChange?.(true)
             setNoteText('')
             setMode('note')
           }}

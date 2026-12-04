@@ -450,6 +450,9 @@ button {
   align-items: center;
   justify-content: center;
   gap: 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.2;
 }
 
 .m-btn-primary {
@@ -472,6 +475,9 @@ button {
   padding: 0 12px;
   font-size: 13px;
   border-radius: 9px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  line-height: 1.2;
 }
 
 /* Mobile Reader Shell */
@@ -1480,11 +1486,24 @@ mark.mb-find-hit.is-current {
   color: var(--accent);
 }
 
+.m-session-chip-wrap.active {
+  background: var(--accent-soft);
+  border-radius: 999px;
+}
+
+.m-session-chip-wrap.active .m-session-chip {
+  background: transparent;
+  padding: 5px 6px 5px 12px;
+  border-radius: 999px 0 0 999px;
+}
+
 .m-session-chip-menu {
   display: flex;
   align-items: center;
-  margin-left: -6px;
-  padding: 4px 4px 4px 2px;
+  margin-left: 0;
+  padding: 5px 9px 5px 6px;
+  border-left: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  border-radius: 0 999px 999px 0;
   color: var(--accent);
   flex-shrink: 0;
 }
@@ -1837,4 +1856,116 @@ mark.mb-find-hit.is-current {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* ============ v1.0.5 real-device UX fixes ============ */
+
+/* Fix 2: plugins 2-column action row */
+.m-plugins-action-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.m-plugins-action-row .m-btn {
+  height: 38px;
+  padding: 0 12px;
+  width: 100%;
+}
+
+/* Fix 3: two-stage capture adjust UI */
+.m-capture-box {
+  position: absolute;
+  z-index: 45;
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  box-shadow: 0 0 0 9999px rgba(10, 10, 12, 0.44);
+  touch-action: none;
+}
+
+.m-capture-grid {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(to right, transparent calc(33.33% - 0.5px), rgba(255, 255, 255, 0.28) calc(33.33% - 0.5px), rgba(255, 255, 255, 0.28) calc(33.33% + 0.5px), transparent calc(33.33% + 0.5px)),
+    linear-gradient(to right, transparent calc(66.66% - 0.5px), rgba(255, 255, 255, 0.28) calc(66.66% - 0.5px), rgba(255, 255, 255, 0.28) calc(66.66% + 0.5px), transparent calc(66.66% + 0.5px)),
+    linear-gradient(to bottom, transparent calc(33.33% - 0.5px), rgba(255, 255, 255, 0.28) calc(33.33% - 0.5px), rgba(255, 255, 255, 0.28) calc(33.33% + 0.5px), transparent calc(33.33% + 0.5px)),
+    linear-gradient(to bottom, transparent calc(66.66% - 0.5px), rgba(255, 255, 255, 0.28) calc(66.66% - 0.5px), rgba(255, 255, 255, 0.28) calc(66.66% + 0.5px), transparent calc(66.66% + 0.5px));
+}
+
+.m-capture-handle {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  z-index: 2;
+}
+
+.m-capture-handle.is-nw { left: -18px; top: -18px; }
+.m-capture-handle.is-n  { left: calc(50% - 18px); top: -18px; }
+.m-capture-handle.is-ne { right: -18px; top: -18px; }
+.m-capture-handle.is-e  { right: -18px; top: calc(50% - 18px); }
+.m-capture-handle.is-se { right: -18px; bottom: -18px; }
+.m-capture-handle.is-s  { left: calc(50% - 18px); bottom: -18px; }
+.m-capture-handle.is-sw { left: -18px; bottom: -18px; }
+.m-capture-handle.is-w  { left: -18px; top: calc(50% - 18px); }
+
+.m-capture-knob {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2.5px solid #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+}
+
+.m-capture-handle.is-n .m-capture-knob,
+.m-capture-handle.is-s .m-capture-knob {
+  width: 22px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.m-capture-handle.is-e .m-capture-knob,
+.m-capture-handle.is-w .m-capture-knob {
+  width: 8px;
+  height: 22px;
+  border-radius: 999px;
+}
+
+.m-capture-actions {
+  position: fixed;
+  z-index: 47;
+  display: flex;
+  gap: 8px;
+  transform: translateX(-50%);
+}
+
+/* Fix 5: font previews */
+.m-select-option-preview {
+  display: block;
+  margin-top: 3px;
+  font-size: 15px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.m-font-preview-box {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-subtle);
+  font-size: 16px;
+  line-height: 1.6;
+  color: var(--text-primary);
 }

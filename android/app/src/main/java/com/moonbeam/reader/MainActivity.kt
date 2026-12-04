@@ -418,10 +418,65 @@ class MainActivity : AppCompatActivity() {
     private fun isRegularStyleFont(fileName: String): Boolean {
         val lower = fileName.lowercase(Locale.ROOT)
         if (lower.contains("emoji") || lower.contains("symbol") || lower.contains("math") ||
-            lower.contains("clock") || lower.contains("comingsoon") || lower.contains("dancing")
+            lower.contains("clock") || lower.contains("comingsoon") || lower.contains("dancing") ||
+            lower.contains("carrois") || lower.contains("cutive") || lower.contains("fallback") ||
+            lower.contains("keyguard")
         ) return false
         val weightExcludes = listOf("bold", "italic", "thin", "light", "black", "condensed", "medium", "semibold", "extrabold", "heavy", "oblique")
         return weightExcludes.none { lower.contains(it) } || lower.contains("regular")
+    }
+
+    // Reject Noto fonts for exotic non-CJK scripts (NotoSansAdlam, NotoSerifCuneiform, …)
+    // while keeping bare NotoSans/NotoSerif, NotoSansMono, and CJK/SC/TC/JP/KR/HK variants.
+    private fun isExoticNotoScriptFont(fileName: String): Boolean {
+        val base = fileName.substringBeforeLast('.').lowercase(Locale.ROOT)
+        val weightTokens = setOf(
+            "regular", "normal", "book", "medium", "display", "ui", "bold", "italic",
+            "thin", "light", "black", "condensed", "semibold", "extrabold", "heavy", "oblique", "variable"
+        )
+        for (prefix in listOf("notosans", "noto_sans", "notoserif", "noto_serif")) {
+            if (!base.startsWith(prefix)) continue
+            val rest = base.removePrefix(prefix).trimStart('-', '_')
+            if (rest.isEmpty()) return false
+            val tokens = rest.split('-', '_').filter { it.isNotEmpty() && it !in weightTokens }
+            if (tokens.isEmpty()) return false
+            val family = tokens.first()
+            val allowed = family == "mono" || family == "cjk" || family == "sc" || family == "tc" ||
+                family == "jp" || family == "kr" || family == "hk" ||
+                family.startsWith("cjk")
+            return !allowed
+        }
+        return false
+    }
+
+    private fun isUsefulReadingSystemFont(fileName: String): Boolean {
+        if (!isRegularStyleFont(fileName)) return false
+        if (isExoticNotoScriptFont(fileName)) return false
+        return true
+    }
+
+    private fun formatSystemFontDisplayName(fileName: String): String {
+        val cleanName = formatFontDisplayName(fileName)
+        val lower = fileName.lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("notosanscjk") || lower.startsWith("noto_sans_cjk") ->
+                "思源黑体 (Noto Sans CJK)"
+            lower.startsWith("notoserifcjk") || lower.startsWith("noto_serif_cjk") ->
+                "思源宋体 (Noto Serif CJK)"
+            lower.startsWith("sourcehansans") -> "思源黑体 (Source Han Sans)"
+            lower.startsWith("sourcehanserif") -> "思源宋体 (Source Han Serif)"
+            lower.startsWith("harmonyos") -> "鸿蒙黑体 (HarmonyOS Sans)"
+            lower.startsWith("misans") -> "小米字体 (MiSans)"
+            lower.startsWith("opposans") -> "OPPO Sans"
+            lower.startsWith("oneplussans") -> "OnePlus Sans"
+            lower.startsWith("robotomono") || lower.startsWith("droidsansmono") ->
+                "等宽字体 ($cleanName)"
+            lower.startsWith("robotoserif") || lower.startsWith("notoserif") || lower.startsWith("droidserif") ->
+                "衬线体 ($cleanName)"
+            lower.startsWith("robotoflex") || lower.startsWith("roboto") ->
+                "Roboto 无衬线"
+            else -> cleanName
+        }
     }
 
     private fun listInstalledFonts(): JSONObject {
@@ -475,8 +530,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         sysFiles.sortedBy { it.name.lowercase(Locale.ROOT) }.forEach { f ->
-            if (!isRegularStyleFont(f.name)) return@forEach
-            val displayName = formatFontDisplayName(f.name)
+            if (!isUsefulReadingSystemFont(f.name)) return@forEach
+            val displayName = formatSystemFontDisplayName(f.name)
             val key = displayName.lowercase(Locale.ROOT)
             if (!seen.containsKey(key)) {
                 seen[key] = JSONObject().apply {
@@ -755,6 +810,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     inner class NativeBridge {
+        @JavascriptInterface
+        fun setCaptureMode(active: Boolean) {
+            runOnUiThread {
+                try {
+                    if (!active) {
+                        ViewCompat.setSystemGestureExclusionRects(webView, emptyList())
+                        return@runOnUiThread
+                    }
+                    val density = resources.displayMetrics.density
+                    val w = webView.width
+                    val h = webView.height
+                    if (w <= 0 || h <= 0) return@runOnUiThread
+                    val stripW = (48 * density).toInt().coerceAtMost(w / 3)
+                    val stripH = (200 * density).toInt().coerceAtMost(h)
+                    val top = ((h - stripH) / 2).coerceAtLeast(0)
+                    val bottom = (top + stripH).coerceAtMost(h)
+                    val rects = listOf(
+                        android.graphics.Rect(0, top, stripW, bottom),
+                        android.graphics.Rect(w - stripW, top, w, bottom)
+                    )
+                    ViewCompat.setSystemGestureExclusionRects(webView, rects)
+                } catch (_: Exception) {
+                    // ignore gesture exclusion failures
+                }
+            }
+        }
+
         @JavascriptInterface
         fun syncSystemBars(isDark: Boolean, bgColorHex: String) {
             runOnUiThread {

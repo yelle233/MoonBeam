@@ -346,6 +346,16 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     const handleSelectionChange = (): void => {
       if (timer !== null) window.clearTimeout(timer)
       timer = window.setTimeout(() => {
+        const activeEl = document.activeElement as HTMLElement | null
+        if (
+          activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            Boolean(activeEl.closest('.m-sheet-backdrop')) ||
+            Boolean(activeEl.closest('.m-selection-bar')))
+        ) {
+          return
+        }
         const container = proseRef.current
         const sel = window.getSelection()
         if (!container || !sel || sel.isCollapsed || sel.rangeCount === 0) {

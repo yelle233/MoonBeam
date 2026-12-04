@@ -71,7 +71,7 @@ import {
   buildSinglePassOutlineMessages
 } from '../../renderer/src/engine/prompts'
 import { useReadingHistory } from '../../renderer/src/engine/useReadingHistory'
-import { registerMobileBackHandler, resolveMobileAssetUrl, saveMobileTextFile, type MobileFontItem } from '../nativeBridge'
+import { registerMobileBackHandler, resolveMobileAssetUrl, saveMobileTextFile, setMobileCaptureMode, type MobileFontItem } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileFlowReader } from './MobileFlowReader'
 import { MobileFontPicker } from './MobileFontPicker'
@@ -249,9 +249,19 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   const [pdfPageInput, setPdfPageInput] = useState('')
   const [pageJumpOpen, setPageJumpOpen] = useState(false)
   const [captureMode, setCaptureMode] = useState(false)
+  const [captureStage, setCaptureStage] = useState<'draw' | 'adjust'>('draw')
+  const [capturingShot, setCapturingShot] = useState(false)
   const [captureMarquee, setCaptureMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const captureStartRef = useRef<{ x: number; y: number } | null>(null)
+  const captureDragRef = useRef<{
+    mode: 'move' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
+    startX: number
+    startY: number
+    orig: { x: number; y: number; w: number; h: number }
+  } | null>(null)
   const [selection, setSelection] = useState<MobileSelectionPayload | null>(null)
+  const [selectionSheetOpen, setSelectionSheetOpenState] = useState(false)
+  const selectionSheetOpenRef = useRef(false)
   const [inspectNoteId, setInspectNoteId] = useState<string | null>(null)
   const [editingNoteText, setEditingNoteText] = useState('')
   const [expandedSourcesMap, setExpandedSourcesMap] = useState<Record<string, boolean>>({})
@@ -310,6 +320,13 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   useEffect(() => {
     return registerMobileBackHandler(() => {
       if (captureMode) {
+        if (capturingShot) return true
+        if (captureStage === 'adjust') {
+          setCaptureStage('draw')
+          setCaptureMarquee(null)
+          captureDragRef.current = null
+          return true
+        }
         setCaptureMode(false)
         setCaptureMarquee(null)
         captureStartRef.current = null
@@ -339,7 +356,45 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       onBack()
       return true
     })
-  }, [captureMode, findOpen, pageJumpOpen, inspectNoteId, activeSheet, selection, onBack])
+  }, [captureMode, captureStage, capturingShot, findOpen, pageJumpOpen, inspectNoteId, activeSheet, selection, onBack])
+
+  // Edge-swipe gesture exclusion while capture mode is active
+  useEffect(() => {
+    setMobileCaptureMode(captureMode)
+    return () => setMobileCaptureMode(false)
+  }, [captureMode])
+
+  // Reset capture stage whenever capture mode is toggled
+  useEffect(() => {
+    if (!captureMode) {
+      setCaptureStage('draw')
+      setCapturingShot(false)
+      captureDragRef.current = null
+    }
+  }, [captureMode])
+
+  // Keep selection sheet-open ref in sync; reset when selection is dismissed
+  const setSelectionSheetOpen = useCallback((open: boolean) => {
+    selectionSheetOpenRef.current = open
+    setSelectionSheetOpenState(open)
+  }, [])
+
+  useEffect(() => {
+    if (!selection) {
+      selectionSheetOpenRef.current = false
+      setSelectionSheetOpenState(false)
+    }
+  }, [selection])
+
+  // Guarded selection setter: never unmount an open note/translate/explain/plugin sheet
+  void selectionSheetOpen
+  const handleReaderSelectText = useCallback((next: MobileSelectionPayload | null) => {
+    if (selectionSheetOpenRef.current) return
+    setSelection((cur) => {
+      if (next === null && cur?.kind === 'capture') return cur
+      return next
+    })
+  }, [])
 
   // Abort active streams on unmount or doc change
   useEffect(() => {
@@ -481,6 +536,143 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         setChatError(err instanceof Error ? err.message : String(err))
       }
     }
+  }
+
+  const clampNum = (v: number, min: number, max: number): number => Math.min(Math.max(v, min), Math.max(min, max))
+
+  const spawnDefaultCaptureBox = (): void => {
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    setCaptureMarquee({
+      x: 16,
+      y: Math.round(vh * 0.28),
+      w: vw - 32,
+      h: Math.round(vh * 0.3)
+    })
+    setCaptureStage('adjust')
+  }
+
+  const exitCaptureMode = (): void => {
+    setCaptureMode(false)
+    setCaptureMarquee(null)
+    captureStartRef.current = null
+    captureDragRef.current = null
+  }
+
+  const handleCaptureTouchStart = (e: React.TouchEvent<HTMLDivElement>): void => {
+    if (captureStage !== 'draw') return
+    const t = e.touches[0]
+    if (!t) return
+    captureStartRef.current = { x: t.clientX, y: t.clientY }
+    setCaptureMarquee({ x: t.clientX, y: t.clientY, w: 0, h: 0 })
+  }
+
+  const applyCaptureDrag = (clientX: number, clientY: number): void => {
+    const drag = captureDragRef.current
+    if (!drag) return
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const dx = clientX - drag.startX
+    const dy = clientY - drag.startY
+    const o = drag.orig
+    let { x, y, w, h } = o
+    if (drag.mode === 'move') {
+      x = clampNum(o.x + dx, 0, Math.max(0, vw - o.w))
+      y = clampNum(o.y + dy, 0, Math.max(0, vh - o.h))
+    } else {
+      if (drag.mode.includes('e')) w = Math.max(44, o.w + dx)
+      if (drag.mode.includes('s')) h = Math.max(44, o.h + dy)
+      if (drag.mode.includes('w')) {
+        const maxDx = o.w - 44
+        const effDx = clampNum(dx, -o.x, maxDx)
+        x = o.x + effDx
+        w = o.w - effDx
+      }
+      if (drag.mode.includes('n')) {
+        const maxDy = o.h - 44
+        const effDy = clampNum(dy, -o.y, maxDy)
+        y = o.y + effDy
+        h = o.h - effDy
+      }
+      w = Math.min(w, vw - x)
+      h = Math.min(h, vh - y)
+    }
+    setCaptureMarquee({ x, y, w, h })
+  }
+
+  const handleCaptureTouchMove = (e: React.TouchEvent<HTMLDivElement>): void => {
+    const t = e.touches[0]
+    if (!t) return
+    if (captureStage === 'adjust' && captureDragRef.current) {
+      e.preventDefault()
+      applyCaptureDrag(t.clientX, t.clientY)
+      return
+    }
+    const start = captureStartRef.current
+    if (!start) return
+    setCaptureMarquee({
+      x: Math.min(start.x, t.clientX),
+      y: Math.min(start.y, t.clientY),
+      w: Math.abs(t.clientX - start.x),
+      h: Math.abs(t.clientY - start.y)
+    })
+  }
+
+  const handleCaptureTouchEnd = (e: React.TouchEvent<HTMLDivElement>): void => {
+    if (captureStage === 'adjust' && captureDragRef.current) {
+      captureDragRef.current = null
+      return
+    }
+    const start = captureStartRef.current
+    captureStartRef.current = null
+    const t = e.changedTouches[0]
+    if (!start || !t) {
+      if (captureStage === 'draw') setCaptureMarquee(null)
+      return
+    }
+    if (captureStage !== 'draw') return
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    let x = Math.min(start.x, t.clientX)
+    let y = Math.min(start.y, t.clientY)
+    let w = Math.abs(t.clientX - start.x)
+    let h = Math.abs(t.clientY - start.y)
+    if (w < 24 || h < 24) {
+      setCaptureMarquee(null)
+      return
+    }
+    w = Math.max(44, w)
+    h = Math.max(44, h)
+    x = clampNum(x, 0, Math.max(0, vw - w))
+    y = clampNum(y, 0, Math.max(0, vh - h))
+    w = Math.min(w, vw - x)
+    h = Math.min(h, vh - y)
+    setCaptureMarquee({ x, y, w, h })
+    setCaptureStage('adjust')
+  }
+
+  const startCaptureInteract = (
+    e: React.TouchEvent<HTMLDivElement>,
+    mode: 'move' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
+  ): void => {
+    e.stopPropagation()
+    const t = e.touches[0]
+    const box = captureMarquee
+    if (!t || !box) return
+    captureDragRef.current = { mode, startX: t.clientX, startY: t.clientY, orig: { ...box } }
+  }
+
+  const confirmCaptureBox = async (): Promise<void> => {
+    const box = captureMarquee
+    if (!box) return
+    captureDragRef.current = null
+    captureStartRef.current = null
+    setCapturingShot(true)
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    )
+    await finishCaptureMarquee(box)
+    setCapturingShot(false)
   }
 
   const finishCaptureMarquee = async (box: { x: number; y: number; w: number; h: number }): Promise<void> => {
@@ -796,68 +988,119 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         </div>
       )}
 
-      {/* Touch Capture Overlay for Formulas / Diagrams */}
-      {captureMode && (
+      {/* Touch Capture Overlay for Formulas / Diagrams — 2-stage draw/adjust marquee */}
+      {captureMode && !capturingShot && (
         <>
           <div className="m-capture-hint">
-            <span>拖拽框选区域以识别或翻译公式与图表</span>
+            <span>
+              {captureStage === 'draw' ? '拖拽框选区域，松手后可微调边框' : '拖动四角、四边或框内微调选区'}
+            </span>
+            {captureStage === 'draw' && (
+              <button
+                type="button"
+                style={{ color: 'inherit', fontWeight: 700, background: 'rgba(255, 255, 255, 0.2)', padding: '2px 8px', borderRadius: 999 }}
+                onClick={spawnDefaultCaptureBox}
+              >
+                默认选区
+              </button>
+            )}
             <button
               type="button"
               style={{ color: 'inherit', fontWeight: 700 }}
-              onClick={() => {
-                setCaptureMode(false)
-                setCaptureMarquee(null)
-              }}
+              onClick={exitCaptureMode}
             >
               取消
             </button>
           </div>
           <div
             className="m-capture-overlay"
-            onTouchStart={(e) => {
-              const t = e.touches[0]
-              if (!t) return
-              captureStartRef.current = { x: t.clientX, y: t.clientY }
-              setCaptureMarquee({ x: t.clientX, y: t.clientY, w: 0, h: 0 })
-            }}
-            onTouchMove={(e) => {
-              const start = captureStartRef.current
-              const t = e.touches[0]
-              if (!start || !t) return
-              setCaptureMarquee({
-                x: Math.min(start.x, t.clientX),
-                y: Math.min(start.y, t.clientY),
-                w: Math.abs(t.clientX - start.x),
-                h: Math.abs(t.clientY - start.y)
-              })
-            }}
-            onTouchEnd={(e) => {
-              const start = captureStartRef.current
-              captureStartRef.current = null
-              const t = e.changedTouches[0]
-              if (!start || !t) {
-                setCaptureMarquee(null)
-                return
-              }
-              void finishCaptureMarquee({
-                x: Math.min(start.x, t.clientX),
-                y: Math.min(start.y, t.clientY),
-                w: Math.abs(t.clientX - start.x),
-                h: Math.abs(t.clientY - start.y)
-              })
-            }}
-          />
-          {captureMarquee && (
-            <div
-              className="m-capture-marquee"
-              style={{
-                left: captureMarquee.x,
-                top: captureMarquee.y,
-                width: captureMarquee.w,
-                height: captureMarquee.h
-              }}
-            />
-          )}
+            onTouchStart={handleCaptureTouchStart}
+            onTouchMove={handleCaptureTouchMove}
+            onTouchEnd={handleCaptureTouchEnd}
+            onTouchCancel={handleCaptureTouchEnd}
+          >
+            {captureStage === 'draw' && captureMarquee && (
+              <div
+                className="m-capture-marquee"
+                style={{
+                  left: captureMarquee.x,
+                  top: captureMarquee.y,
+                  width: captureMarquee.w,
+                  height: captureMarquee.h
+                }}
+              />
+            )}
+            {captureStage === 'adjust' && captureMarquee && (
+              <>
+                <div
+                  className="m-capture-box"
+                  style={{
+                    left: captureMarquee.x,
+                    top: captureMarquee.y,
+                    width: captureMarquee.w,
+                    height: captureMarquee.h
+                  }}
+                  onTouchStart={(e) => startCaptureInteract(e, 'move')}
+                >
+                  <div className="m-capture-grid" />
+                  {(['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const).map((dir) => (
+                    <div
+                      key={dir}
+                      className={`m-capture-handle is-${dir}`}
+                      onTouchStart={(e) => startCaptureInteract(e, dir)}
+                    >
+                      <span className="m-capture-knob" />
+                    </div>
+                  ))}
+                </div>
+                {(() => {
+                  const vw = window.innerWidth
+                  const vh = window.innerHeight
+                  const box = captureMarquee
+                  const centerX = clampNum(box.x + box.w / 2, 100, Math.max(100, vw - 100))
+                  const belowRoom = vh - (box.y + box.h)
+                  const style: React.CSSProperties =
+                    belowRoom >= 68
+                      ? { left: centerX, top: box.y + box.h + 10 }
+                      : box.y >= 78
+                        ? { left: centerX, top: box.y - 58 }
+                        : { left: centerX, bottom: 'calc(var(--android-safe-bottom, 0px) + 14px)' }
+                  return (
+                    <div className="m-capture-actions" style={style}>
+                      <button
+                        type="button"
+                        className="m-btn m-btn-secondary m-btn-sm"
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onClick={() => {
+                          setCaptureStage('draw')
+                          setCaptureMarquee(null)
+                          captureDragRef.current = null
+                        }}
+                      >
+                        重选
+                      </button>
+                      <button
+                        type="button"
+                        className="m-btn m-btn-secondary m-btn-sm"
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onClick={exitCaptureMode}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="m-btn m-btn-primary m-btn-sm"
+                        onTouchStart={(e) => e.stopPropagation()}
+                        onClick={() => void confirmCaptureBox()}
+                      >
+                        确认识别
+                      </button>
+                    </div>
+                  )
+                })()}
+              </>
+            )}
+          </div>
         </>
       )}
 
@@ -887,7 +1130,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             handleParsed(t, c, persist)
           }}
           onCurrentPageChange={setPdfPage}
-          onSelectText={setSelection}
+          onSelectText={handleReaderSelectText}
           onNoteTap={(id) => setInspectNoteId(id)}
           onCenterTap={() => setChromeVisible((v) => !v)}
           onScrollSave={onSavePosition}
@@ -910,7 +1153,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           onFindMatchesChange={setFindTotal}
           onEncodingDetected={setDetectedEncoding}
           onParsed={(t, c) => handleParsed(t, c, true)}
-          onSelectText={setSelection}
+          onSelectText={handleReaderSelectText}
           onNoteTap={(id) => setInspectNoteId(id)}
           onCenterTap={() => setChromeVisible((v) => !v)}
           onScrollSave={onSavePosition}
@@ -965,6 +1208,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           customPrompts={settings.customPrompts}
           defaultMarkStyle={settings.defaultMarkStyle}
           selection={selection}
+          onSheetOpenChange={setSelectionSheetOpen}
           onClose={() => setSelection(null)}
           onSaveNote={onSaveNote}
           onMoveToTutor={(ctx) => {

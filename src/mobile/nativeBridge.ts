@@ -157,6 +157,15 @@ function createDefaultBrowserSettings(): AppSettings {
  * Exports a UTF-8 text file on mobile: prefers navigator.share when the file
  * can be handed to the system sheet, otherwise falls back to a blob download.
  */
+export function setMobileCaptureMode(active: boolean): void {
+  try {
+    ;(window as unknown as { __MOONBEAM_ANDROID__?: { setCaptureMode?: (active: boolean) => void } })
+      .__MOONBEAM_ANDROID__?.setCaptureMode?.(active)
+  } catch {
+    // browser preview: no-op
+  }
+}
+
 export async function saveMobileTextFile(filename: string, content: string): Promise<void> {
   const safeName = filename.replace(/[\\/:*?"<>|]/g, '_') || 'export.txt'
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })

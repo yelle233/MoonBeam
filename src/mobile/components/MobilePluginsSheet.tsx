@@ -811,28 +811,6 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
         </button>
         <span className="m-plugins-title">插件</span>
         <span className="m-plugin-badge">{installed.length}</span>
-        <span style={{ flex: 1 }} />
-        {view === 'installed' && (
-          <>
-            <button
-              type="button"
-              className="m-btn m-btn-secondary m-btn-sm"
-              disabled={checkingAll || installed.length === 0}
-              onClick={() => void handleCheckAll()}
-            >
-              <RefreshCw size={13} className={checkingAll ? 'is-spinning' : ''} />
-              <span>{checkingAll ? '正在检查' : '检查更新'}</span>
-            </button>
-            <button
-              type="button"
-              className="m-btn m-btn-primary m-btn-sm"
-              onClick={() => void handleInstallLocal()}
-            >
-              <Download size={13} />
-              <span>本地安装 (.zip)</span>
-            </button>
-          </>
-        )}
       </header>
 
       <div className="m-pill-row" style={{ padding: '0 16px', marginBottom: 10 }}>
@@ -857,6 +835,25 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
           renderDetail()
         ) : view === 'installed' ? (
           <>
+            <div className="m-plugins-action-row">
+              <button
+                type="button"
+                className="m-btn m-btn-secondary m-btn-sm"
+                disabled={checkingAll || installed.length === 0}
+                onClick={() => void handleCheckAll()}
+              >
+                <RefreshCw size={14} className={checkingAll ? 'is-spinning' : ''} />
+                <span>{checkingAll ? '正在检查' : '检查更新'}</span>
+              </button>
+              <button
+                type="button"
+                className="m-btn m-btn-primary m-btn-sm"
+                onClick={() => void handleInstallLocal()}
+              >
+                <Download size={14} />
+                <span>本地安装 (.zip)</span>
+              </button>
+            </div>
             <div className="m-search-box" style={{ marginBottom: 12 }}>
               <Search size={15} />
               <input
