@@ -18,7 +18,7 @@
   </p>
 
   <p>
-    <a href="https://yelle233.github.io/"><strong>Website &amp; Docs</strong></a> ·
+    <a href="https://moonbeamapp.app/"><strong>Website &amp; Docs</strong></a> ·
     <a href="https://github.com/yelle233/MoonBeam/releases"><strong>Download</strong></a> ·
     <a href="https://github.com/yelle233/MoonBeam-Plugins"><strong>Plugin Registry</strong></a> ·
     <a href="#features">Features</a> ·
@@ -65,7 +65,7 @@ Reading papers, specs, and textbooks breaks down in small moments: an unfamiliar
 ### Knowledge Loop & Organization
 - **Bidirectional Anchored Notes** — 8 highlight colors, highlight or underline styles, instant hover preview cards, jump-back-to-source flashing (even across virtualized sections), and one-click Markdown export with image assets.
 - **Bookshelf, Outline & Reading Calendar** — Hardcover bookshelf with custom covers, favorites, search, filtering/sorting; collapsible nested outline tree + AI full-document reading guides; local Reading Calendar tracking daily reading time across documents.
-- **Open Plugin Ecosystem & Community Registry** — Install `.zip` plugin packages locally, install directly from any `owner/repo` GitHub URL, or browse the independent [MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins) registry (Issue-driven auto-PR validation, 6-hour metadata/Release `.zip` sync, and built-in jsDelivr fallback). See the [Plugin Tutorial](./docs/plugins/TUTORIAL.md) and [Documentation Site](https://yelle233.github.io/).
+- **Open Plugin Ecosystem & Community Registry** — Install `.zip` plugin packages locally, install directly from any `owner/repo` GitHub URL, or browse the independent [MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins) registry (Issue-driven auto-PR validation, 6-hour metadata/Release `.zip` sync, and built-in jsDelivr fallback). See the [Plugin Tutorial](./docs/plugins/TUTORIAL.md) and [Documentation Site](https://moonbeamapp.app/).
 - **Local-First Privacy** — All documents, FTS5 indexes, notes, sessions, and reading logs live locally in SQLite. API keys are encrypted with OS-native credential storage (`safeStorage`).
 
 ---
