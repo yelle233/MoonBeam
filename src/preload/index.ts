@@ -24,6 +24,7 @@ const api: BanduApi = {
   chooseDocumentCover: (docId) => ipcRenderer.invoke('doc:choose-cover', docId),
   resetDocumentCover: (docId) => ipcRenderer.invoke('doc:reset-cover', docId),
   setDocumentFavorite: (docId, isFavorite) => ipcRenderer.invoke('doc:set-favorite', docId, isFavorite),
+  renameDocument: (docId, title) => ipcRenderer.invoke('doc:rename', docId, title),
   markDocumentOpened: (docId) => ipcRenderer.invoke('doc:mark-opened', docId),
   recordReadingInterval: (docId, start, end) =>
     ipcRenderer.invoke('reading:record-interval', docId, start, end),
