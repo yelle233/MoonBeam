@@ -26,31 +26,6 @@
   padding-right: 12px;
 }
 
-.app-shell.is-bookshelf .window-ctrl-btn {
-  width: 56px;
-}
-
-.app-shell.is-bookshelf .window-ctrl-btn:not(:hover) {
-  color: var(--text-primary);
-}
-
-.app-shell.is-bookshelf .window-ctrl-btn svg {
-  width: 24px;
-  height: 24px;
-  stroke-width: 1.5;
-}
-
-.app-shell.is-bookshelf .window-ctrl-btn.maximize svg {
-  width: 18px;
-  height: 18px;
-  stroke-width: 1.8;
-}
-
-.app-shell.is-bookshelf .window-ctrl-btn.close svg {
-  width: 25px;
-  height: 25px;
-}
-
 .shelf-brand {
   display: inline-flex;
   align-items: center;

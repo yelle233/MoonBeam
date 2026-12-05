@@ -98,7 +98,7 @@ button {
 
 .window-controls {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   height: 100%;
   margin-left: 4px;
   flex-shrink: 0;
@@ -106,7 +106,7 @@ button {
 
 .window-ctrl-btn {
   width: 46px;
-  height: 100%;
+  height: 42px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
