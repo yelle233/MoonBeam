@@ -15,6 +15,7 @@ import type {
   LlmStreamRequest,
   MarketplacePluginEntry,
   PageRegionRect,
+  SiteImportActivity,
   TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
@@ -239,12 +240,12 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   } = deps
 
   const resolveSiteProxy = (url: string) => session.defaultSession.resolveProxy(url)
-  async function importSite(source: { directory: string } | { url: string }) {
+  async function importSite(source: { directory: string } | { url: string }, activity?: (event: SiteImportActivity) => void) {
     const { importSiteSource } = await import('./sites/siteTasks')
     const id = await importSiteSource(source, paths, site => {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) win.webContents.send('site:progress', site)
-    }, resolveSiteProxy)
+    }, resolveSiteProxy, activity)
     return db.listDocSites().find(site => site.id === id)!
   }
   ipcMain.handle('site:resync', async (_e, siteId: string) => {
@@ -262,9 +263,11 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('site:pages', (_e, siteId: string) => db.listSitePages(siteId))
   ipcMain.handle('site:nav-children', (_e, siteId: string, parent: string | null) => db.siteNavChildren(siteId, parent))
   ipcMain.handle('site:neighbors', (_e, id: string) => db.siteNeighbors(id))
-  ipcMain.handle('site:import-url', (_e, url: string) => {
+  ipcMain.handle('site:import-url', ({ sender }, url: string, requestId?: string) => {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) throw new Error('请输入 HTTP(S) 文档站地址')
-    return importSite({ url })
+    return importSite({ url }, requestId ? event => {
+      if (!sender.isDestroyed()) sender.send('site:import-activity', requestId, event)
+    } : undefined)
   })
   ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
   ipcMain.handle('doc:list', () => db.listDocuments())

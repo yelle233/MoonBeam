@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { ArrowRight, BookOpen, CalendarDays, Clock, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
-import type { DocSite, DocumentRecord, SitePage } from '../../../shared/types'
+import type { DocSite, DocumentRecord, SiteImportActivity, SitePage } from '../../../shared/types'
 import type { AppearanceSettings } from './AppearanceControls'
 import { getPdfCover } from '../engine/bookCover'
 import { BookshelfControls, formatLabels } from './BookshelfControls'
@@ -286,7 +286,7 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc'> {
   sites: DocSite[]
   onImportFolder: () => void
   onImportUrl: (url: string) => Promise<void>
-  importingSite: boolean
+  siteImport: { url: string; activity: SiteImportActivity } | null
   docs: DocumentRecord[]
   loading: boolean
   view: BookshelfView
@@ -366,7 +366,7 @@ function SiteCard({ site, onOpen, onNotice }: { site: DocSite; onOpen: (id: stri
 }
 
 export function Bookshelf({
-  sites = [], onImportFolder, onImportUrl, importingSite,
+  sites = [], onImportFolder, onImportUrl, siteImport,
   docs,
   loading,
   view,
@@ -464,7 +464,7 @@ export function Bookshelf({
               onImport={onImport}
               onImportFolder={onImportFolder}
               onImportUrl={onImportUrl}
-              importingUrl={importingSite}
+              siteImport={siteImport}
               onNotice={onNotice}
             />
           )}

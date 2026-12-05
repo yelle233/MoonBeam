@@ -1,6 +1,6 @@
 /// <reference types="electron-vite/node" />
 import createWorker from "./importWorker?nodeWorker";
-import type { DocSite } from "../../shared/types";
+import type { DocSite, SiteImportActivity } from "../../shared/types";
 import type { ProxyResolver } from "./siteConnection";
 import type { AppPaths } from "../paths";
 
@@ -15,6 +15,7 @@ function enqueue(
     | { siteId: string; cancel: SharedArrayBuffer },
   resolveProxy: ProxyResolver,
   progress?: (site: DocSite) => void,
+  activity?: (event: SiteImportActivity) => void,
 ) {
   const result = pending.then(
     () =>
@@ -33,6 +34,7 @@ function enqueue(
               error => worker.postMessage({ error: String(error) }),
             );
           } else if (msg.progress) progress?.(msg.progress);
+          else if (msg.activity) activity?.(msg.activity);
           else if (msg.id) resolve(msg.id);
           else reject(new Error(msg.error));
         });
@@ -51,8 +53,9 @@ export function importSiteSource(
   paths: AppPaths,
   progress: (site: DocSite) => void,
   resolveProxy: ProxyResolver,
+  activity?: (event: SiteImportActivity) => void,
 ) {
-  return enqueue(paths, source, resolveProxy, progress);
+  return enqueue(paths, source, resolveProxy, progress, activity);
 }
 export async function resyncSite(siteId: string, paths: AppPaths, resolveProxy: ProxyResolver) {
   if (syncs.has(siteId)) throw new Error("该站点正在同步");

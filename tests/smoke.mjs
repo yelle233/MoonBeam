@@ -3133,7 +3133,15 @@ test('Docsite: URL and directory sources produce the same offline links, navigat
     await assert.rejects(remote.read('redirect'), /范围/)
     await assert.rejects(httpSiteSource('http://127.0.0.1/').read('index.html'), /公网/)
     const localId = await importSphinxSite(await localSiteSource(source), temp, db)
-    const remoteId = await importSphinxSite(remote, temp, db)
+    const activity = []
+    const remoteId = await importSphinxSite(remote, temp, db, undefined, event => activity.push(event))
+    // The homepage links to api.html; guide has the alternate directory layout.
+    assert.deepEqual(requests.filter(([method]) => method === 'HEAD').map(([, p]) => p), ['guide.html', 'guide/index.html'])
+    assert.deepEqual(activity.slice(0, 2).map(e => e.phase), ['home', 'index'])
+    assert.deepEqual(activity.filter(e => e.phase === 'paths').map(e => e.resource), ['guide.html','guide/index.html'])
+    assert.deepEqual(activity.filter(e => e.phase === 'page').map(e => e.ready), [0, 1, 2])
+    assert.deepEqual(activity.find(e => e.phase === 'asset'), { phase: 'asset', resource: '_images/diagram.svg', ready: 0, total: 3 })
+    assert.deepEqual(activity.at(-1), { phase: 'navigation', ready: 3, total: 3 })
     const snapshot = id => {
       const pages = db.listSitePages(id)
       return pages.map(p => {
@@ -3192,4 +3200,42 @@ test('Docsite: explicitly selected LAN origins, redirects and proxied DNS stay s
     assert.equal(opt.hostname, '93.184.215.14'); assert.equal(opt.servername, url.hostname)
     assert.equal((await connect(new URL('image.png',url),AbortSignal.timeout(1000))).hostname,opt.hostname); assert.equal(resolved,1)
   } finally { await vite.close() }
+})
+
+
+test('Docsite: serial page reads reuse a proxy tunnel across HEAD, GET and 304', async () => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const http = (await import('node:http')).default
+  const proxy = http.createServer(), origin = http.createServer((req, res) => {
+    res.setHeader('etag', '"v1"')
+    res.setHeader('Content-Length', '4')
+    if (req.headers['if-none-match'] === '"v1"') res.writeHead(304)
+    res.end(req.method === 'HEAD' || res.statusCode === 304 ? undefined : 'page')
+  })
+  const tunnels = new Set(), routes = []
+  let connects = 0
+  // Serve the origin through the accepted test tunnel without external DNS or network.
+  proxy.on('connect', (req, socket) => {
+    assert.equal(req.url, '93.184.215.14:80')
+    connects++; tunnels.add(socket)
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+    origin.emit('connection', socket)
+  })
+  try {
+    await new Promise(ok => proxy.listen(0, '127.0.0.1', ok))
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const source = httpSiteSource('http://93.184.215.14/docs/', async url => {
+      routes.push(new URL(url).pathname)
+      return `PROXY 127.0.0.1:${proxy.address().port}`
+    })
+    assert.ok(await source.exists('a.html'))
+    const a = await source.read('a.html')
+    assert.equal((await source.read('a.html', a.stamp)).bytes, undefined)
+    assert.equal((await source.read('b.html')).bytes.toString(), 'page')
+    assert.deepEqual(routes, ['/docs/a.html','/docs/a.html','/docs/a.html','/docs/b.html'])
+    assert.equal(connects, 1)
+  } finally {
+    for (const socket of tunnels) socket.destroy()
+    await new Promise(ok => proxy.close(ok)); await vite.close()
+  }
 })

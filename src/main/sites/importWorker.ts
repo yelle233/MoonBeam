@@ -14,9 +14,13 @@ function resolveProxy(url: string): Promise<string> {
   })
 }
 async function run() {
-  return siteId ? resyncSphinxSite(siteId, archiveRoot, db, { resolveProxy, checkCancel() {
-  if (flag && Atomics.load(flag, 0)) throw new Error('同步已取消，仍使用原版本')
-} }) : importSphinxSite(url !== undefined ? httpSiteSource(url, resolveProxy) : await localSiteSource(directory), archiveRoot, db, progress => parentPort!.postMessage({ progress }))
+  if (siteId) return resyncSphinxSite(siteId, archiveRoot, db, { resolveProxy, checkCancel() {
+    if (flag && Atomics.load(flag, 0)) throw new Error('同步已取消，仍使用原版本')
+  } })
+  const source = url !== undefined ? httpSiteSource(url, resolveProxy) : await localSiteSource(directory)
+  return importSphinxSite(source, archiveRoot, db,
+    progress => parentPort!.postMessage({ progress }),
+    url !== undefined ? activity => parentPort!.postMessage({ activity }) : undefined)
 }
 void run().then(id => parentPort!.postMessage({ id }), error => parentPort!.postMessage({ error: String(error.message ?? error) }))
   .finally(() => db.close())

@@ -356,3 +356,9 @@
 .shelf-add-panel p { margin: 0; font-size: var(--ui-text-12); color: var(--text-secondary); }
 .shelf-add-panel .shelf-add-error { color: var(--danger); overflow-wrap: anywhere; }
 .shelf-add-panel .btn-primary { justify-self: end; }
+
+.shelf-import-status { display: grid; gap: 5px; font-size: var(--ui-text-12); }
+.shelf-import-status > div { display: flex; justify-content: space-between; gap: 8px; }
+.shelf-import-status span { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.shelf-import-status progress { display: block; width: 100%; height: 5px; accent-color: var(--accent); }
+.shelf-import-status p { overflow-wrap: anywhere; }

@@ -1,4 +1,5 @@
 import dns from "node:dns";
+import http from "node:http";
 import https from "node:https";
 import { BlockList, isIP } from "node:net";
 import { HttpsProxyAgent } from "https-proxy-agent";
@@ -92,7 +93,7 @@ function resolvePublicIPv4(
         } catch (err) {
           fail(err);
         } finally {
-          res.destroy();
+          if (!res.readableEnded) res.destroy();
         }
       },
     );
@@ -107,8 +108,13 @@ export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver) {
     family === 4
       ? lan.check(host, "ipv4")
       : family === 6 && lan.check(host, "ipv6") && !host.startsWith("::ffff:");
+  // One serial import per worker. Pools are scoped to this origin and route;
+  // idle sockets are unreferenced and released when the worker exits.
+  const pool = { keepAlive: true, maxSockets: 1, maxFreeSockets: 1 };
+  const proxies = new Map<string, HttpsProxyAgent<string>>();
   const direct: https.RequestOptions = {
-    agent: false,
+    agent:
+      root.protocol === "https:" ? new https.Agent(pool) : new http.Agent(pool),
     lookup(name, options, callback) {
       dns.lookup(name, { all: true }, (error, rows) => {
         if (error || !rows.length || rows.some((r) => !publicIP(r.address))) {
@@ -137,11 +143,14 @@ export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver) {
     const match = /^(PROXY|HTTP|HTTPS) ([^\s/@?#]+:\d+)$/i.exec(route);
     if (!match)
       throw new Error(`暂不支持此系统代理类型：${route.split(" ")[0]}`);
-    const proxy = new HttpsProxyAgent(
-      new URL(
-        `${match[1].toUpperCase() === "HTTPS" ? "https" : "http"}://${match[2]}`,
-      ),
-    );
+    let proxy = proxies.get(route);
+    if (!proxy) {
+      proxy =
+        match[1].toUpperCase() === "HTTPS"
+          ? new HttpsProxyAgent(`https://${match[2]}` as const, pool)
+          : new HttpsProxyAgent(`http://${match[2]}` as const, pool);
+      proxies.set(route, proxy);
+    }
     let address = family ? host : pins.get(route);
     if (!address) {
       const rows = await dns.promises.lookup(host, { all: true });

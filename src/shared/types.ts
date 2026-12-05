@@ -120,6 +120,12 @@ export interface DocSite {
   readyCount: number
 }
 
+export type SiteImportActivity =
+  | { phase: 'queued' | 'home' | 'index' }
+  | { phase: 'paths'; resource: string; checked: number; total: number }
+  | { phase: 'page' | 'asset'; resource: string; ready: number; total: number }
+  | { phase: 'navigation'; ready: number; total: number }
+
 export interface SitePage {
   id: string
   path: string
@@ -483,7 +489,7 @@ export interface BanduApi {
   cancelSiteSync: (id: string) => Promise<void>
   listSiteNavChildren: (siteId: string, parent: string | null) => Promise<SiteNavNode[]>
   getSiteNeighbors: (id: string) => Promise<SiteNeighbors>
-  importSiteUrl: (url: string) => Promise<DocSite>
+  importSiteUrl: (url: string, onActivity?: (activity: SiteImportActivity) => void) => Promise<DocSite>
   getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>
   openFileDialog: () => Promise<ImportResult>

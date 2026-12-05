@@ -14,6 +14,7 @@ import type {
   DocChunk,
   DocChunkInput,
   DocSite,
+  SiteImportActivity,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
@@ -141,7 +142,7 @@ export const App: React.FC = () => {
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
   const [sites, setSites] = useState<DocSite[]>([])
-  const [importingSite, setImportingSite] = useState(false)
+  const [siteImport, setSiteImport] = useState<{ url: string; activity: SiteImportActivity } | null>(null)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
   const readingRevision = useReadingHistory(activeDoc?.id ?? null)
   const [notes, setNotes] = useState<NoteRecord[]>([])
@@ -537,12 +538,12 @@ export const App: React.FC = () => {
   }, [])
 
   const importSiteUrl = async (url: string) => {
-    setImportingSite(true)
+    setSiteImport({ url, activity: { phase: 'queued' } })
     try {
-      const site = await window.api.importSiteUrl(url)
+      const site = await window.api.importSiteUrl(url, activity => setSiteImport({ url, activity }))
       showToast(`文档站《${site.title}》已导入，${site.readyCount} 页可读`)
     } finally {
-      setImportingSite(false)
+      setSiteImport(null)
     }
   }
 
@@ -1209,7 +1210,7 @@ export const App: React.FC = () => {
         <Bookshelf
           docs={docs}
           sites={sites}
-          importingSite={importingSite}
+          siteImport={siteImport}
           onImportUrl={importSiteUrl}
           onImportFolder={() => void handleImportDialog('folder')}
           loading={libraryLoading}

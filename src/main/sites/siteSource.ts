@@ -101,7 +101,10 @@ export async function localSiteSource(directory: string): Promise<SiteSource> {
 }
 
 const maxBytes = 32 * 1024 * 1024;
-export function httpSiteSource(input: string, resolveProxy?: ProxyResolver): SiteSource {
+export function httpSiteSource(
+  input: string,
+  resolveProxy?: ProxyResolver,
+): SiteSource {
   const root = new URL(input);
   if (
     !["http:", "https:"].includes(root.protocol) ||
@@ -141,9 +144,16 @@ export function httpSiteSource(input: string, resolveProxy?: ProxyResolver): Sit
       const signal = AbortSignal.timeout(30_000);
       const options = await connection(url, signal);
       const res = await new Promise<http.IncomingMessage>((ok, fail) => {
-        const req = (url.protocol === "https:" ? https : http).request(url, {
-          ...options, method, signal, headers: { ...headers, host: url.host },
-        }, ok);
+        const req = (url.protocol === "https:" ? https : http).request(
+          url,
+          {
+            ...options,
+            method,
+            signal,
+            headers: { ...headers, host: url.host },
+          },
+          ok,
+        );
         req.once("error", fail);
         req.end();
       });
@@ -197,7 +207,10 @@ export function httpSiteSource(input: string, resolveProxy?: ProxyResolver): Sit
           basePath: relativePath(root, url),
         };
       } finally {
-        res.destroy();
+        // Let bodyless responses finish normally so the next request can reuse
+        // this connection. Discard unread redirect/error bodies without pooling.
+        if (method === "HEAD" || status === 304) res.resume();
+        else if (!res.readableEnded) res.destroy();
       }
     }
     throw new Error("文档站重定向次数过多");

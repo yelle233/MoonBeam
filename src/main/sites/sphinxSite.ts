@@ -7,7 +7,7 @@ import path from 'node:path'
 import { parseHTML } from 'linkedom'
 import { groupFlowBlocks } from '../../shared/flowChunks'
 import type { LibraryDatabase } from '../db'
-import type { DocSite } from '../../shared/types'
+import type { DocSite, SiteImportActivity } from '../../shared/types'
 import profile from './sphinx.json'
 import type { ProxyResolver } from './siteConnection'
 import { localSiteSource, httpSiteSource, type SiteSource } from './siteSource'
@@ -28,31 +28,50 @@ function getDocnames(source: string): string[] {
 const allowedTags = new Set('a abbr b blockquote br caption cite code dd del details div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img kbd li mark ol p pre samp section small span strong sub summary sup table tbody td th thead tr ul var wbr'.split(' '))
 const assetExt = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i
 
-async function readSite(source: SiteSource, checkCancel?: () => void) {
+type ReportActivity = (activity: SiteImportActivity) => void
+
+async function readSite(source: SiteSource, checkCancel?: () => void, activity?: ReportActivity) {
+  activity?.({ phase: 'home' })
   const entry = await source.read('index.html')
   const index = parseHTML(entry.bytes!.toString('utf8')).document
   if (!index.querySelector(profile.marker) || !index.querySelector(profile.body)) throw new Error('不支持此站点，请选择 Sphinx 构建后的文档站首页或目录')
+  activity?.({ phase: 'index' })
   const names = getDocnames((await source.read(profile.index)).bytes!.toString('utf8'))
+  // An in-scope link to the preferred .html path is already a path hint. The
+  // later GET still validates the page; unlinked names keep the mixed-layout probe.
+  const linked = new Set<string>()
+  const base = entry.basePath ?? 'index.html'
+  if (/^https?:\/\//i.test(source.root)) {
+    for (const anchor of index.querySelectorAll('a[href]')) {
+      const ref = source.resolve(base, anchor.getAttribute('href')!)
+      if (ref) linked.add(ref.relative)
+    }
+  }
   const paths = new Set(['index.html'])
-  for (const name of names) {
+  for (const [checked, name] of names.entries()) {
     checkCancel?.()
     let page = `${name}.html`
     if (paths.has(page)) continue
-    if (!await source.exists(page)) {
-      page = `${name}/index.html`
-      if (!await source.exists(page)) throw new Error(`找不到索引中的页面：${name}`)
+    if (!linked.has(page)) {
+      activity?.({ phase: 'paths', resource: page, checked, total: names.length })
+      if (!await source.exists(page)) {
+        page = `${name}/index.html`
+        activity?.({ phase: 'paths', resource: page, checked, total: names.length })
+        if (!await source.exists(page)) throw new Error(`找不到索引中的页面：${name}`)
+      }
     }
     paths.add(page)
   }
   const siteTitle = index.querySelector('title')?.textContent?.trim() || source.root
-  return { paths, siteTitle, entry, tree: indexNavigation(index, source, entry.basePath ?? 'index.html', paths) }
+  return { paths, siteTitle, entry, tree: indexNavigation(index, source, base, paths) }
 }
 
-function assetLoader(source: SiteSource, archiveRoot: string, assetDir: string, stage?: string) {
+function assetLoader(source: SiteSource, archiveRoot: string, assetDir: string, stage?: string, onRead?: (relative: string) => void) {
   const cache = new Map<string, PageInputs['assets'][string]>()
   return async (relative: string, prior?: PageInputs['assets'][string]) => {
     const cached = cache.get(relative)
     if (cached) return cached
+    onRead?.(relative)
     const { bytes, stamp: sourceStamp } = await source.read(relative, prior?.stamp)
     if (!bytes && prior) { cache.set(relative, prior); return prior }
     if (!bytes) throw new Error(`缺少资源内容：${relative}`)
@@ -129,14 +148,15 @@ async function extractPage(source: SiteSource, page: { path: string }, byPath: M
 }
 
 /** Import or resume the initial snapshot; never overwrite already published pages. */
-export async function importSphinxSite(source: SiteSource, archiveRoot: string, db: LibraryDatabase, progress?: (site: DocSite) => void) {
-  const { paths, siteTitle, tree, entry } = await readSite(source)
+export async function importSphinxSite(source: SiteSource, archiveRoot: string, db: LibraryDatabase, progress?: (site: DocSite) => void, activity?: ReportActivity) {
+  const { paths, siteTitle, tree, entry } = await readSite(source, undefined, activity)
   const siteId = db.beginSite(source.root, siteTitle, profile.id, [...paths].map(p => ({ path: p, title: p })))
   const pages = db.listSitePages(siteId)
   const byPath = new Map(pages.map(page => [page.path, page.id]))
   const assetDir = `site-${siteId}-assets`
-  const loadAsset = assetLoader(source, archiveRoot, assetDir)
   let readyCount = pages.filter(p => p.ready).length
+  const loadAsset = assetLoader(source, archiveRoot, assetDir, undefined, resource =>
+    activity?.({ phase: 'asset', resource, ready: readyCount, total: pages.length }))
   const wasComplete = readyCount === pages.length
   let lastEvent = 0
   const { revision } = db.siteSnapshot(siteId)
@@ -144,6 +164,7 @@ export async function importSphinxSite(source: SiteSource, archiveRoot: string, 
   report()
   for (const page of pages) {
     if (page.ready) continue
+    activity?.({ phase: 'page', resource: page.path, ready: readyCount, total: pages.length })
     const { html, title, chunks, inputs } = await extractPage(source, page, byPath, assetDir, loadAsset, page.path === 'index.html' ? entry : await source.read(page.path))
     const filePath = `files/${page.id}.html`
     const dest = path.join(archiveRoot, filePath)
@@ -160,6 +181,7 @@ export async function importSphinxSite(source: SiteSource, archiveRoot: string, 
     }
   }
   if (!wasComplete) {
+    activity?.({ phase: 'navigation', ready: readyCount, total: pages.length })
     const next = new Map(db.siteSnapshot(siteId).pages.map(p => [p.path, p.inputs && JSON.parse(p.inputs).next]))
     db.setInitialNavigation(siteId, pageNavigation(new Set(byPath.keys()), tree, next))
     report()

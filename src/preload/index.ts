@@ -6,6 +6,7 @@ import type {
   DocChunkInput,
   DocumentRecord,
   DocSite,
+  SiteImportActivity,
   LlmStreamEvent,
   LlmStreamRequest,
   MarketplacePluginEntry,
@@ -26,7 +27,16 @@ const api: BanduApi = {
   cancelSiteSync: (id) => ipcRenderer.invoke('site:cancel', id),
   listSiteNavChildren: (id, parent) => ipcRenderer.invoke('site:nav-children', id, parent),
   getSiteNeighbors: id => ipcRenderer.invoke('site:neighbors', id),
-  importSiteUrl: url => ipcRenderer.invoke('site:import-url', url),
+  importSiteUrl: async (url, onActivity) => {
+    if (!onActivity) return ipcRenderer.invoke('site:import-url', url)
+    const id = crypto.randomUUID()
+    const handler = (_event: Electron.IpcRendererEvent, requestId: string, activity: SiteImportActivity) => {
+      if (requestId === id) onActivity(activity)
+    }
+    ipcRenderer.on('site:import-activity', handler)
+    try { return await ipcRenderer.invoke('site:import-url', url, id) }
+    finally { ipcRenderer.removeListener('site:import-activity', handler) }
+  },
   getDocument: (id) => ipcRenderer.invoke('doc:get', id),
   // Documents
   listDocuments: () => ipcRenderer.invoke('doc:list'),
