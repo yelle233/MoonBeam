@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 
 interface Choice {
   value: string
   label: string
+  group?: string
 }
 
 interface TutorSelectProps {
@@ -87,11 +88,17 @@ export function TutorSelect({ label, title, value, options, placeholder, disable
       {open && (
         <div id={listId} role="listbox" aria-label={label} className="tutor-select-list">
           {options.map((item, index) => (
-            <div key={item.value} id={`${listId}-${index}`} role="option" aria-selected={item.value === value}
-              data-active={item === active || undefined}
-              className="tutor-select-option" onMouseDown={(event) => event.preventDefault()} onClick={() => choose(item)}>
-              <span>{item.label}</span>{item.value === value && <Check size={13} aria-hidden="true" />}
-            </div>
+            <Fragment key={item.value}>
+              {item.group && item.group !== options[index - 1]?.group && (
+                <div className="tutor-select-group" aria-hidden="true">{item.group}</div>
+              )}
+              <div id={`${listId}-${index}`} role="option" aria-selected={item.value === value}
+                aria-label={item.group ? `${item.group}：${item.label}` : undefined}
+                data-active={item === active || undefined} className="tutor-select-option"
+                onMouseDown={(event) => event.preventDefault()} onClick={() => choose(item)}>
+                <span>{item.label}</span>{item.value === value && <Check size={13} aria-hidden="true" />}
+              </div>
+            </Fragment>
           ))}
         </div>
       )}

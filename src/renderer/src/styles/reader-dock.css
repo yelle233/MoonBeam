@@ -422,13 +422,11 @@
   min-width: 0;
 }
 
-.tutor-toolbar-row .tutor-provider-select,
 .tutor-select {
+  position: relative;
   flex: 1 1 92px;
   min-width: 0;
 }
-
-.tutor-select { position: relative; }
 
 .tutor-select-trigger,
 .tutor-select-list {
@@ -476,3 +474,4 @@
 .tutor-select-option[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
 .tutor-select-option:hover { background: var(--bg-hover); }
 .tutor-select-option[data-active] { outline: 1px solid var(--accent); outline-offset: -1px; }
+.tutor-select-group { padding: 5px 6px 2px; color: var(--text-muted); font-size: 11px; }

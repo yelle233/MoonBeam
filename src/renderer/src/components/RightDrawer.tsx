@@ -376,7 +376,9 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const otherProviders = modelProviders.filter(
     (p) => !isProviderConfigured(p) && p.id !== activeProviderId
   )
-
+  const providerOptions = (providers: ModelProviderProfile[], group: string) => providers.map((p) => ({
+    value: p.id, label: `${p.label} · ${p.model || '未填模型'}`, group
+  }))
 
   const startFloatingDrag = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (!isFloating || e.button !== 0) return
@@ -626,30 +628,16 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 <span>{enableWebSearch ? '联网' : '联网搜索'}</span>
               </button>
 
-              <select
-                className="tutor-provider-select"
-                value={activeProviderId}
-                onChange={(e) => onSwitchProvider(e.target.value)}
-                aria-label="切换模型服务商"
+              {open && <TutorSelect
+                label="切换模型服务商"
                 title="切换当前回答使用的模型服务商"
-              >
-                <optgroup label="可用服务商">
-                  {configuredProviders.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label} · {p.model || '未填模型'}
-                    </option>
-                  ))}
-                </optgroup>
-                {otherProviders.length > 0 && (
-                  <optgroup label="未配置密钥">
-                    {otherProviders.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.label} · {p.model || '未填模型'}
-                      </option>
-                    ))}
-                  </optgroup>
-                )}
-              </select>
+                value={activeProviderId}
+                onChange={onSwitchProvider}
+                options={[
+                  ...providerOptions(configuredProviders, '可用服务商'),
+                  ...providerOptions(otherProviders, '未配置密钥')
+                ]}
+              />}
             </div>
             <div className="tutor-toolbar-row">
               {open && <TutorSelect

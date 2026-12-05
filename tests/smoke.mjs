@@ -737,7 +737,7 @@ test('Bookshelf delete (#14), flow highlight persistence across scroll saves (#1
   const rightDrawerSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
   const settingsModalSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
   const llmSrc = fs.readFileSync(path.resolve('src/main/llm.ts'), 'utf8')
-  assert.ok(rightDrawerSrc.includes('tutor-provider-select') && rightDrawerSrc.includes('onSwitchProvider'))
+  assert.ok(rightDrawerSrc.includes('value={activeProviderId}') && rightDrawerSrc.includes('onChange={onSwitchProvider}'))
   assert.ok(settingsModalSrc.includes('modelProviders') && settingsModalSrc.includes('activeProviderId'))
   assert.ok(llmSrc.includes('getRuntimeConfig(override?.providerId)'))
 })

@@ -1614,28 +1614,6 @@ button {
   min-width: 0;
 }
 
-.tutor-provider-select {
-  flex: 1;
-  min-width: 0;
-  height: 26px;
-  padding: 0 6px;
-  border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-paper);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-family: inherit;
-  text-overflow: ellipsis;
-  cursor: pointer;
-}
-
-.tutor-provider-select:hover,
-.tutor-provider-select:focus {
-  border-color: var(--accent);
-  color: var(--text-primary);
-  outline: none;
-}
-
 .model-combo-input {
   padding-right: 28px;
 }
