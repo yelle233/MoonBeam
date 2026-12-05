@@ -1243,14 +1243,14 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
       onScroll={handleScroll}
       onMouseDown={handleStageMouseDown}
     >
-      {(captureMode || altHeld) && (
-        <div className="pdf-capture-hint">
-          拖拽框选区域以识别或翻译公式与图表（Esc 取消）
+      {(captureMode || altHeld) && !activeCapture && (
+        <div className="reader-capture-overlay">
+          <div className="reader-capture-hint">拖拽框选区域以识别或翻译公式与图表（Esc 取消）</div>
         </div>
       )}
 
       {indexError && !loading && !loadError && (
-        <div className="pdf-capture-hint" role="status">
+        <div className="pdf-index-notice" role="status">
           文本索引已暂停，PDF 仍可阅读。
           <button type="button" className="btn-secondary btn-sm" onClick={() => setIndexAttempt((value) => value + 1)}>
             继续索引

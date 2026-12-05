@@ -186,6 +186,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [altHeld, setAltHeld] = useState(false)
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null)
+  const [capturePending, setCapturePending] = useState(false)
   const [viewportHeight, setViewportHeight] = useState(720)
   const [metricsVersion, setMetricsVersion] = useState(0)
   const [pinnedSectionIndex, setPinnedSectionIndex] = useState<number | null>(null)
@@ -883,21 +884,30 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
 
   const finishMarqueeCapture = async (box: MarqueeBox): Promise<void> => {
     if (box.w < 16 || box.h < 16) return
-
-    // Wait two frames so marquee border disappears cleanly before capturing page pixels
-    await new Promise<void>((resolve) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    )
+    setCapturePending(true)
 
     try {
+      // Wait for the marquee and hint to clear before capturing the page pixels.
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      )
+      const stage = stageRef.current
+      if (!stage) return
+      const stageRect = stage.getBoundingClientRect()
+      const flowCaptureBox = {
+        left: box.x - stageRect.left + stage.scrollLeft,
+        top: box.y - stageRect.top + stage.scrollTop,
+        width: box.w,
+        height: box.h
+      }
+
+      const { anchor, blockText } = findNearestBlockAnchor(box)
       const captured = await window.api.capturePageRegion({
         x: box.x,
         y: box.y,
         width: box.w,
         height: box.h
       })
-
-      const { anchor, blockText } = findNearestBlockAnchor(box)
       if (anchor.kind === 'flow') {
         anchor.imagePath = captured.imagePath
       }
@@ -905,17 +915,6 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       const surrounding = blockText
         ? extractSurroundingContext(chunks, blockText, 'explain')
         : ''
-
-      const stage = stageRef.current
-      const stageRect = stage?.getBoundingClientRect()
-      const flowCaptureBox = stage && stageRect
-        ? {
-            left: box.x - stageRect.left + stage.scrollLeft,
-            top: box.y - stageRect.top + stage.scrollTop,
-            width: box.w,
-            height: box.h
-          }
-        : undefined
 
       onSelect({
         kind: 'capture',
@@ -935,11 +934,13 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       })
     } catch {
       // ignore capture failure
+    } finally {
+      setCapturePending(false)
     }
   }
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
-    if (shortcutsDisabled || e.button !== 0) return
+    if (shortcutsDisabled || capturePending || e.button !== 0) return
     if (!captureMode && !e.altKey) return
     e.preventDefault()
     e.stopPropagation()
@@ -1129,9 +1130,9 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       onScroll={handleScroll}
       onMouseDown={handleStageMouseDown}
     >
-      {isMarqueeActive && (
-        <div className="pdf-capture-hint">
-          拖拽框选区域以翻译或解释截图内容（Esc 取消）
+      {isMarqueeActive && !marquee && !capturePending && !activeCaptureBox && (
+        <div className="reader-capture-overlay">
+          <div className="reader-capture-hint">拖拽框选区域以翻译或解释截图内容（Esc 取消）</div>
         </div>
       )}
 
@@ -1190,7 +1191,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
         )}
       </article>
 
-      {activeCaptureBox && (
+      {activeCaptureBox && !marquee && !capturePending && (
         <div
           className="flow-active-capture"
           style={{
