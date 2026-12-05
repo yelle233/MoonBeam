@@ -2351,7 +2351,7 @@ test('Update checker compares semver, selects platform assets, and contributors 
 })
 
 test('Cross-platform plugin validation, lifecycle, permissions, and official example (#52)', async () => {
-  const { validatePluginManifest } = await importTypeScript('../src/shared/plugins.ts')
+  const { validatePluginManifest, getPluginClassification } = await importTypeScript('../src/shared/plugins.ts')
   const server = await createServer({
     configFile: false,
     plugins: [{
@@ -2376,6 +2376,15 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
   const exampleManifest = JSON.parse(fs.readFileSync(exampleManifestPath, 'utf8'))
   const validatedExample = validatePluginManifest(exampleManifest)
   assert.equal(validatedExample.ok, true)
+  assert.equal(validatePluginManifest({ ...exampleManifest, cover: '../cover.webp' }).ok, false)
+  assert.equal(validatePluginManifest({ ...exampleManifest, cover: 'cover.svg' }).ok, false)
+  assert.deepEqual(getPluginClassification({ tags: ['小游戏'], isDesktopOnly: true }), {
+    categories: ['entertainment'], platforms: ['windows', 'macos', 'linux']
+  })
+  assert.deepEqual(getPluginClassification({ categories: ['appearance'], platforms: ['android'], tags: ['小游戏'] }), {
+    categories: ['appearance'], platforms: ['android']
+  })
+  assert.deepEqual(getPluginClassification({ tags: ['跨端通用'] }).platforms, [])
 
   assert.ok(fs.existsSync(path.resolve('docs/plugins/SDK_REFERENCE.md')))
   assert.ok(fs.existsSync(path.resolve('docs/plugins/TUTORIAL.md')))
@@ -2385,13 +2394,39 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
   try {
     const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
     let safeMode = false
-    const mockSettings = { getPublicSettings: () => ({ pluginSafeMode: safeMode, pluginRegistryUrl: '' }) }
+    let pluginRegistryUrl = ''
+    const mockSettings = { getPublicSettings: () => ({ pluginSafeMode: safeMode, pluginRegistryUrl }) }
     const mockLlm = { streamChat: async () => {} }
     const manager = new PluginManager(tempPluginsDir, mockSettings, mockLlm)
 
     const installed = manager.installFromLocalDir(path.resolve('examples/reading-companion-plugin'), 'local')
     assert.equal(installed.manifest.id, 'moonbeam-reading-companion')
     assert.equal(manager.listInstalled().length, 1)
+    assert.equal(installed.manifest.cover, 'cover.webp')
+    assert.match(await manager.readPluginCover(installed.manifest.id, false), /^data:image\/webp;base64,/)
+    assert.match(await manager.readPluginCover(installed.manifest.id, true), /^data:image\/webp;base64,/)
+    assert.equal(await manager.readPluginCover('missing-plugin', true), null)
+
+    pluginRegistryUrl = 'https://registry.example.test/plugins.json'
+    const manifestUrl = 'https://raw.githubusercontent.com/author/plugin/main/manifest.json'
+    const catalogPlugin = { ...exampleManifest, id: 'catalog-fixture', manifestUrl }
+    const catalog = await manager.fetchMarketplaceIndex(async (url) => {
+      if (url === pluginRegistryUrl) {
+        const { categories, platforms, cover, ...legacyEntry } = catalogPlugin
+        return Response.json({ plugins: [legacyEntry] })
+      }
+      assert.equal(url, manifestUrl)
+      return Response.json({ ...catalogPlugin, categories: ['appearance'], platforms: ['android'] })
+    })
+    assert.deepEqual(getPluginClassification(catalog.entries[0]), { categories: ['appearance'], platforms: ['android'] })
+    const webp = fs.readFileSync(path.resolve('examples/reading-companion-plugin/cover.webp'))
+    const fetchedCover = await manager.readPluginCover(catalogPlugin.id, true, async (url, init) => {
+      assert.equal(url, 'https://raw.githubusercontent.com/author/plugin/main/cover.webp')
+      assert.equal(init.redirect, 'error')
+      return new Response(webp)
+    })
+    assert.equal(fetchedCover, `data:image/webp;base64,${webp.toString('base64')}`)
+    pluginRegistryUrl = ''
 
     const bundle = manager.readBundle('moonbeam-reading-companion')
     assert.ok(bundle && bundle.mainCode.includes('registerPopoverAction'))
@@ -2574,7 +2609,9 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
     assert.ok(settingsSrc.includes('checkPluginUpdates') && settingsSrc.includes('openExternal'))
     const marketModalSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PluginMarketplaceModal.tsx'), 'utf8')
     assert.ok(marketModalSrc.includes('installGithubPlugin') && marketModalSrc.includes('MoonBeam-Plugins'))
-    assert.ok(marketModalSrc.includes('PAGE_SIZE') && marketModalSrc.includes('createPortal'))
+    const pluginDialogSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PluginDialog.tsx'), 'utf8')
+    assert.ok(marketModalSrc.includes('PAGE_SIZE') && marketModalSrc.includes('PluginDialog'))
+    assert.ok(settingsSrc.includes('<PluginDialog') && pluginDialogSrc.includes('showModal()'))
     assert.ok(marketModalSrc.includes('openExternal') && marketModalSrc.includes('checkPluginUpdates'))
   } finally {
     await server.close()

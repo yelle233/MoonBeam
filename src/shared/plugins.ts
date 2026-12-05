@@ -50,16 +50,60 @@ export const ALL_PLUGIN_PERMISSIONS = new Set<PluginPermission>(
   Object.keys(PLUGIN_PERMISSION_META) as PluginPermission[]
 )
 
-export interface PluginManifest {
+export const PLUGIN_CATEGORIES = {
+  functionality: '功能拓展', appearance: '外观样式', entertainment: '休闲娱乐', productivity: '效率提升'
+} as const
+
+export const PLUGIN_PLATFORMS = {
+  windows: 'Windows', macos: 'macOS', linux: 'Linux', android: 'Android'
+} as const
+
+export type PluginCategory = keyof typeof PLUGIN_CATEGORIES
+export type PluginPlatform = keyof typeof PLUGIN_PLATFORMS
+
+interface PluginClassification {
+  categories?: PluginCategory[]
+  platforms?: PluginPlatform[]
+  isDesktopOnly?: boolean
+}
+
+function listedKeys<T extends string>(value: unknown, labels: Record<T, string>): T[] {
+  return (Object.keys(labels) as T[]).filter((key) => Array.isArray(value) && value.includes(key))
+}
+
+const legacyCategories: Record<PluginCategory, string[]> = {
+  functionality: ['功能扩展', '功能拓展', '官方示例', '全扩展点'],
+  appearance: ['外观样式', '外观', '样式', '主题'],
+  entertainment: ['休闲娱乐', '游戏', '小游戏', '娱乐'],
+  productivity: ['效率提升', '效率', '生产力']
+}
+
+export function getPluginClassification(plugin: PluginClassification & { tags?: string[] }) {
+  const tags = Array.isArray(plugin.tags) ? plugin.tags : []
+  const categories = listedKeys(plugin.categories, PLUGIN_CATEGORIES)
+  const platforms = listedKeys(plugin.platforms, PLUGIN_PLATFORMS)
+  const desktop = ['windows', 'macos', 'linux'] as const
+  const legacyPlatforms = plugin.isDesktopOnly || tags.includes('桌面端') ? [...desktop]
+    : (Object.keys(PLUGIN_PLATFORMS) as PluginPlatform[]).filter((platform) =>
+      tags.some((tag) => typeof tag === 'string' && tag.toLowerCase() === platform)
+    )
+  return {
+    categories: categories.length ? categories : (Object.keys(PLUGIN_CATEGORIES) as PluginCategory[])
+      .filter((category) => legacyCategories[category].some((tag) => tags.includes(tag))),
+    platforms: platforms.length ? platforms : legacyPlatforms
+  }
+}
+
+export interface PluginManifest extends PluginClassification {
   id: string
   name: string
   version: string
   description: string
   author: string
   minAppVersion?: string
-  isDesktopOnly?: boolean
   main?: string
   styles?: string
+  cover?: string
   permissions: PluginPermission[]
   homepage?: string
 }
@@ -73,6 +117,7 @@ export interface InstalledPluginRecord {
   dirName: string
   repo?: string
   homepage?: string
+  coverUrl?: string
 }
 
 export type PluginUpdateStatus = 'update-available' | 'up-to-date' | 'unsupported' | 'error'
@@ -104,7 +149,7 @@ export interface PluginBundle {
   stylesCss: string
 }
 
-export interface MarketplacePluginEntry {
+export interface MarketplacePluginEntry extends PluginClassification {
   id: string
   name: string
   version: string
@@ -112,13 +157,13 @@ export interface MarketplacePluginEntry {
   author: string
   repo?: string
   minAppVersion?: string
-  isDesktopOnly?: boolean
   permissions: PluginPermission[]
   homepage?: string
   zipUrl?: string
   manifestUrl?: string
   mainUrl?: string
   stylesUrl?: string
+  coverUrl?: string
   bundledExampleId?: string
   stars?: number
   updatedAt?: string
@@ -134,6 +179,17 @@ function isSafeRelativeAsset(filePath: string): boolean {
   if (/^[a-zA-Z]:/.test(trimmed)) return false
   const parts = trimmed.split(/[/\\]+/)
   return parts.every((seg) => seg !== '' && seg !== '.' && seg !== '..')
+}
+
+export const PLUGIN_COVER_TYPES = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp'
+} as const
+
+export function pluginCoverMime(filePath: string): string | undefined {
+  const extension = filePath.split('.').at(-1)?.toLowerCase()
+  return extension && Object.hasOwn(PLUGIN_COVER_TYPES, extension)
+    ? PLUGIN_COVER_TYPES[extension as keyof typeof PLUGIN_COVER_TYPES]
+    : undefined
 }
 
 export function validatePluginManifest(
@@ -165,6 +221,13 @@ export function validatePluginManifest(
   if (styles && !isSafeRelativeAsset(styles)) {
     return { ok: false, error: 'manifest.styles 必须是安全的相对路径' }
   }
+  const cover = typeof rec.cover === 'string' ? rec.cover.trim().replace(/\\/g, '/') : ''
+  if (cover && (!isSafeRelativeAsset(cover) || /[:?#%]/.test(cover) || !pluginCoverMime(cover) ||
+      [main, styles].some((asset) => asset?.replace(/\\/g, '/').toLowerCase() === cover.toLowerCase()))) {
+    return { ok: false, error: 'manifest.cover 必须是指向 PNG、JPEG 或 WebP 图片的相对路径' }
+  }
+  const categories = listedKeys(rec.categories, PLUGIN_CATEGORIES)
+  const platforms = listedKeys(rec.platforms, PLUGIN_PLATFORMS)
 
   const rawPerms = Array.isArray(rec.permissions) ? rec.permissions : []
   const permissions: PluginPermission[] = []
@@ -198,6 +261,9 @@ export function validatePluginManifest(
       isDesktopOnly: Boolean(rec.isDesktopOnly),
       main,
       ...(styles ? { styles } : {}),
+      ...(cover ? { cover } : {}),
+      ...(categories.length ? { categories } : {}),
+      ...(platforms.length ? { platforms } : {}),
       permissions,
       ...(homepage ? { homepage } : {})
     }

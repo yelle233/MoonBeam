@@ -197,8 +197,8 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
       <button className="book-card-open" type="button" onClick={() => onOpen(doc)} title={doc.title}>
         <BookCover doc={doc} />
         <span className="book-card-details">
-          <span className="book-card-title shelf-book-name">
-            {doc.title}
+          <span className="book-card-title">
+            <span className="shelf-book-name">{doc.title}</span>
             {doc.isFavorite && (
               <Heart
                 className="book-card-fav-icon"

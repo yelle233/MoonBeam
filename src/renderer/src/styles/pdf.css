@@ -220,12 +220,28 @@
   pointer-events: none;
 }
 
-.pdf-capture-hint {
+.reader-capture-overlay {
+  position: sticky;
+  top: 8px;
+  left: 0;
+  z-index: 25;
+  height: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+.pdf-index-notice {
   position: sticky;
   top: 8px;
   z-index: 25;
   margin: 0 auto 14px;
   width: fit-content;
+}
+
+.reader-capture-hint,
+.pdf-index-notice {
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--accent);

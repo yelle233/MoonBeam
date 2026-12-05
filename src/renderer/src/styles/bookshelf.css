@@ -479,6 +479,7 @@
 .book-card {
   --book-card-title-line: calc(clamp(21px, 1.5vw, 25px) * var(--ui-font-scale));
   --book-card-caption-line: calc(clamp(17px, 1.28vw, 21px) * var(--ui-font-scale));
+  --book-card-action-width: 30px;
   position: relative;
   min-width: 0;
 }
@@ -639,16 +640,17 @@
 
 .book-card-details {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin-top: 9px;
   padding-left: 2px;
 }
 
 .book-card-title {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 5px;
-  padding-right: 32px;
+  padding-inline-end: calc(var(--book-card-action-width) + 4px);
   font-size: calc(clamp(14px, 1.23vw, 19px) * var(--ui-font-scale));
   font-weight: 700;
   line-height: var(--book-card-title-line);
@@ -681,7 +683,7 @@
 
 .book-card-actions {
   position: absolute;
-  right: 0;
+  inset-inline-end: 0;
   bottom: calc(2 * var(--book-card-caption-line) + 4px);
 }
 
@@ -691,7 +693,7 @@
 
 .book-actions-trigger {
   display: grid;
-  width: 30px;
+  width: var(--book-card-action-width);
   height: var(--book-card-title-line);
   place-items: center;
   padding: 0;
