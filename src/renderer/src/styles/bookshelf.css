@@ -922,3 +922,11 @@
 .site-card small { display: block; color: var(--text-muted); font-size: var(--ui-text-12); }
 .site-card ul { max-height: 16rem; overflow-y: auto; padding-inline-start: 1rem; }
 .site-card button { text-align: start; font-size: var(--ui-text-13); }
+
+.site-neighbors { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.site-navigation { display: flex; flex-direction: column; min-height: 0; }
+.site-navigation ul { list-style: none; margin: 0; padding: 0; }
+.site-navigation ul ul { padding-inline-start: 1rem; border-inline-start: 1px solid var(--border-subtle); }
+.site-navigation button { padding: 4px 6px; text-align: start; overflow-wrap: anywhere; }
+.site-navigation [aria-current="page"] { color: var(--accent); font-weight: 600; }
+.site-neighbors { margin-bottom: 10px; }

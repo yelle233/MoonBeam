@@ -536,15 +536,13 @@ export const App: React.FC = () => {
     return list
   }, [])
 
-  const chooseSite = async () => {
+  const importSiteUrl = async (url: string) => {
     setImportingSite(true)
     try {
-      const site = await window.api.importLocalSite()
-      if (site) showToast(`文档站《${site.title}》已导入，${site.readyCount} 页可读`)
-    } catch (error) { showToast(String(error)) }
-    finally {
+      const site = await window.api.importSiteUrl(url)
+      showToast(`文档站《${site.title}》已导入，${site.readyCount} 页可读`)
+    } finally {
       setImportingSite(false)
-      await refreshLibrary()
     }
   }
 
@@ -586,10 +584,11 @@ export const App: React.FC = () => {
     }
   }, [openDoc, refreshLibrary, showToast])
 
-  const handleImportDialog = useCallback(async () => {
+  const handleImportDialog = useCallback(async (source: 'file' | 'folder' = 'file') => {
     const fromReader = activeDocIdRef.current ? navigationRef.current : null
     try {
-      await handleImported(await window.api.openFileDialog(), fromReader)
+      const result = source === 'folder' ? await window.api.openFolderDialog() : await window.api.openFileDialog()
+      await handleImported(result, fromReader)
     } catch {
       showToast('无法导入文档')
     }
@@ -1211,7 +1210,8 @@ export const App: React.FC = () => {
           docs={docs}
           sites={sites}
           importingSite={importingSite}
-          onImportSite={() => void chooseSite()}
+          onImportUrl={importSiteUrl}
+          onImportFolder={() => void handleImportDialog('folder')}
           loading={libraryLoading}
           view={shelfView}
           sidebarExpanded={shelfSidebarExpanded}
@@ -1256,6 +1256,8 @@ export const App: React.FC = () => {
           }
         >
           <LeftDrawer
+            site={activeDoc?.siteId ? sites.find(s => s.id === activeDoc.siteId) : undefined}
+            onOpenPage={openReadingHistoryDocument}
             open={leftOpen}
             docs={docs}
             activeDoc={activeDoc}

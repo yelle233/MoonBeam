@@ -284,7 +284,8 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
 
 interface BookshelfProps extends Omit<BookCardProps, 'doc'> {
   sites: DocSite[]
-  onImportSite: () => void
+  onImportFolder: () => void
+  onImportUrl: (url: string) => Promise<void>
   importingSite: boolean
   docs: DocumentRecord[]
   loading: boolean
@@ -365,7 +366,7 @@ function SiteCard({ site, onOpen, onNotice }: { site: DocSite; onOpen: (id: stri
 }
 
 export function Bookshelf({
-  sites = [], onImportSite, importingSite,
+  sites = [], onImportFolder, onImportUrl, importingSite,
   docs,
   loading,
   view,
@@ -461,11 +462,14 @@ export function Bookshelf({
               onFiltersChange={onFiltersChange}
               onAppearanceChange={onAppearanceChange}
               onImport={onImport}
+              onImportFolder={onImportFolder}
+              onImportUrl={onImportUrl}
+              importingUrl={importingSite}
+              onNotice={onNotice}
             />
           )}
         </div>
 
-        {!isCalendar && <button type="button" className="shelf-action shelf-secondary" disabled={importingSite} onClick={onImportSite}>{importingSite ? '正在导入文档站…' : '导入文档站目录'}</button>}
         {isCalendar ? (
           <div className="shelf-calendar">
             <ReadingCalendar visible revision={readingRevision} onOpenDocument={onOpenReadingHistoryDocument} showMonthSummary />
@@ -474,7 +478,7 @@ export function Bookshelf({
           <section className="shelf-empty" aria-labelledby="shelf-empty-title">
             <div className="shelf-empty-icon" aria-hidden="true"><LibraryBig size={32} strokeWidth={1.4} /></div>
             <h2 id="shelf-empty-title">书架还是空的</h2>
-            <p>拖入 PDF、Markdown、Word 或 TXT 文件，或从本地导入。</p>
+            <p>拖入文件或文件夹，或点右上角的「＋」添加资料。</p>
             <button className="shelf-action shelf-secondary" type="button" onClick={onOpenSample}>阅读示例</button>
           </section>
         ) : (

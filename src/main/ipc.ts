@@ -238,34 +238,34 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     onCloseBehaviorChanged
   } = deps
 
-  async function importSite(directory: string) {
-    const { importLocalSite } = await import('./sites/importLocal')
-    const id = await importLocalSite(directory, paths, site => {
+  async function importSite(source: { directory: string } | { url: string }) {
+    const { importSiteSource } = await import('./sites/siteTasks')
+    const id = await importSiteSource(source, paths, site => {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) win.webContents.send('site:progress', site)
     })
     return db.listDocSites().find(site => site.id === id)!
   }
   ipcMain.handle('site:resync', async (_e, siteId: string) => {
-    const { resyncLocalSite } = await import('./sites/importLocal')
-    await resyncLocalSite(siteId, paths)
+    const { resyncSite } = await import('./sites/siteTasks')
+    await resyncSite(siteId, paths)
     const site = db.listDocSites().find(s => s.id === siteId)!
     getMainWindow()?.webContents.send('site:progress', site)
     return site
   })
   ipcMain.handle('site:cancel', async (_e, siteId: string) => {
-    const { cancelSiteSync } = await import('./sites/importLocal')
+    const { cancelSiteSync } = await import('./sites/siteTasks')
     cancelSiteSync(siteId)
   })
   ipcMain.handle('site:list', () => db.listDocSites())
   ipcMain.handle('site:pages', (_e, siteId: string) => db.listSitePages(siteId))
-  ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
-  ipcMain.handle('site:import-local', async () => {
-    const options: OpenDialogOptions = { title: '选择 Sphinx 构建后的 HTML 目录', properties: ['openDirectory'] }
-    const win = getMainWindow()
-    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
-    return result.canceled ? null : importSite(result.filePaths[0])
+  ipcMain.handle('site:nav-children', (_e, siteId: string, parent: string | null) => db.siteNavChildren(siteId, parent))
+  ipcMain.handle('site:neighbors', (_e, id: string) => db.siteNeighbors(id))
+  ipcMain.handle('site:import-url', (_e, url: string) => {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) throw new Error('请输入 HTTP(S) 文档站地址')
+    return importSite({ url })
   })
+  ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
   ipcMain.handle('doc:list', () => db.listDocuments())
 
   ipcMain.handle('doc:open-dialog', async () => {
@@ -286,7 +286,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return importLocalFiles(result.filePaths, db, paths)
   })
 
-  ipcMain.handle('doc:import-paths', async (_e, rawPaths: string[]) => {
+  // A picked folder and a dropped folder must produce the same library items.
+  async function importPaths(rawPaths: string[]): Promise<ImportResult> {
     const ordinary: string[] = []
     const result: ImportResult = { imported: [], skipped: [], siteCount: 0 }
     for (const input of rawPaths ?? []) {
@@ -294,11 +295,18 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
         ordinary.push(input)
         continue
       }
-      try { await importSite(input); result.siteCount!++ }
+      try { await importSite({ directory: input }); result.siteCount!++ }
       catch (error) { result.skipped.push({ filePath: input, reason: String(error) }) }
     }
     const files = importLocalFiles(ordinary, db, paths)
     return { ...result, imported: files.imported, skipped: [...result.skipped, ...files.skipped] }
+  }
+  ipcMain.handle('doc:import-paths', (_e, rawPaths: string[]) => importPaths(rawPaths))
+  ipcMain.handle('doc:open-folder', async () => {
+    const options: OpenDialogOptions = { title: '选择文件夹', properties: ['openDirectory'] }
+    const win = getMainWindow()
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    return result.canceled ? { imported: [], skipped: [] } : importPaths(result.filePaths)
   })
 
   ipcMain.handle('doc:import-sample', () => {

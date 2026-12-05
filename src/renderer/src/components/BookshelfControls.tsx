@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Check, ChevronLeft, Paintbrush, Palette, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
+import { Check, ChevronLeft, FileText, FolderOpen, Link2, Paintbrush, Palette, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
 import type { DocFormat } from '../../../shared/types'
 import { AppearanceControls } from './AppearanceControls'
 import type { AppearanceSettings } from './AppearanceControls'
@@ -58,6 +58,10 @@ interface BookshelfControlsProps {
   onFiltersChange: (filters: BookshelfFilters) => void
   onAppearanceChange: (patch: Partial<AppearanceSettings>) => void
   onImport: () => void
+  onImportFolder: () => void
+  onImportUrl: (url: string) => Promise<void>
+  importingUrl: boolean
+  onNotice: (message: string) => void
 }
 
 export function BookshelfControls({
@@ -67,7 +71,7 @@ export function BookshelfControls({
   onQueryChange,
   onFiltersChange,
   onAppearanceChange,
-  onImport
+  onImport, onImportFolder, onImportUrl, importingUrl, onNotice
 }: BookshelfControlsProps) {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [searchOpen, setSearchOpen] = useState(false)
@@ -76,6 +80,23 @@ export function BookshelfControls({
   const searchInput = useRef<HTMLInputElement>(null)
   const dialog = useRef<HTMLDialogElement>(null)
   const detailTrigger = useRef<HTMLButtonElement>(null)
+  const addPanel = useRef<HTMLDivElement>(null)
+  const [enteringLink, setEnteringLink] = useState(false)
+  const [link, setLink] = useState('')
+  const [linkError, setLinkError] = useState('')
+  async function submitLink() {
+    if (importingUrl) return
+    setLinkError('')
+    try {
+      await onImportUrl(link.trim())
+      setLink('')
+      if (addPanel.current?.matches(':popover-open') && addPanel.current.querySelector('form')) addPanel.current.hidePopover()
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+      setLinkError(message)
+      if (!addPanel.current?.matches(':popover-open') || !addPanel.current.querySelector('form')) onNotice(message)
+    }
+  }
   const filtered = filters.format !== 'all' || filters.sort !== 'recent'
   const appearance = detail.page === 'appearance'
 
@@ -151,7 +172,7 @@ export function BookshelfControls({
           >
             <SlidersHorizontal strokeWidth={1.8} aria-hidden="true" />
           </button>
-          <button className="shelf-toolbar-button shelf-toolbar-import" type="button" aria-label="导入文档" title={`导入文档 (${isMac ? '⌘O' : 'Ctrl+O'})`} onClick={onImport}>
+          <button className="shelf-toolbar-button shelf-toolbar-import" type="button" aria-label="添加到书架" title="添加到书架" popoverTarget="bookshelf-add-panel">
             <Plus strokeWidth={1.85} aria-hidden="true" />
           </button>
         </div>
@@ -181,6 +202,27 @@ export function BookshelfControls({
             <X size={18} aria-hidden="true" />
           </button>
         </div>
+      </div>
+
+      <div id="bookshelf-add-panel" className="shelf-add-panel" popover="auto" role="group" aria-label="添加到书架" ref={addPanel}
+        onBeforeToggle={event => { if (event.newState === 'open') setEnteringLink(false) }}>
+        {enteringLink ? (
+          <form onSubmit={event => { event.preventDefault(); void submitLink() }} aria-busy={importingUrl}>
+            <label htmlFor="bookshelf-add-url">粘贴链接</label>
+            <input id="bookshelf-add-url" className="form-input" type="url" autoFocus required readOnly={importingUrl}
+              value={link} placeholder="https://…" aria-describedby="bookshelf-link-hint" aria-invalid={linkError ? true : undefined}
+              onChange={event => { setLink(event.target.value); setLinkError('') }} />
+            <p id="bookshelf-link-hint">目前支持 Sphinx 文档站，请粘贴站点首页地址。</p>
+            {linkError && <p className="shelf-add-error" role="alert">{linkError}</p>}
+            <button className="btn-primary btn-sm" disabled={importingUrl || !link.trim()}>{importingUrl ? '正在添加…' : '添加到书架'}</button>
+          </form>
+        ) : (
+          <>
+            <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImport() }}><FileText /><span>选择文件…</span><kbd>{isMac ? '⌘O' : 'Ctrl+O'}</kbd></button>
+            <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportFolder() }}><FolderOpen /><span>选择文件夹…</span></button>
+            <button type="button" className="shelf-add-choice" onClick={() => setEnteringLink(true)}><Link2 /><span>粘贴链接…</span></button>
+          </>
+        )}
       </div>
 
       <dialog

@@ -1,0 +1,62 @@
+/// <reference types="electron-vite/node" />
+import createWorker from "./importWorker?nodeWorker";
+import type { DocSite } from "../../shared/types";
+import type { AppPaths } from "../paths";
+
+// A single writer prepares archives; rendering and user notes continue on the main connection.
+let pending = Promise.resolve();
+const syncs = new Map<string, Int32Array>();
+function enqueue(
+  paths: AppPaths,
+  task:
+    | { directory: string }
+    | { url: string }
+    | { siteId: string; cancel: SharedArrayBuffer },
+  progress?: (site: DocSite) => void,
+) {
+  const result = pending.then(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        const worker = createWorker({
+          workerData: {
+            ...task,
+            archiveRoot: paths.rootDir,
+            dbPath: paths.dbPath,
+          },
+        });
+        worker.on("message", (msg) => {
+          if (msg.progress) progress?.(msg.progress);
+          else if (msg.id) resolve(msg.id);
+          else reject(new Error(msg.error));
+        });
+        worker.once("error", reject);
+        worker.once("exit", () => reject(new Error("文档站任务意外结束")));
+      }),
+  );
+  pending = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
+}
+export function importSiteSource(
+  source: { directory: string } | { url: string },
+  paths: AppPaths,
+  progress: (site: DocSite) => void,
+) {
+  return enqueue(paths, source, progress);
+}
+export async function resyncSite(siteId: string, paths: AppPaths) {
+  if (syncs.has(siteId)) throw new Error("该站点正在同步");
+  const cancel = new SharedArrayBuffer(4);
+  syncs.set(siteId, new Int32Array(cancel));
+  try {
+    return await enqueue(paths, { siteId, cancel });
+  } finally {
+    syncs.delete(siteId);
+  }
+}
+export function cancelSiteSync(siteId: string) {
+  const flag = syncs.get(siteId);
+  if (flag) Atomics.store(flag, 0, 1);
+}

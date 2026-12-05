@@ -4,27 +4,15 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseHTML } from 'linkedom'
 import { groupFlowBlocks } from '../../shared/flowChunks'
 import type { LibraryDatabase } from '../db'
 import type { DocSite } from '../../shared/types'
 import profile from './sphinx.json'
+import { localSiteSource, httpSiteSource, type SiteSource } from './siteSource'
+import { indexNavigation, pageNavigation } from './siteNavigation'
 import type { PageInputs, PageChange } from './snapshot'
 import { startSiteStage, siteAssetRefs } from './siteStage'
-
-function within(root: string, file: string): boolean {
-  const rel = path.relative(root, file)
-  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-}
-
-async function localFile(root: string, relative: string): Promise<string> {
-  const candidate = path.resolve(root, relative)
-  if (!within(root, candidate)) throw new Error('文档站引用超出所选目录')
-  const actual = await fs.realpath(candidate)
-  if (!within(root, actual) || !(await fs.stat(actual)).isFile()) throw new Error('无效的站内文件')
-  return actual
-}
 
 // Sphinx writes JSON inside Search.setIndex(...). Never evaluate the JavaScript wrapper.
 function getDocnames(source: string): string[] {
@@ -36,55 +24,37 @@ function getDocnames(source: string): string[] {
   return index.docnames
 }
 
-function resolveReference(root: string, sitePath: string, raw: string) {
-  if (!raw || /^(?:[a-z][\w+.-]*:|\/\/)/i.test(raw.trim())) return null
-  const base = pathToFileURL(path.join(root, sitePath))
-  // Root-relative site links are relative to the selected build, not the filesystem root.
-  const url = new URL(raw.startsWith('/') ? `.${raw}` : raw, raw.startsWith('/') ? pathToFileURL(root + path.sep) : base)
-  if (url.protocol !== 'file:' || url.host) return null
-  const absolute = fileURLToPath(url)
-  if (!within(root, absolute) && absolute !== root) return null
-  let relative = path.relative(root, absolute).split(path.sep).join('/')
-  if (!relative || url.pathname.endsWith('/')) relative = path.posix.join(relative, 'index.html')
-  return { relative, fragment: decodeURIComponent(url.hash.slice(1)) }
-}
-
 const allowedTags = new Set('a abbr b blockquote br caption cite code dd del details div dl dt em figcaption figure h1 h2 h3 h4 h5 h6 hr i img kbd li mark ol p pre samp section small span strong sub summary sup table tbody td th thead tr ul var wbr'.split(' '))
 const assetExt = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i
 
-async function readSite(input: string, checkCancel?: () => void) {
-  const root = await fs.realpath(input)
-  const index = parseHTML(await fs.readFile(await localFile(root, 'index.html'), 'utf8')).document
-  if (!index.querySelector(profile.marker) || !index.querySelector(profile.body)) throw new Error('不支持此目录，请选择 Sphinx 构建后的 HTML 文档站')
-  const names = getDocnames(await fs.readFile(await localFile(root, profile.index), 'utf8'))
+async function readSite(source: SiteSource, checkCancel?: () => void) {
+  const entry = await source.read('index.html')
+  const index = parseHTML(entry.bytes!.toString('utf8')).document
+  if (!index.querySelector(profile.marker) || !index.querySelector(profile.body)) throw new Error('不支持此站点，请选择 Sphinx 构建后的文档站首页或目录')
+  const names = getDocnames((await source.read(profile.index)).bytes!.toString('utf8'))
   const paths = new Set(['index.html'])
   for (const name of names) {
     checkCancel?.()
     let page = `${name}.html`
-    try { await localFile(root, page) } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    if (paths.has(page)) continue
+    if (!await source.exists(page)) {
       page = `${name}/index.html`
-      await localFile(root, page)
+      if (!await source.exists(page)) throw new Error(`找不到索引中的页面：${name}`)
     }
     paths.add(page)
   }
-  const siteTitle = index.querySelector('title')?.textContent?.trim() || path.basename(root)
-  return { root, paths, siteTitle }
+  const siteTitle = index.querySelector('title')?.textContent?.trim() || source.root
+  return { paths, siteTitle, entry, tree: indexNavigation(index, source, entry.basePath ?? 'index.html', paths) }
 }
 
-async function stamp(file: string) {
-  const stat = await fs.stat(file, { bigint: true })
-  return `${stat.size}:${stat.mtimeNs}`
-}
-
-function assetLoader(root: string, archiveRoot: string, assetDir: string, stage?: string) {
+function assetLoader(source: SiteSource, archiveRoot: string, assetDir: string, stage?: string) {
   const cache = new Map<string, PageInputs['assets'][string]>()
-  return async (relative: string) => {
+  return async (relative: string, prior?: PageInputs['assets'][string]) => {
     const cached = cache.get(relative)
     if (cached) return cached
-    const file = await localFile(root, relative)
-    const sourceStamp = await stamp(file)
-    const bytes = await fs.readFile(file)
+    const { bytes, stamp: sourceStamp } = await source.read(relative, prior?.stamp)
+    if (!bytes && prior) { cache.set(relative, prior); return prior }
+    if (!bytes) throw new Error(`缺少资源内容：${relative}`)
     const stored = `${createHash('sha256').update(bytes).digest('hex')}${path.extname(relative).toLowerCase()}`
     const dir = stage ?? path.join(archiveRoot, 'files', assetDir)
     await fs.mkdir(dir, { recursive: true })
@@ -97,12 +67,12 @@ function assetLoader(root: string, archiveRoot: string, assetDir: string, stage?
   }
 }
 
-async function extractPage(root: string, page: { path: string }, byPath: Map<string, string>, assetDir: string,
-  loadAsset: ReturnType<typeof assetLoader>) {
-  const file = await localFile(root, page.path)
-  const inputs: PageInputs = { stamp: await stamp(file), assets: Object.create(null) }
-  const source = await fs.readFile(file, 'utf8')
-  const doc = parseHTML(source).document
+async function extractPage(source: SiteSource, page: { path: string }, byPath: Map<string, string>, assetDir: string,
+  loadAsset: ReturnType<typeof assetLoader>, resource: Awaited<ReturnType<SiteSource['read']>>) {
+  const doc = parseHTML(resource.bytes!.toString('utf8')).document
+  const base = resource.basePath ?? page.path
+  const next = doc.querySelector(profile.next)?.getAttribute('href')
+  const inputs: PageInputs = { stamp: resource.stamp, next: next ? source.resolve(base, next)?.relative ?? null : null, assets: Object.create(null) }
   const body = doc.querySelector(profile.body)
   if (!body) throw new Error(`未找到文档正文：${page.path}`)
   body.querySelectorAll(profile.remove).forEach(el => el.remove())
@@ -121,7 +91,7 @@ async function extractPage(root: string, page: { path: string }, byPath: Map<str
     }
     if (id) el.id = `site-anchor-${id}`
     if (tag === 'a' && href) {
-      const ref = resolveReference(root, page.path, href)
+      const ref = source.resolve(base, href)
       const target = ref && byPath.get(ref.relative)
       if (ref && target) {
         const anchor = ref.fragment ? `site-anchor-${ref.fragment}` : ''
@@ -131,7 +101,7 @@ async function extractPage(root: string, page: { path: string }, byPath: Map<str
       } else if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) el.setAttribute('href', href)
     }
     if (tag === 'img' && src) {
-      const ref = resolveReference(root, page.path, src)
+      const ref = source.resolve(base, src)
       if (ref && assetExt.test(ref.relative)) {
         const asset = await loadAsset(ref.relative)
         inputs.assets[ref.relative] = asset
@@ -157,23 +127,23 @@ async function extractPage(root: string, page: { path: string }, byPath: Map<str
   return { html: body.innerHTML, chunks: groupFlowBlocks(blocks).chunks, title, inputs }
 }
 
-/** Import or resume the initial local snapshot; never overwrite already published pages. */
-export async function importSphinxDirectory(input: string, archiveRoot: string, db: LibraryDatabase, progress?: (site: DocSite) => void) {
-  const { root, paths, siteTitle } = await readSite(input)
-  const siteId = db.beginLocalSite(root, siteTitle, profile.id,
-    [...paths].map(p => ({ path: p, title: p })))
+/** Import or resume the initial snapshot; never overwrite already published pages. */
+export async function importSphinxSite(source: SiteSource, archiveRoot: string, db: LibraryDatabase, progress?: (site: DocSite) => void) {
+  const { paths, siteTitle, tree, entry } = await readSite(source)
+  const siteId = db.beginSite(source.root, siteTitle, profile.id, [...paths].map(p => ({ path: p, title: p })))
   const pages = db.listSitePages(siteId)
   const byPath = new Map(pages.map(page => [page.path, page.id]))
   const assetDir = `site-${siteId}-assets`
-  const loadAsset = assetLoader(root, archiveRoot, assetDir)
+  const loadAsset = assetLoader(source, archiveRoot, assetDir)
   let readyCount = pages.filter(p => p.ready).length
+  const wasComplete = readyCount === pages.length
   let lastEvent = 0
   const { revision } = db.siteSnapshot(siteId)
   const report = () => progress?.({ id: siteId, title: siteTitle, pageCount: pages.length, readyCount, revision })
   report()
   for (const page of pages) {
     if (page.ready) continue
-    const { html, title, chunks, inputs } = await extractPage(root, page, byPath, assetDir, loadAsset)
+    const { html, title, chunks, inputs } = await extractPage(source, page, byPath, assetDir, loadAsset, page.path === 'index.html' ? entry : await source.read(page.path))
     const filePath = `files/${page.id}.html`
     const dest = path.join(archiveRoot, filePath)
     const temp = `${dest}.${randomUUID()}.tmp`
@@ -188,16 +158,22 @@ export async function importSphinxDirectory(input: string, archiveRoot: string, 
       lastEvent = Date.now()
     }
   }
+  if (!wasComplete) {
+    const next = new Map(db.siteSnapshot(siteId).pages.map(p => [p.path, p.inputs && JSON.parse(p.inputs).next]))
+    db.setInitialNavigation(siteId, pageNavigation(new Set(byPath.keys()), tree, next))
+    report()
+  }
   return siteId
 }
 
-export async function resyncSphinxDirectory(siteId: string, archiveRoot: string, db: LibraryDatabase,
+export async function resyncSphinxSite(siteId: string, archiveRoot: string, db: LibraryDatabase,
   options: { signal?: AbortSignal; checkCancel?: () => void; onPrepared?: (page: string) => void } = {}) {
   const checkCancel = () => { options.signal?.throwIfAborted(); options.checkCancel?.() }
   checkCancel()
   const previous = db.siteSnapshot(siteId)
   if (previous.pages.some(p => !p.filePath)) throw new Error('请先继续完成首次导入')
-  const { root, paths, siteTitle } = await readSite(previous.root, checkCancel)
+  const source = /^https?:\/\//i.test(previous.root) ? httpSiteSource(previous.root) : await localSiteSource(previous.root)
+  const { paths, siteTitle, tree, entry } = await readSite(source, checkCancel)
   const existing = new Map(previous.pages.map(p => [p.path, p]))
   const byPath = new Map([...paths].map(p => [p, existing.get(p)?.id ?? randomUUID()]))
   const missing = previous.pages.filter(p => !p.removed && !paths.has(p.path))
@@ -206,27 +182,26 @@ export async function resyncSphinxDirectory(siteId: string, archiveRoot: string,
   const changes: PageChange[] = [], retired = new Set<string>()
   const stage = await startSiteStage(archiveRoot, siteId, db)
   try {
-    const loadAsset = assetLoader(root, archiveRoot, assetDir, stage.dir)
-    const resourceStamps = new Map<string, string>()
+    const loadAsset = assetLoader(source, archiveRoot, assetDir, stage.dir)
+    const next = new Map<string, string | null>()
     let order = -1
     for (const pagePath of paths) {
       ++order; checkCancel()
       const old = existing.get(pagePath)
       const prior: PageInputs | null = old?.inputs ? JSON.parse(old.inputs) : null
       // If membership changed, links on otherwise unchanged pages may now resolve differently.
-      if (!membershipChanged && prior && old && prior.stamp === await stamp(await localFile(root, pagePath))) {
+      const compare = !membershipChanged && prior && 'next' in prior
+      let resource = pagePath === 'index.html' ? entry : await source.read(pagePath, compare ? prior.stamp : undefined)
+      if (compare && old && prior.stamp === resource.stamp) {
         let dirty = false
         for (const [relative, asset] of Object.entries(prior.assets)) {
-          let current = resourceStamps.get(relative)
-          if (!current) { current = await stamp(await localFile(root, relative)); resourceStamps.set(relative, current) }
-          if (current !== asset.stamp) { dirty = true; break }
+          if ((await loadAsset(relative, asset)).stamp !== asset.stamp) dirty = true
         }
-        if (!dirty) {
-          if (old.order !== order) changes.push({ id: old.id, path: pagePath, title: old.title, order, inputs: prior })
-          continue
-        }
+        if (!dirty) { next.set(pagePath, prior.next ?? null); continue }
       }
-      const { html, chunks, title, inputs } = await extractPage(root, { path: pagePath }, byPath, assetDir, loadAsset)
+      if (!resource.bytes) resource = await source.read(pagePath)
+      const { html, chunks, title, inputs } = await extractPage(source, { path: pagePath }, byPath, assetDir, loadAsset, resource)
+      next.set(pagePath, inputs.next ?? null)
       const id = byPath.get(pagePath)!
       const hash = createHash('sha256').update(html).digest('hex')
       const change: PageChange = { id, path: pagePath, order, title, inputs }
@@ -248,17 +223,21 @@ export async function resyncSphinxDirectory(siteId: string, archiveRoot: string,
     // Absence from searchindex alone is not a deletion. If the file is still present,
     // preserve the old snapshot rather than silently deleting a page on incomplete evidence.
     for (const page of missing) {
-      try { await localFile(root, page.path); throw new Error(`页面仍存在但已不在索引中：${page.path}`) }
-      catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err }
+      if (await source.exists(page.path)) throw new Error(`页面仍存在但已不在索引中：${page.path}`)
       if (page.filePath) retired.add(page.filePath)
       for (const file of await siteAssetRefs(archiveRoot, siteId, page)) retired.add(file)
     }
     checkCancel()
-    if (changes.length || missing.length || previous.title !== siteTitle) {
+    const changedPaths = new Set(changes.map(p => p.path))
+    const nav = pageNavigation(paths, tree, next).filter(n => {
+      const old = existing.get(n.path)
+      return changedPaths.has(n.path) || old?.order !== n.order || old.parent !== n.parent
+    })
+    if (changes.length || missing.length || nav.length || previous.title !== siteTitle) {
       await stage.promote([...retired], checkCancel)
       checkCancel()
       db.publishSiteDelta(siteId, previous.revision, siteTitle, changes, missing.map(p => p.id),
-        id => JSON.parse(readFileSync(path.join(stage.dir, `${id}.chunks.json`), 'utf8')), checkCancel)
+        id => JSON.parse(readFileSync(path.join(stage.dir, `${id}.chunks.json`), 'utf8')), checkCancel, nav)
     }
     return siteId
   } finally { await stage.finish() }

@@ -1,3 +1,4 @@
+import type { NavPosition } from './sites/siteNavigation'
 import type { PageChange, PageInputs, SiteDocState } from './sites/snapshot'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -17,6 +18,7 @@ import type {
   DocFormat,
   DocSite,
   SitePage,
+  SiteNavNode,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
@@ -374,6 +376,12 @@ export class LibraryDatabase {
           PRAGMA user_version = 2;
         `)
       }
+      if (this.db.prepare('PRAGMA user_version').get()?.user_version === 2) {
+        this.db.exec(`ALTER TABLE documents ADD COLUMN nav_parent TEXT;
+          CREATE INDEX idx_site_nav ON documents(site_id, nav_parent, nav_order) WHERE NOT source_removed;
+          CREATE INDEX idx_site_order ON documents(site_id, nav_order) WHERE NOT source_removed;
+          PRAGMA user_version = 3;`)
+      }
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)')
       this.db.exec('COMMIT')
     } catch (error) {
@@ -420,18 +428,43 @@ export class LibraryDatabase {
       }))
   }
 
+  siteNavChildren(siteId: string, parent: string | null): SiteNavNode[] {
+    return this.db.prepare(`SELECT d.id, d.site_path AS path, d.title, d.file_path IS NOT NULL AS ready,
+      EXISTS(SELECT 1 FROM documents c WHERE c.site_id = d.site_id AND c.nav_parent = d.site_path AND NOT c.source_removed) AS children
+      FROM documents d WHERE d.site_id = ? AND d.nav_parent IS ? AND NOT d.source_removed ORDER BY d.nav_order`)
+      .all(siteId, parent).map(r => ({ id: String(r.id), path: String(r.path), title: String(r.title), ready: !!r.ready, children: !!r.children }))
+  }
+
+  siteNeighbors(id: string) {
+    const neighbor = (previous: boolean) => this.db.prepare(`SELECT d.id, d.title FROM documents p JOIN documents d ON d.site_id = p.site_id
+      WHERE p.id = ? AND NOT p.source_removed AND NOT d.source_removed AND d.file_path IS NOT NULL
+      AND d.nav_order ${previous ? '<' : '>'} p.nav_order ORDER BY d.nav_order ${previous ? 'DESC' : 'ASC'} LIMIT 1`).get(id) as { id: string; title: string } | undefined
+    return { previous: neighbor(true) ?? null, next: neighbor(false) ?? null }
+  }
+
+  private writeNavigation(siteId: string, positions: NavPosition[]) {
+    const set = this.db.prepare('UPDATE documents SET nav_order = ?, nav_parent = ? WHERE site_id = ? AND site_path = ?')
+    for (const p of positions) set.run(p.order, p.parent, siteId, p.path)
+  }
+
+  setInitialNavigation(siteId: string, positions: NavPosition[]) {
+    this.db.exec('BEGIN')
+    try { this.writeNavigation(siteId, positions); this.db.exec('COMMIT') }
+    catch (e) { this.db.exec('ROLLBACK'); throw e }
+  }
+
   siteSnapshot(siteId: string) {
     const site = this.db.prepare('SELECT source_root AS root, title, revision FROM doc_sites WHERE id = ?')
       .get(siteId) as { root: string; title: string; revision: number } | undefined
     if (!site) throw new Error('文档站不存在')
     const pages = this.db.prepare(`SELECT id, site_path AS path, file_path AS filePath, file_hash AS hash, title,
-      nav_order AS "order", site_inputs AS inputs, source_removed AS removed FROM documents WHERE site_id = ?`)
+      nav_parent AS parent, nav_order AS "order", site_inputs AS inputs, source_removed AS removed FROM documents WHERE site_id = ?`)
       .all(siteId) as unknown as SiteDocState[]
     return { ...site, pages }
   }
 
   // Load staged blocks a page at a time: a large update must not keep an entire site in JS memory.
-  publishSiteDelta(siteId: string, revision: number, title: string, changes: PageChange[], missing: string[], loadChunks: (docId: string) => DocChunkInput[], checkCancel: () => void): void {
+  publishSiteDelta(siteId: string, revision: number, title: string, changes: PageChange[], missing: string[], loadChunks: (docId: string) => DocChunkInput[], checkCancel: () => void, nav: NavPosition[]): void {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       if (!this.db.prepare('UPDATE doc_sites SET title = ?, revision = revision + 1 WHERE id = ? AND revision = ?')
@@ -449,6 +482,7 @@ export class LibraryDatabase {
           page.content?.hash ?? null, JSON.stringify(page.inputs), now, now)
         if (page.content) this.writeChunks(page.id, loadChunks(page.id))
       }
+      this.writeNavigation(siteId, nav)
       // Inspect user data under the publishing write lock, not while enumerating files.
       // Keep page-owned chat sessions too until the site-level chat migration lands.
       const drop = this.db.prepare(`DELETE FROM documents WHERE id = ? AND site_id = ?
@@ -462,7 +496,7 @@ export class LibraryDatabase {
   }
 
   // Reserve IDs before extracting any links. A NULL archive path is a pending page.
-  beginLocalSite(root: string, title: string, profile: string, pages: { path: string; title: string }[]): string {
+  beginSite(root: string, title: string, profile: string, pages: { path: string; title: string }[]): string {
     const existing = this.db.prepare('SELECT id FROM doc_sites WHERE source_root = ?').get(root)
     if (existing) return String(existing.id)
     const siteId = crypto.randomUUID()

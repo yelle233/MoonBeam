@@ -127,6 +127,9 @@ export interface SitePage {
   ready: boolean
 }
 
+export interface SiteNavNode extends SitePage { children: boolean }
+export interface SiteNeighbors { previous: Pick<SitePage, 'id' | 'title'> | null; next: Pick<SitePage, 'id' | 'title'> | null }
+
 export interface DocumentRecord {
   sourceRemoved?: boolean
   siteId?: string
@@ -478,10 +481,13 @@ export interface BanduApi {
   listSitePages: (siteId: string) => Promise<SitePage[]>
   resyncSite: (id: string) => Promise<DocSite>
   cancelSiteSync: (id: string) => Promise<void>
-  importLocalSite: () => Promise<DocSite | null>
+  listSiteNavChildren: (siteId: string, parent: string | null) => Promise<SiteNavNode[]>
+  getSiteNeighbors: (id: string) => Promise<SiteNeighbors>
+  importSiteUrl: (url: string) => Promise<DocSite>
   getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>
   openFileDialog: () => Promise<ImportResult>
+  openFolderDialog: () => Promise<ImportResult>
   importPaths: (paths: string[]) => Promise<ImportResult>
   importSampleDocument: () => Promise<DocumentRecord>
   readDocumentBytes: (docId: string) => Promise<Uint8Array>

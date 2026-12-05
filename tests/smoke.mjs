@@ -2963,17 +2963,18 @@ test('Docsite: local Sphinx pages, images, notes and calendar targets survive re
   let db
   try {
     const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
-    const { importSphinxDirectory } = await server.ssrLoadModule('/src/main/sites/localSphinx.ts')
+    const { importSphinxSite } = await server.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { localSiteSource } = await server.ssrLoadModule('/src/main/sites/siteSource.ts')
     db = new LibraryDatabase(database, archive)
     // Exercise a failed initial import, followed by a successful retry with the same page IDs.
     const img = path.join(source, '_images/diagram.svg')
     fs.renameSync(img, img + '.saved')
-    await assert.rejects(importSphinxDirectory(source, archive, db), /diagram\.svg/)
+    await assert.rejects(importSphinxSite(await localSiteSource(source), archive, db), /diagram\.svg/)
     const [pending] = db.listDocSites()
     const reserved = db.listSitePages(pending.id).map(page => page.id)
     assert.equal(pending.readyCount, 0)
     fs.renameSync(img + '.saved', img)
-    const id = await importSphinxDirectory(source, archive, db)
+    const id = await importSphinxSite(await localSiteSource(source), archive, db)
     const pages = db.listSitePages(id)
     assert.deepEqual(pages.map(page => page.id), reserved)
     assert.equal(db.listDocSites()[0].readyCount, 2)
@@ -3012,17 +3013,18 @@ test('Docsite: incremental sync publishes the whole batch or discards it, preser
   let db, reader
   try {
     const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
-    const { importSphinxDirectory, resyncSphinxDirectory } = await server.ssrLoadModule('/src/main/sites/localSphinx.ts')
+    const { importSphinxSite, resyncSphinxSite } = await server.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { localSiteSource } = await server.ssrLoadModule('/src/main/sites/siteSource.ts')
     db = new LibraryDatabase(database, archive)
     reader = new LibraryDatabase(database, archive)
-    const id = await importSphinxDirectory(root, archive, db)
+    const id = await importSphinxSite(await localSiteSource(root), archive, db)
     const [a, b] = reader.listSitePages(id)
     const html = page => fs.readFileSync(path.join(archive, reader.getDocument(page.id).filePath), 'utf8')
     const assets = text => /src="moonbeam-asset:\/\/(files\/[^\"]+)"/.exec(text)[1]
     const files = () => fs.readdirSync(path.join(archive, 'files'), { recursive: true }).filter(name => fs.statSync(path.join(archive, 'files', name)).isFile()).sort()
     const snapshot = () => ({ site: reader.listDocSites(), nav: reader.listSitePages(id), files: files(), a: html(a), b: html(b), chunks: [reader.getChunks(a.id), reader.getChunks(b.id)] })
     const old = snapshot(), oldImage = fs.readFileSync(path.join(archive, assets(old.a)))
-    const sync = (options = {}) => resyncSphinxDirectory(id, archive, db, options)
+    const sync = (options = {}) => resyncSphinxSite(id, archive, db, options)
     fs.appendFileSync(image, '\n<!-- edited -->') // A's HTML did not change; it still depends on this image.
     fs.writeFileSync(guide, '<html><body>missing main</body></html>')
     let note
@@ -3064,11 +3066,12 @@ test('Docsite: restart cleans promoted files according to the committed revision
   let db
   try {
     const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
-    const { importSphinxDirectory } = await server.ssrLoadModule('/src/main/sites/localSphinx.ts')
+    const { importSphinxSite } = await server.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { localSiteSource } = await server.ssrLoadModule('/src/main/sites/siteSource.ts')
     const { startSiteStage, recoverSiteStages } = await server.ssrLoadModule('/src/main/sites/siteStage.ts')
     const dbPath = path.join(root, 'library.db')
     db = new LibraryDatabase(dbPath, root)
-    const id = await importSphinxDirectory(path.resolve('tests/fixtures/sphinx'), root, db)
+    const id = await importSphinxSite(await localSiteSource(path.resolve('tests/fixtures/sphinx')), root, db)
     const page = db.siteSnapshot(id).pages.find(p => p.path === 'index.html')
     const newPath = `files/${page.id}-new.html`, changed = { id: page.id, path: page.path, order: page.order, title: page.title,
       inputs: JSON.parse(page.inputs), content: { filePath: newPath, hash: 'new' } }
@@ -3076,7 +3079,7 @@ test('Docsite: restart cleans promoted files according to the committed revision
       const stage = await startSiteStage(root, id, db)
       const src = path.join(stage.dir, 'new.html'); fs.writeFileSync(src, '<p>new</p>'); stage.add(src, newPath)
       await stage.promote([page.filePath], () => {})
-      if (commit) db.publishSiteDelta(id, 0, 'new site title', [changed], [], () => [], () => {})
+      if (commit) db.publishSiteDelta(id, 0, 'new site title', [changed], [], () => [], () => {}, [])
       // Simulate process exit after promote or COMMIT but before finish().
       db.close(); db = new LibraryDatabase(dbPath, root); await recoverSiteStages(root, db)
       assert.equal(db.getDocument(page.id).filePath, commit ? newPath : page.filePath)
@@ -3085,4 +3088,73 @@ test('Docsite: restart cleans promoted files according to the committed revision
       assert.deepEqual(fs.readdirSync(path.join(root, 'site-staging')), [])
     }
   } finally { db?.close(); await server.close(); fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('Docsite: URL and directory sources produce the same offline links, navigation and atomic updates', async t => {
+  const server = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-site-url-')), source = path.join(temp, 'source')
+  fs.cpSync(new URL('./fixtures/sphinx', import.meta.url), source, { recursive: true })
+  fs.mkdirSync(path.join(temp, 'files'))
+  const index = path.join(source, 'index.html'), guide = path.join(source, 'guide/index.html')
+  fs.writeFileSync(index, fs.readFileSync(index, 'utf8').replace('</head>', '<link rel="next" href="guide/"/></head>')
+    .replace('站点菜单', '<ul><li class="toctree-l1"><a href="guide/">指南</a><ul><li class="toctree-l2"><a href="api.html">API</a></li></ul></li></ul>'))
+  fs.writeFileSync(guide, fs.readFileSync(guide, 'utf8').replace('</head>', '<link rel="next" href="../api.html"/></head>'))
+  fs.writeFileSync(path.join(source, 'api.html'), '<main><h1>API</h1><p>hello</p></main>')
+  fs.writeFileSync(path.join(source, 'searchindex.js'), 'Search.setIndex({"docnames":["api","guide","index"]})')
+  const http = (await import('node:http')).default, { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  let fail, conditional = 0
+  const requests = []
+  t.mock.method(http, 'request', (url, opts, respond) => {
+    assert.equal(url.origin, 'http://docs.example'); assert.ok(url.pathname.startsWith('/v1/'))
+    const p = url.pathname.slice(4), file = path.join(source, p), req = new EventEmitter()
+    requests.push([opts.method, p]); req.end = () => {
+      let status = 200, bytes, headers = {}
+      if (p === 'redirect') { status = 302; headers.location = '/v2/other' }
+      else if (p === fail) status = 503
+      else if (!fs.existsSync(file)) status = 404
+      else {
+        headers.etag = `"${fs.statSync(file).size}"`
+        if (opts.headers['If-None-Match'] === headers.etag) { status = 304; conditional++ }
+        else if (opts.method === 'GET') bytes = fs.readFileSync(file)
+      }
+      respond(Object.assign(Readable.from(bytes ? [bytes] : []), { statusCode: status, headers }))
+    }; return req
+  })
+  let db
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { importSphinxSite, resyncSphinxSite } = await server.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { localSiteSource, httpSiteSource } = await server.ssrLoadModule('/src/main/sites/siteSource.ts')
+    db = new LibraryDatabase(path.join(temp, 'library.db'), temp)
+    const remote = httpSiteSource('http://docs.example/v1/index.html#start')
+    assert.equal(remote.root, 'http://docs.example/v1/')
+    assert.equal(remote.resolve('index.html', '../v2/api.html'), null)
+    assert.equal(remote.resolve('index.html', '/v1/guide/').relative, 'guide/index.html')
+    await assert.rejects(remote.read('redirect'), /范围/)
+    await assert.rejects(httpSiteSource('http://127.0.0.1/').read('index.html'), /公网/)
+    const localId = await importSphinxSite(await localSiteSource(source), temp, db)
+    const remoteId = await importSphinxSite(remote, temp, db)
+    const snapshot = id => {
+      const pages = db.listSitePages(id)
+      return pages.map(p => {
+        let html = fs.readFileSync(path.join(temp, db.getDocument(p.id).filePath), 'utf8').replaceAll(id, 'SITE')
+        for (const target of pages) html = html.replaceAll(target.id, target.path)
+        return [p.path, html, db.getChunks(p.id).map(c => c.content)]
+      })
+    }
+    const before = snapshot(remoteId), [home, guidePage, api] = db.listSitePages(remoteId)
+    assert.deepEqual(before, snapshot(localId)); assert.deepEqual(before.map(p => p[0]), ['index.html','guide/index.html','api.html'])
+    assert.match(before[0][1], /guide\/index\.html#site-anchor-api.connect/)
+    assert.deepEqual(db.siteNavChildren(remoteId, null).map(n => [n.path,n.children]), [['index.html',false],['guide/index.html',true]])
+    assert.deepEqual(db.siteNavChildren(remoteId, guidePage.path).map(n => n.id), [api.id])
+    const neighbors = db.siteNeighbors(guidePage.id)
+    assert.equal(neighbors.previous.id, home.id); assert.equal(neighbors.next.id, api.id)
+    await resyncSphinxSite(remoteId, temp, db); assert.ok(conditional > 0); assert.equal(db.siteSnapshot(remoteId).revision, 0)
+    fs.appendFileSync(path.join(source, '_images/diagram.svg'), ' ')
+    // Fail after staging the changed image and home page (not during enumeration).
+    await assert.rejects(resyncSphinxSite(remoteId, temp, db, { onPrepared() { fail = 'api.html' } }), /503/)
+    assert.deepEqual(snapshot(remoteId), before); assert.equal(db.siteSnapshot(remoteId).revision, 0)
+    fail = null; await resyncSphinxSite(remoteId, temp, db); assert.equal(db.siteSnapshot(remoteId).revision, 1)
+    assert.notEqual(snapshot(remoteId)[0][1], before[0][1]); assert.ok(requests.some(([method,p]) => method === 'GET' && p === '_images/diagram.svg'))
+  } finally { db?.close(); await server.close(); fs.rmSync(temp, { recursive: true, force: true }) }
 })

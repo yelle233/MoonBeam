@@ -1,0 +1,277 @@
+import { createHash } from "node:crypto";
+import dns from "node:dns";
+import fs from "node:fs/promises";
+import http from "node:http";
+import https from "node:https";
+import { BlockList, isIP } from "node:net";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+interface Resource {
+  stamp: string;
+  bytes?: Buffer;
+  basePath?: string;
+}
+export interface SiteSource {
+  root: string;
+  resolve(
+    page: string,
+    href: string,
+  ): { relative: string; fragment: string } | null;
+  exists(relative: string): Promise<boolean>;
+  read(relative: string, previous?: string): Promise<Resource>;
+}
+
+const localBase = new URL("https://local.invalid/");
+const encodePath = (p: string) =>
+  p.split("/").map(encodeURIComponent).join("/");
+function safePath(url: URL) {
+  // Encoded separators (including double encoding) are interpreted differently by static servers.
+  return (
+    !/%(?:2f|5c|25|00)/i.test(url.pathname) &&
+    !/[\\\x00-\x1f]/.test(decodeURIComponent(url.pathname))
+  );
+}
+function inScope(root: URL, url: URL) {
+  return (
+    url.origin === root.origin &&
+    !url.username &&
+    !url.password &&
+    url.pathname.startsWith(root.pathname) &&
+    safePath(url)
+  );
+}
+function relativePath(root: URL, url: URL) {
+  return (
+    decodeURIComponent(url.pathname.slice(root.pathname.length)) +
+    (url.pathname.endsWith("/") ? "index.html" : "")
+  );
+}
+function resolve(root: URL, page: string, href: string) {
+  try {
+    const url = new URL(href, new URL(encodePath(page), root));
+    return inScope(root, url)
+      ? {
+          relative: relativePath(root, url),
+          fragment: decodeURIComponent(url.hash.slice(1)),
+        }
+      : null;
+  } catch {
+    return null;
+  }
+}
+const notFound = (error: unknown) =>
+  (error as NodeJS.ErrnoException)?.code === "ENOENT";
+
+export async function localSiteSource(directory: string): Promise<SiteSource> {
+  const root = await fs.realpath(directory);
+  const file = async (relative: string) => {
+    const candidate = path.resolve(root, relative);
+    const inside = (p: string) => {
+      const r = path.relative(root, p);
+      return (
+        r && r !== ".." && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r)
+      );
+    };
+    if (!inside(candidate)) throw new Error("文档站引用超出所选目录");
+    const actual = await fs.realpath(candidate);
+    if (!inside(actual)) throw new Error("文档站引用超出所选目录");
+    return actual;
+  };
+  return {
+    root,
+    resolve: (p, href) => resolve(localBase, p, href),
+    async exists(p) {
+      try {
+        return (await fs.stat(await file(p))).isFile();
+      } catch (e) {
+        if (notFound(e)) return false;
+        throw e;
+      }
+    },
+    async read(p, previous) {
+      const target = await file(p),
+        info = await fs.stat(target, { bigint: true });
+      const stamp = `${info.size}:${info.mtimeNs}`;
+      return {
+        stamp,
+        bytes: previous === stamp ? undefined : await fs.readFile(target),
+      };
+    },
+  };
+}
+
+const reserved = new BlockList();
+for (const [ip, bits] of [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.0.0.0", 24],
+  ["192.0.2.0", 24],
+  ["192.88.99.0", 24],
+  ["192.168.0.0", 16],
+  ["198.18.0.0", 15],
+  ["198.51.100.0", 24],
+  ["203.0.113.0", 24],
+  ["224.0.0.0", 4],
+  ["240.0.0.0", 4],
+] as const)
+  reserved.addSubnet(ip, bits, "ipv4");
+const globalV6 = new BlockList();
+globalV6.addSubnet("2000::", 3, "ipv6");
+for (const [ip, bits] of [
+  ["2001::", 23],
+  ["2001:db8::", 32],
+  ["2002::", 16],
+  ["3fff::", 20],
+] as const)
+  reserved.addSubnet(ip, bits, "ipv6");
+function publicIP(ip: string) {
+  return isIP(ip) === 4
+    ? !reserved.check(ip, "ipv4")
+    : isIP(ip) === 6 &&
+        globalV6.check(ip, "ipv6") &&
+        !reserved.check(ip, "ipv6");
+}
+const denied = () => new Error("文档站只允许访问公网地址");
+const maxBytes = 32 * 1024 * 1024;
+export function httpSiteSource(input: string): SiteSource {
+  const root = new URL(input);
+  if (
+    !["http:", "https:"].includes(root.protocol) ||
+    root.username ||
+    root.password ||
+    !safePath(root)
+  )
+    throw new Error("请输入 HTTP(S) 文档站地址");
+  root.hash = "";
+  root.search = "";
+  root.pathname = root.pathname
+    .replace(/[^/]+\.html?$/i, "")
+    .replace(/\/?$/, "/");
+  let nextRequest = 0;
+  async function request(
+    relative: string,
+    method: "HEAD" | "GET",
+    previous?: string,
+  ): Promise<Resource> {
+    let url = new URL(encodePath(relative), root);
+    const notModified = previous
+      ? (JSON.parse(previous) as [string, string, string])
+      : null;
+    for (let hop = 0; hop <= 5; hop++) {
+      if (!inScope(root, url)) throw new Error("请求超出文档站来源或路径范围");
+      const host = url.hostname.replace(/^\[|\]$/g, "");
+      if (isIP(host) && !publicIP(host)) throw denied();
+      // All callers await each request: at most one connection, with a minimum gap between starts.
+      if (Date.now() < nextRequest) await delay(nextRequest - Date.now());
+      nextRequest = Date.now() + 100;
+      const headers: Record<string, string> = { "Accept-Encoding": "identity" };
+      if (notModified?.[0] === url.href) {
+        if (notModified[1] === "etag")
+          headers["If-None-Match"] = notModified[2];
+        if (notModified[1] === "date")
+          headers["If-Modified-Since"] = notModified[2];
+      }
+      const res = await new Promise<http.IncomingMessage>((ok, fail) => {
+        const req = (url.protocol === "https:" ? https : http).request(
+          url,
+          {
+            method,
+            headers,
+            agent: false,
+            signal: AbortSignal.timeout(30_000),
+            // Resolve once per connection, then give that exact checked address to the socket.
+            lookup(name, options, callback) {
+              dns.lookup(name, { all: true }, (error, rows) => {
+                if (
+                  error ||
+                  !rows.length ||
+                  rows.some((r) => !publicIP(r.address))
+                ) {
+                  callback(error ?? denied(), "", 0);
+                  return;
+                }
+                if (options.all) callback(null, rows);
+                else callback(null, rows[0].address, rows[0].family);
+              });
+            },
+          },
+          ok,
+        );
+        req.once("error", fail);
+        req.end();
+      });
+      const status = res.statusCode;
+      try {
+        if (
+          status &&
+          [301, 302, 303, 307, 308].includes(status) &&
+          res.headers.location
+        ) {
+          url = new URL(res.headers.location, url);
+          continue;
+        }
+        if (status === 404 || status === 410)
+          throw Object.assign(new Error(`找不到站内文件：${relative}`), {
+            code: "ENOENT",
+          });
+        if (
+          status === 304 &&
+          (headers["If-None-Match"] || headers["If-Modified-Since"])
+        )
+          return { stamp: previous! };
+        if (method === "HEAD" && (status === 405 || status === 501))
+          return request(relative, "GET");
+        if (status !== 200)
+          throw new Error(`无法读取 ${relative}（HTTP ${status}）`);
+        if (method === "HEAD") return { stamp: "" };
+        if (Number(res.headers["content-length"]) > maxBytes)
+          throw new Error(`站内文件过大：${relative}`);
+        const parts: Buffer[] = [];
+        let total = 0;
+        const started = Date.now();
+        for await (const chunk of res) {
+          total += chunk.length;
+          if (total > maxBytes) throw new Error(`站内文件过大：${relative}`);
+          parts.push(chunk);
+          const wait =
+            started + (total / (8 * 1024 * 1024)) * 1000 - Date.now();
+          if (wait >= 30) await delay(wait);
+        }
+        const bytes = Buffer.concat(parts);
+        const validator = res.headers.etag
+          ? ["etag", res.headers.etag]
+          : res.headers["last-modified"]
+            ? ["date", res.headers["last-modified"]]
+            : ["hash", createHash("sha256").update(bytes).digest("hex")];
+        const stamp = JSON.stringify([url.href, ...validator]);
+        return {
+          bytes: previous === stamp ? undefined : bytes,
+          stamp,
+          basePath: relativePath(root, url),
+        };
+      } finally {
+        res.destroy();
+      }
+    }
+    throw new Error("文档站重定向次数过多");
+  }
+  return {
+    root: root.href,
+    resolve: (p, href) => resolve(root, p, href),
+    async exists(p) {
+      try {
+        await request(p, "HEAD");
+        return true;
+      } catch (e) {
+        if (notFound(e)) return false;
+        throw e;
+      }
+    },
+    read: (p, stamp) => request(p, "GET", stamp),
+  };
+}
