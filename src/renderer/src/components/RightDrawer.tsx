@@ -148,6 +148,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const [includeFullText, setIncludeFullText] = useState(true)
   const [isInteracting, setIsInteracting] = useState(false)
   const [isStreaming, setIsStreaming] = useState(false)
+  const canCreateSession = chatReady && (readOnly || (session ? chatMessages.length > 0 : !isStreaming))
   const [streamingText, setStreamingText] = useState('')
   const [streamingStatus, setStreamingStatus] = useState('')
   const [streamingSources, setStreamingSources] = useState<SearchSource[]>([])
@@ -286,7 +287,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   }
 
   const updateSessions = async (action: 'create' | 'archive' | 'delete'): Promise<void> => {
-    if (!activeDoc || sessionOpRef.current) return
+    if (!activeDoc || sessionOpRef.current || (action === 'create' && !canCreateSession)) return
     setConfirmDeleteSession(false)
     handleStop()
     sessionOpRef.current = true
@@ -663,7 +664,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                   label: `${item.archivedAt != null ? '已归档 · ' : ''}${item.title || '新会话'}`
                 }))}
               />}
-              <button className="icon-btn" disabled={loadingSessions || changingSession} onClick={() => void updateSessions('create')}
+              <button className="icon-btn" disabled={!canCreateSession} onClick={() => void updateSessions('create')}
                 title="新建会话" aria-label="新建会话">
                 <Plus size={13} />
               </button>
