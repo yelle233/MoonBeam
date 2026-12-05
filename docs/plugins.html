@@ -104,13 +104,14 @@
             <span>第 09 章</span>
           </div>
           <h1>插件开发</h1>
-<p>插件由 <code>manifest.json</code>、<code>main.js</code> 与可选的 <code>styles.css</code> 组成，打包为 <code>.zip</code> 即可分发。</p>
+<p>插件由 <code>manifest.json</code>、<code>main.js</code> 与可选的样式和封面组成，打包为 <code>.zip</code> 即可分发。</p>
 <div class="feature-grid"><div class="feature-card"><div class="feature-card-title">最小权限</div><p>只能调用已声明的能力</p></div><div class="feature-card"><div class="feature-card-title">密钥隔离</div><p>无法读取 API Key，AI 请求由宿主代理</p></div><div class="feature-card"><div class="feature-card-title">免跨域请求</div><p>网络请求经宿主转发</p></div><div class="feature-card"><div class="feature-card-title">HTML 净化</div><p>插件输出的 HTML 自动过滤脚本</p></div></div>
 <h2 id="目录结构">目录结构<a class="heading-anchor" href="#目录结构" aria-label="锚点链接">#</a></h2>
 <div class="code-block"><div class="code-header"><span>text</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>my-plugin/
 ├── manifest.json   # 元数据与权限
 ├── main.js         # 入口脚本
-└── styles.css      # 可选样式</code></pre></div>
+├── styles.css      # 可选样式
+└── cover.webp      # 可选封面</code></pre></div>
 <h2 id="manifestjson">manifest.json<a class="heading-anchor" href="#manifestjson" aria-label="锚点链接">#</a></h2>
 <div class="code-block"><div class="code-header"><span>json</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>{
   &quot;id&quot;: &quot;my-vocab-helper&quot;,
@@ -119,12 +120,20 @@
   &quot;description&quot;: &quot;划词生成释义与例句卡片&quot;,
   &quot;author&quot;: &quot;your-github-id&quot;,
   &quot;minAppVersion&quot;: &quot;1.0.4&quot;,
-  &quot;isDesktopOnly&quot;: false,
+  &quot;categories&quot;: [&quot;functionality&quot;, &quot;productivity&quot;],
+  &quot;platforms&quot;: [&quot;windows&quot;, &quot;macos&quot;, &quot;linux&quot;],
+  &quot;cover&quot;: &quot;cover.webp&quot;,
   &quot;main&quot;: &quot;main.js&quot;,
   &quot;styles&quot;: &quot;styles.css&quot;,
   &quot;permissions&quot;: [&quot;ui:popover&quot;, &quot;ui:styles&quot;, &quot;ai:chat&quot;]
 }</code></pre></div>
-<div class="table-wrap"><table><thead><tr><th>字段</th><th>必填</th><th>说明</th></tr></thead><tbody><tr><td><code>id</code></td><td>是</td><td>唯一标识，2–63 位小写字母、数字、<code>.</code> <code>_</code> <code>-</code></td></tr><tr><td><code>name</code></td><td>是</td><td>显示名称</td></tr><tr><td><code>version</code></td><td>是</td><td>语义化版本</td></tr><tr><td><code>description</code></td><td>是</td><td>简短描述</td></tr><tr><td><code>author</code></td><td>是</td><td>作者或 GitHub 用户名</td></tr><tr><td><code>permissions</code></td><td>是</td><td>权限数组</td></tr><tr><td><code>minAppVersion</code></td><td>否</td><td>最低兼容版本</td></tr><tr><td><code>isDesktopOnly</code></td><td>否</td><td>仅桌面端可用</td></tr><tr><td><code>main</code></td><td>否</td><td>入口路径，默认 <code>main.js</code></td></tr><tr><td><code>styles</code></td><td>否</td><td>样式文件路径</td></tr><tr><td><code>homepage</code></td><td>否</td><td>主页或仓库地址</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>字段</th><th>必填</th><th>说明</th></tr></thead><tbody><tr><td><code>id</code></td><td>是</td><td>唯一标识，2–63 位小写字母、数字、<code>.</code> <code>_</code> <code>-</code></td></tr><tr><td><code>name</code></td><td>是</td><td>显示名称</td></tr><tr><td><code>version</code></td><td>是</td><td>语义化版本</td></tr><tr><td><code>description</code></td><td>是</td><td>简短描述</td></tr><tr><td><code>author</code></td><td>是</td><td>作者或 GitHub 用户名</td></tr><tr><td><code>permissions</code></td><td>是</td><td>权限数组</td></tr><tr><td><code>minAppVersion</code></td><td>否</td><td>最低兼容版本</td></tr><tr><td><code>categories</code></td><td>否</td><td>用途分类数组</td></tr><tr><td><code>platforms</code></td><td>否</td><td>已适配的平台数组</td></tr><tr><td><code>cover</code></td><td>否</td><td>插件包内封面图片相对路径</td></tr><tr><td><code>isDesktopOnly</code></td><td>否</td><td>旧版桌面兼容性标记。新插件使用 <code>platforms</code></td></tr><tr><td><code>main</code></td><td>否</td><td>入口路径，默认 <code>main.js</code></td></tr><tr><td><code>styles</code></td><td>否</td><td>样式文件路径</td></tr><tr><td><code>homepage</code></td><td>否</td><td>主页或仓库地址</td></tr></tbody></table></div>
+<h2 id="市场分类与封面">市场分类与封面<a class="heading-anchor" href="#市场分类与封面" aria-label="锚点链接">#</a></h2>
+<p>插件市场可以组合筛选用途和平台。在 <code>manifest.json</code> 中使用 <code>categories</code> 和 <code>platforms</code> 声明，两个字段均可多选。</p>
+<div class="table-wrap"><table><thead><tr><th>用途</th><th>标识</th><th>示例</th></tr></thead><tbody><tr><td>功能拓展</td><td><code>functionality</code></td><td>增加阅读、标注或导出功能</td></tr><tr><td>外观样式</td><td><code>appearance</code></td><td>修改主题、配色或排版</td></tr><tr><td>休闲娱乐</td><td><code>entertainment</code></td><td>小游戏、阅读间隙放松</td></tr><tr><td>效率提升</td><td><code>productivity</code></td><td>提供快捷操作、批处理或自动化</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>平台</th><th>标识</th></tr></thead><tbody><tr><td>Windows</td><td><code>windows</code></td></tr><tr><td>macOS</td><td><code>macos</code></td></tr><tr><td>Linux</td><td><code>linux</code></td></tr><tr><td>Android（开发中）</td><td><code>android</code></td></tr></tbody></table></div>
+<p>按插件的实际兼容范围填写平台。<code>android</code> 已预留为分类，客户端功能仍在开发中。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。</p>
+<p>在 <code>cover</code> 中填写插件包内的相对路径，例如 <code>cover.webp</code>，同时把图片放入 ZIP 包。支持 PNG、JPEG、WebP，单张最大 512 KiB。推荐使用 16:9 图片，将主要内容放在中间。市场会从清单读取封面，也支持索引中的 <code>coverUrl</code>，可填写来自 GitHub Raw 或 jsDelivr 的公开 HTTPS 图片地址。没有有效图片时，客户端会使用对应分类的默认图标。</p>
 <h2 id="权限">权限<a class="heading-anchor" href="#权限" aria-label="锚点链接">#</a></h2>
 <div class="table-wrap"><table><thead><tr><th>权限</th><th>能力</th></tr></thead><tbody><tr><td><code>ui:popover</code></td><td>划词与框选浮窗按钮</td></tr><tr><td><code>ui:panel</code></td><td>右侧栏或设置面板</td></tr><tr><td><code>ui:styles</code></td><td>注入 <code>styles.css</code></td></tr><tr><td><code>ui:commands</code></td><td>注册命令</td></tr><tr><td><code>markdown:transform</code></td><td>Markdown 预处理、代码块渲染、HTML 后处理</td></tr><tr><td><code>notes:export</code></td><td>自定义笔记导出格式</td></tr><tr><td><code>network:fetch</code></td><td>宿主代理网络请求</td></tr><tr><td><code>ai:chat</code></td><td>宿主代理模型补全</td></tr></tbody></table></div>
 <h2 id="api">API<a class="heading-anchor" href="#api" aria-label="锚点链接">#</a></h2>
@@ -159,7 +168,7 @@
 }</code></pre></div>
 <p>完整示例见 <a href="https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin" target="_blank" rel="noopener noreferrer">reading-companion-plugin</a>。</p>
 <h2 id="为插件添加设置界面">为插件添加设置界面<a class="heading-anchor" href="#为插件添加设置界面" aria-label="锚点链接">#</a></h2>
-<p>在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示「设置」按钮。展开后，用户可以修改插件自己的参数。</p>
+<p>在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示设置图标。点击图标即可在独立弹窗中修改插件参数。</p>
 <ol><li>在 <code>manifest.json</code> 的 <code>permissions</code> 中加入 <code>ui:panel</code>。下面的生词速查示例仍需要 <code>ui:popover</code> 和 <code>ai:chat</code>。</li><li>在 <code>onload(ctx)</code> 中调用 <code>ctx.registerPanel()</code>，将 <code>placement</code> 设为 <code>settings</code>。在 <code>render(container, host)</code> 中把表单控件插入 <code>container</code>。</li><li>用 <code>ctx.storage.get()</code> 读取当前插件的配置，用 <code>ctx.storage.set(data)</code> 保存整份配置。修改单个字段时，合并原配置，以保留其他字段。</li></ol>
 <p>下面的 <code>main.js</code> 为生词速查插件增加「使用快速模型」选项。首次使用时默认开启，保存后下一次速查会使用新的设置。</p>
 <div class="code-block"><div class="code-header"><span>js</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>module.exports = {
@@ -218,13 +227,14 @@
     })
   }
 }</code></pre></div>
-<p><code>render</code> 可以返回清理函数。面板收起或设置窗口关闭时，宿主会调用它，便于移除监听器或取消定时器。</p>
+<p><code>render</code> 可以返回清理函数。设置弹窗关闭时，宿主会调用它，便于移除监听器或取消定时器。</p>
 <p>安装并启用插件后，打开它的「设置」，取消勾选「使用快速模型」并保存。重启 MoonBeam 后再次打开同一面板，确认选项仍为关闭。也可以参考已接入设置面板的 <a href="https://github.com/yelle233/MoonBeam/tree/dev/examples/reading-companion-plugin" target="_blank" rel="noopener noreferrer">月光伴读增强示例</a>。</p>
 <h2 id="安装调试">安装调试<a class="heading-anchor" href="#安装调试" aria-label="锚点链接">#</a></h2>
-<ol class="steps"><li class="step-item"><div class="step-title">打包</div><p>将 <code>manifest.json</code>、<code>main.js</code>、<code>styles.css</code> 压缩为 <code>.zip</code></p></li><li class="step-item"><div class="step-title">安装</div><p>「设置 → 插件市场 → 本地安装」选择压缩包</p></li><li class="step-item"><div class="step-title">启用</div><p>打开插件开关，点击 <strong>保存</strong> 生效</p></li></ol>
+<ol class="steps"><li class="step-item"><div class="step-title">打包</div><p>将 <code>manifest.json</code>、<code>main.js</code> 和使用的样式、封面一起压缩为 <code>.zip</code></p></li><li class="step-item"><div class="step-title">安装</div><p>「设置 → 插件」中点击文件夹图标「本地安装 ZIP 插件」，选择压缩包</p></li><li class="step-item"><div class="step-title">启用</div><p>打开插件开关；如有设置面板，可点击条目上的设置图标</p></li></ol>
 <h2 id="发布到插件市场">发布到插件市场<a class="heading-anchor" href="#发布到插件市场" aria-label="锚点链接">#</a></h2>
 <p>索引仓库：<a href="https://github.com/yelle233/MoonBeam-Plugins" target="_blank" rel="noopener noreferrer">MoonBeam-Plugins</a>，无需向主仓库提交代码。</p>
-<ol class="steps"><li class="step-item"><div class="step-title">发布仓库</div><p>推送到公开 GitHub 仓库，推荐在 Releases 附带 <code>.zip</code></p></li><li class="step-item"><div class="step-title">直装自测</div><p>「社区市场」输入 <code>owner/repo</code>，点击 <strong>仓库安装</strong></p></li><li class="step-item"><div class="step-title">提交收录</div><p>点击 <strong>提交插件</strong>，填写仓库地址</p></li><li class="step-item"><div class="step-title">自动上架</div><p>校验通过后自动发起 PR，合并后每 6 小时同步版本与下载地址</p></li></ol>
+<p>社区插件可能存在稳定性或安全风险。即使经过官方审核，MoonBeam 也无法保证插件始终稳定运行或完全安全。安装前请查看来源和权限。</p>
+<ol class="steps"><li class="step-item"><div class="step-title">发布仓库</div><p>推送到公开 GitHub 仓库，推荐在 Releases 附带 <code>.zip</code></p></li><li class="step-item"><div class="step-title">直装自测</div><p>在「社区插件市场」点击 GitHub 图标，输入 <code>owner/repo</code> 后点击「仓库安装」</p></li><li class="step-item"><div class="step-title">提交收录</div><p>点击 <strong>提交插件</strong>，填写仓库地址</p></li><li class="step-item"><div class="step-title">自动上架</div><p>校验通过后自动发起 PR，合并后每 6 小时同步版本与下载地址</p></li></ol>
           <nav class="pager" aria-label="章节翻页">
           <a class="pager-link" href="./privacy-and-faq"><span class="pager-label">← 上一章</span><span class="pager-title">08 · 数据与常见问题</span></a>
           <a class="pager-link pager-next" href="./development"><span class="pager-label">下一章 →</span><span class="pager-title">10 · 源码构建</span></a>
@@ -236,6 +246,7 @@
         <ul class="toc-list">
           <li class="toc-item toc-h2"><a href="#目录结构">目录结构</a></li>
 <li class="toc-item toc-h2"><a href="#manifestjson">manifest.json</a></li>
+<li class="toc-item toc-h2"><a href="#市场分类与封面">市场分类与封面</a></li>
 <li class="toc-item toc-h2"><a href="#权限">权限</a></li>
 <li class="toc-item toc-h2"><a href="#api">API</a></li>
 <li class="toc-item toc-h3"><a href="#扩展点">扩展点</a></li>

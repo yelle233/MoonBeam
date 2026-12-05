@@ -1,6 +1,6 @@
 # 插件开发
 
-插件由 `manifest.json`、`main.js` 与可选的 `styles.css` 组成，打包为 `.zip` 即可分发。
+插件由 `manifest.json`、`main.js` 与可选的样式和封面组成，打包为 `.zip` 即可分发。
 
 :::cards
 - **最小权限** | 只能调用已声明的能力
@@ -15,7 +15,8 @@
 my-plugin/
 ├── manifest.json   # 元数据与权限
 ├── main.js         # 入口脚本
-└── styles.css      # 可选样式
+├── styles.css      # 可选样式
+└── cover.webp      # 可选封面
 ```
 
 ## manifest.json
@@ -28,7 +29,9 @@ my-plugin/
   "description": "划词生成释义与例句卡片",
   "author": "your-github-id",
   "minAppVersion": "1.0.4",
-  "isDesktopOnly": false,
+  "categories": ["functionality", "productivity"],
+  "platforms": ["windows", "macos", "linux"],
+  "cover": "cover.webp",
   "main": "main.js",
   "styles": "styles.css",
   "permissions": ["ui:popover", "ui:styles", "ai:chat"]
@@ -44,10 +47,35 @@ my-plugin/
 | `author` | 是 | 作者或 GitHub 用户名 |
 | `permissions` | 是 | 权限数组 |
 | `minAppVersion` | 否 | 最低兼容版本 |
-| `isDesktopOnly` | 否 | 仅桌面端可用 |
+| `categories` | 否 | 用途分类数组 |
+| `platforms` | 否 | 已适配的平台数组 |
+| `cover` | 否 | 插件包内封面图片相对路径 |
+| `isDesktopOnly` | 否 | 旧版桌面兼容性标记。新插件使用 `platforms` |
 | `main` | 否 | 入口路径，默认 `main.js` |
 | `styles` | 否 | 样式文件路径 |
 | `homepage` | 否 | 主页或仓库地址 |
+
+## 市场分类与封面
+
+插件市场可以组合筛选用途和平台。在 `manifest.json` 中使用 `categories` 和 `platforms` 声明，两个字段均可多选。
+
+| 用途 | 标识 | 示例 |
+| :--- | :--- | :--- |
+| 功能拓展 | `functionality` | 增加阅读、标注或导出功能 |
+| 外观样式 | `appearance` | 修改主题、配色或排版 |
+| 休闲娱乐 | `entertainment` | 小游戏、阅读间隙放松 |
+| 效率提升 | `productivity` | 提供快捷操作、批处理或自动化 |
+
+| 平台 | 标识 |
+| :--- | :--- |
+| Windows | `windows` |
+| macOS | `macos` |
+| Linux | `linux` |
+| Android（开发中） | `android` |
+
+按插件的实际兼容范围填写平台。`android` 已预留为分类，客户端功能仍在开发中。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。
+
+在 `cover` 中填写插件包内的相对路径，例如 `cover.webp`，同时把图片放入 ZIP 包。支持 PNG、JPEG、WebP，单张最大 512 KiB。推荐使用 16:9 图片，将主要内容放在中间。市场会从清单读取封面，也支持索引中的 `coverUrl`，可填写来自 GitHub Raw 或 jsDelivr 的公开 HTTPS 图片地址。没有有效图片时，客户端会使用对应分类的默认图标。
 
 ## 权限
 
@@ -126,7 +154,7 @@ module.exports = {
 
 ## 为插件添加设置界面
 
-在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示「设置」按钮。展开后，用户可以修改插件自己的参数。
+在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示设置图标。点击图标即可在独立弹窗中修改插件参数。
 
 1. 在 `manifest.json` 的 `permissions` 中加入 `ui:panel`。下面的生词速查示例仍需要 `ui:popover` 和 `ai:chat`。
 2. 在 `onload(ctx)` 中调用 `ctx.registerPanel()`，将 `placement` 设为 `settings`。在 `render(container, host)` 中把表单控件插入 `container`。
@@ -193,25 +221,27 @@ module.exports = {
 }
 ```
 
-`render` 可以返回清理函数。面板收起或设置窗口关闭时，宿主会调用它，便于移除监听器或取消定时器。
+`render` 可以返回清理函数。设置弹窗关闭时，宿主会调用它，便于移除监听器或取消定时器。
 
 安装并启用插件后，打开它的「设置」，取消勾选「使用快速模型」并保存。重启 MoonBeam 后再次打开同一面板，确认选项仍为关闭。也可以参考已接入设置面板的 [月光伴读增强示例](https://github.com/yelle233/MoonBeam/tree/dev/examples/reading-companion-plugin)。
 
 ## 安装调试
 
 :::steps
-- **打包** | 将 `manifest.json`、`main.js`、`styles.css` 压缩为 `.zip`
-- **安装** | 「设置 → 插件市场 → 本地安装」选择压缩包
-- **启用** | 打开插件开关，点击 **保存** 生效
+- **打包** | 将 `manifest.json`、`main.js` 和使用的样式、封面一起压缩为 `.zip`
+- **安装** | 「设置 → 插件」中点击文件夹图标「本地安装 ZIP 插件」，选择压缩包
+- **启用** | 打开插件开关；如有设置面板，可点击条目上的设置图标
 :::
 
 ## 发布到插件市场
 
 索引仓库：[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)，无需向主仓库提交代码。
 
+社区插件可能存在稳定性或安全风险。即使经过官方审核，MoonBeam 也无法保证插件始终稳定运行或完全安全。安装前请查看来源和权限。
+
 :::steps
 - **发布仓库** | 推送到公开 GitHub 仓库，推荐在 Releases 附带 `.zip`
-- **直装自测** | 「社区市场」输入 `owner/repo`，点击 **仓库安装**
+- **直装自测** | 在「社区插件市场」点击 GitHub 图标，输入 `owner/repo` 后点击「仓库安装」
 - **提交收录** | 点击 **提交插件**，填写仓库地址
 - **自动上架** | 校验通过后自动发起 PR，合并后每 6 小时同步版本与下载地址
 :::
