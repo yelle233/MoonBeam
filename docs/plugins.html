@@ -158,6 +158,68 @@
   }
 }</code></pre></div>
 <p>完整示例见 <a href="https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin" target="_blank" rel="noopener noreferrer">reading-companion-plugin</a>。</p>
+<h2 id="为插件添加设置界面">为插件添加设置界面<a class="heading-anchor" href="#为插件添加设置界面" aria-label="锚点链接">#</a></h2>
+<p>在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示「设置」按钮。展开后，用户可以修改插件自己的参数。</p>
+<ol><li>在 <code>manifest.json</code> 的 <code>permissions</code> 中加入 <code>ui:panel</code>。下面的生词速查示例仍需要 <code>ui:popover</code> 和 <code>ai:chat</code>。</li><li>在 <code>onload(ctx)</code> 中调用 <code>ctx.registerPanel()</code>，将 <code>placement</code> 设为 <code>settings</code>。在 <code>render(container, host)</code> 中把表单控件插入 <code>container</code>。</li><li>用 <code>ctx.storage.get()</code> 读取当前插件的配置，用 <code>ctx.storage.set(data)</code> 保存整份配置。修改单个字段时，合并原配置，以保留其他字段。</li></ol>
+<p>下面的 <code>main.js</code> 为生词速查插件增加「使用快速模型」选项。首次使用时默认开启，保存后下一次速查会使用新的设置。</p>
+<div class="code-block"><div class="code-header"><span>js</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>module.exports = {
+  async onload(ctx) {
+    let config = await ctx.storage.get()
+
+    ctx.registerPanel({
+      id: 'lookup-settings',
+      title: '速查设置',
+      placement: 'settings',
+      render(container, host) {
+        const checkbox = document.createElement('input')
+        checkbox.type = 'checkbox'
+        checkbox.checked = config.useFastModel !== false
+        const label = document.createElement('label')
+        label.append(checkbox, ' 使用快速模型')
+
+        const save = document.createElement('button')
+        save.type = 'button'
+        save.className = 'btn-secondary btn-sm'
+        save.textContent = '保存插件设置'
+
+        const saveConfig = async () =&gt; {
+          save.disabled = true
+          checkbox.disabled = true
+          const nextConfig = { ...config, useFastModel: checkbox.checked }
+          try {
+            await ctx.storage.set(nextConfig)
+            config = nextConfig
+            host.showToast('已保存插件设置')
+          } catch {
+            host.showToast('保存失败，请重试')
+          } finally {
+            save.disabled = false
+            checkbox.disabled = false
+          }
+        }
+
+        save.addEventListener('click', saveConfig)
+        container.append(label, ' ', save)
+        return () =&gt; save.removeEventListener('click', saveConfig)
+      }
+    })
+
+    ctx.registerPopoverAction({
+      id: 'lookup',
+      label: '速查',
+      when: (input) =&gt; input.kind === 'text' &amp;&amp; input.quote.length &lt;= 80,
+      async onTrigger(input) {
+        const result = await ctx.ai.complete(
+          `请解释「${input.quote}」，并给出一条例句。`,
+          { useFastModel: config.useFastModel !== false }
+        )
+        return result.ok ? result.text || '' : result.error || '请检查模型设置'
+      }
+    })
+  }
+}</code></pre></div>
+<p><code>render</code> 可以返回清理函数。面板收起或设置窗口关闭时，宿主会调用它，便于移除监听器或取消定时器。</p>
+<p>安装并启用插件后，打开它的「设置」，取消勾选「使用快速模型」并保存。重启 MoonBeam 后再次打开同一面板，确认选项仍为关闭。也可以参考已接入设置面板的 <a href="https://github.com/yelle233/MoonBeam/tree/dev/examples/reading-companion-plugin" target="_blank" rel="noopener noreferrer">月光伴读增强示例</a>。</p>
 <h2 id="安装调试">安装调试<a class="heading-anchor" href="#安装调试" aria-label="锚点链接">#</a></h2>
 <ol class="steps"><li class="step-item"><div class="step-title">打包</div><p>将 <code>manifest.json</code>、<code>main.js</code>、<code>styles.css</code> 压缩为 <code>.zip</code></p></li><li class="step-item"><div class="step-title">安装</div><p>「设置 → 插件市场 → 本地安装」选择压缩包</p></li><li class="step-item"><div class="step-title">启用</div><p>打开插件开关，点击 <strong>保存</strong> 生效</p></li></ol>
 <h2 id="发布到插件市场">发布到插件市场<a class="heading-anchor" href="#发布到插件市场" aria-label="锚点链接">#</a></h2>
@@ -180,6 +242,7 @@
 <li class="toc-item toc-h3"><a href="#宿主能力">宿主能力</a></li>
 <li class="toc-item toc-h3"><a href="#主题变量">主题变量</a></li>
 <li class="toc-item toc-h2"><a href="#示例">示例</a></li>
+<li class="toc-item toc-h2"><a href="#为插件添加设置界面">为插件添加设置界面</a></li>
 <li class="toc-item toc-h2"><a href="#安装调试">安装调试</a></li>
 <li class="toc-item toc-h2"><a href="#发布到插件市场">发布到插件市场</a></li>
         </ul>

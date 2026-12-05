@@ -124,6 +124,79 @@ module.exports = {
 
 完整示例见 [reading-companion-plugin](https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin)。
 
+## 为插件添加设置界面
+
+在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示「设置」按钮。展开后，用户可以修改插件自己的参数。
+
+1. 在 `manifest.json` 的 `permissions` 中加入 `ui:panel`。下面的生词速查示例仍需要 `ui:popover` 和 `ai:chat`。
+2. 在 `onload(ctx)` 中调用 `ctx.registerPanel()`，将 `placement` 设为 `settings`。在 `render(container, host)` 中把表单控件插入 `container`。
+3. 用 `ctx.storage.get()` 读取当前插件的配置，用 `ctx.storage.set(data)` 保存整份配置。修改单个字段时，合并原配置，以保留其他字段。
+
+下面的 `main.js` 为生词速查插件增加「使用快速模型」选项。首次使用时默认开启，保存后下一次速查会使用新的设置。
+
+```js
+module.exports = {
+  async onload(ctx) {
+    let config = await ctx.storage.get()
+
+    ctx.registerPanel({
+      id: 'lookup-settings',
+      title: '速查设置',
+      placement: 'settings',
+      render(container, host) {
+        const checkbox = document.createElement('input')
+        checkbox.type = 'checkbox'
+        checkbox.checked = config.useFastModel !== false
+        const label = document.createElement('label')
+        label.append(checkbox, ' 使用快速模型')
+
+        const save = document.createElement('button')
+        save.type = 'button'
+        save.className = 'btn-secondary btn-sm'
+        save.textContent = '保存插件设置'
+
+        const saveConfig = async () => {
+          save.disabled = true
+          checkbox.disabled = true
+          const nextConfig = { ...config, useFastModel: checkbox.checked }
+          try {
+            await ctx.storage.set(nextConfig)
+            config = nextConfig
+            host.showToast('已保存插件设置')
+          } catch {
+            host.showToast('保存失败，请重试')
+          } finally {
+            save.disabled = false
+            checkbox.disabled = false
+          }
+        }
+
+        save.addEventListener('click', saveConfig)
+        container.append(label, ' ', save)
+        return () => save.removeEventListener('click', saveConfig)
+      }
+    })
+
+    ctx.registerPopoverAction({
+      id: 'lookup',
+      label: '速查',
+      when: (input) => input.kind === 'text' && input.quote.length <= 80,
+      async onTrigger(input) {
+        const result = await ctx.ai.complete(
+          `请解释「${input.quote}」，并给出一条例句。`,
+          { useFastModel: config.useFastModel !== false }
+        )
+        return result.ok ? result.text || '' : result.error || '请检查模型设置'
+      }
+    })
+  }
+}
+```
+
+`render` 可以返回清理函数。面板收起或设置窗口关闭时，宿主会调用它，便于移除监听器或取消定时器。
+
+安装并启用插件后，打开它的「设置」，取消勾选「使用快速模型」并保存。重启 MoonBeam 后再次打开同一面板，确认选项仍为关闭。也可以参考已接入设置面板的 [月光伴读增强示例](https://github.com/yelle233/MoonBeam/tree/dev/examples/reading-companion-plugin)。
+
 ## 安装调试
 
 :::steps
