@@ -21,7 +21,33 @@ export interface PopoverSelectionPayload {
   imagePath?: string
   imageDataUrl?: string
   flowCaptureBox?: { left: number; top: number; width: number; height: number }
+  textRange?: { range: Range; content: HTMLElement }
   rect: { left: number; top: number; right: number; bottom: number }
+}
+
+function getVisibleTextRect(range: Range, content: HTMLElement, stage: HTMLElement): PopoverSelectionPayload['rect'] | null {
+  if (range.collapsed || !content.isConnected || !content.contains(range.commonAncestorContainer)) return null
+  const viewport = stage.getBoundingClientRect()
+  const right = Math.min(window.innerWidth, viewport.left + stage.clientWidth)
+  const bottom = Math.min(window.innerHeight, viewport.top + stage.clientHeight)
+  let visible: PopoverSelectionPayload['rect'] | null = null
+
+  for (const rect of range.getClientRects()) {
+    const clipped = {
+      left: Math.max(0, viewport.left, rect.left),
+      top: Math.max(0, viewport.top, rect.top),
+      right: Math.min(right, rect.right),
+      bottom: Math.min(bottom, rect.bottom)
+    }
+    if (clipped.right <= clipped.left || clipped.bottom <= clipped.top) continue
+    visible = visible ? {
+      left: Math.min(visible.left, clipped.left),
+      top: Math.min(visible.top, clipped.top),
+      right: Math.max(visible.right, clipped.right),
+      bottom: Math.max(visible.bottom, clipped.bottom)
+    } : clipped
+  }
+  return visible
 }
 
 interface PopoverTurn {
@@ -84,10 +110,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   const [hlColor, setHlColor] = useState<HighlightColor>('amber')
   const [markStyle, setMarkStyle] = useState<NoteMarkStyle>(defaultMarkStyle)
   const [savedNotice, setSavedNotice] = useState(false)
-  const [pos, setPos] = useState<{ left: number; top: number }>({
-    left: selection.rect.left,
-    top: selection.rect.bottom + 8
-  })
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
 
   // Abort active stream if selection changes or unmounts
   useEffect(() => {
@@ -146,27 +169,51 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     }
   }, [turns, streamingReply])
 
-  // Clamp floating popover inside viewport bounds
   useLayoutEffect(() => {
     const el = popRef.current
     if (!el) return
-    const margin = 12
-    const box = el.getBoundingClientRect()
-    let left = selection.rect.left
-    let top = selection.rect.bottom + 8
+    const tracking = selection.textRange
+    const stage = tracking?.content.closest<HTMLElement>('.reader-stage')
+    let frame = 0
 
-    if (left + box.width > window.innerWidth - margin) {
-      left = Math.max(margin, window.innerWidth - box.width - margin)
+    const update = (): void => {
+      frame = 0
+      const rect = tracking && stage ? getVisibleTextRect(tracking.range, tracking.content, stage) : selection.rect
+      if (!rect) {
+        setPos(null)
+        return
+      }
+      const margin = 12
+      const width = el.offsetWidth
+      const height = el.offsetHeight
+      const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin))
+      const below = rect.bottom + 8
+      const above = rect.top - height - 8
+      const bottomLimit = window.innerHeight - height - margin
+      const top = below <= bottomLimit ? below : above >= margin ? above : Math.max(margin, bottomLimit)
+      setPos((current) => current?.left === left && current.top === top ? current : { left, top })
     }
-    if (left < margin) left = margin
 
-    if (top + box.height > window.innerHeight - margin) {
-      const above = selection.rect.top - box.height - 8
-      top = above >= margin ? above : Math.max(margin, window.innerHeight - box.height - margin)
+    const scheduleUpdate = (): void => {
+      if (!frame) frame = requestAnimationFrame(update)
     }
 
-    setPos({ left, top })
-  }, [selection, mode, turns, streamingReply, errorMsg, savedNotice])
+    update()
+    const resize = new ResizeObserver(scheduleUpdate)
+    resize.observe(el)
+    if (tracking && stage) {
+      resize.observe(tracking.content)
+      resize.observe(stage)
+      stage.addEventListener('scroll', scheduleUpdate, { passive: true })
+    }
+    window.addEventListener('resize', scheduleUpdate)
+    return () => {
+      resize.disconnect()
+      stage?.removeEventListener('scroll', scheduleUpdate)
+      window.removeEventListener('resize', scheduleUpdate)
+      cancelAnimationFrame(frame)
+    }
+  }, [selection])
 
   const stopActiveStream = (): void => {
     if (activeReqRef.current) {
@@ -396,7 +443,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     <div
       ref={popRef}
       className="selection-popover"
-      style={{ left: pos.left, top: pos.top }}
+      style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: 'hidden' }}
       onMouseDown={(e) => e.stopPropagation()}
     >
       <div className="popover-actions">

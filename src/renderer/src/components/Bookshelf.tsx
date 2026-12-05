@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { ArrowRight, BookOpen, Clock, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
+import { ArrowRight, BookOpen, CalendarDays, Clock, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
 import type { DocumentRecord } from '../../../shared/types'
 import type { AppearanceSettings } from './AppearanceControls'
 import { getPdfCover } from '../engine/bookCover'
 import { BookshelfControls, formatLabels } from './BookshelfControls'
 import type { BookshelfFilters } from './BookshelfControls'
+import { ReadingCalendar } from './ReadingCalendar'
 import { RenameDocumentDialog } from './RenameDocumentDialog'
 import '../styles/bookshelf.css'
 
 const shelfViews = [
   { id: 'all', label: '全部文档', icon: BookOpen },
   { id: 'reading', label: '最近阅读', icon: Clock },
-  { id: 'favorites', label: '收藏', icon: Heart }
+  { id: 'favorites', label: '收藏', icon: Heart },
+  { id: 'calendar', label: '阅读日历', icon: CalendarDays }
 ] as const
 
 export type BookshelfView = (typeof shelfViews)[number]['id']
@@ -287,6 +289,8 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc'> {
   sidebarExpanded: boolean
   filters: BookshelfFilters
   appearanceSettings: AppearanceSettings
+  readingRevision: number
+  onOpenReadingHistoryDocument: (docId: string) => void
   onViewChange: (view: BookshelfView) => void
   onFiltersChange: (filters: BookshelfFilters) => void
   onAppearanceChange: (patch: Partial<AppearanceSettings>) => void
@@ -335,6 +339,8 @@ export function Bookshelf({
   sidebarExpanded,
   filters,
   appearanceSettings,
+  readingRevision,
+  onOpenReadingHistoryDocument,
   onViewChange,
   onFiltersChange,
   onAppearanceChange,
@@ -350,8 +356,9 @@ export function Bookshelf({
 }: BookshelfProps) {
   const [query, setQuery] = useState('')
   const content = useRef<HTMLDivElement>(null)
+  const isCalendar = view === 'calendar'
   const titleQuery = query.trim().toLowerCase()
-  const visibleDocs = docs.filter((doc) => (
+  const visibleDocs = isCalendar ? [] : docs.filter((doc) => (
     (filters.format === 'all' || doc.format === filters.format) &&
     (view === 'all' || (view === 'reading' ? hasBeenOpened(doc) : doc.isFavorite))
   ))
@@ -376,7 +383,7 @@ export function Bookshelf({
     <main
       className={`bookshelf${sidebarExpanded ? ' is-sidebar-expanded' : ''}`}
       aria-labelledby="bookshelf-title"
-      aria-busy={loading}
+      aria-busy={!isCalendar && loading}
     >
       <aside className="shelf-sidebar" id="bookshelf-navigation">
         <nav className="shelf-nav" aria-label="书架视图">
@@ -409,19 +416,25 @@ export function Bookshelf({
 
       <div className="bookshelf-content" ref={content}>
         <div className="bookshelf-heading">
-          <h1 id="bookshelf-title" tabIndex={-1}>书架</h1>
-          <BookshelfControls
-            query={query}
-            filters={filters}
-            appearanceSettings={appearanceSettings}
-            onQueryChange={setQuery}
-            onFiltersChange={onFiltersChange}
-            onAppearanceChange={onAppearanceChange}
-            onImport={onImport}
-          />
+          <h1 id="bookshelf-title" tabIndex={-1}>{isCalendar ? viewTitle : '书架'}</h1>
+          {!isCalendar && (
+            <BookshelfControls
+              query={query}
+              filters={filters}
+              appearanceSettings={appearanceSettings}
+              onQueryChange={setQuery}
+              onFiltersChange={onFiltersChange}
+              onAppearanceChange={onAppearanceChange}
+              onImport={onImport}
+            />
+          )}
         </div>
 
-        {loading ? <p className="shelf-status" role="status">正在加载书架…</p> : docs.length === 0 ? (
+        {isCalendar ? (
+          <div className="shelf-calendar">
+            <ReadingCalendar visible revision={readingRevision} onOpenDocument={onOpenReadingHistoryDocument} showMonthSummary />
+          </div>
+        ) : loading ? <p className="shelf-status" role="status">正在加载书架…</p> : docs.length === 0 ? (
           <section className="shelf-empty" aria-labelledby="shelf-empty-title">
             <div className="shelf-empty-icon" aria-hidden="true"><LibraryBig size={32} strokeWidth={1.4} /></div>
             <h2 id="shelf-empty-title">书架还是空的</h2>

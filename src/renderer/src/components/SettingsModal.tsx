@@ -32,19 +32,23 @@ import type {
   CloseBehavior,
   ContributorInfo,
   CustomPrompts,
+  DocumentRecord,
   InstalledPluginRecord,
   MarketplacePluginEntry,
   ModelProviderProfile,
+  NoteRecord,
   PluginPermission,
   PluginUpdateCheckItem,
   SearchProvider,
   TestConnectionResult,
   UpdateCheckResult
 } from '../../../shared/types'
+import type { RegisteredPluginPanel } from '../engine/pluginRuntime'
 import { AppearanceControls } from './AppearanceControls'
 import type { AppearanceSettings } from './AppearanceControls'
 import { BrandLogo } from './BrandLogo'
 import { PluginMarketplaceModal } from './PluginMarketplaceModal'
+import { PluginPanel } from './PluginPanel'
 
 export type SettingsTab = 'model' | 'prompts' | 'appearance' | 'general' | 'plugins' | 'about'
 
@@ -54,6 +58,10 @@ interface SettingsModalProps {
   initialTab?: SettingsTab
   initialUpdateResult?: UpdateCheckResult | null
   pluginErrors?: Record<string, string>
+  pluginSettingsPanels?: RegisteredPluginPanel[]
+  activeDoc?: DocumentRecord | null
+  notes?: NoteRecord[]
+  onShowToast?: (message: string) => void
   onClose: () => void
   onSave: (patch: AppSettingsUpdate) => Promise<void>
   onPreviewChange?: (patch: Partial<AppearanceSettings> | null) => void
@@ -199,6 +207,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   initialTab,
   initialUpdateResult = null,
   pluginErrors = {},
+  pluginSettingsPanels = [],
+  activeDoc,
+  notes,
+  onShowToast,
   onClose,
   onSave,
   onPreviewChange,
@@ -248,6 +260,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult)
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginRecord[]>([])
+  const [expandedPluginSettingsId, setExpandedPluginSettingsId] = useState<string | null>(null)
   const [marketEntries, setMarketEntries] = useState<MarketplacePluginEntry[]>([])
   const [marketNotice, setMarketNotice] = useState<string | null>(null)
   const [loadingMarket, setLoadingMarket] = useState(false)
@@ -313,6 +326,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setVisionTestResult(null)
     setFetchModelsMsg(null)
     setPluginOpMsg(null)
+    setExpandedPluginSettingsId(null)
     setPluginUpdateMap({})
     setCheckingPluginIds({})
     setPendingPluginUpdate(null)
@@ -648,6 +662,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }
 
   const handleTogglePlugin = async (pluginId: string, nextEnabled: boolean): Promise<void> => {
+    if (!nextEnabled) setExpandedPluginSettingsId((current) => current === pluginId ? null : current)
     setInstalledPlugins((prev) =>
       prev.map((p) => (p.manifest.id === pluginId ? { ...p, enabled: nextEnabled } : p))
     )
@@ -667,6 +682,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const nextList = await window.api.uninstallPlugin(pluginId)
       setInstalledPlugins(nextList)
+      setExpandedPluginSettingsId((current) => current === pluginId ? null : current)
       handleUpdateItem(pluginId, null)
       await onPluginsChanged?.()
       setPluginOpMsg({ ok: true, text: '已卸载插件' })
@@ -1643,6 +1659,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ) : (
                   filteredInstalled
                     .map((p) => {
+                      const settingsPanels = p.enabled && !pluginErrors[p.manifest.id]
+                        ? pluginSettingsPanels.filter((panel) => panel.pluginId === p.manifest.id)
+                        : []
+                      const settingsExpanded = expandedPluginSettingsId === p.manifest.id
+                      const settingsPanelId = `plugin-settings-${p.manifest.id}`
                       const updateInfo = pluginUpdateMap[p.manifest.id]
                       const marketMatch = marketEntries.find((entry) => entry.id === p.manifest.id)
                       const homepageUrl = resolvePluginHomepageUrl({
@@ -1687,6 +1708,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               </div>
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                              {settingsPanels.length > 0 && (
+                                <button
+                                  type="button"
+                                  className="btn-secondary btn-sm"
+                                  aria-label={`${p.manifest.name}设置`}
+                                  aria-controls={settingsPanelId}
+                                  aria-expanded={settingsExpanded}
+                                  onClick={() => setExpandedPluginSettingsId(settingsExpanded ? null : p.manifest.id)}
+                                >
+                                  设置
+                                </button>
+                              )}
                               {homepageUrl && (
                                 <button
                                   type="button"
@@ -1758,6 +1791,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           {pluginErrors[p.manifest.id] && (
                             <div style={{ fontSize: 13, color: 'var(--danger)' }}>
                               加载失败：{pluginErrors[p.manifest.id]}
+                            </div>
+                          )}
+                          {settingsPanels.length > 0 && (
+                            <div id={settingsPanelId} hidden={!settingsExpanded}>
+                              {settingsExpanded && settingsPanels.map((panel) => (
+                                <section key={panel.id} className="plugin-settings-panel">
+                                  <h3>{panel.title}</h3>
+                                  <PluginPanel panel={panel} activeDoc={activeDoc} notes={notes} onShowToast={onShowToast} />
+                                </section>
+                              ))}
                             </div>
                           )}
                         </div>

@@ -1,23 +1,21 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent, ReactNode } from 'react'
 import { CalendarDays, ChevronDown, FolderTree } from 'lucide-react'
-import { useReadingHistory } from '../engine/useReadingHistory'
 import { getReaderDockSizes } from '../engine/workspaceLayout'
 import { ReadingCalendar } from './ReadingCalendar'
 
 interface ReaderDockProps {
   open: boolean
   outline: ReactNode
-  docId: string
+  readingRevision: number
   share: number | null
   onShareChange: (share: number | null) => void
   onOpenDocument: (docId: string) => void
 }
 
-export function ReaderDock({ open, outline, docId, share, onShareChange, onOpenDocument }: ReaderDockProps): React.JSX.Element {
+export function ReaderDock({ open, outline, readingRevision, share, onShareChange, onOpenDocument }: ReaderDockProps): React.JSX.Element {
   const [active, setActive] = useState<'outline' | 'calendar'>('outline')
   const [collapsed, setCollapsed] = useState(false)
-  const readingRevision = useReadingHistory(docId)
   const dockRef = useRef<HTMLElement>(null)
   const dragRef = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(null)
   const [availableHeight, setAvailableHeight] = useState(0)

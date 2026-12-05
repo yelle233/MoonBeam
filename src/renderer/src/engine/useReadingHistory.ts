@@ -4,10 +4,11 @@ import { ReadingClock } from './readingClock'
 const FLUSH_MS = 10_000
 const ACTIVITY_EVENTS = ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touchstart'] as const
 
-export function useReadingHistory(docId: string): number {
+export function useReadingHistory(docId: string | null): number {
   const [revision, setRevision] = useState(0)
 
   useEffect(() => {
+    if (docId === null) return
     const clock = new ReadingClock(Date.now())
 
     const persist = (interval: ReturnType<ReadingClock['tick']>): void => {

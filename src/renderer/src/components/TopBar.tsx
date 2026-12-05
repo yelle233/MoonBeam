@@ -347,7 +347,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               title="最小化"
               aria-label="最小化"
             >
-              <Minus size={14} />
+              <Minus size={18} />
             </button>
             <button
               className="window-ctrl-btn maximize"
@@ -355,7 +355,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               title={isMaximized ? '向下还原' : '最大化'}
               aria-label={isMaximized ? '向下还原' : '最大化'}
             >
-              {isMaximized ? <Copy size={12} /> : <Square size={12} />}
+              {isMaximized ? <Copy size={14} /> : <Square size={14} />}
             </button>
             <button
               className="window-ctrl-btn close"
@@ -363,7 +363,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               title="关闭"
               aria-label="关闭"
             >
-              <X size={14} />
+              <X size={18} />
             </button>
           </div>
         )}

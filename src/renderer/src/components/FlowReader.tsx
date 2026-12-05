@@ -1014,6 +1014,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       anchor: built.anchor,
       surroundingTranslate: extractSurroundingContext(chunks, built.quote, 'translate'),
       surroundingExplain: extractSurroundingContext(chunks, built.quote, 'explain'),
+      textRange: { range: range.cloneRange(), content: container },
       rect: { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
     })
   }

@@ -465,6 +465,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
       },
       surroundingTranslate: extractSurroundingContext(chunks, quote, 'translate', meta.pageNumber),
       surroundingExplain: extractSurroundingContext(chunks, quote, 'explain', meta.pageNumber),
+      textRange: { range: range.cloneRange(), content: textLayerEl },
       rect: {
         left: bounding.left,
         top: bounding.top,
