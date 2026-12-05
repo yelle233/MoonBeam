@@ -7,7 +7,7 @@ export interface PageInputs {
 }
 export interface SiteDocState {
   id: string; path: string; title: string; filePath: string | null; hash: string | null
-  parent: string | null; order: number; removed: number; inputs: string | null
+  order: number; removed: number; inputs: string | null
 }
 export interface PageChange {
   id: string; path: string; title: string; order: number; inputs: PageInputs

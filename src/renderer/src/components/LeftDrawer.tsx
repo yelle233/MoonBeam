@@ -7,7 +7,8 @@ interface LeftDrawerProps {
   open: boolean
   docs: DocumentRecord[]
   site?: DocSite
-  onOpenPage: (id: string) => void
+  siteFragment: string
+  onOpenPage: (id: string, fragment?: string) => void
   activeDoc: DocumentRecord | null
   onSelectDoc: (doc: DocumentRecord) => void
   onImport: () => void
@@ -30,7 +31,7 @@ function formatRelativeTime(ts: number): string {
 export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   open,
   docs,
-  activeDoc, site, onOpenPage,
+  activeDoc, site, siteFragment, onOpenPage,
   onSelectDoc,
   onImport,
   onDeleteDoc,
@@ -40,7 +41,9 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   const [docScope, setDocScope] = useState<'all' | 'recent' | 'favorites'>('all')
 
   if (activeDoc?.siteId) return <aside className={`drawer drawer-left ${open ? '' : 'collapsed'}`} inert={!open}>
-    {open && <SiteNavigation key={`${activeDoc.siteId}:${site?.revision}:${site?.readyCount}`} title={site?.title ?? '站点目录'} siteId={activeDoc.siteId} current={activeDoc.id} onOpen={onOpenPage} />}
+    {open && <SiteNavigation key={`${activeDoc.siteId}:${site?.revision}`} siteId={activeDoc.siteId}
+      title={site?.title ?? '站点目录'} readyCount={site?.readyCount ?? 0}
+      current={activeDoc.id} fragment={siteFragment} onOpen={onOpenPage} />}
   </aside>
 
   const getOpenedRank = (d: DocumentRecord): number =>

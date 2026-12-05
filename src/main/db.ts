@@ -1,4 +1,4 @@
-import type { NavPosition } from './sites/siteNavigation'
+import type { NavEntry, NavPosition } from './sites/siteNavigation'
 import type { PageChange, PageInputs, SiteDocState } from './sites/snapshot'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -377,10 +377,18 @@ export class LibraryDatabase {
         `)
       }
       if (this.db.prepare('PRAGMA user_version').get()?.user_version === 2) {
-        this.db.exec(`ALTER TABLE documents ADD COLUMN nav_parent TEXT;
-          CREATE INDEX idx_site_nav ON documents(site_id, nav_parent, nav_order) WHERE NOT source_removed;
-          CREATE INDEX idx_site_order ON documents(site_id, nav_order) WHERE NOT source_removed;
+        this.db.exec(`CREATE INDEX idx_site_order ON documents(site_id, nav_order) WHERE NOT source_removed;
           PRAGMA user_version = 3;`)
+      }
+      if (this.db.prepare('PRAGMA user_version').get()?.user_version === 3) {
+        this.db.exec(`CREATE TABLE site_nav_nodes (
+          site_id TEXT NOT NULL REFERENCES doc_sites(id) ON DELETE CASCADE,
+          node_key INTEGER NOT NULL, parent_key INTEGER, title TEXT,
+          doc_id TEXT REFERENCES documents(id) ON DELETE CASCADE, fragment TEXT NOT NULL,
+          PRIMARY KEY(site_id, node_key));
+          CREATE INDEX idx_site_nav_children ON site_nav_nodes(site_id, parent_key, node_key);
+          CREATE INDEX idx_site_nav_target ON site_nav_nodes(site_id, doc_id, fragment);
+          PRAGMA user_version = 4;`)
       }
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)')
       this.db.exec('COMMIT')
@@ -428,11 +436,36 @@ export class LibraryDatabase {
       }))
   }
 
-  siteNavChildren(siteId: string, parent: string | null): SiteNavNode[] {
-    return this.db.prepare(`SELECT d.id, d.site_path AS path, d.title, d.file_path IS NOT NULL AS ready,
-      EXISTS(SELECT 1 FROM documents c WHERE c.site_id = d.site_id AND c.nav_parent = d.site_path AND NOT c.source_removed) AS children
-      FROM documents d WHERE d.site_id = ? AND d.nav_parent IS ? AND NOT d.source_removed ORDER BY d.nav_order`)
-      .all(siteId, parent).map(r => ({ id: String(r.id), path: String(r.path), title: String(r.title), ready: !!r.ready, children: !!r.children }))
+  siteNavChildren(siteId: string, parent: number | null): SiteNavNode[] {
+    return this.db.prepare(`SELECT n.node_key AS key, COALESCE(n.title,d.title) AS title, n.doc_id AS docId, n.fragment,
+      d.file_path IS NOT NULL AS ready, EXISTS(SELECT 1 FROM site_nav_nodes c WHERE c.site_id=n.site_id AND c.parent_key=n.node_key) AS children
+      FROM site_nav_nodes n LEFT JOIN documents d ON d.id=n.doc_id WHERE n.site_id=? AND n.parent_key IS ?
+      ORDER BY CASE WHEN n.title IS NULL THEN d.nav_order ELSE n.node_key END`)
+      .all(siteId, parent).map(r => ({ key: Number(r.key), title: String(r.title), docId: r.docId as string | null,
+        fragment: String(r.fragment), ready: !!r.ready, children: !!r.children }))
+  }
+
+  siteNavTrail(siteId: string, docId: string, fragment: string): number[] {
+    // Prefer the requested anchor, then the document's page entry. Aliases do not
+    // select multiple rows: the reader uses the first unless the user picked one.
+    return this.db.prepare(`WITH RECURSIVE target AS (
+      SELECT node_key, parent_key FROM site_nav_nodes WHERE site_id=? AND doc_id=? AND fragment IN (?, '')
+      ORDER BY (fragment=?) DESC, node_key LIMIT 1), trail(k,p,depth) AS (
+      SELECT node_key,parent_key,0 FROM target UNION ALL
+      SELECT n.node_key,n.parent_key,t.depth+1 FROM trail t JOIN site_nav_nodes n ON n.site_id=? AND n.node_key=t.p)
+      SELECT k FROM trail ORDER BY depth DESC`).all(siteId, docId, fragment, fragment, siteId).map(r => Number(r.k))
+  }
+
+  siteNavEntries(siteId: string): NavEntry[] {
+    return this.db.prepare(`SELECT n.node_key AS key, n.parent_key AS parent, n.title, d.site_path AS path, n.fragment
+      FROM site_nav_nodes n LEFT JOIN documents d ON d.id=n.doc_id WHERE n.site_id=? ORDER BY n.node_key`)
+      .all(siteId) as unknown as NavEntry[]
+  }
+
+  private replaceSiteNav(siteId: string, entries: NavEntry[], byPath: Map<string, string>) {
+    this.db.prepare('DELETE FROM site_nav_nodes WHERE site_id=?').run(siteId)
+    const add = this.db.prepare('INSERT INTO site_nav_nodes(site_id,node_key,parent_key,title,doc_id,fragment) VALUES(?,?,?,?,?,?)')
+    for (const n of entries) add.run(siteId, n.key, n.parent, n.title, n.path === null ? null : byPath.get(n.path)!, n.fragment)
   }
 
   siteNeighbors(id: string) {
@@ -443,8 +476,8 @@ export class LibraryDatabase {
   }
 
   private writeNavigation(siteId: string, positions: NavPosition[]) {
-    const set = this.db.prepare('UPDATE documents SET nav_order = ?, nav_parent = ? WHERE site_id = ? AND site_path = ?')
-    for (const p of positions) set.run(p.order, p.parent, siteId, p.path)
+    const set = this.db.prepare('UPDATE documents SET nav_order = ? WHERE site_id = ? AND site_path = ?')
+    for (const p of positions) set.run(p.order, siteId, p.path)
   }
 
   setInitialNavigation(siteId: string, positions: NavPosition[]) {
@@ -458,13 +491,13 @@ export class LibraryDatabase {
       .get(siteId) as { root: string; title: string; revision: number } | undefined
     if (!site) throw new Error('文档站不存在')
     const pages = this.db.prepare(`SELECT id, site_path AS path, file_path AS filePath, file_hash AS hash, title,
-      nav_parent AS parent, nav_order AS "order", site_inputs AS inputs, source_removed AS removed FROM documents WHERE site_id = ?`)
+      nav_order AS "order", site_inputs AS inputs, source_removed AS removed FROM documents WHERE site_id = ?`)
       .all(siteId) as unknown as SiteDocState[]
     return { ...site, pages }
   }
 
   // Load staged blocks a page at a time: a large update must not keep an entire site in JS memory.
-  publishSiteDelta(siteId: string, revision: number, title: string, changes: PageChange[], missing: string[], loadChunks: (docId: string) => DocChunkInput[], checkCancel: () => void, nav: NavPosition[]): void {
+  publishSiteDelta(siteId: string, revision: number, title: string, changes: PageChange[], missing: string[], loadChunks: (docId: string) => DocChunkInput[], checkCancel: () => void, nav: NavPosition[], entries?: NavEntry[]): void {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       if (!this.db.prepare('UPDATE doc_sites SET title = ?, revision = revision + 1 WHERE id = ? AND revision = ?')
@@ -483,6 +516,7 @@ export class LibraryDatabase {
         if (page.content) this.writeChunks(page.id, loadChunks(page.id))
       }
       this.writeNavigation(siteId, nav)
+      if (entries) this.replaceSiteNav(siteId, entries, new Map(this.listSitePages(siteId).map(p => [p.path, p.id])))
       // Inspect user data under the publishing write lock, not while enumerating files.
       // Keep page-owned chat sessions too until the site-level chat migration lands.
       const drop = this.db.prepare(`DELETE FROM documents WHERE id = ? AND site_id = ?
@@ -496,7 +530,7 @@ export class LibraryDatabase {
   }
 
   // Reserve IDs before extracting any links. A NULL archive path is a pending page.
-  beginSite(root: string, title: string, profile: string, pages: { path: string; title: string }[]): string {
+  beginSite(root: string, title: string, profile: string, pages: { path: string; title: string }[], entries: NavEntry[]): string {
     const existing = this.db.prepare('SELECT id FROM doc_sites WHERE source_root = ?').get(root)
     if (existing) return String(existing.id)
     const siteId = crypto.randomUUID()
@@ -508,6 +542,7 @@ export class LibraryDatabase {
       const reserve = this.db.prepare(`INSERT INTO documents
         (id, site_id, site_path, nav_order, title, format, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'html', ?, ?)`)
       pages.forEach((page, i) => reserve.run(crypto.randomUUID(), siteId, page.path, i, page.title, now, now))
+      this.replaceSiteNav(siteId, entries, new Map(this.listSitePages(siteId).map(p => [p.path, p.id])))
       this.db.exec('COMMIT')
       return siteId
     } catch (error) {

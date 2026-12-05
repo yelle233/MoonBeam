@@ -261,7 +261,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
   ipcMain.handle('site:list', () => db.listDocSites())
   ipcMain.handle('site:pages', (_e, siteId: string) => db.listSitePages(siteId))
-  ipcMain.handle('site:nav-children', (_e, siteId: string, parent: string | null) => db.siteNavChildren(siteId, parent))
+  ipcMain.handle('site:nav-trail', (_e, siteId: string, docId: string, fragment: string) => db.siteNavTrail(siteId, docId, fragment))
+  ipcMain.handle('site:nav-children', (_e, siteId: string, parent: number | null) => db.siteNavChildren(siteId, parent))
   ipcMain.handle('site:neighbors', (_e, id: string) => db.siteNeighbors(id))
   ipcMain.handle('site:import-url', ({ sender }, url: string, requestId?: string) => {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) throw new Error('请输入 HTTP(S) 文档站地址')

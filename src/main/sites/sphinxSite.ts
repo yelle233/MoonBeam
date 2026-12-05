@@ -150,7 +150,7 @@ async function extractPage(source: SiteSource, page: { path: string }, byPath: M
 /** Import or resume the initial snapshot; never overwrite already published pages. */
 export async function importSphinxSite(source: SiteSource, archiveRoot: string, db: LibraryDatabase, progress?: (site: DocSite) => void, activity?: ReportActivity) {
   const { paths, siteTitle, tree, entry } = await readSite(source, undefined, activity)
-  const siteId = db.beginSite(source.root, siteTitle, profile.id, [...paths].map(p => ({ path: p, title: p })))
+  const siteId = db.beginSite(source.root, siteTitle, profile.id, [...paths].map(p => ({ path: p, title: p })), tree)
   const pages = db.listSitePages(siteId)
   const byPath = new Map(pages.map(page => [page.path, page.id]))
   const assetDir = `site-${siteId}-assets`
@@ -175,7 +175,7 @@ export async function importSphinxSite(source: SiteSource, archiveRoot: string, 
       db.publishInitialPage(page.id, filePath, createHash('sha256').update(html).digest('hex'), chunks, title, inputs)
     } finally { await fs.rm(temp, { force: true }) }
     readyCount++
-    if (readyCount === pages.length || Date.now() - lastEvent > 250) {
+    if (readyCount < pages.length && Date.now() - lastEvent > 250) {
       report()
       lastEvent = Date.now()
     }
@@ -183,7 +183,7 @@ export async function importSphinxSite(source: SiteSource, archiveRoot: string, 
   if (!wasComplete) {
     activity?.({ phase: 'navigation', ready: readyCount, total: pages.length })
     const next = new Map(db.siteSnapshot(siteId).pages.map(p => [p.path, p.inputs && JSON.parse(p.inputs).next]))
-    db.setInitialNavigation(siteId, pageNavigation(new Set(byPath.keys()), tree, next))
+    db.setInitialNavigation(siteId, pageNavigation(new Set(byPath.keys()), db.siteNavEntries(siteId), next))
     report()
   }
   return siteId
@@ -254,13 +254,14 @@ export async function resyncSphinxSite(siteId: string, archiveRoot: string, db: 
     const changedPaths = new Set(changes.map(p => p.path))
     const nav = pageNavigation(paths, tree, next).filter(n => {
       const old = existing.get(n.path)
-      return changedPaths.has(n.path) || old?.order !== n.order || old.parent !== n.parent
+      return changedPaths.has(n.path) || old?.order !== n.order
     })
-    if (changes.length || missing.length || nav.length || previous.title !== siteTitle) {
+    const treeChanged = JSON.stringify(tree) !== JSON.stringify(db.siteNavEntries(siteId))
+    if (changes.length || missing.length || nav.length || treeChanged || previous.title !== siteTitle) {
       await stage.promote([...retired], checkCancel)
       checkCancel()
       db.publishSiteDelta(siteId, previous.revision, siteTitle, changes, missing.map(p => p.id),
-        id => JSON.parse(readFileSync(path.join(stage.dir, `${id}.chunks.json`), 'utf8')), checkCancel, nav)
+        id => JSON.parse(readFileSync(path.join(stage.dir, `${id}.chunks.json`), 'utf8')), checkCancel, nav, treeChanged ? tree : undefined)
     }
     return siteId
   } finally { await stage.finish() }

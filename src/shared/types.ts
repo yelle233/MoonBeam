@@ -133,7 +133,14 @@ export interface SitePage {
   ready: boolean
 }
 
-export interface SiteNavNode extends SitePage { children: boolean }
+export interface SiteNavNode {
+  key: number
+  title: string
+  docId: string | null
+  fragment: string
+  ready: boolean
+  children: boolean
+}
 export interface SiteNeighbors { previous: Pick<SitePage, 'id' | 'title'> | null; next: Pick<SitePage, 'id' | 'title'> | null }
 
 export interface DocumentRecord {
@@ -487,7 +494,8 @@ export interface BanduApi {
   listSitePages: (siteId: string) => Promise<SitePage[]>
   resyncSite: (id: string) => Promise<DocSite>
   cancelSiteSync: (id: string) => Promise<void>
-  listSiteNavChildren: (siteId: string, parent: string | null) => Promise<SiteNavNode[]>
+  listSiteNavTrail: (siteId: string, docId: string, fragment: string) => Promise<number[]>
+  listSiteNavChildren: (siteId: string, parent: number | null) => Promise<SiteNavNode[]>
   getSiteNeighbors: (id: string) => Promise<SiteNeighbors>
   importSiteUrl: (url: string, onActivity?: (activity: SiteImportActivity) => void) => Promise<DocSite>
   getDocument: (id: string) => Promise<DocumentRecord | null>

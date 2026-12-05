@@ -25,6 +25,7 @@ const api: BanduApi = {
   listSitePages: (id) => ipcRenderer.invoke('site:pages', id),
   resyncSite: (id) => ipcRenderer.invoke('site:resync', id),
   cancelSiteSync: (id) => ipcRenderer.invoke('site:cancel', id),
+  listSiteNavTrail: (id, docId, fragment) => ipcRenderer.invoke('site:nav-trail', id, docId, fragment),
   listSiteNavChildren: (id, parent) => ipcRenderer.invoke('site:nav-children', id, parent),
   getSiteNeighbors: id => ipcRenderer.invoke('site:neighbors', id),
   importSiteUrl: async (url, onActivity) => {

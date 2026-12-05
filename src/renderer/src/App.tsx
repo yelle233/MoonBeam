@@ -1258,7 +1258,11 @@ export const App: React.FC = () => {
         >
           <LeftDrawer
             site={activeDoc?.siteId ? sites.find(s => s.id === activeDoc.siteId) : undefined}
-            onOpenPage={openReadingHistoryDocument}
+            siteFragment={tocJumpTarget?.headingId.startsWith('site-anchor-') ? tocJumpTarget.headingId.slice('site-anchor-'.length) : ''}
+            onOpenPage={(docId, fragment) => {
+              if (!fragment) setTocJumpTarget(null)
+              void handleOpenLinkedDoc({ docId, headingTarget: fragment ? `site-anchor-${fragment}` : undefined })
+            }}
             open={leftOpen}
             docs={docs}
             activeDoc={activeDoc}
