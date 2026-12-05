@@ -1,9 +1,8 @@
 import { createHash } from "node:crypto";
-import dns from "node:dns";
 import fs from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
-import { BlockList, isIP } from "node:net";
+import { createSiteConnection, type ProxyResolver } from "./siteConnection";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -101,44 +100,8 @@ export async function localSiteSource(directory: string): Promise<SiteSource> {
   };
 }
 
-const reserved = new BlockList();
-for (const [ip, bits] of [
-  ["0.0.0.0", 8],
-  ["10.0.0.0", 8],
-  ["100.64.0.0", 10],
-  ["127.0.0.0", 8],
-  ["169.254.0.0", 16],
-  ["172.16.0.0", 12],
-  ["192.0.0.0", 24],
-  ["192.0.2.0", 24],
-  ["192.88.99.0", 24],
-  ["192.168.0.0", 16],
-  ["198.18.0.0", 15],
-  ["198.51.100.0", 24],
-  ["203.0.113.0", 24],
-  ["224.0.0.0", 4],
-  ["240.0.0.0", 4],
-] as const)
-  reserved.addSubnet(ip, bits, "ipv4");
-const globalV6 = new BlockList();
-globalV6.addSubnet("2000::", 3, "ipv6");
-for (const [ip, bits] of [
-  ["2001::", 23],
-  ["2001:db8::", 32],
-  ["2002::", 16],
-  ["3fff::", 20],
-] as const)
-  reserved.addSubnet(ip, bits, "ipv6");
-function publicIP(ip: string) {
-  return isIP(ip) === 4
-    ? !reserved.check(ip, "ipv4")
-    : isIP(ip) === 6 &&
-        globalV6.check(ip, "ipv6") &&
-        !reserved.check(ip, "ipv6");
-}
-const denied = () => new Error("文档站只允许访问公网地址");
 const maxBytes = 32 * 1024 * 1024;
-export function httpSiteSource(input: string): SiteSource {
+export function httpSiteSource(input: string, resolveProxy?: ProxyResolver): SiteSource {
   const root = new URL(input);
   if (
     !["http:", "https:"].includes(root.protocol) ||
@@ -152,6 +115,7 @@ export function httpSiteSource(input: string): SiteSource {
   root.pathname = root.pathname
     .replace(/[^/]+\.html?$/i, "")
     .replace(/\/?$/, "/");
+  const connection = createSiteConnection(root, resolveProxy);
   let nextRequest = 0;
   async function request(
     relative: string,
@@ -164,8 +128,6 @@ export function httpSiteSource(input: string): SiteSource {
       : null;
     for (let hop = 0; hop <= 5; hop++) {
       if (!inScope(root, url)) throw new Error("请求超出文档站来源或路径范围");
-      const host = url.hostname.replace(/^\[|\]$/g, "");
-      if (isIP(host) && !publicIP(host)) throw denied();
       // All callers await each request: at most one connection, with a minimum gap between starts.
       if (Date.now() < nextRequest) await delay(nextRequest - Date.now());
       nextRequest = Date.now() + 100;
@@ -176,32 +138,12 @@ export function httpSiteSource(input: string): SiteSource {
         if (notModified[1] === "date")
           headers["If-Modified-Since"] = notModified[2];
       }
+      const signal = AbortSignal.timeout(30_000);
+      const options = await connection(url, signal);
       const res = await new Promise<http.IncomingMessage>((ok, fail) => {
-        const req = (url.protocol === "https:" ? https : http).request(
-          url,
-          {
-            method,
-            headers,
-            agent: false,
-            signal: AbortSignal.timeout(30_000),
-            // Resolve once per connection, then give that exact checked address to the socket.
-            lookup(name, options, callback) {
-              dns.lookup(name, { all: true }, (error, rows) => {
-                if (
-                  error ||
-                  !rows.length ||
-                  rows.some((r) => !publicIP(r.address))
-                ) {
-                  callback(error ?? denied(), "", 0);
-                  return;
-                }
-                if (options.all) callback(null, rows);
-                else callback(null, rows[0].address, rows[0].family);
-              });
-            },
-          },
-          ok,
-        );
+        const req = (url.protocol === "https:" ? https : http).request(url, {
+          ...options, method, signal, headers: { ...headers, host: url.host },
+        }, ok);
         req.once("error", fail);
         req.end();
       });

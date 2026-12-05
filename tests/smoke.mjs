@@ -3158,3 +3158,38 @@ test('Docsite: URL and directory sources produce the same offline links, navigat
     assert.notEqual(snapshot(remoteId)[0][1], before[0][1]); assert.ok(requests.some(([method,p]) => method === 'GET' && p === '_images/diagram.svg'))
   } finally { db?.close(); await server.close(); fs.rmSync(temp, { recursive: true, force: true }) }
 })
+
+test('Docsite: explicitly selected LAN origins, redirects and proxied DNS stay scoped', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  try {
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { createSiteConnection } = await vite.ssrLoadModule('/src/main/sites/siteConnection.ts')
+    const http = (await import('node:http')).default, https = (await import('node:https')).default
+    const dns = (await import('node:dns')).default, { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+    const routes = [], calls = []; let location
+    t.mock.method(http, 'request', (url, opts, cb) => {
+      calls.push(url.href); assert.equal(opts.headers.host, url.host)
+      const req = new EventEmitter(); req.end = () => cb(Object.assign(Readable.from([Buffer.from('page')]), location ? { statusCode:302, headers:{ location } } : { statusCode:200, headers:{} })); return req
+    })
+    const direct = async u => { routes.push(u); return 'DIRECT' }
+    for (const origin of ['http://192.168.5.10:8080/', 'http://10.0.2.7/', 'http://172.31.2.4/', 'http://[fd00::4]/']) {
+      const src = httpSiteSource(origin + 'docs/', direct)
+      assert.equal((await src.read('index.html')).bytes.toString(), 'page')
+      assert.equal(src.resolve('index.html', 'http://192.168.99.8/image.png'), null)
+    }
+    location = 'http://192.168.5.10:9000/other'; const src = httpSiteSource('http://192.168.5.10:8080/docs/', direct)
+    await assert.rejects(src.read('index.html'), /范围/); assert.equal(calls.length, 5); assert.deepEqual(calls,routes)
+    for (const addr of ['169.254.169.254','127.0.0.1','[::1]','198.18.0.2']) await assert.rejects(httpSiteSource(`http://${addr}/`, direct).read('index.html'), /公网|局域网/)
+    let answer = '10.0.0.3', resolved = 0
+    t.mock.method(dns.promises, 'lookup', async () => [{ address:answer, family:4 }])
+    t.mock.method(https, 'get', (url, opts, cb) => {
+      resolved++; assert.equal(new URL(url).hostname,'8.8.8.8'); assert.equal(opts.servername,'dns.google'); assert.equal(opts.headers.host,'dns.google')
+      const res = Object.assign(Readable.from([JSON.stringify({ Status:0, Answer:[{ type:1, data:'93.184.215.14' }] })]), { statusCode:200 }); cb(res); return new EventEmitter()
+    })
+    const url = new URL('https://docs.example/v1/index.html'), connect = createSiteConnection(url, async ()=>'PROXY 127.0.0.1:7897')
+    await assert.rejects(connect(url, AbortSignal.timeout(1000)), /公网|局域网/); assert.equal(resolved,0)
+    answer = '198.18.1.15'; const opt = await connect(url, AbortSignal.timeout(1000))
+    assert.equal(opt.hostname, '93.184.215.14'); assert.equal(opt.servername, url.hostname)
+    assert.equal((await connect(new URL('image.png',url),AbortSignal.timeout(1000))).hostname,opt.hostname); assert.equal(resolved,1)
+  } finally { await vite.close() }
+})

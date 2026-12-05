@@ -1,6 +1,7 @@
 /// <reference types="electron-vite/node" />
 import createWorker from "./importWorker?nodeWorker";
 import type { DocSite } from "../../shared/types";
+import type { ProxyResolver } from "./siteConnection";
 import type { AppPaths } from "../paths";
 
 // A single writer prepares archives; rendering and user notes continue on the main connection.
@@ -12,6 +13,7 @@ function enqueue(
     | { directory: string }
     | { url: string }
     | { siteId: string; cancel: SharedArrayBuffer },
+  resolveProxy: ProxyResolver,
   progress?: (site: DocSite) => void,
 ) {
   const result = pending.then(
@@ -25,7 +27,12 @@ function enqueue(
           },
         });
         worker.on("message", (msg) => {
-          if (msg.progress) progress?.(msg.progress);
+          if (msg.resolveProxy) {
+            void resolveProxy(msg.resolveProxy).then(
+              route => worker.postMessage({ route }),
+              error => worker.postMessage({ error: String(error) }),
+            );
+          } else if (msg.progress) progress?.(msg.progress);
           else if (msg.id) resolve(msg.id);
           else reject(new Error(msg.error));
         });
@@ -43,15 +50,16 @@ export function importSiteSource(
   source: { directory: string } | { url: string },
   paths: AppPaths,
   progress: (site: DocSite) => void,
+  resolveProxy: ProxyResolver,
 ) {
-  return enqueue(paths, source, progress);
+  return enqueue(paths, source, resolveProxy, progress);
 }
-export async function resyncSite(siteId: string, paths: AppPaths) {
+export async function resyncSite(siteId: string, paths: AppPaths, resolveProxy: ProxyResolver) {
   if (syncs.has(siteId)) throw new Error("该站点正在同步");
   const cancel = new SharedArrayBuffer(4);
   syncs.set(siteId, new Int32Array(cancel));
   try {
-    return await enqueue(paths, { siteId, cancel });
+    return await enqueue(paths, { siteId, cancel }, resolveProxy);
   } finally {
     syncs.delete(siteId);
   }

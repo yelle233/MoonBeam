@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, session, shell } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type {
   AppSettingsUpdate,
@@ -238,17 +238,18 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     onCloseBehaviorChanged
   } = deps
 
+  const resolveSiteProxy = (url: string) => session.defaultSession.resolveProxy(url)
   async function importSite(source: { directory: string } | { url: string }) {
     const { importSiteSource } = await import('./sites/siteTasks')
     const id = await importSiteSource(source, paths, site => {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) win.webContents.send('site:progress', site)
-    })
+    }, resolveSiteProxy)
     return db.listDocSites().find(site => site.id === id)!
   }
   ipcMain.handle('site:resync', async (_e, siteId: string) => {
     const { resyncSite } = await import('./sites/siteTasks')
-    await resyncSite(siteId, paths)
+    await resyncSite(siteId, paths, resolveSiteProxy)
     const site = db.listDocSites().find(s => s.id === siteId)!
     getMainWindow()?.webContents.send('site:progress', site)
     return site

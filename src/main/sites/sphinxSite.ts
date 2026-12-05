@@ -9,6 +9,7 @@ import { groupFlowBlocks } from '../../shared/flowChunks'
 import type { LibraryDatabase } from '../db'
 import type { DocSite } from '../../shared/types'
 import profile from './sphinx.json'
+import type { ProxyResolver } from './siteConnection'
 import { localSiteSource, httpSiteSource, type SiteSource } from './siteSource'
 import { indexNavigation, pageNavigation } from './siteNavigation'
 import type { PageInputs, PageChange } from './snapshot'
@@ -167,12 +168,12 @@ export async function importSphinxSite(source: SiteSource, archiveRoot: string, 
 }
 
 export async function resyncSphinxSite(siteId: string, archiveRoot: string, db: LibraryDatabase,
-  options: { signal?: AbortSignal; checkCancel?: () => void; onPrepared?: (page: string) => void } = {}) {
+  options: { resolveProxy?: ProxyResolver; signal?: AbortSignal; checkCancel?: () => void; onPrepared?: (page: string) => void } = {}) {
   const checkCancel = () => { options.signal?.throwIfAborted(); options.checkCancel?.() }
   checkCancel()
   const previous = db.siteSnapshot(siteId)
   if (previous.pages.some(p => !p.filePath)) throw new Error('请先继续完成首次导入')
-  const source = /^https?:\/\//i.test(previous.root) ? httpSiteSource(previous.root) : await localSiteSource(previous.root)
+  const source = /^https?:\/\//i.test(previous.root) ? httpSiteSource(previous.root, options.resolveProxy) : await localSiteSource(previous.root)
   const { paths, siteTitle, tree, entry } = await readSite(source, checkCancel)
   const existing = new Map(previous.pages.map(p => [p.path, p]))
   const byPath = new Map([...paths].map(p => [p, existing.get(p)?.id ?? randomUUID()]))

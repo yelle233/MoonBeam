@@ -198,7 +198,8 @@ All imported documents, notes, chat sessions, FTS5 indexes, and reading history 
 | **Linux** | `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` |
 
 - Override the location at any time via the `MOONBEAM_DATA_DIR` environment variable.
-- Network requests occur **only** when you explicitly invoke an AI action (sending the relevant context/selection/screenshot to your configured endpoint) or enable **Web Search** (sending the query to your chosen search provider).
+- Importing or syncing a documentation site fetches content within its selected scope. Self-hosted sites can be imported by private IPv4 or IPv6 ULA address. If a system HTTP(S) proxy uses Fake-IP DNS, MoonBeam queries Google Public DNS through the proxy for the site hostname, not the page path or its contents.
+- AI actions send the relevant context/selection/screenshot to your configured endpoint; **Web Search** sends the query to your chosen search provider.
 
 ---
 
