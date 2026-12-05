@@ -294,6 +294,16 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
       quote: '',
       imagePath,
       imageDataUrl: dataUrl,
+      captureAnchor: {
+        element: shell,
+        rect: {
+          left: normRect.x,
+          top: normRect.y,
+          width: normRect.w,
+          height: normRect.h
+        },
+        normalized: true
+      },
       anchor: {
         kind: 'pdf',
         pageNumber: meta.pageNumber,

@@ -820,7 +820,11 @@ test('PDF horizontal pan (#22), /models fetch (#19), and active capture box (#18
   const flowReaderSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
   const appSrc = fs.readFileSync(path.resolve('src/renderer/src/App.tsx'), 'utf8')
   assert.ok(pdfReaderSrc.includes('pdf-active-capture') && pdfReaderSrc.includes('activeCaptureRects'))
+  assert.match(pdfReaderSrc, /captureAnchor:\s*\{[\s\S]*?element:\s*shell[\s\S]*?normalized:\s*true/)
   assert.ok(flowReaderSrc.includes('flowCaptureBox') && flowReaderSrc.includes('flow-active-capture'))
+  assert.match(flowReaderSrc, /captureAnchor:\s*\{\s*element:\s*stage,\s*rect:\s*flowCaptureBox\s*\}/)
+  const selectionPopoverSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
+  assert.ok(selectionPopoverSrc.includes('getVisibleCaptureRect') && selectionPopoverSrc.includes('stage.addEventListener(\'scroll\''))
   assert.ok(appSrc.includes('activeCapture={') && appSrc.includes('activeCaptureBox={'))
 })
 

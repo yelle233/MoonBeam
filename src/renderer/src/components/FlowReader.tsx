@@ -922,6 +922,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
         imagePath: captured.imagePath,
         imageDataUrl: captured.dataUrl,
         flowCaptureBox,
+        captureAnchor: { element: stage, rect: flowCaptureBox },
         anchor,
         surroundingTranslate: surrounding,
         surroundingExplain: surrounding,

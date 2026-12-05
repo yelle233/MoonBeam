@@ -21,6 +21,11 @@ export interface PopoverSelectionPayload {
   imagePath?: string
   imageDataUrl?: string
   flowCaptureBox?: { left: number; top: number; width: number; height: number }
+  captureAnchor?: {
+    element: HTMLElement
+    rect: { left: number; top: number; width: number; height: number }
+    normalized?: boolean
+  }
   textRange?: { range: Range; content: HTMLElement }
   rect: { left: number; top: number; right: number; bottom: number }
 }
@@ -48,6 +53,32 @@ function getVisibleTextRect(range: Range, content: HTMLElement, stage: HTMLEleme
     } : clipped
   }
   return visible
+}
+
+function getVisibleCaptureRect(
+  capture: NonNullable<PopoverSelectionPayload['captureAnchor']>,
+  stage: HTMLElement
+): PopoverSelectionPayload['rect'] | null {
+  if (!capture.element.isConnected) return null
+  const element = capture.element.getBoundingClientRect()
+  const left = capture.normalized
+    ? element.left + capture.rect.left * element.width
+    : element.left + capture.rect.left - stage.scrollLeft
+  const top = capture.normalized
+    ? element.top + capture.rect.top * element.height
+    : element.top + capture.rect.top - stage.scrollTop
+  const width = capture.normalized ? capture.rect.width * element.width : capture.rect.width
+  const height = capture.normalized ? capture.rect.height * element.height : capture.rect.height
+  const viewport = stage.getBoundingClientRect()
+  const right = Math.min(window.innerWidth, viewport.left + stage.clientWidth)
+  const bottom = Math.min(window.innerHeight, viewport.top + stage.clientHeight)
+  const visible = {
+    left: Math.max(0, viewport.left, left),
+    top: Math.max(0, viewport.top, top),
+    right: Math.min(right, left + width),
+    bottom: Math.min(bottom, top + height)
+  }
+  return visible.right > visible.left && visible.bottom > visible.top ? visible : null
 }
 
 interface PopoverTurn {
@@ -172,13 +203,18 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   useLayoutEffect(() => {
     const el = popRef.current
     if (!el) return
-    const tracking = selection.textRange
-    const stage = tracking?.content.closest<HTMLElement>('.reader-stage')
+    const textRange = selection.textRange
+    const captureAnchor = selection.captureAnchor
+    const trackedElement = textRange?.content ?? captureAnchor?.element
+    const stage = trackedElement?.closest<HTMLElement>('.reader-stage')
     let frame = 0
 
     const update = (): void => {
       frame = 0
-      const rect = tracking && stage ? getVisibleTextRect(tracking.range, tracking.content, stage) : selection.rect
+      const rect = !stage ? selection.rect
+        : textRange ? getVisibleTextRect(textRange.range, textRange.content, stage)
+        : captureAnchor ? getVisibleCaptureRect(captureAnchor, stage)
+        : selection.rect
       if (!rect) {
         setPos(null)
         return
@@ -201,8 +237,8 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     update()
     const resize = new ResizeObserver(scheduleUpdate)
     resize.observe(el)
-    if (tracking && stage) {
-      resize.observe(tracking.content)
+    if (trackedElement && stage) {
+      resize.observe(trackedElement)
       resize.observe(stage)
       stage.addEventListener('scroll', scheduleUpdate, { passive: true })
     }
