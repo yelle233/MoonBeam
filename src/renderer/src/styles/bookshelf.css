@@ -477,8 +477,8 @@
 }
 
 .book-card {
-  --book-card-title-line: clamp(21px, 1.5vw, 25px);
-  --book-card-caption-line: clamp(17px, 1.28vw, 21px);
+  --book-card-title-line: calc(clamp(21px, 1.5vw, 25px) * var(--ui-font-scale));
+  --book-card-caption-line: calc(clamp(17px, 1.28vw, 21px) * var(--ui-font-scale));
   position: relative;
   min-width: 0;
 }
