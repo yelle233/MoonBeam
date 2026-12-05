@@ -205,6 +205,140 @@
   line-height: 1.15;
 }
 
+.shelf-calendar {
+  container: shelf-calendar / inline-size;
+}
+
+.shelf-calendar .reading-calendar {
+  --calendar-gap: clamp(12px, 2cqi, 24px);
+  --calendar-padding: clamp(14px, 2.3cqi, 28px);
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: start;
+  gap: var(--calendar-gap);
+  min-width: 0;
+  padding: 0;
+  font-size: clamp(14px, 1.6cqi, 18px);
+}
+
+.shelf-calendar .reading-calendar-month-panel,
+.shelf-calendar .reading-calendar-details,
+.shelf-calendar .reading-calendar-summary {
+  min-width: 0;
+  padding: var(--calendar-padding);
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  background: var(--shelf-sidebar-surface);
+}
+
+.shelf-calendar .reading-calendar-month > strong {
+  font-size: 1.15em;
+}
+
+.shelf-calendar .reading-calendar-month .icon-btn {
+  height: 36px;
+  min-width: 36px;
+}
+
+.shelf-calendar .reading-calendar-grid {
+  gap: 4px;
+}
+
+.shelf-calendar .reading-calendar-grid[aria-hidden='true'] {
+  margin-block: 12px 7px;
+  font-size: 0.85em;
+}
+
+.shelf-calendar .reading-calendar-day {
+  height: clamp(38px, 5cqi, 82px);
+  border-radius: 10px;
+  background: var(--bg-app);
+}
+
+.shelf-calendar .reading-calendar-day:hover {
+  background: var(--bg-hover);
+}
+
+.shelf-calendar .reading-calendar-day[aria-pressed='true'] {
+  background: var(--accent-soft);
+}
+
+.shelf-calendar .reading-calendar-day.has-records::after {
+  bottom: 6px;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 4px;
+  background: var(--accent);
+}
+
+.shelf-calendar .reading-calendar-side-panel {
+  display: grid;
+  gap: var(--calendar-gap);
+}
+
+.shelf-calendar .reading-calendar-details {
+  margin: 0;
+}
+
+.shelf-calendar h2 {
+  margin: 0 0 12px;
+  font-size: 1.05em;
+}
+
+.shelf-calendar .reading-calendar-total {
+  flex-wrap: wrap;
+  padding-inline: 0;
+  font-size: 0.9em;
+}
+
+.shelf-calendar .reader-dock-message {
+  margin: 12px 0 0;
+  padding-inline: 0;
+  font-size: 0.85em;
+}
+
+.shelf-calendar .reading-calendar-entries {
+  margin-top: 8px;
+}
+
+.shelf-calendar .reading-calendar-entries button {
+  min-height: 40px;
+  padding-inline: 8px;
+}
+
+.shelf-calendar .reading-calendar-entries button > small {
+  font-size: 0.8em;
+}
+
+.shelf-calendar .reading-calendar-summary dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.shelf-calendar .reading-calendar-summary dl > div {
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--bg-app);
+}
+
+.shelf-calendar .reading-calendar-summary dt {
+  color: var(--text-secondary);
+  font-size: 0.8em;
+}
+
+.shelf-calendar .reading-calendar-summary dd {
+  margin: 4px 0 0;
+  font-weight: 650;
+}
+
+@container shelf-calendar (max-width: 690px) {
+  .shelf-calendar .reading-calendar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .bookshelf :focus-visible,
 .shelf-brand:focus-visible {
   outline: 2px solid var(--shelf-accent);

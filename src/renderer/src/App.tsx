@@ -42,6 +42,7 @@ import type { PopoverSelectionPayload } from './components/SelectionPopover'
 import { SettingsModal, type SettingsTab } from './components/SettingsModal'
 import { TopBar } from './components/TopBar'
 import { PluginRuntimeManager, type LoadedPluginSnapshot } from './engine/pluginRuntime'
+import { useReadingHistory } from './engine/useReadingHistory'
 import {
   clampDrawerWidths,
   clampFloatingRect,
@@ -139,6 +140,7 @@ export const App: React.FC = () => {
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
+  const readingRevision = useReadingHistory(activeDoc?.id ?? null)
   const [notes, setNotes] = useState<NoteRecord[]>([])
   const [toc, setToc] = useState<TocItem[]>([])
   const [chunks, setChunks] = useState<DocChunk[]>([])
@@ -509,6 +511,12 @@ export const App: React.FC = () => {
     setActiveDoc(null)
     requestAnimationFrame(() => document.getElementById('bookshelf-title')?.focus())
   }, [resetReader])
+
+  const openReadingHistoryDocument = useCallback((docId: string): void => {
+    const doc = docsRef.current.find((item) => item.id === docId)
+    if (doc) void openDoc(doc)
+    else showToast('该文档已不在书架中')
+  }, [openDoc, showToast])
 
   const refreshLibrary = useCallback(async (): Promise<DocumentRecord[]> => {
     const list = await window.api.listDocuments()
@@ -1177,6 +1185,8 @@ export const App: React.FC = () => {
           sidebarExpanded={shelfSidebarExpanded}
           filters={shelfFilters}
           appearanceSettings={effectiveSettings}
+          readingRevision={readingRevision}
+          onOpenReadingHistoryDocument={openReadingHistoryDocument}
           onViewChange={setShelfView}
           onFiltersChange={setShelfFilters}
           onAppearanceChange={saveQuickAppearance}
@@ -1394,14 +1404,10 @@ export const App: React.FC = () => {
             dock={
               <ReaderDock
                 open={rightOpen}
-                docId={activeDoc.id}
+                readingRevision={readingRevision}
                 share={workspaceLayout.readerDockShare}
                 onShareChange={saveReaderDockShare}
-                onOpenDocument={(docId) => {
-                  const doc = docsRef.current.find((item) => item.id === docId)
-                  if (doc) void openDoc(doc)
-                  else showToast('该文档已不在书架中')
-                }}
+                onOpenDocument={openReadingHistoryDocument}
                 outline={
                   <ReaderOutline
                     key={activeDoc.id}
