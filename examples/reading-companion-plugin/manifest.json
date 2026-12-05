@@ -8,6 +8,9 @@
   "isDesktopOnly": false,
   "main": "main.js",
   "styles": "styles.css",
+  "cover": "cover.webp",
+  "categories": ["functionality", "productivity"],
+  "platforms": ["windows", "macos", "linux"],
   "permissions": [
     "ui:popover",
     "ui:panel",

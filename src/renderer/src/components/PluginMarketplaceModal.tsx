@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { ExternalLink, RefreshCw, ShieldAlert, X } from 'lucide-react'
+import React, { useEffect, useMemo, useState } from 'react'
+import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Github, Plus, Puzzle, RefreshCw, Search, ShieldAlert } from 'lucide-react'
 import {
   comparePluginSemver,
+  getPluginClassification,
+  PLUGIN_CATEGORIES,
+  PLUGIN_PLATFORMS,
   resolvePluginHomepageUrl,
   PLUGIN_PERMISSION_META
 } from '../../../shared/plugins'
@@ -11,6 +13,10 @@ import type {
   MarketplacePluginEntry,
   PluginUpdateCheckItem
 } from '../../../shared/types'
+
+import type { PluginCategory, PluginPlatform } from '../../../shared/plugins'
+import { PluginClassification, PluginCover, pluginCategoryIcons, pluginPlatformIcons } from './PluginArtwork'
+import { PluginDialog } from './PluginDialog'
 
 const PAGE_SIZE = 12
 
@@ -47,7 +53,8 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [sortMode, setSortMode] = useState<SortMode>('default')
-  const [activeTag, setActiveTag] = useState<string | null>(null)
+  const [categoryFilter, setCategoryFilter] = useState<PluginCategory | ''>('')
+  const [platformFilter, setPlatformFilter] = useState<PluginPlatform | ''>('')
   const [page, setPage] = useState(1)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [githubBarOpen, setGithubBarOpen] = useState(false)
@@ -57,21 +64,6 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
   const [checkingIds, setCheckingIds] = useState<Record<string, boolean>>({})
   const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null)
   const [opMsg, setOpMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const mouseDownOnBackdropRef = useRef(false)
-
-  useEffect(() => {
-    if (!open) return
-    const onKeyDown = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        e.stopImmediatePropagation()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [open, onClose])
 
   const installedById = useMemo(
     () => new Map(installedPlugins.map((p) => [p.manifest.id, p])),
@@ -95,13 +87,19 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     let list = marketEntries.filter((entry) => {
+      const { categories, platforms } = getPluginClassification(entry)
+      if (categoryFilter && !categories.includes(categoryFilter)) return false
+      if (platformFilter && !platforms.includes(platformFilter)) return false
       if (q) {
-        const haystack = [entry.name, entry.description, entry.author, entry.id, ...(entry.tags ?? [])]
+        const haystack = [
+          entry.name, entry.description, entry.author, entry.id,
+          ...categories.map((category) => PLUGIN_CATEGORIES[category]),
+          ...platforms.map((platform) => PLUGIN_PLATFORMS[platform])
+        ]
           .join('\n')
           .toLowerCase()
         if (!haystack.includes(q)) return false
       }
-      if (activeTag && !(entry.tags ?? []).includes(activeTag)) return false
       const installed = installedById.has(entry.id)
       if (statusFilter === 'installed' && !installed) return false
       if (statusFilter === 'not-installed' && installed) return false
@@ -117,14 +115,14 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
     }
     return list
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [marketEntries, search, activeTag, statusFilter, sortMode, installedById, pluginUpdateMap])
+  }, [marketEntries, search, categoryFilter, platformFilter, statusFilter, sortMode, installedById, pluginUpdateMap])
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const clampedPage = Math.min(Math.max(1, page), totalPages)
 
   useEffect(() => {
     setPage(1)
-  }, [search, statusFilter, sortMode, activeTag])
+  }, [search, statusFilter, sortMode, categoryFilter, platformFilter])
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages)
@@ -132,30 +130,7 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
 
   const pageItems = filtered.slice((clampedPage - 1) * PAGE_SIZE, clampedPage * PAGE_SIZE)
 
-  useEffect(() => {
-    if (filtered.length === 0) {
-      if (selectedId !== null) setSelectedId(null)
-      return
-    }
-    if (!selectedId || !filtered.some((e) => e.id === selectedId)) {
-      setSelectedId(filtered[0].id)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtered])
-
-  const tagChips = useMemo(() => {
-    const freq = new Map<string, number>()
-    for (const entry of marketEntries) {
-      for (const tag of entry.tags ?? []) {
-        freq.set(tag, (freq.get(tag) ?? 0) + 1)
-      }
-    }
-    return Array.from(freq.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([tag]) => tag)
-  }, [marketEntries])
-
-  const selected = selectedId ? (marketEntries.find((e) => e.id === selectedId) ?? null) : null
+  const selected = pageItems.find((entry) => entry.id === selectedId) ?? pageItems[0]
 
   const runAction = async (pluginId: string, action: () => Promise<void>): Promise<void> => {
     if (actionBusyId) return
@@ -243,17 +218,19 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
     }
   }
 
-  if (!open || typeof document === 'undefined') return null
+  if (!open) return null
 
   const renderDetail = (): React.ReactNode => {
     if (!selected) {
       return (
         <div className="plugin-market-detail is-empty">
-          <span>{filtered.length === 0 ? '没有匹配当前筛选条件的插件' : '从左侧列表选择一个插件查看详情'}</span>
+          <Puzzle size={32} strokeWidth={1.3} aria-hidden="true" />
+          <span>{loadingMarket ? '正在载入插件' : '没有匹配的插件'}</span>
         </div>
       )
     }
     const entry = selected
+    const { categories, platforms } = getPluginClassification(entry)
     const installed = installedById.get(entry.id)
     const updateInfo = pluginUpdateMap[entry.id]
     const updatable = isUpdatable(entry)
@@ -275,31 +252,19 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
 
     return (
       <div className="plugin-market-detail">
+        <PluginCover pluginId={entry.id} version={`${entry.version}:${entry.coverUrl ?? ''}`} category={categories[0]} marketplace />
         <div className="plugin-market-detail-head">
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: 'var(--ui-text-15)' }}>{entry.name}</strong>
-              <span className="plugin-badge">v{entry.version}</span>
-              <span className="plugin-badge">{entry.isDesktopOnly ? '仅桌面端' : '全平台通用'}</span>
-              {typeof entry.stars === 'number' && entry.stars > 0 && (
-                <span className="plugin-badge">★ {entry.stars}</span>
-              )}
-            </div>
+          <div>
+            <h3>{entry.name}</h3>
             <div className="plugin-market-detail-meta">
-              <span>{entry.author}</span>
+              <span>{entry.author} · v{entry.version}</span>
               {entry.updatedAt && <span>更新于 {entry.updatedAt}</span>}
-              {!installed && <span className="plugin-badge is-accent">最新版本 v{entry.version}</span>}
-              {installed && updatable && (
-                <span className="plugin-badge is-accent">
-                  当前 v{installed.manifest.version} → 最新 v{latestVer}
-                </span>
-              )}
-              {installed && !updatable && (
-                <span className="plugin-badge">已安装当前版本 v{installed.manifest.version}</span>
-              )}
+              {typeof entry.stars === 'number' && entry.stars > 0 && <span>★ {entry.stars}</span>}
             </div>
           </div>
+          {installed && <span className="plugin-badge is-accent">已安装 v{installed.manifest.version}</span>}
         </div>
+        <PluginClassification categories={categories} platforms={platforms} />
 
         <div className="plugin-market-detail-links">
           {homepageUrl && (
@@ -350,22 +315,10 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
 
         <div className="plugin-market-detail-desc">{entry.description}</div>
 
-        {(entry.tags ?? []).length > 0 && (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-            {(entry.tags ?? []).map((tag) => (
-              <span key={tag} className="plugin-badge is-accent">
-                {tag}
-              </span>
-            ))}
-          </div>
-        )}
-
-        <div className="plugin-market-detail-id">插件 ID：{entry.id}</div>
-
-        <div className="plugin-perm-list">
-          <strong style={{ fontSize: 'var(--ui-text-13-5)' }}>权限声明</strong>
+        <details className="plugin-perm-list" key={entry.id} open={!installed || newPerms.length > 0}>
+          <summary><ChevronDown size={15} aria-hidden="true" /> 权限声明 <span>{entry.permissions.length}</span></summary>
           {entry.permissions.length === 0 ? (
-            <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>该插件无需额外敏感权限</div>
+            <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>未声明额外权限</div>
           ) : (
             entry.permissions.map((perm) => {
               const isNew = newPerms.includes(perm)
@@ -384,7 +337,7 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
               )
             })
           )}
-        </div>
+        </details>
 
         <div className="plugin-market-detail-actions">
           {busy && <span style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>正在处理…</span>}
@@ -443,253 +396,174 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
     )
   }
 
-  return createPortal(
-    <div
-      className="modal-backdrop plugin-market-backdrop"
-      onMouseDown={(e) => {
-        mouseDownOnBackdropRef.current = e.target === e.currentTarget
-      }}
-      onClick={(e) => {
-        if (mouseDownOnBackdropRef.current && e.target === e.currentTarget) {
-          onClose()
-        }
-        mouseDownOnBackdropRef.current = false
-      }}
+  return (
+    <PluginDialog
+      title="社区插件市场"
+      className="plugin-market-modal"
+      onClose={onClose}
+      actions={(
+        <>
+          <button
+            type="button"
+            className="icon-btn"
+            title="刷新索引"
+            aria-label="刷新索引"
+            disabled={loadingMarket}
+            onClick={() => void onRefreshMarketplace()}
+          >
+            <RefreshCw size={17} className={loadingMarket ? 'is-spinning' : ''} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="GitHub 直装"
+            aria-label="GitHub 直装"
+            aria-expanded={githubBarOpen}
+            onClick={() => setGithubBarOpen((current) => !current)}
+          >
+            <Github size={18} />
+          </button>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={() => void window.api.openExternal(
+              'https://github.com/yelle233/MoonBeam-Plugins/issues/new?template=submit-plugin.yml'
+            )}
+          >
+            <Plus size={15} aria-hidden="true" /> 提交插件
+          </button>
+        </>
+      )}
     >
-      <div
-        className="plugin-market-modal"
-        onMouseDown={(e) => {
-          mouseDownOnBackdropRef.current = false
-          e.stopPropagation()
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="plugin-market-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <strong style={{ fontSize: 'var(--ui-text-15-5)' }}>社区插件市场</strong>
-            <span className="plugin-badge is-accent">共 {marketEntries.length} 个插件</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              disabled={loadingMarket}
-              onClick={() => void onRefreshMarketplace()}
-            >
-              <RefreshCw size={13} className={loadingMarket ? 'is-spinning' : ''} />
-              <span>刷新索引</span>
-            </button>
-            <button
-              type="button"
-              className={`btn-secondary btn-sm${githubBarOpen ? ' is-active' : ''}`}
-              onClick={() => setGithubBarOpen((v) => !v)}
-            >
-              GitHub 直装
-            </button>
-            <button
-              type="button"
-              className="btn-secondary btn-sm"
-              onClick={() =>
-                void window.api.openExternal(
-                  'https://github.com/yelle233/MoonBeam-Plugins/issues/new?template=submit-plugin.yml'
-                )
-              }
-            >
-              <ExternalLink size={13} />
-              <span>提交插件</span>
-            </button>
-            <button type="button" className="icon-btn" onClick={onClose} title="关闭">
-              <X size={16} />
-            </button>
-          </div>
-        </div>
+      <div className="plugin-market-safety">
+        <ShieldAlert size={16} aria-hidden="true" />
+        <span>社区插件可能存在稳定性或安全风险。即使经过官方审核，MoonBeam 也无法保证插件始终稳定运行或完全安全。安装前请查看来源和权限。</span>
+      </div>
 
-        {githubBarOpen && (
-          <div className="plugin-market-github-bar">
-            <input
-              className="form-input"
-              placeholder="输入 owner/repo 或 GitHub 仓库链接"
-              value={githubInput}
-              onChange={(e) => setGithubInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  void handleInstallGithubRepo()
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="btn-primary btn-sm"
-              disabled={githubBusy || !githubInput.trim()}
-              onClick={() => void handleInstallGithubRepo()}
-            >
-              {githubBusy ? '安装中' : '仓库安装'}
-            </button>
-          </div>
-        )}
-
-        <div className="plugin-market-toolbar">
+      {githubBarOpen && (
+        <form className="plugin-market-github-bar" onSubmit={(event) => {
+          event.preventDefault()
+          void handleInstallGithubRepo()
+        }}>
           <input
             className="form-input"
-            style={{ maxWidth: 220 }}
-            placeholder="搜索插件…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            aria-label="GitHub 插件仓库"
+            placeholder="输入 owner/repo 或 GitHub 仓库链接"
+            value={githubInput}
+            onChange={(event) => setGithubInput(event.target.value)}
           />
-          <div style={{ display: 'flex', gap: 4 }}>
-            {(
-              [
-                ['all', '全部'],
-                ['not-installed', '未安装'],
-                ['installed', '已安装'],
-                ['updatable', '可更新']
-              ] as Array<[StatusFilter, string]>
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                className={`preset-chip${statusFilter === key ? ' active' : ''}`}
-                onClick={() => setStatusFilter(key)}
-              >
-                <span>{label}</span>
-                {key === 'updatable' && updatableCount > 0 && (
-                  <span className="plugin-badge is-accent">{updatableCount}</span>
-                )}
-              </button>
-            ))}
-          </div>
-          <select
-            className="form-select"
-            style={{ width: 'auto' }}
-            value={sortMode}
-            onChange={(e) => setSortMode(e.target.value as SortMode)}
-          >
-            <option value="default">默认排序</option>
-            <option value="stars">最多 Star</option>
-            <option value="updated">最近更新</option>
-            <option value="name">名称排序</option>
-          </select>
-        </div>
+          <button type="submit" className="btn-primary btn-sm" disabled={githubBusy || !githubInput.trim()}>
+            {githubBusy ? '安装中' : '仓库安装'}
+          </button>
+        </form>
+      )}
 
-        {tagChips.length > 0 && (
-          <div className="plugin-market-tags">
-            <button
-              type="button"
-              className={`preset-chip${activeTag === null ? ' active' : ''}`}
-              onClick={() => setActiveTag(null)}
-            >
-              全部标签
-            </button>
-            {tagChips.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                className={`preset-chip${activeTag === tag ? ' active' : ''}`}
-                onClick={() => setActiveTag(activeTag === tag ? null : tag)}
-              >
-                {tag}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {(marketNotice || opMsg) && (
-          <div className="plugin-market-notices">
-            {marketNotice && (
-              <div className="plugin-update-banner">
-                <span>{marketNotice}</span>
-              </div>
-            )}
-            {opMsg && (
-              <div className={`plugin-update-banner${opMsg.ok ? '' : ' is-warn'}`}>
-                <span>{opMsg.text}</span>
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="plugin-market-body">
-          <div className="plugin-market-sidebar">
-            <div className="plugin-market-list">
-              {loadingMarket && marketEntries.length === 0 ? (
-                <div style={{ padding: 16, fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>
-                  正在获取插件索引…
-                </div>
-              ) : pageItems.length === 0 ? (
-                <div style={{ padding: 16, fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>
-                  暂无匹配的插件
-                </div>
-              ) : (
-                pageItems.map((entry) => {
-                  const installed = installedById.get(entry.id)
-                  const updatable = isUpdatable(entry)
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      className={`plugin-market-row${selectedId === entry.id ? ' is-active' : ''}`}
-                      onClick={() => {
-                        setConfirmUninstallId(null)
-                        setSelectedId(entry.id)
-                      }}
-                    >
-                      <div className="plugin-market-row-head">
-                        <strong>{entry.name}</strong>
-                        <span className="plugin-badge">v{entry.version}</span>
-                        {updatable && <span className="plugin-badge is-accent">可更新</span>}
-                        {installed && !updatable && <span className="plugin-badge">已安装</span>}
-                      </div>
-                      <div className="plugin-market-row-meta">
-                        <span>{entry.author}</span>
-                        {typeof entry.stars === 'number' && entry.stars > 0 && (
-                          <span>★ {entry.stars}</span>
-                        )}
-                        <span>{entry.isDesktopOnly ? '仅桌面端' : '全平台'}</span>
-                      </div>
-                      {entry.description && (
-                        <div className="plugin-market-row-desc">{entry.description}</div>
-                      )}
-                      {(entry.tags ?? []).length > 0 && (
-                        <div className="plugin-market-row-tags">
-                          {(entry.tags ?? []).slice(0, 3).map((tag) => (
-                            <span key={tag} className="plugin-badge">
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </button>
-                  )
-                })
-              )}
+      <div className="plugin-market-body">
+        <div className="plugin-market-sidebar">
+          <div className="plugin-market-filters">
+            <label className="plugin-search">
+              <Search size={16} aria-hidden="true" />
+              <input
+                className="form-input"
+                aria-label="搜索插件"
+                placeholder="搜索插件…"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+            </label>
+            <div className="plugin-market-category" role="group" aria-label="按用途筛选">
+              <button type="button" className="preset-chip" aria-pressed={!categoryFilter} onClick={() => setCategoryFilter('')}>全部用途</button>
+              {(Object.keys(PLUGIN_CATEGORIES) as PluginCategory[]).map((category) => {
+                const Icon = pluginCategoryIcons[category]
+                return (
+                  <button type="button" className="preset-chip" key={category} aria-pressed={categoryFilter === category}
+                    onClick={() => setCategoryFilter(categoryFilter === category ? '' : category)}>
+                    <Icon size={14} aria-hidden="true" /> {PLUGIN_CATEGORIES[category]}
+                  </button>
+                )
+              })}
             </div>
-            <div className="plugin-market-pagination">
-              <button
-                type="button"
-                className="btn-secondary btn-sm"
-                disabled={clampedPage <= 1}
-                onClick={() => setPage(clampedPage - 1)}
-              >
-                上一页
-              </button>
-              <span>
-                第 {clampedPage} / {totalPages} 页 · 共 {filtered.length} 个
-              </span>
-              <button
-                type="button"
-                className="btn-secondary btn-sm"
-                disabled={clampedPage >= totalPages}
-                onClick={() => setPage(clampedPage + 1)}
-              >
-                下一页
-              </button>
+            <div className="plugin-market-platform" role="group" aria-label="按平台筛选">
+              <button type="button" className="preset-chip" aria-pressed={!platformFilter} onClick={() => setPlatformFilter('')}>全部平台</button>
+              {(Object.keys(PLUGIN_PLATFORMS) as PluginPlatform[]).map((platform) => {
+                const Icon = pluginPlatformIcons[platform]
+                const label = platform === 'android' ? 'Android（开发中）' : PLUGIN_PLATFORMS[platform]
+                return (
+                  <button type="button" className="preset-chip" key={platform} title={label} aria-label={label}
+                    aria-pressed={platformFilter === platform} onClick={() => setPlatformFilter(platformFilter === platform ? '' : platform)}>
+                    <Icon size={16} aria-hidden="true" /><span>{label}</span>
+                  </button>
+                )
+              })}
+            </div>
+            <div className="plugin-market-options">
+              <select className="form-select" aria-label="安装状态" value={statusFilter}
+                onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
+                <option value="all">所有状态</option>
+                <option value="not-installed">未安装</option>
+                <option value="installed">已安装</option>
+                <option value="updatable">可更新{updatableCount > 0 ? `（${updatableCount}）` : ''}</option>
+              </select>
+              <select className="form-select" aria-label="排序方式" value={sortMode}
+                onChange={(event) => setSortMode(event.target.value as SortMode)}>
+                <option value="default">默认排序</option>
+                <option value="stars">最多 Star</option>
+                <option value="updated">最近更新</option>
+                <option value="name">名称排序</option>
+              </select>
             </div>
           </div>
-          {renderDetail()}
+
+          {(marketNotice || opMsg) && (
+            <div className="plugin-market-notices">
+              {marketNotice && <p role="status">{marketNotice}</p>}
+              {opMsg && <p role={opMsg.ok ? 'status' : 'alert'} className={opMsg.ok ? '' : 'plugin-card-error'}>{opMsg.text}</p>}
+            </div>
+          )}
+
+          <div className="plugin-market-list">
+            {pageItems.map((entry) => {
+              const { categories } = getPluginClassification(entry)
+              const installed = installedById.has(entry.id)
+              const updatable = isUpdatable(entry)
+              return (
+                <button
+                  key={entry.id}
+                  type="button"
+                  className="plugin-market-row"
+                  aria-pressed={selected?.id === entry.id}
+                  onClick={() => {
+                    setConfirmUninstallId(null)
+                    setSelectedId(entry.id)
+                  }}
+                >
+                  <PluginCover pluginId={entry.id} version={`${entry.version}:${entry.coverUrl ?? ''}`} category={categories[0]} marketplace />
+                  <span className="plugin-market-row-copy">
+                    <strong>{entry.name}</strong>
+                    <span>{entry.author}</span>
+                  </span>
+                  {updatable ? <span className="plugin-badge is-accent">可更新</span> : installed && <span className="plugin-badge">已安装</span>}
+                </button>
+              )
+            })}
+          </div>
+          <div className="plugin-market-pagination">
+            <span role="status">{filtered.length} 个插件</span>
+            {totalPages > 1 && (
+              <div className="plugin-toolbar-actions">
+                <button type="button" className="icon-btn" aria-label="上一页" disabled={clampedPage <= 1} onClick={() => setPage(clampedPage - 1)}>
+                  <ChevronLeft size={17} />
+                </button>
+                <span>{clampedPage} / {totalPages}</span>
+                <button type="button" className="icon-btn" aria-label="下一页" disabled={clampedPage >= totalPages} onClick={() => setPage(clampedPage + 1)}>
+                  <ChevronRight size={17} />
+                </button>
+              </div>
+            )}
+          </div>
         </div>
+        {renderDetail()}
       </div>
-    </div>,
-    document.body
+    </PluginDialog>
   )
 }

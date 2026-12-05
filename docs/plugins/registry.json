@@ -21,7 +21,8 @@
       ],
       "homepage": "https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin",
       "bundledExampleId": "reading-companion-plugin",
-      "tags": ["官方示例", "SDK v1", "跨端通用"]
+      "categories": ["functionality", "productivity"],
+      "platforms": ["windows", "macos", "linux"]
     }
   ]
 }

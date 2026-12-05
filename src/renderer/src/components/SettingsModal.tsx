@@ -8,9 +8,13 @@ import {
   Eye,
   FolderOpen,
   Plus,
+  Puzzle,
   RefreshCw,
   RotateCcw,
+  Search,
+  Settings2,
   ShieldAlert,
+  Store,
   Trash2,
   X,
   XCircle
@@ -25,7 +29,7 @@ import {
 } from '../../../shared/contributors'
 import { DEFAULT_PROMPTS, PROMPT_META } from '../../../shared/defaultPrompts'
 import { isLocalModelEndpoint } from '../../../shared/modelProviders'
-import { PLUGIN_PERMISSION_META, resolvePluginHomepageUrl } from '../../../shared/plugins'
+import { getPluginClassification, PLUGIN_PERMISSION_META, resolvePluginHomepageUrl } from '../../../shared/plugins'
 import type {
   AppSettings,
   AppSettingsUpdate,
@@ -49,6 +53,8 @@ import type { AppearanceSettings } from './AppearanceControls'
 import { BrandLogo } from './BrandLogo'
 import { PluginMarketplaceModal } from './PluginMarketplaceModal'
 import { PluginPanel } from './PluginPanel'
+import { PluginCover, PluginClassification } from './PluginArtwork'
+import { PluginDialog } from './PluginDialog'
 
 export type SettingsTab = 'model' | 'prompts' | 'appearance' | 'general' | 'plugins' | 'about'
 
@@ -61,7 +67,6 @@ interface SettingsModalProps {
   pluginSettingsPanels?: RegisteredPluginPanel[]
   activeDoc?: DocumentRecord | null
   notes?: NoteRecord[]
-  onShowToast?: (message: string) => void
   onClose: () => void
   onSave: (patch: AppSettingsUpdate) => Promise<void>
   onPreviewChange?: (patch: Partial<AppearanceSettings> | null) => void
@@ -210,7 +215,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   pluginSettingsPanels = [],
   activeDoc,
   notes,
-  onShowToast,
   onClose,
   onSave,
   onPreviewChange,
@@ -260,7 +264,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult)
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginRecord[]>([])
-  const [expandedPluginSettingsId, setExpandedPluginSettingsId] = useState<string | null>(null)
+  const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null)
+  const [pluginSettingsNotice, setPluginSettingsNotice] = useState('')
   const [marketEntries, setMarketEntries] = useState<MarketplacePluginEntry[]>([])
   const [marketNotice, setMarketNotice] = useState<string | null>(null)
   const [loadingMarket, setLoadingMarket] = useState(false)
@@ -326,7 +331,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setVisionTestResult(null)
     setFetchModelsMsg(null)
     setPluginOpMsg(null)
-    setExpandedPluginSettingsId(null)
+    setSettingsPluginId(null)
     setPluginUpdateMap({})
     setCheckingPluginIds({})
     setPendingPluginUpdate(null)
@@ -646,6 +651,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     )
   })
 
+  const settingsPlugin = installedPlugins.find((plugin) =>
+    plugin.enabled && plugin.manifest.id === settingsPluginId && !pluginErrors[plugin.manifest.id]
+  )
+  const activePluginPanels = settingsPlugin
+    ? pluginSettingsPanels.filter((panel) => panel.pluginId === settingsPlugin.manifest.id)
+    : []
+
   const handleUpdateAllPlugins = (): void => {
     if (updatablePluginIds.length === 0) return
     const allNewPerms: PluginPermission[] = []
@@ -662,7 +674,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }
 
   const handleTogglePlugin = async (pluginId: string, nextEnabled: boolean): Promise<void> => {
-    if (!nextEnabled) setExpandedPluginSettingsId((current) => current === pluginId ? null : current)
+    if (!nextEnabled) setSettingsPluginId((current) => current === pluginId ? null : current)
     setInstalledPlugins((prev) =>
       prev.map((p) => (p.manifest.id === pluginId ? { ...p, enabled: nextEnabled } : p))
     )
@@ -682,7 +694,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     try {
       const nextList = await window.api.uninstallPlugin(pluginId)
       setInstalledPlugins(nextList)
-      setExpandedPluginSettingsId((current) => current === pluginId ? null : current)
+      setSettingsPluginId((current) => current === pluginId ? null : current)
       handleUpdateItem(pluginId, null)
       await onPluginsChanged?.()
       setPluginOpMsg({ ok: true, text: '已卸载插件' })
@@ -756,7 +768,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }}
     >
       <div
-        className="modal-panel settings-modal"
+        className={`modal-panel settings-modal${tab === 'plugins' ? ' has-plugins-tab' : ''}`}
         onMouseDown={(e) => {
           mouseDownOnBackdropRef.current = false
           e.stopPropagation()
@@ -1532,49 +1544,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {tab === 'plugins' && (
             <section className="settings-plugins-view">
               <div className="settings-plugins-toolbar">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
-                  <strong style={{ fontSize: 'var(--ui-text-13-5)', flexShrink: 0 }}>已安装 ({installedPlugins.length})</strong>
-                  <input
-                    className="form-input"
-                    style={{ flex: 1, minWidth: 120, height: 30, fontSize: 'var(--ui-text-13)' }}
-                    placeholder="搜索已安装插件…"
-                    value={pluginSearch}
-                    onChange={(e) => setPluginSearch(e.target.value)}
-                  />
+                <div className="plugin-section-title">
+                  <span className="plugin-section-icon"><Puzzle size={21} aria-hidden="true" /></span>
+                  <h2>已安装 <span>{installedPlugins.length}</span></h2>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, flexWrap: 'wrap' }}>
+                <div className="plugin-toolbar-actions">
                   <button
                     type="button"
-                    className="btn-primary btn-sm"
-                    onClick={() => {
-                      setMarketOpen(true)
-                      if (marketEntries.length === 0) void loadMarketplace()
-                    }}
-                  >
-                    <span>浏览社区市场</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn-secondary btn-sm"
+                    className="icon-btn"
+                    title="检查全部插件更新"
+                    aria-label="检查全部插件更新"
                     disabled={installedPlugins.length === 0 || checkingAllPluginUpdates}
                     onClick={() => void handleCheckAllPluginUpdates()}
                   >
-                    <RefreshCw size={13} className={checkingAllPluginUpdates ? 'is-spinning' : ''} />
-                    <span>{checkingAllPluginUpdates ? '正在检查' : '检查更新'}</span>
-                    {updatablePluginIds.length > 0 && (
-                      <span className="plugin-badge is-accent">{updatablePluginIds.length}</span>
-                    )}
+                    <RefreshCw size={17} className={checkingAllPluginUpdates ? 'is-spinning' : ''} />
                   </button>
                   <button
                     type="button"
-                    className="btn-secondary btn-sm"
+                    className="icon-btn"
+                    title="本地安装 ZIP 插件"
+                    aria-label="本地安装 ZIP 插件"
                     onClick={() => void handleInstallLocalPlugin()}
-                    title="导入本地 .zip 插件压缩包"
                   >
-                    <FolderOpen size={13} />
-                    <span>本地安装</span>
+                    <FolderOpen size={18} />
+                  </button>
+                  <button type="button" className="btn-primary btn-sm" onClick={() => {
+                    setMarketOpen(true)
+                    if (!marketEntries.length) void loadMarketplace()
+                  }}>
+                    <Store size={16} aria-hidden="true" /> 浏览社区市场
                   </button>
                 </div>
+                {installedPlugins.length > 0 && (
+                  <label className="plugin-search">
+                    <Search size={16} aria-hidden="true" />
+                    <input
+                      className="form-input"
+                      aria-label="搜索已安装插件"
+                      placeholder="搜索已安装插件…"
+                      value={pluginSearch}
+                      onChange={(event) => setPluginSearch(event.target.value)}
+                    />
+                  </label>
+                )}
               </div>
 
               {pluginOpMsg && (
@@ -1646,167 +1658,118 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
 
               <div className="plugin-installed-list">
-                {installedPlugins.length === 0 ? (
-                  <div className="settings-card-box" style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)' }}>
-                    <span>
-                      暂未安装任何插件。可点击「浏览社区市场」一键安装社区插件，或点击「本地安装」导入 .zip 插件压缩包。
-                    </span>
+                {filteredInstalled.length === 0 ? (
+                  <div className="plugin-empty-state">
+                    <Puzzle size={32} strokeWidth={1.3} aria-hidden="true" />
+                    <strong>{installedPlugins.length === 0 ? '还没有安装插件' : '没有匹配的插件'}</strong>
                   </div>
-                ) : filteredInstalled.length === 0 ? (
-                  <div className="settings-card-box" style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)' }}>
-                    <span>没有匹配「{pluginSearch.trim()}」的已安装插件</span>
-                  </div>
-                ) : (
-                  filteredInstalled
-                    .map((p) => {
-                      const settingsPanels = p.enabled && !pluginErrors[p.manifest.id]
-                        ? pluginSettingsPanels.filter((panel) => panel.pluginId === p.manifest.id)
-                        : []
-                      const settingsExpanded = expandedPluginSettingsId === p.manifest.id
-                      const settingsPanelId = `plugin-settings-${p.manifest.id}`
-                      const updateInfo = pluginUpdateMap[p.manifest.id]
-                      const marketMatch = marketEntries.find((entry) => entry.id === p.manifest.id)
-                      const homepageUrl = resolvePluginHomepageUrl({
-                        homepage:
-                          p.manifest.homepage ||
-                          p.homepage ||
-                          updateInfo?.homepageUrl ||
-                          marketMatch?.homepage,
-                        repo: p.repo || updateInfo?.githubRepo || marketMatch?.repo
-                      })
-                      const checkingSingle = Boolean(checkingPluginIds[p.manifest.id])
-                      return (
-                        <div key={p.manifest.id} className="plugin-card">
-                          <div className="plugin-card-head">
-                            <div>
-                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                                <strong>{p.manifest.name}</strong>
-                                <span className="plugin-badge">v{p.manifest.version}</span>
-                                {updateInfo?.status === 'update-available' && (
-                                  <span className="plugin-badge is-accent">
-                                    可更新 v{updateInfo.latestVersion}
-                                  </span>
-                                )}
-                                {updateInfo?.status === 'up-to-date' && (
-                                  <span className="plugin-badge">已是最新</span>
-                                )}
-                                {updateInfo?.status === 'unsupported' && (
-                                  <span className="plugin-badge">本地插件</span>
-                                )}
-                                {updateInfo?.status === 'error' && (
-                                  <span className="plugin-badge is-warn" title={updateInfo.error}>
-                                    检查失败
-                                  </span>
-                                )}
-                                <span className="plugin-badge">
-                                  {p.manifest.isDesktopOnly ? '仅桌面端' : '全平台通用'}
-                                </span>
-                                <span className="plugin-badge">{p.manifest.author}</span>
-                              </div>
-                              <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-secondary)', marginTop: 4 }}>
-                                {p.manifest.description}
-                              </div>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                              {settingsPanels.length > 0 && (
-                                <button
-                                  type="button"
-                                  className="btn-secondary btn-sm"
-                                  aria-label={`${p.manifest.name}设置`}
-                                  aria-controls={settingsPanelId}
-                                  aria-expanded={settingsExpanded}
-                                  onClick={() => setExpandedPluginSettingsId(settingsExpanded ? null : p.manifest.id)}
-                                >
-                                  设置
-                                </button>
-                              )}
-                              {homepageUrl && (
-                                <button
-                                  type="button"
-                                  className="icon-btn"
-                                  title="打开插件主页 / GitHub 仓库"
-                                  onClick={() => void window.api.openExternal(homepageUrl)}
-                                >
-                                  <ExternalLink size={14} />
-                                </button>
-                              )}
-                              {updateInfo?.status === 'update-available' && (
-                                <button
-                                  type="button"
-                                  className="btn-primary btn-sm"
-                                  disabled={pluginActionBusy}
-                                  onClick={() => handleUpdatePlugin(p.manifest.id)}
-                                >
-                                  更新
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="icon-btn"
-                                title="检查更新"
-                                disabled={checkingSingle}
-                                onClick={() => void handleCheckSinglePlugin(p.manifest.id)}
-                              >
-                                <RefreshCw size={14} className={checkingSingle ? 'is-spinning' : ''} />
-                              </button>
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={p.enabled}
-                                aria-label={`${p.enabled ? '停用' : '启用'}插件 ${p.manifest.name}`}
-                                title={p.enabled ? '已启用' : '已禁用'}
-                                className={`mb-switch${p.enabled ? ' is-checked' : ''}`}
-                                onClick={() => void handleTogglePlugin(p.manifest.id, !p.enabled)}
-                              >
-                                <span className="mb-switch-thumb" />
-                              </button>
-                              <button
-                                type="button"
-                                className={`icon-btn${confirmUninstallId === p.manifest.id ? ' is-confirming' : ''}`}
-                                title={confirmUninstallId === p.manifest.id ? '再次点击确认卸载' : '卸载插件'}
-                                onClick={() => {
-                                  if (confirmUninstallId === p.manifest.id) {
-                                    setConfirmUninstallId(null)
-                                    void handleUninstallPlugin(p.manifest.id)
-                                  } else {
-                                    setConfirmUninstallId(p.manifest.id)
-                                  }
-                                }}
-                              >
-                                {confirmUninstallId === p.manifest.id ? (
-                                  <span style={{ fontSize: 'var(--ui-text-13)', whiteSpace: 'nowrap' }}>确认卸载</span>
-                                ) : (
-                                  <Trash2 size={14} />
-                                )}
-                              </button>
-                            </div>
+                ) : filteredInstalled.map((plugin) => {
+                  const { manifest, enabled } = plugin
+                  const update = pluginUpdateMap[manifest.id]
+                  const marketMatch = marketEntries.find((entry) => entry.id === manifest.id)
+                  const homepage = resolvePluginHomepageUrl({
+                    homepage: manifest.homepage || plugin.homepage || update?.homepageUrl || marketMatch?.homepage,
+                    repo: plugin.repo || update?.githubRepo || marketMatch?.repo
+                  })
+                  const error = pluginErrors[manifest.id]
+                  const hasSettings = enabled && !error && pluginSettingsPanels.some((panel) => panel.pluginId === manifest.id)
+                  const classification = getPluginClassification(manifest)
+                  const marketClassification = marketMatch ? getPluginClassification(marketMatch) : classification
+                  const categories = classification.categories.length ? classification.categories : marketClassification.categories
+                  const platforms = classification.platforms.length ? classification.platforms : marketClassification.platforms
+                  const checking = Boolean(checkingPluginIds[manifest.id])
+                  const confirming = confirmUninstallId === manifest.id
+
+                  return (
+                    <article key={manifest.id} className="plugin-card">
+                      <div className="plugin-card-head">
+                        <PluginCover pluginId={manifest.id} version={plugin.updatedAt} category={categories[0]} />
+                        <div className="plugin-card-identity">
+                          <div className="plugin-card-title">
+                            <strong>{manifest.name}</strong>
+                            {update?.status === 'update-available' && <span className="plugin-badge is-accent">可更新</span>}
+                            {!enabled && <span className="plugin-badge">已停用</span>}
                           </div>
-                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                            {p.manifest.permissions.map((perm) => (
-                              <span key={perm} className="plugin-badge">
-                                {PLUGIN_PERMISSION_META[perm]?.label ?? perm}
-                              </span>
-                            ))}
-                          </div>
-                          {pluginErrors[p.manifest.id] && (
-                            <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--danger)' }}>
-                              加载失败：{pluginErrors[p.manifest.id]}
-                            </div>
-                          )}
-                          {settingsPanels.length > 0 && (
-                            <div id={settingsPanelId} hidden={!settingsExpanded}>
-                              {settingsExpanded && settingsPanels.map((panel) => (
-                                <section key={panel.id} className="plugin-settings-panel">
-                                  <h3>{panel.title}</h3>
-                                  <PluginPanel panel={panel} activeDoc={activeDoc} notes={notes} onShowToast={onShowToast} />
-                                </section>
-                              ))}
-                            </div>
-                          )}
+                          <span className="plugin-card-byline">{manifest.author} · v{manifest.version}</span>
+                          <PluginClassification categories={categories} platforms={platforms} />
                         </div>
-                      )
-                    })
-                )}
+                        <div className="plugin-toolbar-actions">
+                          {hasSettings && (
+                            <button
+                              type="button"
+                              className="icon-btn"
+                              title="插件设置"
+                              aria-label={`${manifest.name}设置`}
+                              aria-haspopup="dialog"
+                              onClick={() => {
+                                setPluginSettingsNotice('')
+                                setSettingsPluginId(manifest.id)
+                              }}
+                            >
+                              <Settings2 size={17} aria-hidden="true" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={enabled}
+                            aria-label={`${enabled ? '停用' : '启用'}插件 ${manifest.name}`}
+                            title={enabled ? '已启用' : '已禁用'}
+                            className={`mb-switch${enabled ? ' is-checked' : ''}`}
+                            onClick={() => void handleTogglePlugin(manifest.id, !enabled)}
+                          >
+                            <span className="mb-switch-thumb" />
+                          </button>
+                        </div>
+                      </div>
+                      {error && <p className="plugin-card-error" role="alert">加载失败：{error}</p>}
+                      <details className="plugin-card-more" onToggle={(event) => {
+                        if (!event.currentTarget.open && confirming) setConfirmUninstallId(null)
+                      }}>
+                        <summary><ChevronDown size={14} aria-hidden="true" /> 管理与权限</summary>
+                        {manifest.description && <p>{manifest.description}</p>}
+                        <div className="plugin-toolbar-actions">
+                          {homepage && (
+                            <button type="button" className="btn-secondary btn-sm" onClick={() => void window.api.openExternal(homepage)}>
+                              <ExternalLink size={14} aria-hidden="true" /> 插件主页
+                            </button>
+                          )}
+                          {update?.status === 'update-available' ? (
+                            <button type="button" className="btn-primary btn-sm" disabled={pluginActionBusy} onClick={() => handleUpdatePlugin(manifest.id)}>
+                              更新至 v{update.latestVersion}
+                            </button>
+                          ) : (
+                            <button type="button" className="btn-secondary btn-sm" disabled={checking} onClick={() => void handleCheckSinglePlugin(manifest.id)}>
+                              <RefreshCw size={14} className={checking ? 'is-spinning' : ''} aria-hidden="true" /> 检查更新
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className={`btn-secondary btn-sm${confirming ? ' is-danger' : ''}`}
+                            onClick={() => {
+                              setConfirmUninstallId(confirming ? null : manifest.id)
+                              if (confirming) void handleUninstallPlugin(manifest.id)
+                            }}
+                          >
+                            <Trash2 size={14} aria-hidden="true" /> {confirming ? '确认卸载' : '卸载'}
+                          </button>
+                        </div>
+                        {update?.status === 'up-to-date' && <p role="status">已是最新版本</p>}
+                        {update?.status === 'unsupported' && <p role="status">此插件未提供更新来源</p>}
+                        {update?.status === 'error' && <p className="plugin-card-error" role="alert">{update.error || '检查更新失败'}</p>}
+                        {manifest.permissions.length > 0 && (
+                          <ul className="plugin-card-permissions" aria-label="权限声明">
+                            {manifest.permissions.map((permission) => (
+                              <li key={permission} className="plugin-badge" title={PLUGIN_PERMISSION_META[permission]?.description}>
+                                {PLUGIN_PERMISSION_META[permission]?.label ?? permission}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </details>
+                    </article>
+                  )
+                })}
               </div>
             </section>
           )}
@@ -1995,6 +1958,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </section>
           )}
         </div>
+
+        {tab === 'plugins' && settingsPlugin && activePluginPanels.length > 0 && (
+          <PluginDialog
+            title={`${settingsPlugin.manifest.name} · 设置`}
+            className="plugin-settings-dialog"
+            onClose={() => setSettingsPluginId(null)}
+          >
+            <div className="plugin-settings-content">
+              {activePluginPanels.map((panel) => (
+                <section key={panel.id} className="plugin-settings-panel">
+                  <h3>{panel.title}</h3>
+                  <PluginPanel panel={panel} activeDoc={activeDoc} notes={notes} onShowToast={setPluginSettingsNotice} />
+                </section>
+              ))}
+              {pluginSettingsNotice && <div className="plugin-update-banner" role="status">{pluginSettingsNotice}</div>}
+            </div>
+          </PluginDialog>
+        )}
 
         <PluginMarketplaceModal
           open={marketOpen}

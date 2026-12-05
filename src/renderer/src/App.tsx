@@ -1496,7 +1496,6 @@ export const App: React.FC = () => {
         pluginSettingsPanels={pluginSnapshot.settingsPanels}
         activeDoc={activeDoc}
         notes={notes}
-        onShowToast={showToast}
         onClose={closeSettings}
         onSave={handleSaveSettings}
         onPreviewChange={setPreviewAppearance}

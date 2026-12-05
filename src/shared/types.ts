@@ -519,6 +519,7 @@ export interface BanduApi {
   // Plugins
   listPlugins: () => Promise<InstalledPluginRecord[]>
   readPluginBundle: (pluginId: string) => Promise<PluginBundle | null>
+  readPluginCover: (pluginId: string, marketplace: boolean) => Promise<string | null>
   fetchPluginMarketplace: () => Promise<{ entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }>
   installMarketplacePlugin: (entry: MarketplacePluginEntry) => Promise<InstalledPluginRecord>
   installGithubPlugin: (repoInput: string) => Promise<InstalledPluginRecord>

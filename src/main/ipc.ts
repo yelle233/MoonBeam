@@ -551,6 +551,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('plugin:read-bundle', (_e, pluginId: string) =>
     pluginManager.readBundle(pluginId)
   )
+  ipcMain.handle('plugin:read-cover', (_e, pluginId: string, marketplace: boolean) =>
+    pluginManager.readPluginCover(pluginId, marketplace)
+  )
   ipcMain.handle('plugin:marketplace-index', () => pluginManager.fetchMarketplaceIndex())
   ipcMain.handle('plugin:install-marketplace', (_e, entry: MarketplacePluginEntry) =>
     pluginManager.installFromMarketplace(entry)
