@@ -1492,6 +1492,10 @@ export const App: React.FC = () => {
         initialTab={settingsInitialTab}
         initialUpdateResult={updateCheckResult}
         pluginErrors={pluginSnapshot.errors}
+        pluginSettingsPanels={pluginSnapshot.settingsPanels}
+        activeDoc={activeDoc}
+        notes={notes}
+        onShowToast={showToast}
         onClose={closeSettings}
         onSave={handleSaveSettings}
         onPreviewChange={setPreviewAppearance}

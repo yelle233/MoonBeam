@@ -47,6 +47,7 @@ import type {
   RegisteredPluginPanel
 } from '../engine/pluginRuntime'
 import { MarkdownView } from './MarkdownView'
+import { PluginPanel } from './PluginPanel'
 
 const FLOATING_RESIZE_DIRS: ResizeDirection[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
@@ -132,7 +133,6 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   onShowToast
 }) => {
   const [activePluginTabId, setActivePluginTabId] = useState<string | null>(null)
-  const pluginHostRef = useRef<HTMLDivElement>(null)
   const [input, setInput] = useState('')
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [sessionId, setSessionId] = useState('')
@@ -460,25 +460,6 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     }
   }, [activePluginTabId, activePluginPanel])
 
-  useEffect(() => {
-    const hostEl = pluginHostRef.current
-    if (!activePluginPanel || !hostEl) return
-    hostEl.innerHTML = ''
-    try {
-      const cleanup = activePluginPanel.render(hostEl, {
-        getActiveDoc: () => activeDoc,
-        getNotes: () => notes,
-        showToast: (msg: string) => onShowToast?.(msg)
-      })
-      return () => {
-        if (typeof cleanup === 'function') cleanup()
-      }
-    } catch (err) {
-      hostEl.textContent = `插件面板渲染异常：${err instanceof Error ? err.message : String(err)}`
-    }
-    return undefined
-  }, [activePluginPanel, activeDoc, notes, onShowToast])
-
   const triggerCustomNoteExport = async (exporter: RegisteredNoteExporter): Promise<void> => {
     if (!activeDoc) return
     try {
@@ -591,7 +572,13 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
       <div className="reader-side-split">
       {activePluginPanel ? (
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflowY: 'auto' }}>
-          <div ref={pluginHostRef} className="plugin-drawer-panel" />
+          <PluginPanel
+            panel={activePluginPanel}
+            className="plugin-drawer-panel"
+            activeDoc={activeDoc}
+            notes={notes}
+            onShowToast={onShowToast}
+          />
           {pluginCommands.length > 0 && (
             <div style={{ padding: '0 12px 12px', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
               {pluginCommands.map((cmd) => (

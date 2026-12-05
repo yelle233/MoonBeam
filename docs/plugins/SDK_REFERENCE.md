@@ -78,6 +78,8 @@ module.exports = {
 2. **`ctx.registerPanel(def)`**（需 `ui:panel`）
    - `def`: `{ id, title, placement?: 'right-drawer' | 'settings', render(container, host) }`
    - `host`: `{ getActiveDoc(), getNotes(), showToast(msg) }`
+   - 使用 `placement: 'settings'` 后，用户可从「设置 → 插件」中对应插件的「设置」按钮打开面板。用 `ctx.storage.get()` 和 `ctx.storage.set(data)` 读取和保存参数。
+   - `render` 可以返回清理函数，在面板收起、替换或关闭时移除监听器和定时器。
 
 3. **Markdown Hooks**（需 `markdown:transform`）
    - `ctx.registerMarkdownPreprocessor((markdown) => string)`

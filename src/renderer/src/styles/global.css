@@ -1841,6 +1841,20 @@ button {
   white-space: nowrap;
 }
 
+.plugin-settings-panel {
+  padding: 12px 0 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.plugin-settings-panel + .plugin-settings-panel {
+  margin-top: 12px;
+}
+
+.plugin-settings-panel h3 {
+  margin: 0 0 10px;
+  font-size: 1em;
+}
+
 .plugin-badge {
   display: inline-flex;
   align-items: center;
