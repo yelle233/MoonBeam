@@ -48,6 +48,7 @@ import type {
 } from '../engine/pluginRuntime'
 import { MarkdownView } from './MarkdownView'
 import { PluginPanel } from './PluginPanel'
+import { TutorSelect } from './TutorSelect'
 
 const FLOATING_RESIZE_DIRS: ResizeDirection[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
@@ -650,21 +651,20 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               </select>
             </div>
             <div className="tutor-toolbar-row">
-              <select
-                className="tutor-provider-select"
+              {open && <TutorSelect
+                label="伴读会话"
+                title={session?.title || '伴读会话'}
                 value={sessionId}
                 disabled={loadingSessions || changingSession}
-                title={session?.title || '伴读会话'}
-                aria-label="伴读会话"
-                onChange={(event) => selectSession(event.target.value)}
-              >
-                <option value="" disabled>{loadingSessions ? '正在加载会话…' : '未开始会话'}</option>
-                {sessions.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.archivedAt != null ? '已归档 · ' : ''}{item.title || '新会话'}
-                  </option>
-                ))}
-              </select>
+                onChange={selectSession}
+                options={[
+                  { value: '', label: loadingSessions ? '正在加载会话…' : '未开始会话', disabled: true },
+                  ...sessions.map((item) => ({
+                    value: item.id,
+                    label: `${item.archivedAt != null ? '已归档 · ' : ''}${item.title || '新会话'}`
+                  }))
+                ]}
+              />}
               <button className="icon-btn" disabled={loadingSessions || changingSession} onClick={() => void updateSessions('create')}
                 title="新建会话" aria-label="新建会话">
                 <Plus size={13} />
