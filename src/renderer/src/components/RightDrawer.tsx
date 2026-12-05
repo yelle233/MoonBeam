@@ -657,13 +657,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 value={sessionId}
                 disabled={loadingSessions || changingSession}
                 onChange={selectSession}
-                options={[
-                  { value: '', label: loadingSessions ? '正在加载会话…' : '未开始会话', disabled: true },
-                  ...sessions.map((item) => ({
-                    value: item.id,
-                    label: `${item.archivedAt != null ? '已归档 · ' : ''}${item.title || '新会话'}`
-                  }))
-                ]}
+                placeholder={loadingSessions ? '正在加载会话…' : '未开始会话'}
+                options={sessions.map((item) => ({
+                  value: item.id,
+                  label: `${item.archivedAt != null ? '已归档 · ' : ''}${item.title || '新会话'}`
+                }))}
               />}
               <button className="icon-btn" disabled={loadingSessions || changingSession} onClick={() => void updateSessions('create')}
                 title="新建会话" aria-label="新建会话">

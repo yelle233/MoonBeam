@@ -5,27 +5,27 @@ import { Check, ChevronDown } from 'lucide-react'
 interface Choice {
   value: string
   label: string
-  disabled?: boolean
 }
 
 interface TutorSelectProps {
   label: string
   title: string
   value: string
+  placeholder?: string
   options: Choice[]
   disabled?: boolean
   onChange: (value: string) => void
 }
 
 /** A select-only combobox. DOM focus stays on the trigger while browsing. */
-export function TutorSelect({ label, title, value, options, disabled, onChange }: TutorSelectProps) {
+export function TutorSelect({ label, title, value, options, placeholder, disabled, onChange }: TutorSelectProps) {
   const listId = useId()
   const root = useRef<HTMLDivElement>(null)
   const [cursor, setCursor] = useState<string | null>(null)
-  const open = !disabled && cursor !== null
-  const choices = options.filter((item) => !item.disabled)
+  const unavailable = disabled || options.length === 0
+  const open = !unavailable && cursor !== null
   const selected = options.find((item) => item.value === value)
-  const active = choices.find((item) => item.value === cursor) ?? choices[0]
+  const active = options.find((item) => item.value === cursor) ?? options[0]
   const activeId = active ? `${listId}-${options.indexOf(active)}` : undefined
 
   useEffect(() => {
@@ -47,10 +47,9 @@ export function TutorSelect({ label, title, value, options, disabled, onChange }
   }, [open])
 
   function show(): void {
-    setCursor((selected && !selected.disabled ? selected : choices[0])?.value ?? '')
+    setCursor((selected ?? options[0])?.value ?? '')
   }
   function choose(item: Choice): void {
-    if (item.disabled) return
     setCursor(null)
     if (item.value !== value) onChange(item.value)
   }
@@ -63,11 +62,11 @@ export function TutorSelect({ label, title, value, options, disabled, onChange }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!open) show()
       else if (active) {
-        const next = choices.indexOf(active) + (event.key === 'ArrowDown' ? 1 : -1)
-        setCursor(choices[Math.max(0, Math.min(next, choices.length - 1))].value)
+        const next = options.indexOf(active) + (event.key === 'ArrowDown' ? 1 : -1)
+        setCursor(options[Math.max(0, Math.min(next, options.length - 1))].value)
       }
     } else if (open && (event.key === 'Home' || event.key === 'End')) {
-      setCursor((event.key === 'Home' ? choices[0] : choices.at(-1))?.value ?? '')
+      setCursor((event.key === 'Home' ? options[0] : options.at(-1))?.value ?? '')
     } else if (open && (event.key === 'Enter' || event.key === ' ')) {
       if (active) choose(active)
       else setCursor(null)
@@ -82,16 +81,16 @@ export function TutorSelect({ label, title, value, options, disabled, onChange }
     <div className="tutor-select" ref={root}>
       <button type="button" className="tutor-select-trigger" role="combobox" aria-label={label}
         aria-expanded={open} aria-controls={open ? listId : undefined} aria-activedescendant={open ? activeId : undefined}
-        title={title} disabled={disabled} onKeyDown={onKeyDown} onClick={() => open ? setCursor(null) : show()}>
-        <span>{selected?.label}</span><ChevronDown size={13} aria-hidden="true" />
+        title={title} disabled={unavailable} onKeyDown={onKeyDown} onClick={() => open ? setCursor(null) : show()}>
+        <span>{selected?.label ?? placeholder}</span><ChevronDown size={13} aria-hidden="true" />
       </button>
       {open && (
         <div id={listId} role="listbox" aria-label={label} className="tutor-select-list">
           {options.map((item, index) => (
             <div key={item.value} id={`${listId}-${index}`} role="option" aria-selected={item.value === value}
-              aria-disabled={item.disabled || undefined} data-active={item === active || undefined}
+              data-active={item === active || undefined}
               className="tutor-select-option" onMouseDown={(event) => event.preventDefault()} onClick={() => choose(item)}>
-              <span>{item.label}</span>{item.value === value && !item.disabled && <Check size={13} aria-hidden="true" />}
+              <span>{item.label}</span>{item.value === value && <Check size={13} aria-hidden="true" />}
             </div>
           ))}
         </div>

@@ -474,6 +474,5 @@
 }
 .tutor-select-option { min-height: 26px; padding: 3px 6px; border-radius: 4px; }
 .tutor-select-option[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
-.tutor-select-option:not([aria-disabled]):hover { background: var(--bg-hover); }
+.tutor-select-option:hover { background: var(--bg-hover); }
 .tutor-select-option[data-active] { outline: 1px solid var(--accent); outline-offset: -1px; }
-.tutor-select-option[aria-disabled] { color: var(--text-muted); cursor: default; }
