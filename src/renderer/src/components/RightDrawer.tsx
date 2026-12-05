@@ -610,7 +610,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
             <div className="tutor-toolbar-row">
               <button
                 className={`icon-btn ${includeFullText ? 'active' : ''}`}
-                style={{ height: 26, fontSize: 12, flexShrink: 0 }}
+                style={{ height: 26, fontSize: 'var(--ui-text-12)', flexShrink: 0 }}
                 onClick={() => setIncludeFullText((v) => !v)}
                 title={includeFullText ? '短文档可使用全文，长文档自动检索原文' : '使用目录、导读和相关原文片段'}
               >
@@ -620,7 +620,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
               <button
                 className={`icon-btn ${enableWebSearch ? 'active' : ''}`}
-                style={{ height: 26, fontSize: 12, flexShrink: 0 }}
+                style={{ height: 26, fontSize: 'var(--ui-text-12)', flexShrink: 0 }}
                 onClick={() => setEnableWebSearch((v) => !v)}
                 title="开启后将结合网络资料回答并附带来源"
               >
@@ -690,11 +690,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           {/* Messages */}
           <div className="drawer-content" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {!activeDoc ? (
-              <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+              <div style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)' }}>
                 打开文档后即可提问
               </div>
             ) : chatMessages.length === 0 && !isStreaming ? (
-              <div style={{ color: 'var(--text-muted)', fontSize: 13, lineHeight: 1.65 }}>
+              <div style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)', lineHeight: 1.65 }}>
                 选中正文内容，或在此直接提问。
               </div>
             ) : (
@@ -713,7 +713,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                   {msg.quoteText && (
                     <div
                       style={{
-                        fontSize: 12,
+                        fontSize: 'var(--ui-text-12)',
                         color: 'var(--text-secondary)',
                         borderLeft: '2px solid var(--accent)',
                         paddingLeft: 8,
@@ -750,7 +750,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: 4,
-                              fontSize: 11.5,
+                              fontSize: 'var(--ui-text-11-5)',
                               color: 'var(--accent)',
                               background: 'var(--accent-soft)',
                               padding: '3px 8px',
@@ -784,7 +784,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                                   onClick={() => void window.api.openExternal(src.url)}
                                   style={{
                                     textAlign: 'left',
-                                    fontSize: 11.5,
+                                    fontSize: 'var(--ui-text-11-5)',
                                     color: 'var(--accent)',
                                     display: 'flex',
                                     alignItems: 'center',
@@ -850,7 +850,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                       </div>
                     </>
                   ) : (
-                    <div style={{ fontSize: 13.5, lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+                    <div style={{ fontSize: 'var(--ui-text-13-5)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
                       {msg.content}
                     </div>
                   )}
@@ -868,19 +868,19 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 }}
               >
                 {streamingStatus && (
-                  <div style={{ fontSize: 12, color: 'var(--accent)', marginBottom: 6 }}>
+                  <div style={{ fontSize: 'var(--ui-text-12)', color: 'var(--accent)', marginBottom: 6 }}>
                     {streamingStatus}
                   </div>
                 )}
                 {streamingSources.length > 0 && (
-                  <div style={{ fontSize: 11.5, color: 'var(--accent)', marginBottom: 6 }}>
+                  <div style={{ fontSize: 'var(--ui-text-11-5)', color: 'var(--accent)', marginBottom: 6 }}>
                     已检索 {streamingSources.length} 条外部资料
                   </div>
                 )}
                 {streamingText ? (
                   <MarkdownView content={streamingText} />
                 ) : (
-                  <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>生成中…</div>
+                  <div style={{ fontSize: 'var(--ui-text-12-5)', color: 'var(--text-muted)' }}>生成中…</div>
                 )}
               </div>
             )}
@@ -888,7 +888,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
             {chatError && (
               <div
                 style={{
-                  fontSize: 12.5,
+                  fontSize: 'var(--ui-text-12-5)',
                   color: 'var(--danger)',
                   background: 'var(--danger-soft)',
                   padding: '8px 10px',
@@ -921,7 +921,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                   marginBottom: 8,
                   borderRadius: 7,
                   background: 'var(--accent-soft)',
-                  fontSize: 12
+                  fontSize: 'var(--ui-text-12)'
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -997,7 +997,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               justifyContent: 'space-between',
               padding: '8px 12px',
               borderBottom: '1px solid var(--border-subtle)',
-              fontSize: 12
+              fontSize: 'var(--ui-text-12)'
             }}
           >
             <span style={{ color: 'var(--text-muted)' }}>文档笔记</span>
@@ -1028,9 +1028,9 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
           <div className="drawer-content" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             {!activeDoc ? (
-              <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>请先打开文档。</div>
+              <div style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)' }}>请先打开文档。</div>
             ) : notes.length === 0 ? (
-              <div style={{ color: 'var(--text-muted)', fontSize: 13, lineHeight: 1.65 }}>
+              <div style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)', lineHeight: 1.65 }}>
                 暂无笔记
               </div>
             ) : (
@@ -1052,7 +1052,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                     {note.quoteText && (
                       <div
                         style={{
-                          fontSize: 12,
+                          fontSize: 'var(--ui-text-12)',
                           color: 'var(--text-secondary)',
                           marginBottom: 6,
                           paddingBottom: 6,
@@ -1124,7 +1124,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                         marginTop: 8,
                         paddingTop: 6,
                         borderTop: '1px solid var(--border-subtle)',
-                        fontSize: 11.5,
+                        fontSize: 'var(--ui-text-11-5)',
                         color: 'var(--text-muted)'
                       }}
                     >
@@ -1174,7 +1174,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                         {note.anchor && (
                           <button
                             className="icon-btn"
-                            style={{ height: 24, fontSize: 11.5, padding: '0 6px' }}
+                            style={{ height: 24, fontSize: 'var(--ui-text-11-5)', padding: '0 6px' }}
                             onClick={() => onJumpToNote(note)}
                             title="跳回原文位置并高亮闪烁"
                           >

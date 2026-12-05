@@ -20,8 +20,8 @@ async function importTypeScript(relativePath) {
   return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 }
 
-test('Unsaved model providers never inherit another provider credential', async () => {
-  const server = await createServer({
+function createSettingsTestServer() {
+  return createServer({
     configFile: false,
     plugins: [{
       name: 'test-electron-safe-storage',
@@ -37,6 +37,10 @@ test('Unsaved model providers never inherit another provider credential', async 
     optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false, watch: null }
   })
+}
+
+test('Unsaved model providers never inherit another provider credential', async () => {
+  const server = await createSettingsTestServer()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-provider-'))
   const originalFetch = globalThis.fetch
   const requests = []
@@ -1651,12 +1655,16 @@ test('Settings modal and shared appearance controls align with desktop UI font s
 
   assert.ok(settingsSrc.includes('settings-modal') && settingsSrc.includes('settings-modal-title'))
   assert.ok(!/fontSize:\s*1[012](?:\.\d+)?/.test(settingsSrc), 'SettingsModal should avoid hardcoded small inline font sizes')
-  assert.match(globalCss, /\.settings-tab-btn\s*\{[^}]*font-size:\s*14px/)
-  assert.match(globalCss, /\.settings-modal\s+\.form-input[\s\S]*?font-size:\s*14px/)
-  assert.match(globalCss, /\.form-label\s*\{[^}]*font-size:\s*13\.5px/)
-  assert.match(globalCss, /\.preset-chip\s*\{[^}]*font-size:\s*13px/)
-  assert.match(globalCss, /\.font-tile-name\s*\{[^}]*font-size:\s*12\.5px/)
-  assert.match(globalCss, /\.paper-swatch\s*\{[^}]*font-size:\s*12\.5px/)
+  const tokens = fs.readFileSync(path.resolve('src/renderer/src/styles/tokens.css'), 'utf8')
+  for (const [selector, px] of [
+    ['.settings-tab-btn', 14], ['.settings-modal .form-textarea', 14], ['.form-label', 13.5],
+    ['.preset-chip', 13], ['.font-tile-name', 12.5], ['.paper-swatch', 12.5]
+  ]) {
+    const token = `--ui-text-${String(px).replace('.', '-')}`
+    const declaration = globalCss.split(`${selector} {`)[1]?.split('}')[0]
+    assert.ok(declaration?.includes(`font-size: var(${token})`), `${selector} should scale from ${px}px`)
+    assert.ok(tokens.includes(`${token}: calc(${px}px * var(--ui-font-scale))`))
+  }
 })
 
 // Replay is tested at the actual HTTP boundary, not just the prompt builder.
@@ -2120,6 +2128,26 @@ test('In-document search engine finds matches across flow blocks and PDF pages (
 
   const appSrc = fs.readFileSync(path.resolve('src/renderer/src/App.tsx'), 'utf8')
   assert.ok(appSrc.includes("key === 'f'") && appSrc.includes('FindBar'))
+})
+
+test('UI font scale persists independently of reader layout, including legacy settings (#66)', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-type-scale-'))
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const file = path.join(root, 'settings.json')
+    fs.writeFileSync(file, JSON.stringify({ fontSize: 19, paperWidth: 800, pdfFitWidth: true }))
+    const store = new SettingsStore(file)
+    assert.equal(store.getPublicSettings().uiFontScale, 100)
+    for (const [input, expected] of [[0, 50], [50, 50], [137, 137], [200, 200], [201, 200], [NaN, 100]]) {
+      store.saveSettings({ uiFontScale: input })
+      const { uiFontScale, fontSize, paperWidth, pdfFitWidth } = new SettingsStore(file).getPublicSettings()
+      assert.deepEqual([uiFontScale, fontSize, paperWidth, pdfFitWidth], [expected, 19, 800, true])
+    }
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('Independent vision model routes image requests without disturbing text models (#43)', async () => {

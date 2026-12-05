@@ -292,6 +292,7 @@ export interface AppSettings {
   paperMarginX: number
   pdfFitWidth: boolean
   readerFontFamily: string
+  uiFontScale: number
   uiFontFamily: string
   accentColor: string
   paperBgPreset: PaperBgPreset
@@ -336,6 +337,7 @@ export interface AppSettingsUpdate {
   paperMarginX?: number
   pdfFitWidth?: boolean
   readerFontFamily?: string
+  uiFontScale?: number
   uiFontFamily?: string
   accentColor?: string
   paperBgPreset?: PaperBgPreset

@@ -560,13 +560,13 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
                     {streamingReply ? (
                       <MarkdownView content={streamingReply} />
                     ) : (
-                      <div style={{ color: 'var(--text-muted)', fontSize: 13 }}>正在生成…</div>
+                      <div style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)' }}>正在生成…</div>
                     )}
                   </div>
                 )}
 
                 {errorMsg && (
-                  <div style={{ color: 'var(--danger)', fontSize: 12.5 }}>{errorMsg}</div>
+                  <div style={{ color: 'var(--danger)', fontSize: 'var(--ui-text-12-5)' }}>{errorMsg}</div>
                 )}
               </div>
             </div>

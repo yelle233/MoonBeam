@@ -278,7 +278,7 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
         <div className="plugin-market-detail-head">
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <strong style={{ fontSize: 15 }}>{entry.name}</strong>
+              <strong style={{ fontSize: 'var(--ui-text-15)' }}>{entry.name}</strong>
               <span className="plugin-badge">v{entry.version}</span>
               <span className="plugin-badge">{entry.isDesktopOnly ? '仅桌面端' : '全平台通用'}</span>
               {typeof entry.stars === 'number' && entry.stars > 0 && (
@@ -363,21 +363,21 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
         <div className="plugin-market-detail-id">插件 ID：{entry.id}</div>
 
         <div className="plugin-perm-list">
-          <strong style={{ fontSize: 13.5 }}>权限声明</strong>
+          <strong style={{ fontSize: 'var(--ui-text-13-5)' }}>权限声明</strong>
           {entry.permissions.length === 0 ? (
-            <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>该插件无需额外敏感权限</div>
+            <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>该插件无需额外敏感权限</div>
           ) : (
             entry.permissions.map((perm) => {
               const isNew = newPerms.includes(perm)
               return (
                 <div key={perm} className={`plugin-perm-item${isNew ? ' is-new' : ''}`}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span style={{ fontWeight: 600, fontSize: 13 }}>
+                    <span style={{ fontWeight: 600, fontSize: 'var(--ui-text-13)' }}>
                       {PLUGIN_PERMISSION_META[perm]?.label ?? perm}
                     </span>
                     {isNew && <span className="plugin-badge is-warn">新增权限</span>}
                   </div>
-                  <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                  <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-secondary)' }}>
                     {PLUGIN_PERMISSION_META[perm]?.description ?? ''}
                   </div>
                 </div>
@@ -387,7 +387,7 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
         </div>
 
         <div className="plugin-market-detail-actions">
-          {busy && <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>正在处理…</span>}
+          {busy && <span style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>正在处理…</span>}
           {!installed && (
             <button
               type="button"
@@ -466,7 +466,7 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
       >
         <div className="plugin-market-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <strong style={{ fontSize: 15.5 }}>社区插件市场</strong>
+            <strong style={{ fontSize: 'var(--ui-text-15-5)' }}>社区插件市场</strong>
             <span className="plugin-badge is-accent">共 {marketEntries.length} 个插件</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -613,11 +613,11 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
           <div className="plugin-market-sidebar">
             <div className="plugin-market-list">
               {loadingMarket && marketEntries.length === 0 ? (
-                <div style={{ padding: 16, fontSize: 13, color: 'var(--text-muted)' }}>
+                <div style={{ padding: 16, fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>
                   正在获取插件索引…
                 </div>
               ) : pageItems.length === 0 ? (
-                <div style={{ padding: 16, fontSize: 13, color: 'var(--text-muted)' }}>
+                <div style={{ padding: 16, fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>
                   暂无匹配的插件
                 </div>
               ) : (

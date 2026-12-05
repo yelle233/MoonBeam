@@ -85,7 +85,7 @@ export const NoteHoverCard: React.FC<NoteHoverCardProps> = ({
           marginBottom: 6
         }}
       >
-        <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)' }}>
+        <span style={{ fontSize: 'var(--ui-text-11-5)', fontWeight: 600, color: 'var(--text-muted)' }}>
           {HIGHLIGHT_COLOR_MAP[note.highlightColor]?.label ?? '笔记'}
         </span>
         <button

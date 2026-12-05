@@ -2,7 +2,10 @@ import type { NoteMarkStyle } from './highlightColors'
 
 export type PaperBgPreset = 'default' | 'pure' | 'sepia' | 'mint' | 'slate'
 
+export const UI_FONT_SCALE_RANGE = { min: 50, max: 200 } as const
+
 export const DEFAULT_APPEARANCE = {
+  uiFontScale: 100,
   fontSize: 16.5,
   paperWidth: 760,
   paperMarginX: 54,
@@ -73,6 +76,11 @@ export const FONT_PRESETS: FontPresetOption[] = [
     stack: '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Segoe UI", sans-serif'
   }
 ]
+
+export function clampUiFontScale(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_APPEARANCE.uiFontScale
+  return Math.max(UI_FONT_SCALE_RANGE.min, Math.min(UI_FONT_SCALE_RANGE.max, Math.round(value)))
+}
 
 export function clampPaperWidth(value: unknown): number {
   const n = Number(value)

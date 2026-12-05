@@ -186,7 +186,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 }}
                 aria-label="页码跳转"
               />
-              <span style={{ fontSize: 12, color: 'var(--text-muted)', paddingRight: 4 }}>
+              <span style={{ fontSize: 'var(--ui-text-12)', color: 'var(--text-muted)', paddingRight: 4 }}>
                 / {pdfTotalPages || '—'}
               </span>
               <div className="divider-v" />
@@ -216,7 +216,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           {doc.format === 'pdf' && (
             <button
               className={`icon-btn ${pdfFitWidth ? 'active' : ''}`}
-              style={{ height: 24, padding: '0 7px', fontSize: 12 }}
+              style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
               onClick={onTogglePdfFitWidth}
               aria-pressed={pdfFitWidth}
               title="PDF 适应阅读区宽度"
@@ -230,7 +230,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <button
             className={`icon-btn ${captureMode ? 'active' : ''}`}
-            style={{ height: 24, padding: '0 8px', fontSize: 12 }}
+            style={{ height: 24, padding: '0 8px', fontSize: 'var(--ui-text-12)' }}
             onClick={onToggleCaptureMode}
             title={`框选识别 (${isMac ? '⌥+拖拽' : 'Alt+拖拽'})`}
           >
@@ -240,7 +240,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <button
             className={`icon-btn ${findOpen ? 'active' : ''}`}
-            style={{ height: 24, padding: '0 7px', fontSize: 12 }}
+            style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
             onClick={onToggleFind}
             title={`文档内查找 (${isMac ? '⌘F' : 'Ctrl+F'})`}
             aria-label="文档内查找"

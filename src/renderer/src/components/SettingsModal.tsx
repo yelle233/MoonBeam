@@ -1103,12 +1103,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {!visionTargetProvider ? (
                     <div className="settings-card-box">
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-                        <strong style={{ fontSize: 13.5 }}>当前沿用主力模型</strong>
+                        <strong style={{ fontSize: 'var(--ui-text-13-5)' }}>当前沿用主力模型</strong>
                         <span className="plugin-badge is-accent">
                           {selectedProvider.label} · {selectedProvider.model || '未设置模型'}
                         </span>
                       </div>
-                      <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+                      <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-secondary)' }}>
                         点击上方服务商可单独设置视觉模型
                       </div>
                     </div>
@@ -1514,7 +1514,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     alignItems: 'center',
                     gap: 8,
                     marginTop: 12,
-                    fontSize: 13.5,
+                    fontSize: 'var(--ui-text-13-5)',
                     cursor: 'pointer'
                   }}
                 >
@@ -1533,10 +1533,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <section className="settings-plugins-view">
               <div className="settings-plugins-toolbar">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flex: 1 }}>
-                  <strong style={{ fontSize: 13.5, flexShrink: 0 }}>已安装 ({installedPlugins.length})</strong>
+                  <strong style={{ fontSize: 'var(--ui-text-13-5)', flexShrink: 0 }}>已安装 ({installedPlugins.length})</strong>
                   <input
                     className="form-input"
-                    style={{ flex: 1, minWidth: 120, height: 30, fontSize: 13 }}
+                    style={{ flex: 1, minWidth: 120, height: 30, fontSize: 'var(--ui-text-13)' }}
                     placeholder="搜索已安装插件…"
                     value={pluginSearch}
                     onChange={(e) => setPluginSearch(e.target.value)}
@@ -1606,7 +1606,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <div className="settings-card-box" style={{ borderColor: 'var(--accent)', flexShrink: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <ShieldAlert size={15} style={{ color: 'var(--accent)' }} />
-                    <strong style={{ fontSize: 13.5 }}>
+                    <strong style={{ fontSize: 'var(--ui-text-13-5)' }}>
                       确认更新{pendingPluginUpdate.pluginIds.length > 1 ? ` ${pendingPluginUpdate.pluginIds.length} 个插件` : '插件'}并授予以下新增权限：
                     </strong>
                   </div>
@@ -1647,13 +1647,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="plugin-installed-list">
                 {installedPlugins.length === 0 ? (
-                  <div className="settings-card-box" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                  <div className="settings-card-box" style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)' }}>
                     <span>
                       暂未安装任何插件。可点击「浏览社区市场」一键安装社区插件，或点击「本地安装」导入 .zip 插件压缩包。
                     </span>
                   </div>
                 ) : filteredInstalled.length === 0 ? (
-                  <div className="settings-card-box" style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+                  <div className="settings-card-box" style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)' }}>
                     <span>没有匹配「{pluginSearch.trim()}」的已安装插件</span>
                   </div>
                 ) : (
@@ -1703,7 +1703,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 </span>
                                 <span className="plugin-badge">{p.manifest.author}</span>
                               </div>
-                              <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+                              <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-secondary)', marginTop: 4 }}>
                                 {p.manifest.description}
                               </div>
                             </div>
@@ -1774,7 +1774,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 }}
                               >
                                 {confirmUninstallId === p.manifest.id ? (
-                                  <span style={{ fontSize: 13, whiteSpace: 'nowrap' }}>确认卸载</span>
+                                  <span style={{ fontSize: 'var(--ui-text-13)', whiteSpace: 'nowrap' }}>确认卸载</span>
                                 ) : (
                                   <Trash2 size={14} />
                                 )}
@@ -1789,7 +1789,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             ))}
                           </div>
                           {pluginErrors[p.manifest.id] && (
-                            <div style={{ fontSize: 13, color: 'var(--danger)' }}>
+                            <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--danger)' }}>
                               加载失败：{pluginErrors[p.manifest.id]}
                             </div>
                           )}
@@ -1817,12 +1817,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <BrandLogo size={42} />
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: 16 }}>MoonBeam 月光阅读器</strong>
+                    <strong style={{ fontSize: 'var(--ui-text-16)' }}>MoonBeam 月光阅读器</strong>
                     <span className="plugin-badge is-accent">
                       {appVersion ? `v${appVersion}` : '桌面版'}
                     </span>
                   </div>
-                  <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginTop: 4 }}>
+                  <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-secondary)', marginTop: 4 }}>
                     专注离线阅读、批注摘录与大模型伴读的开源跨端学习工作台
                   </div>
                 </div>
@@ -1839,8 +1839,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="settings-card-box">
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                  <strong style={{ fontSize: 13.5 }}>版本更新状态</strong>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, cursor: 'pointer' }}>
+                  <strong style={{ fontSize: 'var(--ui-text-13-5)' }}>版本更新状态</strong>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--ui-text-13)', cursor: 'pointer' }}>
                     <input
                       type="checkbox"
                       checked={autoCheckUpdates}
@@ -1851,7 +1851,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {!updateResult ? (
-                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                  <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>
                     点击右上角「检查更新」，向 GitHub Releases 查询最新版本与更新日志。
                   </div>
                 ) : updateResult.status === 'up-to-date' ? (
@@ -1881,7 +1881,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           borderRadius: 8,
                           background: 'var(--bg-paper)',
                           border: '1px solid var(--border-subtle)',
-                          fontSize: 13,
+                          fontSize: 'var(--ui-text-13)',
                           whiteSpace: 'pre-wrap',
                           fontFamily: 'inherit'
                         }}
@@ -1933,7 +1933,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
               <div className="settings-card-box">
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <strong style={{ fontSize: 13.5 }}>核心维护与社区贡献者</strong>
+                  <strong style={{ fontSize: 'var(--ui-text-13-5)' }}>核心维护与社区贡献者</strong>
                   <button
                     type="button"
                     className="btn-secondary btn-sm"

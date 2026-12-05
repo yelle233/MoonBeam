@@ -77,7 +77,7 @@ export const FindBar: React.FC<FindBarProps> = ({
         aria-label="区分大小写"
         aria-pressed={caseSensitive}
       >
-        <span style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '-0.02em' }}>Aa</span>
+        <span style={{ fontSize: 'var(--ui-text-11-5)', fontWeight: 700, letterSpacing: '-0.02em' }}>Aa</span>
       </button>
       <button
         type="button"

@@ -33,7 +33,7 @@
   gap: 10px;
   padding: 0 7px;
   border-radius: 8px;
-  font-size: 18px;
+  font-size: var(--ui-text-18);
   font-weight: 550;
 }
 
@@ -139,7 +139,7 @@
 .shelf-nav-label {
   flex: none;
   opacity: 0;
-  font-size: clamp(15px, 1.36vw, 21px);
+  font-size: calc(clamp(15px, 1.36vw, 21px) * var(--ui-font-scale));
   font-weight: 610;
   white-space: nowrap;
   transform: translateX(-5px);
@@ -175,7 +175,7 @@
 
 .bookshelf-heading h1 {
   margin: 0;
-  font-size: clamp(35px, 3.35vw, 52px);
+  font-size: calc(clamp(35px, 3.35vw, 52px) * var(--ui-font-scale));
   font-weight: 750;
   line-height: 1.15;
 }
@@ -193,7 +193,7 @@
   gap: var(--calendar-gap);
   min-width: 0;
   padding: 0;
-  font-size: clamp(14px, 1.6cqi, 18px);
+  font-size: calc(clamp(14px, 1.6cqi, 18px) * var(--ui-font-scale));
 }
 
 .shelf-calendar .reading-calendar-month-panel,
@@ -333,7 +333,7 @@
   padding: 0 clamp(14px, 1.45vw, 22px);
   border: 1px solid transparent;
   border-radius: 13px;
-  font-size: clamp(15px, 1.41vw, 22px);
+  font-size: calc(clamp(15px, 1.41vw, 22px) * var(--ui-font-scale));
   font-weight: 620;
   white-space: nowrap;
   transition: background-color 150ms ease, border-color 150ms ease;
@@ -343,7 +343,7 @@
   min-height: 39px;
   border-color: var(--border-subtle);
   background: var(--bg-paper);
-  font-size: 14px;
+  font-size: var(--ui-text-14);
 }
 
 .shelf-secondary:hover {
@@ -390,12 +390,12 @@
 .shelf-continue-label,
 .shelf-continue-action {
   color: var(--shelf-accent);
-  font-size: clamp(14px, 1.35vw, 21px);
+  font-size: calc(clamp(14px, 1.35vw, 21px) * var(--ui-font-scale));
   font-weight: 670;
 }
 
 .shelf-continue-title {
-  font-size: clamp(22px, 2.15vw, 33px);
+  font-size: calc(clamp(22px, 2.15vw, 33px) * var(--ui-font-scale));
   font-weight: 720;
   line-height: 1.18;
 }
@@ -405,7 +405,7 @@
   flex-wrap: wrap;
   gap: 4px 10px;
   color: var(--text-secondary);
-  font-size: clamp(13px, 1.3vw, 20px);
+  font-size: calc(clamp(13px, 1.3vw, 20px) * var(--ui-font-scale));
 }
 
 .shelf-continue-meta .shelf-reading-percent {
@@ -457,7 +457,7 @@
 
 .shelf-library-heading h2 {
   margin: 0;
-  font-size: clamp(25px, 2.45vw, 37px);
+  font-size: calc(clamp(25px, 2.45vw, 37px) * var(--ui-font-scale));
   font-weight: 730;
   line-height: 1.16;
 }
@@ -465,7 +465,7 @@
 .shelf-status {
   padding: 15px 0;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: var(--ui-text-14);
   animation: shelf-surface-in 160ms ease-out;
 }
 
@@ -608,7 +608,7 @@
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  font-size: clamp(15px, 1.75vw, 26px);
+  font-size: calc(clamp(15px, 1.75vw, 26px) * var(--ui-font-scale));
   font-weight: 730;
   line-height: 1.24;
 }
@@ -627,7 +627,7 @@
 }
 
 .shelf-continue .book-cover-title {
-  font-size: clamp(13px, 1.18vw, 18px);
+  font-size: calc(clamp(13px, 1.18vw, 18px) * var(--ui-font-scale));
 }
 
 .shelf-book-name {
@@ -649,7 +649,7 @@
   align-items: center;
   gap: 5px;
   padding-right: 32px;
-  font-size: clamp(14px, 1.23vw, 19px);
+  font-size: calc(clamp(14px, 1.23vw, 19px) * var(--ui-font-scale));
   font-weight: 700;
   line-height: var(--book-card-title-line);
 }
@@ -662,7 +662,7 @@
 .book-card-format,
 .book-card-progress {
   color: var(--text-secondary);
-  font-size: clamp(12px, 1.16vw, 17px);
+  font-size: calc(clamp(12px, 1.16vw, 17px) * var(--ui-font-scale));
   line-height: var(--book-card-caption-line);
 }
 
@@ -725,7 +725,7 @@
   gap: 8px;
   padding: 0 8px;
   border-radius: 7px;
-  font-size: 13px;
+  font-size: var(--ui-text-13);
   white-space: nowrap;
 }
 
@@ -774,13 +774,13 @@
 
 .shelf-rename-dialog h2 {
   margin: 0 0 16px;
-  font-size: 18px;
+  font-size: var(--ui-text-18);
 }
 
 .shelf-rename-dialog label {
   display: block;
   margin-bottom: 6px;
-  font-size: 13px;
+  font-size: var(--ui-text-13);
 }
 
 .shelf-rename-dialog input {
@@ -796,7 +796,7 @@
 .shelf-rename-dialog p {
   margin: 6px 0 0;
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--ui-text-13);
 }
 
 .shelf-rename-actions {
@@ -833,13 +833,13 @@
 
 .shelf-empty h2 {
   margin: 19px 0 8px;
-  font-size: 23px;
+  font-size: var(--ui-text-23);
 }
 
 .shelf-empty p {
   margin: 0 0 22px;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: var(--ui-text-14);
   line-height: 1.5;
 }
 

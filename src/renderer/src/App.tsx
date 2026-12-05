@@ -420,6 +420,7 @@ export const App: React.FC = () => {
     const accentTokens = computeAccentTokens(effectiveSettings.accentColor, activeTheme)
     const palette = getPaperPalette(activeTheme, effectiveSettings.paperBgPreset)
 
+    root.style.setProperty('--ui-font-scale', String(effectiveSettings.uiFontScale / 100))
     root.style.setProperty('--reader-font-size', `${effectiveSettings.fontSize}px`)
     root.style.setProperty('--paper-max-width', `${effectiveSettings.paperWidth}px`)
     root.style.setProperty('--paper-padding-x', `${effectiveSettings.paperMarginX}px`)
@@ -1505,10 +1506,10 @@ export const App: React.FC = () => {
 
       {isDraggingFiles && (
         <div className="drop-overlay">
-          <strong style={{ fontSize: 18, color: 'var(--accent)' }}>
+          <strong style={{ fontSize: 'var(--ui-text-18)', color: 'var(--accent)' }}>
             {activeDoc ? '松开鼠标以打开文档' : '松开鼠标以添加到书架'}
           </strong>
-          <span style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
+          <span style={{ fontSize: 'var(--ui-text-13-5)', color: 'var(--text-secondary)' }}>
             支持 PDF、Markdown、Word 与 TXT 文件
           </span>
         </div>
