@@ -29,7 +29,9 @@
     "build:linux:dir": "electron-vite build && electron-builder --linux --dir",
     "test": "node --test tests/smoke.mjs"
   },
-  "dependencies": {},
+  "dependencies": {
+    "linkedom": "0.18.12"
+  },
   "devDependencies": {
     "@types/katex": "^0.16.7",
     "@types/node": "^22.13.5",

@@ -5,6 +5,7 @@ import type {
   CreateNoteInput,
   DocChunkInput,
   DocumentRecord,
+  DocSite,
   LlmStreamEvent,
   LlmStreamRequest,
   MarketplacePluginEntry,
@@ -14,6 +15,15 @@ import type {
 } from '../shared/types'
 
 const api: BanduApi = {
+  onSiteProgress: (callback) => {
+    const handler = (_event: Electron.IpcRendererEvent, site: DocSite) => callback(site)
+    ipcRenderer.on('site:progress', handler)
+    return () => { ipcRenderer.removeListener('site:progress', handler) }
+  },
+  listDocSites: () => ipcRenderer.invoke('site:list'),
+  listSitePages: (id) => ipcRenderer.invoke('site:pages', id),
+  importLocalSite: () => ipcRenderer.invoke('site:import-local'),
+  getDocument: (id) => ipcRenderer.invoke('doc:get', id),
   // Documents
   listDocuments: () => ipcRenderer.invoke('doc:list'),
   openFileDialog: () => ipcRenderer.invoke('doc:open-dialog'),

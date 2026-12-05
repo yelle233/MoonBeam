@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { ArrowRight, BookOpen, CalendarDays, Clock, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
-import type { DocumentRecord } from '../../../shared/types'
+import type { DocSite, DocumentRecord, SitePage } from '../../../shared/types'
 import type { AppearanceSettings } from './AppearanceControls'
 import { getPdfCover } from '../engine/bookCover'
 import { BookshelfControls, formatLabels } from './BookshelfControls'
@@ -283,6 +283,9 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
 }
 
 interface BookshelfProps extends Omit<BookCardProps, 'doc'> {
+  sites: DocSite[]
+  onImportSite: () => void
+  importingSite: boolean
   docs: DocumentRecord[]
   loading: boolean
   view: BookshelfView
@@ -332,7 +335,24 @@ function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpe
   )
 }
 
+function SiteCard({ site, onOpen, onNotice }: { site: DocSite; onOpen: (id: string) => void; onNotice: (message: string) => void }) {
+  const [pages, setPages] = useState<SitePage[]>([])
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    let disposed = false
+    void window.api.listSitePages(site.id).then(rows => { if (!disposed) setPages(rows) })
+      .catch(() => { if (!disposed) onNotice('无法读取站点目录') })
+    return () => { disposed = true }
+  }, [open, site.id, site.readyCount, onNotice])
+  return <details className="site-card" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary><strong>{site.title}</strong><small>文档站 · {site.readyCount}/{site.pageCount} 页可读</small></summary>
+    <ul>{pages.map(page => <li key={page.id}><button type="button" disabled={!page.ready} onClick={() => onOpen(page.id)}>{page.title}{page.ready ? '' : '（尚未导入）'}</button></li>)}</ul>
+  </details>
+}
+
 export function Bookshelf({
+  sites = [], onImportSite, importingSite,
   docs,
   loading,
   view,
@@ -362,6 +382,8 @@ export function Bookshelf({
     (filters.format === 'all' || doc.format === filters.format) &&
     (view === 'all' || (view === 'reading' ? hasBeenOpened(doc) : doc.isFavorite))
   ))
+  const visibleSites = view === 'all' && (filters.format === 'all' || filters.format === 'html')
+    ? sites.filter(site => site.title.toLowerCase().includes(titleQuery)) : []
   const recent = view === 'all' && !titleQuery
     ? visibleDocs.filter(hasBeenOpened).sort(sortDocuments.recent)[0]
     : undefined
@@ -430,11 +452,12 @@ export function Bookshelf({
           )}
         </div>
 
+        {!isCalendar && <button type="button" className="shelf-action shelf-secondary" disabled={importingSite} onClick={onImportSite}>{importingSite ? '正在导入文档站…' : '导入文档站目录'}</button>}
         {isCalendar ? (
           <div className="shelf-calendar">
             <ReadingCalendar visible revision={readingRevision} onOpenDocument={onOpenReadingHistoryDocument} showMonthSummary />
           </div>
-        ) : loading ? <p className="shelf-status" role="status">正在加载书架…</p> : docs.length === 0 ? (
+        ) : loading ? <p className="shelf-status" role="status">正在加载书架…</p> : !docs.length && !sites.length ? (
           <section className="shelf-empty" aria-labelledby="shelf-empty-title">
             <div className="shelf-empty-icon" aria-hidden="true"><LibraryBig size={32} strokeWidth={1.4} /></div>
             <h2 id="shelf-empty-title">书架还是空的</h2>
@@ -449,8 +472,9 @@ export function Bookshelf({
               <div className="shelf-library-heading">
                 <h2 id="shelf-library-title">{viewTitle}</h2>
               </div>
-              {matches.length ? (
+              {matches.length || visibleSites.length ? (
                 <div className="book-grid" key={view}>
+                  {visibleSites.map(site => <SiteCard key={site.id} site={site} onOpen={onOpenReadingHistoryDocument} onNotice={onNotice} />)}
                   {matches.map((doc) => (
                     <BookCard
                       key={doc.id}

@@ -1,3 +1,4 @@
+import { groupFlowBlocks } from '../../../shared/flowChunks'
 import katex from 'katex'
 import mammoth from 'mammoth'
 import { Marked } from 'marked'
@@ -596,40 +597,12 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
   })
 
   // Group blocks into chunks (~600-900 chars) while preserving heading boundaries
-  const chunks: DocChunkInput[] = []
-  let currentText = ''
-  let currentHeading = ''
-  let chunkIndex = 0
-  let totalChars = 0
+  const { chunks, totalChars } = groupFlowBlocks(blocks)
 
-  for (const b of blocks) {
-    totalChars += b.text.length
-    const headingChanged = b.headingPath !== currentHeading && currentText.length > 220
-    const wouldOverflow = currentText.length + b.text.length > 820 && currentText.length > 120
+  return { html: root.innerHTML, sections: buildSections(root), toc, chunks, plainTextLength: totalChars }
+}
 
-    if (currentText && (headingChanged || wouldOverflow)) {
-      chunks.push({
-        chunkIndex: chunkIndex++,
-        pageNumber: null,
-        headingPath: currentHeading || null,
-        content: currentText.trim()
-      })
-      currentText = ''
-    }
-
-    currentHeading = b.headingPath
-    currentText += (currentText ? '\n\n' : '') + b.text
-  }
-
-  if (currentText.trim()) {
-    chunks.push({
-      chunkIndex: chunkIndex++,
-      pageNumber: null,
-      headingPath: currentHeading || null,
-      content: currentText.trim()
-    })
-  }
-
+function buildSections(root: Element, targetSelector = 'h1[id], h2[id], h3[id], h4[id]'): FlowVirtualSection[] {
   // Group top-level children into bounded sections for viewport virtualization
   const sections: FlowVirtualSection[] = []
   let batchEls: HTMLElement[] = []
@@ -654,10 +627,10 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
         if (idx < minBlock) minBlock = idx
         if (idx > maxBlock) maxBlock = idx
       })
-      if (el.matches('h1[id], h2[id], h3[id], h4[id]') && el.id) {
+      if (el.matches(targetSelector) && el.id) {
         headingIds.push(el.id)
       }
-      el.querySelectorAll('h1[id], h2[id], h3[id], h4[id]').forEach((h) => {
+      el.querySelectorAll(targetSelector).forEach((h) => {
         if (h.id) headingIds.push(h.id)
       })
       htmlParts.push(el.outerHTML)
@@ -710,13 +683,7 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
   }
   flushBatch()
 
-  return {
-    html: root.innerHTML,
-    sections,
-    toc,
-    chunks,
-    plainTextLength: totalChars
-  }
+  return sections
 }
 
 function parsePlainTextToHtml(rawText: string): string {
@@ -755,9 +722,19 @@ export async function parseFlowDocument(
   bytes: Uint8Array,
   options?: {
     encoding?: TextEncodingOption
+    archivedChunks?: DocChunkInput[]
     markdownHooks?: MarkdownRenderHooks
   }
 ): Promise<ParsedFlowDocument> {
+  if (format === 'html') {
+    const root = new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'text/html').body
+    sanitizeElementTree(root)
+    const sections = buildSections(root, '[id]')
+    const toc = Array.from(root.querySelectorAll('h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]'), h => ({
+      id: h.id, title: h.textContent?.trim() ?? '', level: Number(h.tagName.slice(1))
+    }))
+    return { html: root.innerHTML, sections, toc, chunks: options?.archivedChunks ?? [], plainTextLength: root.textContent?.length ?? 0 }
+  }
   if (format === 'md') {
     const decoded = decodeTextBytes(bytes, options?.encoding)
     const rawHtml = renderMarkdownWithMath(decoded.text, options?.markdownHooks)

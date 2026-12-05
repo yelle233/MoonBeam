@@ -29,7 +29,7 @@ export type {
   PluginUpdateStatus
 }
 
-export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt'
+export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'html'
 
 export type AppPlatform = 'darwin' | 'win32' | 'linux' | (string & {})
 
@@ -112,7 +112,22 @@ export type DocumentAnchor =
       imagePath?: string
     }
 
+export interface DocSite {
+  id: string
+  title: string
+  pageCount: number
+  readyCount: number
+}
+
+export interface SitePage {
+  id: string
+  path: string
+  title: string
+  ready: boolean
+}
+
 export interface DocumentRecord {
+  siteId?: string
   id: string
   title: string
   format: DocFormat
@@ -431,6 +446,7 @@ export type LlmStreamEvent =
   | { requestId: string; type: 'error'; error: string }
 
 export interface ImportResult {
+  siteCount?: number
   imported: DocumentRecord[]
   skipped: Array<{ filePath: string; reason: string }>
 }
@@ -455,6 +471,11 @@ export interface ExportNotesResult {
 
 export interface BanduApi {
   // Documents
+  onSiteProgress: (callback: (site: DocSite) => void) => () => void
+  listDocSites: () => Promise<DocSite[]>
+  listSitePages: (siteId: string) => Promise<SitePage[]>
+  importLocalSite: () => Promise<DocSite | null>
+  getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>
   openFileDialog: () => Promise<ImportResult>
   importPaths: (paths: string[]) => Promise<ImportResult>

@@ -1,0 +1,7 @@
+{
+  "id": "sphinx",
+  "index": "searchindex.js",
+  "marker": "script[src$='documentation_options.js'], script[src*='documentation_options.js?']",
+  "body": "[role='main'], main",
+  "remove": ".headerlink, .viewcode-link, .sourcelink, nav, aside, script, style, template, noscript, form, iframe, object, embed, svg, math"
+}

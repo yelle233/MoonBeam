@@ -13,6 +13,7 @@ import type {
   AppSettingsUpdate,
   DocChunk,
   DocChunkInput,
+  DocSite,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
@@ -139,6 +140,8 @@ export const App: React.FC = () => {
   const [shelfView, setShelfView] = useState<BookshelfView>('all')
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
+  const [sites, setSites] = useState<DocSite[]>([])
+  const [importingSite, setImportingSite] = useState(false)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
   const readingRevision = useReadingHistory(activeDoc?.id ?? null)
   const [notes, setNotes] = useState<NoteRecord[]>([])
@@ -513,17 +516,37 @@ export const App: React.FC = () => {
     requestAnimationFrame(() => document.getElementById('bookshelf-title')?.focus())
   }, [resetReader])
 
-  const openReadingHistoryDocument = useCallback((docId: string): void => {
-    const doc = docsRef.current.find((item) => item.id === docId)
-    if (doc) void openDoc(doc)
-    else showToast('该文档已不在书架中')
-  }, [openDoc, showToast])
+  const getDocumentById = useCallback((docId: string) =>
+    docsRef.current.find(item => item.id === docId) ?? window.api.getDocument(docId), [])
+
+  const openReadingHistoryDocument = useCallback(async (docId: string) => {
+    const navigation = navigationRef.current
+    try {
+      const doc = await getDocumentById(docId)
+      if (navigation !== navigationRef.current) return
+      if (doc) await openDoc(doc)
+      else showToast('文档尚未导入或已移除')
+    } catch { showToast('无法打开文档') }
+  }, [getDocumentById, openDoc, showToast])
 
   const refreshLibrary = useCallback(async (): Promise<DocumentRecord[]> => {
-    const list = await window.api.listDocuments()
+    const [list, sites] = await Promise.all([window.api.listDocuments(), window.api.listDocSites()])
     setDocs(list)
+    setSites(sites)
     return list
   }, [])
+
+  const chooseSite = async () => {
+    setImportingSite(true)
+    try {
+      const site = await window.api.importLocalSite()
+      if (site) showToast(`文档站《${site.title}》已导入，${site.readyCount} 页可读`)
+    } catch (error) { showToast(String(error)) }
+    finally {
+      setImportingSite(false)
+      await refreshLibrary()
+    }
+  }
 
   const reloadPlugins = useCallback(
     async (_safeModeFlag?: boolean) => {
@@ -550,11 +573,11 @@ export const App: React.FC = () => {
   }, [])
 
   const handleImported = useCallback(async (result: ImportResult, fromReader: number | null) => {
-    if (result.imported.length > 0) {
+    if (result.siteCount || result.imported.length > 0) {
       await refreshLibrary()
-      if (fromReader === navigationRef.current) void openDoc(result.imported[0])
+      if (fromReader === navigationRef.current && result.imported[0]) void openDoc(result.imported[0])
       showToast(
-        result.imported.length === 1
+        result.siteCount ? `已导入 ${result.siteCount} 个文档站` : result.imported.length === 1
           ? `已导入《${result.imported[0].title}》`
           : `已导入 ${result.imported.length} 份文档`
       )
@@ -577,12 +600,14 @@ export const App: React.FC = () => {
     let cancelled = false
     void (async () => {
       try {
-        const [loadedSettings, list, maximized] = await Promise.all([
+        const [loadedSettings, list, maximized, sites] = await Promise.all([
           window.api.getSettings(),
           window.api.listDocuments(),
-          window.api.isWindowMaximized()
+          window.api.isWindowMaximized(),
+          window.api.listDocSites()
         ])
         if (cancelled) return
+        setSites(sites)
         setSettings(loadedSettings)
         setDocs(list)
         setIsMaximized(maximized)
@@ -596,6 +621,9 @@ export const App: React.FC = () => {
       }
     })()
 
+    const unsubSite = window.api.onSiteProgress(site => {
+      setSites(previous => [...previous.filter(s => s.id !== site.id), site])
+    })
     const unsubOpen = window.api.onOpenDocumentFromOS((doc) => {
       void refreshLibrary()
       void openDoc(doc)
@@ -630,6 +658,7 @@ export const App: React.FC = () => {
       cancelled = true
       window.clearTimeout(updateTimer)
       unsubOpen()
+      unsubSite()
       unsubFs()
       unsubMax()
       unsubImport()
@@ -723,8 +752,8 @@ export const App: React.FC = () => {
             t.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') ===
             targetLower.replace(/[^\p{L}\p{N}]+/gu, '')
           )
-        if (hit) {
-          setTocJumpTarget({ headingId: hit.id, nonce: Date.now() })
+        if (pendingLink.headingTarget.startsWith('site-anchor-') || hit) {
+          setTocJumpTarget({ headingId: hit?.id ?? pendingLink.headingTarget, nonce: Date.now() })
         }
       }
       if (parsedChunks === null) return
@@ -749,17 +778,16 @@ export const App: React.FC = () => {
       if (req.docId) {
         if (req.docId === activeDocIdRef.current) {
           if (req.headingTarget) {
+            if (activeDoc?.siteId) { setTocJumpTarget({ headingId: req.headingTarget, nonce: Date.now() }); return }
             const targetLower = req.headingTarget.trim().toLowerCase()
             const hit = toc.find((t) => t.title.trim().toLowerCase() === targetLower)
             if (hit) setTocJumpTarget({ headingId: hit.id, nonce: Date.now() })
           }
           return
         }
-        let targetDoc = docsRef.current.find((d) => d.id === req.docId)
-        if (!targetDoc) {
-          const refreshed = await refreshLibrary().catch(() => [])
-          targetDoc = refreshed.find((d) => d.id === req.docId)
-        }
+        const navigation = navigationRef.current
+        const targetDoc = await getDocumentById(req.docId)
+        if (navigation !== navigationRef.current) return
         if (targetDoc) {
           if (req.headingTarget) {
             pendingLinkedHeadingRef.current = {
@@ -810,7 +838,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [openDoc, refreshLibrary, showToast, toc]
+    [activeDoc?.siteId, getDocumentById, openDoc, showToast, toc]
   )
 
   const handleSaveNote = useCallback(
@@ -1181,6 +1209,9 @@ export const App: React.FC = () => {
       {!activeDoc ? (
         <Bookshelf
           docs={docs}
+          sites={sites}
+          importingSite={importingSite}
+          onImportSite={() => void chooseSite()}
           loading={libraryLoading}
           view={shelfView}
           sidebarExpanded={shelfSidebarExpanded}
@@ -1345,7 +1376,7 @@ export const App: React.FC = () => {
                 onEncodingDetected={setDetectedEncoding}
                 onOpenLinkedDoc={(req) => void handleOpenLinkedDoc(req)}
                 onParsed={(parsedToc, parsedChunks) =>
-                  handleParsed(activeDoc.id, parsedToc, parsedChunks)
+                  handleParsed(activeDoc.id, parsedToc, parsedChunks, !activeDoc.siteId)
                 }
                 onSelect={(payload) => {
                   setHoveredNote(null)

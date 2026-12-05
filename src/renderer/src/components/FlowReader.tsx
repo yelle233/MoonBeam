@@ -331,9 +331,11 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
 
     ;(async () => {
       try {
-        const bytes = await window.api.readDocumentBytes(docId)
+        const [bytes, archivedChunks] = await Promise.all([
+          window.api.readDocumentBytes(docId), format === 'html' ? window.api.getDocChunks(docId) : undefined
+        ])
         if (cancelled) return
-        const parsed = await parseFlowDocument(format, bytes, { encoding, markdownHooks })
+        const parsed = await parseFlowDocument(format, bytes, { encoding, markdownHooks, archivedChunks })
         if (cancelled) return
         chunksRef.current = parsed.chunks
         setHtml(parsed.html)

@@ -238,6 +238,23 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     onCloseBehaviorChanged
   } = deps
 
+  async function importSite(directory: string) {
+    const { importLocalSite } = await import('./sites/importLocal')
+    const id = await importLocalSite(directory, paths, site => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) win.webContents.send('site:progress', site)
+    })
+    return db.listDocSites().find(site => site.id === id)!
+  }
+  ipcMain.handle('site:list', () => db.listDocSites())
+  ipcMain.handle('site:pages', (_e, siteId: string) => db.listSitePages(siteId))
+  ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
+  ipcMain.handle('site:import-local', async () => {
+    const options: OpenDialogOptions = { title: '选择 Sphinx 构建后的 HTML 目录', properties: ['openDirectory'] }
+    const win = getMainWindow()
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    return result.canceled ? null : importSite(result.filePaths[0])
+  })
   ipcMain.handle('doc:list', () => db.listDocuments())
 
   ipcMain.handle('doc:open-dialog', async () => {
@@ -258,8 +275,19 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return importLocalFiles(result.filePaths, db, paths)
   })
 
-  ipcMain.handle('doc:import-paths', (_e, rawPaths: string[]) => {
-    return importLocalFiles(rawPaths ?? [], db, paths)
+  ipcMain.handle('doc:import-paths', async (_e, rawPaths: string[]) => {
+    const ordinary: string[] = []
+    const result: ImportResult = { imported: [], skipped: [], siteCount: 0 }
+    for (const input of rawPaths ?? []) {
+      if (!fs.existsSync(path.join(input, 'index.html')) || !fs.existsSync(path.join(input, 'searchindex.js'))) {
+        ordinary.push(input)
+        continue
+      }
+      try { await importSite(input); result.siteCount!++ }
+      catch (error) { result.skipped.push({ filePath: input, reason: String(error) }) }
+    }
+    const files = importLocalFiles(ordinary, db, paths)
+    return { ...result, imported: files.imported, skipped: [...result.skipped, ...files.skipped] }
   })
 
   ipcMain.handle('doc:import-sample', () => {

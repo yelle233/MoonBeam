@@ -14,6 +14,8 @@ import type {
   DocChunk,
   DocChunkInput,
   DocFormat,
+  DocSite,
+  SitePage,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
@@ -25,6 +27,7 @@ import type {
 } from '../shared/types'
 
 interface RawDocRow {
+  site_id: string | null
   id: string
   title: string
   format: string
@@ -111,6 +114,7 @@ function mapDoc(row: RawDocRow): DocumentRecord {
   return {
     id: row.id,
     title: row.title,
+    ...(row.site_id ? { siteId: row.site_id } : {}),
     format: row.format as DocFormat,
     filePath: row.file_path,
     fileHash: row.file_hash,
@@ -349,6 +353,17 @@ export class LibraryDatabase {
       if (!chatColumns.some((column) => column.name === 'usage_json')) {
         this.db.exec('ALTER TABLE chat_messages ADD COLUMN usage_json TEXT')
       }
+      if (this.db.prepare('PRAGMA user_version').get()?.user_version === 0) {
+        this.db.exec(`
+          CREATE TABLE doc_sites (id TEXT PRIMARY KEY, title TEXT NOT NULL,
+            profile_id TEXT NOT NULL, source_root TEXT NOT NULL UNIQUE);
+          ALTER TABLE documents ADD COLUMN site_id TEXT REFERENCES doc_sites(id) ON DELETE CASCADE;
+          ALTER TABLE documents ADD COLUMN site_path TEXT;
+          ALTER TABLE documents ADD COLUMN nav_order INTEGER;
+          CREATE UNIQUE INDEX idx_site_path ON documents(site_id, site_path);
+          PRAGMA user_version = 1;
+        `)
+      }
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)')
       this.db.exec('COMMIT')
     } catch (error) {
@@ -363,23 +378,71 @@ export class LibraryDatabase {
 
   listDocuments(): DocumentRecord[] {
     const rows = this.db
-      .prepare(`${selectDocuments} ORDER BY updated_at DESC, created_at DESC`)
+      .prepare(`${selectDocuments} WHERE site_id IS NULL ORDER BY updated_at DESC, created_at DESC`)
       .all() as unknown as RawDocRow[]
     return rows.map(mapDoc)
   }
 
   getDocument(docId: string): DocumentRecord | null {
     const row = this.db
-      .prepare(`${selectDocuments} WHERE documents.id = ?`)
+      .prepare(`${selectDocuments} WHERE documents.id = ? AND (site_id IS NULL OR file_path IS NOT NULL)`)
       .get(docId) as unknown as RawDocRow | undefined
     return row ? mapDoc(row) : null
   }
 
   findDocumentByHash(fileHash: string): DocumentRecord | null {
     const row = this.db
-      .prepare(`${selectDocuments} WHERE file_hash = ? LIMIT 1`)
+      .prepare(`${selectDocuments} WHERE site_id IS NULL AND file_hash = ? LIMIT 1`)
       .get(fileHash) as unknown as RawDocRow | undefined
     return row ? mapDoc(row) : null
+  }
+
+  listDocSites(): DocSite[] {
+    return this.db.prepare(`SELECT s.id, s.title, COUNT(d.id) AS pageCount, COUNT(d.file_path) AS readyCount
+      FROM doc_sites s LEFT JOIN documents d ON d.site_id = s.id GROUP BY s.id ORDER BY s.title, s.id`)
+      .all() as unknown as DocSite[]
+  }
+
+  listSitePages(siteId: string): SitePage[] {
+    return this.db.prepare(`SELECT id, site_path AS path, title, file_path IS NOT NULL AS ready
+      FROM documents WHERE site_id = ? ORDER BY nav_order`).all(siteId).map(row => ({
+        id: String(row.id), path: String(row.path), title: String(row.title), ready: Boolean(row.ready)
+      }))
+  }
+
+  // Reserve IDs before extracting any links. A NULL archive path is a pending page.
+  beginLocalSite(root: string, title: string, profile: string, pages: { path: string; title: string }[]): string {
+    const existing = this.db.prepare('SELECT id FROM doc_sites WHERE source_root = ?').get(root)
+    if (existing) return String(existing.id)
+    const siteId = crypto.randomUUID()
+    const now = Date.now()
+    this.db.exec('BEGIN')
+    try {
+      this.db.prepare('INSERT INTO doc_sites(id, title, profile_id, source_root) VALUES (?, ?, ?, ?)')
+        .run(siteId, title, profile, root)
+      const reserve = this.db.prepare(`INSERT INTO documents
+        (id, site_id, site_path, nav_order, title, format, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'html', ?, ?)`)
+      pages.forEach((page, i) => reserve.run(crypto.randomUUID(), siteId, page.path, i, page.title, now, now))
+      this.db.exec('COMMIT')
+      return siteId
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  publishInitialPage(docId: string, filePath: string, fileHash: string, chunks: DocChunkInput[], title: string): void {
+    this.db.exec('BEGIN')
+    try {
+      const updated = this.db.prepare(`UPDATE documents SET file_path = ?, file_hash = ?, title = ?, updated_at = ?
+        WHERE id = ? AND site_id IS NOT NULL AND file_path IS NULL`).run(filePath, fileHash, title, Date.now(), docId)
+      if (updated.changes !== 1) throw new Error('页面已导入或不存在')
+      this.writeChunks(docId, chunks)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   insertDocument(doc: {
@@ -594,25 +657,29 @@ export class LibraryDatabase {
   replaceChunks(docId: string, chunks: DocChunkInput[]): void {
     this.db.exec('BEGIN')
     try {
-      this.db.prepare('DELETE FROM doc_chunks WHERE doc_id = ?').run(docId)
-      const stmt = this.db.prepare(
-        `INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      )
-      for (const chunk of chunks) {
-        stmt.run(
-          crypto.randomUUID(),
-          docId,
-          chunk.chunkIndex,
-          chunk.pageNumber ?? null,
-          chunk.headingPath ?? null,
-          chunk.content
-        )
-      }
+      this.writeChunks(docId, chunks)
       this.db.exec('COMMIT')
     } catch (err) {
       this.db.exec('ROLLBACK')
       throw err
+    }
+  }
+
+  private writeChunks(docId: string, chunks: DocChunkInput[]): void {
+    this.db.prepare('DELETE FROM doc_chunks WHERE doc_id = ?').run(docId)
+    const stmt = this.db.prepare(
+      `INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    )
+    for (const chunk of chunks) {
+      stmt.run(
+        crypto.randomUUID(),
+        docId,
+        chunk.chunkIndex,
+        chunk.pageNumber ?? null,
+        chunk.headingPath ?? null,
+        chunk.content
+      )
     }
   }
 

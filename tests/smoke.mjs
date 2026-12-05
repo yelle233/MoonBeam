@@ -2951,3 +2951,51 @@ test('Plugin semver comparison, homepage resolution, dual-source update checking
     fs.rmSync(tempPluginsDir, { recursive: true, force: true })
   }
 })
+
+test('Docsite: local Sphinx pages, images, notes and calendar targets survive removal of the source', async () => {
+  const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, watch: null } })
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-docsite-'))
+  const source = path.join(temp, 'sphinx')
+  const archive = path.join(temp, 'library')
+  fs.cpSync(new URL('./fixtures/sphinx', import.meta.url), source, { recursive: true })
+  fs.mkdirSync(path.join(archive, 'files'), { recursive: true })
+  const database = path.join(archive, 'library.db')
+  let db
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { importSphinxDirectory } = await server.ssrLoadModule('/src/main/sites/localSphinx.ts')
+    db = new LibraryDatabase(database, archive)
+    // Exercise a failed initial import, followed by a successful retry with the same page IDs.
+    const img = path.join(source, '_images/diagram.svg')
+    fs.renameSync(img, img + '.saved')
+    await assert.rejects(importSphinxDirectory(source, archive, db), /diagram\.svg/)
+    const [pending] = db.listDocSites()
+    const reserved = db.listSitePages(pending.id).map(page => page.id)
+    assert.equal(pending.readyCount, 0)
+    fs.renameSync(img + '.saved', img)
+    const id = await importSphinxDirectory(source, archive, db)
+    const pages = db.listSitePages(id)
+    assert.deepEqual(pages.map(page => page.id), reserved)
+    assert.equal(db.listDocSites()[0].readyCount, 2)
+    const [home, guide] = pages.map(page => db.getDocument(page.id))
+    const anchor = { kind: 'flow', blockIndex: 2, startOffset: 0, endOffset: 4, quote: '连接超时' }
+    const note = db.createNote({ docId: guide.id, anchor, quoteText: anchor.quote, contentMd: '记住默认值' })
+    db.recordReadingInterval(guide.id, Date.now() - 3000, Date.now())
+    db.close(); db = null
+    fs.rmSync(source, { recursive: true })
+    db = new LibraryDatabase(database, archive)
+    assert.equal(db.listDocuments().length, 0)
+    assert.equal(db.listDocSites().length, 1)
+    assert.equal(db.getDocument(guide.id).title, '配置指南')
+    assert.ok(db.listReadingDays(new Date().toLocaleDateString('sv-SE').slice(0, 7)).some(day => day.docId === guide.id))
+    assert.equal(db.listNotes(guide.id)[0].id, note.id)
+    const html = fs.readFileSync(path.join(archive, home.filePath), 'utf8')
+    assert.ok(html.includes(`moonbeam-doc://${guide.id}#site-anchor-api.connect`))
+    const asset = /src="moonbeam-asset:\/\/(files\/[^\"]+)"/.exec(html)?.[1]
+    assert.ok(asset && fs.existsSync(path.join(archive, asset)))
+    const guideHtml = fs.readFileSync(path.join(archive, guide.filePath), 'utf8')
+    assert.ok(guideHtml.includes('id="site-anchor-api.connect"') && guideHtml.includes(`moonbeam-doc://${home.id}#site-anchor-welcome`))
+    assert.ok(!html.includes('<script') && !html.includes('站点菜单') && !guideHtml.includes('¶'))
+    assert.ok(db.getChunks(guide.id).some(chunk => chunk.content.includes('连接超时默认为五秒')))
+  } finally { db?.close(); await server.close(); fs.rmSync(temp, { recursive: true, force: true }) }
+})
