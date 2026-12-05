@@ -402,6 +402,33 @@ test('Markdown + KaTeX math protection preserves underscores and asterisks', () 
   assert.ok(!html.includes('@@BANDU_MATH_'), 'No unreplaced math placeholders should remain')
 })
 
+test('DocSite cards and continue reading use the same format and percentage labels', async () => {
+  const { parseHTML } = await import('linkedom')
+  const server = await createServer({
+    configFile: false,
+    esbuild: { jsx: 'automatic' },
+    plugins: [{ name: 'omit-pdf-cover', enforce: 'pre',
+      resolveId(id) { return id === '../engine/bookCover' ? '\0book-cover' : null },
+      load(id) { return id === '\0book-cover' ? 'export const getPdfCover = () => null' : null }
+    }],
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { Bookshelf } = await server.ssrLoadModule('/src/renderer/src/components/Bookshelf.tsx')
+    const site = { id: 'opened', title: 'Guide', format: 'html', lastOpenedAt: 1, pageCount: 4, readyCount: 4, readPages: 1 }
+    const { document } = parseHTML(renderToStaticMarkup(createElement(Bookshelf, {
+      view: 'all', docs: [], filters: { format: 'all', sort: 'recent' }, syncingSites: new Set(),
+      sites: [site, { ...site, id: 'unread', title: 'Reference', lastOpenedAt: null, readPages: 0 }]
+    })))
+    assert.deepEqual([...document.querySelectorAll('.book-card-format')].map(el => el.textContent.trim()), ['DocSite', 'DocSite'])
+    assert.deepEqual([...document.querySelectorAll('.book-card-progress')].map(el => el.textContent), ['已阅读 25%', '已阅读 0%'])
+    assert.equal(document.querySelector('.shelf-continue-meta').textContent, 'DocSite·已阅读 25%')
+  } finally {
+    await server.close()
+  }
+})
+
 test('The bookshelf exposes an exit control when the app is fullscreen', async () => {
   const server = await createServer({
     configFile: false,
@@ -3279,4 +3306,117 @@ test('Docsite: chooses the complete Sphinx tree and drops empty captions, withou
     const flat = parse('<main><p class="caption">External</p><ul><li class="toctree-l1"><a href="https://outside.example/">External</a></li></ul></main>')
     assert.ok(flat.every(n => n.title === null && n.path)); assert.equal(flat.length,3)
   } finally { await vite.close() }
+})
+
+test('Docsite: external badges are local images; resync repairs old snapshots and retries missing badges atomically', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-site-badges-')), source = path.join(root, 'source')
+  const database = path.join(root, 'library.db'), badge = 'https://badges.example/badge/ROS%202-rolling-blue', ci = 'https://ci.example/workflow/badge.svg?branch=rolling'
+  const svg = title => Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="90" height="20"><title>${title}</title></svg>`)
+  const { parseHTML } = await import('linkedom'), https = (await import('node:https')).default
+  const { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const calls = [], routes = []; let down = ci
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    calls.push(url.href)
+    const request = new EventEmitter(); request.end = () => {
+      const headers = { 'content-type': 'image/svg+xml; charset=utf-8', etag: '"v1"' }
+      const status = url.href === down ? 503 : opts.headers['If-None-Match'] === headers.etag ? 304 : 200
+      respond(Object.assign(Readable.from(status === 200 ? [svg(url.pathname)] : []), { headers, statusCode: status }))
+    }; return request
+  })
+  const resolveProxy = async url => { routes.push(url); return 'DIRECT' }
+  fs.cpSync(new URL('./fixtures/sphinx', import.meta.url), source, { recursive: true }); fs.mkdirSync(path.join(root, 'files'))
+  const guide = path.join(source, 'guide/index.html')
+  fs.writeFileSync(guide, fs.readFileSync(guide, 'utf8').replace('</main>', `<p><a href="https://docs.example/ros"><img src="${badge}" alt="ROS 2"></a><img src="${badge}#same" alt="duplicate"><a href="https://ci.example/status"><img src="${ci}" alt="rolling CI"></a></p></main>`))
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { localSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importSphinxSite, resyncSphinxSite } = await vite.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    db = new LibraryDatabase(database, root)
+    const oldSource = await localSiteSource(source); oldSource.externalImages.resolve = () => null
+    const id = await importSphinxSite(oldSource, root, db), page = db.listSitePages(id).find(p => p.path === 'guide/index.html')
+    const read = () => parseHTML(fs.readFileSync(path.join(root, db.getDocument(page.id).filePath), 'utf8')).document
+    // A pre-fix page has a current source stamp, but no recorded external image dependencies or policy marker.
+    const raw = new DatabaseSync(database); raw.prepare("UPDATE documents SET site_inputs = json_remove(site_inputs, '$.imagesComplete') WHERE id = ?").run(page.id); raw.close()
+    const sync = () => resyncSphinxSite(id, root, db, { resolveProxy })
+    await sync(); assert.deepEqual(calls, [badge, ci]); assert.deepEqual(routes, calls)
+    const links = read(), imgs = [...links.querySelectorAll('img')]; assert.equal(imgs.length, 2)
+    assert.equal(imgs[0].parentElement.getAttribute('href'), 'https://docs.example/ros'); assert.equal(imgs[1].getAttribute('src'), imgs[0].getAttribute('src'))
+    const stored = imgs[0].getAttribute('src'); assert.match(stored, /^moonbeam-asset:\/\/files\/site-[\w-]+-assets\/[\da-f]{64}\.svg$/)
+    assert.deepEqual(fs.readFileSync(path.join(root, stored.slice('moonbeam-asset://'.length))), svg(new URL(badge).pathname))
+    assert.equal(links.querySelector('a[href="https://ci.example/status"]').textContent, 'rolling CI')
+    await sync(); assert.equal(db.siteSnapshot(id).revision, 1, 'an unchanged fallback must not churn the revision')
+    down = null; await sync(); assert.equal(read().querySelectorAll('img').length, 3); assert.equal(db.siteSnapshot(id).revision, 2)
+    const good = db.siteSnapshot(id), original = db.getDocument(page.id).filePath
+    down = badge; fs.appendFileSync(guide, '<!-- edited -->'); await assert.rejects(sync(), /外部图片.*503/)
+    assert.deepEqual(db.siteSnapshot(id), good); assert.ok(fs.existsSync(path.join(root, original))); assert.equal(read().querySelectorAll('img').length, 3)
+  } finally { db?.close(); await vite.close(); fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('Docsite: only image reads can leave the site, and every redirect and image response is checked', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const https = (await import('node:https')).default, { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const cdn = 'https://badges.example/', ok = 'https://static.example/rolling', calls = []
+  let redirect = ok, headers = { 'content-type': 'image/svg+xml' }, body = '<svg xmlns="http://www.w3.org/2000/svg"/>'
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    calls.push(url.href); const request = new EventEmitter(); request.end = () => {
+      const redirecting = url.pathname.endsWith('/redirect'); respond(Object.assign(Readable.from([Buffer.from(body)]), {
+        statusCode: redirecting ? 302 : 200, headers: redirecting ? { location: redirect } : headers
+      }))
+    }; return request
+  })
+  try {
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const source = httpSiteSource('https://docs.example/v1/'), images = source.externalImages
+    assert.equal(source.resolve('index.html', cdn), null); assert.equal(images.resolve('../v2/logo.png'), null)
+    assert.equal((await images.read(cdn + 'redirect')).imageExt, '.svg'); assert.deepEqual(calls.splice(0), [cdn + 'redirect', ok])
+    for (redirect of ['http://badges.example/image', 'https://10.0.0.1/i', 'https://docs.example/outside', 'https://user@badges.example/img', 'https://badges.example:8000/img']) {
+      await assert.rejects(images.read(cdn + 'redirect'), /范围|公网/); assert.deepEqual(calls.splice(0), [cdn + 'redirect'])
+    }
+    redirect = cdn; await assert.rejects(source.read('redirect'), /范围/); assert.deepEqual(calls.splice(0), ['https://docs.example/v1/redirect'])
+    headers = { 'content-type': 'text/html' }; await assert.rejects(images.read(ok), /不是图片/)
+    headers = { 'content-type': 'image/svg+xml' }; body = '<html>not a badge</html>'; await assert.rejects(images.read(ok), /图片内容/)
+    headers['content-length'] = String(8 * 1024 * 1024 + 1); await assert.rejects(images.read(ok), /过大/)
+  } finally { await vite.close() }
+})
+
+test('Docsite shelf: personal metadata survives resync and restart; deletion removes just this offline volume', async () => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-site-shelf-')), archive = path.join(temp,'library'), source = path.join(temp,'source')
+  fs.cpSync(new URL('./fixtures/sphinx',import.meta.url), source, {recursive:true})
+  fs.mkdirSync(path.join(archive,'files'), {recursive:true}); fs.mkdirSync(path.join(archive,'captures'))
+  const database = path.join(archive,'library.db'); let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { localSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importSphinxSite, resyncSphinxSite } = await vite.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    db = new LibraryDatabase(database,archive)
+    const id = await importSphinxSite(await localSiteSource(source),archive,db), [home,guide] = db.listSitePages(id)
+    const site = () => db.listDocSites(id)[0]
+    assert.equal(site().openPageId,home.id); assert.equal(site().lastOpenedAt,null)
+    db.markDocumentOpened(guide.id); db.updateScrollPos(guide.id,200,undefined,100)
+    db.renameDocument(id,' 我的导航手册 ','site'); db.setDocumentFavorite(id,true,'site')
+    const png = new Uint8Array([1,2,3]); let cover = db.setDocumentCover(id,png,'site')
+    db.resetDocumentCover(id,'site'); assert.equal(db.readDocumentCover(id,cover,'site'),null)
+    cover = db.setDocumentCover(id,png,'site')
+    const index = path.join(source,'index.html'); fs.writeFileSync(index,fs.readFileSync(index,'utf8').replace('<title>离线手册','<title>新版本官方手册'))
+    await resyncSphinxSite(id,archive,db); db.close(); db = new LibraryDatabase(database,archive)
+    assert.equal(db.siteSnapshot(id).title,'新版本官方手册'); assert.equal(site().title,'我的导航手册'); assert.equal(site().isFavorite,true)
+    assert.equal(site().coverId,cover); assert.deepEqual(db.readDocumentCover(id,cover,'site'),png)
+    assert.equal(site().openPageId,guide.id); assert.equal(site().readPages,1); assert.equal(site().lastOpenedAt,db.getDocument(guide.id).lastOpenedAt)
+    const other = db.insertDocument({id:'other',title:'保留',format:'md',filePath:'files/other.md',fileHash:'other'}); fs.writeFileSync(path.join(archive,other.filePath),'keep')
+    for (const img of ['shared','private']) fs.writeFileSync(path.join(archive,`captures/${img}.png`),img)
+    db.createNote({docId:other.id,imagePath:'captures/shared.png',contentMd:'保留'}); db.createNote({docId:guide.id,imagePath:'captures/shared.png',contentMd:'站内笔记'})
+    db.addChatMessage({sessionId:db.createChatSession(home.id).id,role:'user',content:'q',imagePath:'captures/private.png'})
+    fs.unlinkSync(path.join(source,'guide/index.html')); fs.writeFileSync(path.join(source,'searchindex.js'),'Search.setIndex({"docnames":["index"]})')
+    await resyncSphinxSite(id,archive,db); assert.equal(site().openPageId,home.id); assert.equal(db.getDocument(guide.id).sourceRemoved,true)
+    assert.deepEqual({...db.getSiteDeleteSummary(id)}, {pages:2,notes:1,sessions:1})
+    const stored = db.siteSnapshot(id).pages.map(p=>p.filePath); db.deleteSite(id)
+    assert.deepEqual(db.listDocSites(),[]); assert.deepEqual(db.listNotes(guide.id),[]); assert.equal(db.getChunks(home.id).length,0)
+    assert.equal(db.readDocumentCover(id,cover,'site'),null); assert.equal(db.getDocument(guide.id),null)
+    for (const rel of [...stored,`files/site-${id}-assets`,'captures/private.png']) assert.equal(fs.existsSync(path.join(archive,rel)),false,rel)
+    for (const rel of ['files/other.md','captures/shared.png']) assert.ok(fs.existsSync(path.join(archive,rel)),rel)
+    assert.ok(fs.existsSync(index)); assert.equal(db.listNotes(other.id).length,1)
+  } finally { db?.close(); await vite.close(); fs.rmSync(temp,{recursive:true,force:true}) }
 })

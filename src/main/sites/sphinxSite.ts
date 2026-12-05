@@ -67,32 +67,45 @@ async function readSite(source: SiteSource, checkCancel?: () => void, activity?:
 }
 
 function assetLoader(source: SiteSource, archiveRoot: string, assetDir: string, stage?: string, onRead?: (relative: string) => void) {
-  const cache = new Map<string, PageInputs['assets'][string]>()
-  return async (relative: string, prior?: PageInputs['assets'][string]) => {
-    const cached = cache.get(relative)
+  const cache = new Map<string, PageInputs['assets'][string] | Error>()
+  return async (key: string, prior?: PageInputs['assets'][string]) => {
+    const cached = cache.get(key)
+    if (cached instanceof Error) { if (prior) throw cached; return null }
     if (cached) return cached
+    const external = key.startsWith('https://')
+    const relative = external ? key : key.slice(2) // Internal asset keys are prefixed with ./
     onRead?.(relative)
-    const { bytes, stamp: sourceStamp } = await source.read(relative, prior?.stamp)
-    if (!bytes && prior) { cache.set(relative, prior); return prior }
+    let resource: Awaited<ReturnType<SiteSource['read']>>
+    if (external) {
+      try { resource = await source.externalImages.read(relative, prior?.stamp) }
+      catch (cause) {
+        const error = new Error(`无法归档外部图片 ${relative}：${cause instanceof Error ? cause.message : cause}`, { cause })
+        cache.set(key, error)
+        if (prior) throw error // A resync must not discard a previously published image.
+        return null
+      }
+    } else resource = await source.read(relative, prior?.stamp)
+    const { bytes, stamp: sourceStamp } = resource
+    if (!bytes && prior) { cache.set(key, prior); return prior }
     if (!bytes) throw new Error(`缺少资源内容：${relative}`)
-    const stored = `${createHash('sha256').update(bytes).digest('hex')}${path.extname(relative).toLowerCase()}`
+    const stored = `${createHash('sha256').update(bytes).digest('hex')}${resource.imageExt ?? path.extname(relative).toLowerCase()}`
     const dir = stage ?? path.join(archiveRoot, 'files', assetDir)
     await fs.mkdir(dir, { recursive: true })
     const target = path.join(dir, stored)
     // Content-addressed images are immutable. Don't replace files already used by the reader.
     try { await fs.writeFile(target, bytes, { flag: 'wx' }) }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
-    const asset = { stamp: sourceStamp, stored }; cache.set(relative, asset)
+    const asset = { stamp: sourceStamp, stored }; cache.set(key, asset)
     return asset
   }
 }
 
 async function extractPage(source: SiteSource, page: { path: string }, byPath: Map<string, string>, assetDir: string,
-  loadAsset: ReturnType<typeof assetLoader>, resource: Awaited<ReturnType<SiteSource['read']>>) {
+  loadAsset: ReturnType<typeof assetLoader>, resource: Awaited<ReturnType<SiteSource['read']>>, prior?: PageInputs | null) {
   const doc = parseHTML(resource.bytes!.toString('utf8')).document
   const base = resource.basePath ?? page.path
   const next = doc.querySelector(profile.next)?.getAttribute('href')
-  const inputs: PageInputs = { stamp: resource.stamp, next: next ? source.resolve(base, next)?.relative ?? null : null, assets: Object.create(null) }
+  const inputs: PageInputs = { stamp: resource.stamp, next: next ? source.resolve(base, next)?.relative ?? null : null, assets: Object.create(null), imagesComplete: true }
   const body = doc.querySelector(profile.body)
   if (!body) throw new Error(`未找到文档正文：${page.path}`)
   body.querySelectorAll(profile.remove).forEach(el => el.remove())
@@ -120,14 +133,20 @@ async function extractPage(source: SiteSource, page: { path: string }, byPath: M
         if (anchor) el.setAttribute('data-linked-heading', anchor)
       } else if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) el.setAttribute('href', href)
     }
-    if (tag === 'img' && src) {
-      const ref = source.resolve(base, src)
-      if (ref && assetExt.test(ref.relative)) {
-        const asset = await loadAsset(ref.relative)
-        inputs.assets[ref.relative] = asset
-        const stored = asset.stored
-        el.setAttribute('src', `moonbeam-asset://files/${assetDir}/${stored}`)
+    if (tag === 'img') {
+      const ref = src && source.resolve(base, src)
+      // Prefix local keys so a path from the document can never select the external transport.
+      const key = ref && assetExt.test(ref.relative) ? `./${ref.relative}` : src && !ref ? source.externalImages.resolve(src) : null
+      if (key) {
+        const asset = await loadAsset(key, prior?.assets[key])
+        if (asset) {
+          inputs.assets[key] = asset
+          el.setAttribute('src', `moonbeam-asset://files/${assetDir}/${asset.stored}`)
+          continue
+        }
+        inputs.imagesComplete = false
       }
+      el.replaceWith(doc.createTextNode(el.getAttribute('alt') ?? ''))
     }
   }
   for (const el of body.querySelectorAll('h1,h2,h3,h4,h5,h6,p,pre,li,dt,dd,blockquote,table')) {
@@ -159,8 +178,7 @@ export async function importSphinxSite(source: SiteSource, archiveRoot: string, 
     activity?.({ phase: 'asset', resource, ready: readyCount, total: pages.length }))
   const wasComplete = readyCount === pages.length
   let lastEvent = 0
-  const { revision } = db.siteSnapshot(siteId)
-  const report = () => progress?.({ id: siteId, title: siteTitle, pageCount: pages.length, readyCount, revision })
+  const report = () => { if (progress) progress(db.listDocSites(siteId)[0]) }
   report()
   for (const page of pages) {
     if (page.ready) continue
@@ -195,7 +213,7 @@ export async function resyncSphinxSite(siteId: string, archiveRoot: string, db: 
   checkCancel()
   const previous = db.siteSnapshot(siteId)
   if (previous.pages.some(p => !p.filePath)) throw new Error('请先继续完成首次导入')
-  const source = /^https?:\/\//i.test(previous.root) ? httpSiteSource(previous.root, options.resolveProxy) : await localSiteSource(previous.root)
+  const source = /^https?:\/\//i.test(previous.root) ? httpSiteSource(previous.root, options.resolveProxy) : await localSiteSource(previous.root, options.resolveProxy)
   const { paths, siteTitle, tree, entry } = await readSite(source, checkCancel)
   const existing = new Map(previous.pages.map(p => [p.path, p]))
   const byPath = new Map([...paths].map(p => [p, existing.get(p)?.id ?? randomUUID()]))
@@ -213,20 +231,21 @@ export async function resyncSphinxSite(siteId: string, archiveRoot: string, db: 
       const old = existing.get(pagePath)
       const prior: PageInputs | null = old?.inputs ? JSON.parse(old.inputs) : null
       // If membership changed, links on otherwise unchanged pages may now resolve differently.
-      const compare = !membershipChanged && prior && 'next' in prior
+      const compare = !membershipChanged && prior?.imagesComplete === true
       let resource = pagePath === 'index.html' ? entry : await source.read(pagePath, compare ? prior.stamp : undefined)
       if (compare && old && prior.stamp === resource.stamp) {
         let dirty = false
         for (const [relative, asset] of Object.entries(prior.assets)) {
-          if ((await loadAsset(relative, asset)).stamp !== asset.stamp) dirty = true
+          if ((await loadAsset(relative, asset))?.stamp !== asset.stamp) dirty = true
         }
         if (!dirty) { next.set(pagePath, prior.next ?? null); continue }
       }
       if (!resource.bytes) resource = await source.read(pagePath)
-      const { html, chunks, title, inputs } = await extractPage(source, { path: pagePath }, byPath, assetDir, loadAsset, resource)
+      const { html, chunks, title, inputs } = await extractPage(source, { path: pagePath }, byPath, assetDir, loadAsset, resource, prior)
       next.set(pagePath, inputs.next ?? null)
       const id = byPath.get(pagePath)!
       const hash = createHash('sha256').update(html).digest('hex')
+      if (old && !old.removed && old.hash === hash && old.title === title && old.inputs === JSON.stringify(inputs)) continue
       const change: PageChange = { id, path: pagePath, order, title, inputs }
       if (hash !== old?.hash) {
         const name = `${id}-${hash}.html`, filePath = `files/${name}`

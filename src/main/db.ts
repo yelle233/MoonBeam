@@ -18,6 +18,8 @@ import type {
   DocFormat,
   DocSite,
   SitePage,
+  SiteDeleteSummary,
+  ShelfOwner,
   SiteNavNode,
   DocumentAnchor,
   DocumentRecord,
@@ -390,6 +392,13 @@ export class LibraryDatabase {
           CREATE INDEX idx_site_nav_target ON site_nav_nodes(site_id, doc_id, fragment);
           PRAGMA user_version = 4;`)
       }
+      if (this.db.prepare('PRAGMA user_version').get()?.user_version === 4) {
+        this.db.exec(`ALTER TABLE doc_sites ADD COLUMN display_title TEXT;
+          ALTER TABLE doc_sites ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0;
+          CREATE TABLE site_covers (site_id TEXT PRIMARY KEY REFERENCES doc_sites(id) ON DELETE CASCADE,
+            id TEXT NOT NULL, png BLOB NOT NULL);
+          PRAGMA user_version = 5;`)
+      }
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)')
       this.db.exec('COMMIT')
     } catch (error) {
@@ -423,10 +432,17 @@ export class LibraryDatabase {
     return row ? mapDoc(row) : null
   }
 
-  listDocSites(): DocSite[] {
-    return this.db.prepare(`SELECT s.id, s.title, s.revision, COUNT(d.id) AS pageCount, COUNT(d.file_path) AS readyCount
-      FROM doc_sites s LEFT JOIN documents d ON d.site_id = s.id AND NOT d.source_removed GROUP BY s.id ORDER BY s.title, s.id`)
-      .all() as unknown as DocSite[]
+  listDocSites(siteId?: string): DocSite[] {
+    const rows = this.db.prepare(`SELECT s.id, COALESCE(s.display_title,s.title) AS title, s.revision,
+      s.is_favorite AS isFavorite, c.id AS coverId, MIN(d.created_at) AS createdAt,
+      COUNT(d.id) AS pageCount, COUNT(d.file_path) AS readyCount, MAX(d.last_opened_at) AS lastOpenedAt,
+      COUNT(CASE WHEN d.reading_percent = 100 THEN 1 END) AS readPages,
+      (SELECT p.id FROM documents p WHERE p.site_id=s.id AND NOT p.source_removed AND p.file_path IS NOT NULL
+       ORDER BY p.last_opened_at DESC, (p.site_path='index.html') DESC, p.nav_order, p.id LIMIT 1) AS openPageId
+      FROM doc_sites s LEFT JOIN documents d ON d.site_id=s.id AND NOT d.source_removed
+      LEFT JOIN site_covers c ON c.site_id=s.id ${siteId === undefined ? '' : 'WHERE s.id=?'}
+      GROUP BY s.id ORDER BY title,s.id`).all(...(siteId === undefined ? [] : [siteId]))
+    return rows.map(row => ({ ...row, format: 'html', isFavorite: !!row.isFavorite } as DocSite))
   }
 
   listSitePages(siteId: string): SitePage[] {
@@ -586,35 +602,39 @@ export class LibraryDatabase {
     this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(Date.now(), docId)
   }
 
-  readDocumentCover(docId: string, coverId: string): Uint8Array | null {
-    const row = this.db
-      .prepare('SELECT png FROM document_covers WHERE doc_id = ? AND id = ?')
-      .get(docId, coverId) as { png: Uint8Array } | undefined
+  private coverTable(owner: ShelfOwner) {
+    return owner === 'site' ? ['site_covers', 'site_id'] : ['document_covers', 'doc_id']
+  }
+
+  readDocumentCover(id: string, coverId: string, owner: ShelfOwner = 'document'): Uint8Array | null {
+    const [table, key] = this.coverTable(owner)
+    const row = this.db.prepare(`SELECT png FROM ${table} WHERE ${key} = ? AND id = ?`)
+      .get(id, coverId) as { png: Uint8Array } | undefined
     return row?.png ?? null
   }
 
-  setDocumentCover(docId: string, png: Uint8Array): string {
+  setDocumentCover(id: string, png: Uint8Array, owner: ShelfOwner = 'document'): string {
+    const [table, key] = this.coverTable(owner)
     const coverId = crypto.randomUUID()
-    this.db
-      .prepare(`INSERT INTO document_covers (doc_id, id, png) VALUES (?, ?, ?)
-        ON CONFLICT(doc_id) DO UPDATE SET id = excluded.id, png = excluded.png`)
-      .run(docId, coverId, png)
+    this.db.prepare(`INSERT INTO ${table} (${key}, id, png) VALUES (?, ?, ?)
+      ON CONFLICT(${key}) DO UPDATE SET id = excluded.id, png = excluded.png`).run(id, coverId, png)
     return coverId
   }
 
-  resetDocumentCover(docId: string): void {
-    this.db.prepare('DELETE FROM document_covers WHERE doc_id = ?').run(docId)
+  resetDocumentCover(id: string, owner: ShelfOwner = 'document'): void {
+    const [table, key] = this.coverTable(owner)
+    this.db.prepare(`DELETE FROM ${table} WHERE ${key} = ?`).run(id)
   }
 
-  setDocumentFavorite(docId: string, isFavorite: boolean): void {
-    this.db.prepare('UPDATE documents SET is_favorite = ? WHERE id = ?').run(Number(isFavorite), docId)
+  setDocumentFavorite(id: string, isFavorite: boolean, owner: ShelfOwner = 'document'): void {
+    this.db.prepare(`UPDATE ${owner === 'site' ? 'doc_sites' : 'documents'} SET is_favorite = ? WHERE id = ?`).run(Number(isFavorite), id)
   }
 
-  renameDocument(docId: string, rawTitle: string): string {
+  renameDocument(id: string, rawTitle: string, owner: ShelfOwner = 'document'): string {
     const title = typeof rawTitle === 'string' ? rawTitle.trim() : ''
     if (!title) throw new Error('标题不能为空。')
-    const result = this.db.prepare('UPDATE documents SET title = ? WHERE id = ?').run(title, docId)
-    if (result.changes === 0) throw new Error('找不到文档。')
+    const target = owner === 'site' ? 'doc_sites SET display_title' : 'documents SET title'
+    if (!this.db.prepare(`UPDATE ${target} = ? WHERE id = ?`).run(title, id).changes) throw new Error('找不到文档。')
     return title
   }
 
@@ -679,6 +699,30 @@ export class LibraryDatabase {
     this.db
       .prepare('UPDATE documents SET outline_md = ?, updated_at = ? WHERE id = ?')
       .run(outlineMd, Date.now(), docId)
+  }
+
+  getSiteDeleteSummary(id: string): SiteDeleteSummary {
+    const pages = 'SELECT id FROM documents WHERE site_id = ?'
+    return this.db.prepare(`SELECT (SELECT COUNT(file_path) FROM documents WHERE site_id=?) AS pages,
+      (SELECT COUNT(*) FROM notes WHERE doc_id IN (${pages})) AS notes,
+      (SELECT COUNT(*) FROM chat_sessions WHERE doc_id IN (${pages})) AS sessions`).get(id, id, id) as unknown as SiteDeleteSummary
+  }
+
+  deleteSite(id: string): void {
+    const filesDir = path.join(this.rootDir, 'files')
+    const { pages } = this.siteSnapshot(id) // includes retired pages kept for notes
+    const ids = 'SELECT id FROM documents WHERE site_id = ?'
+    const captures = this.db.prepare(`SELECT image_path FROM notes WHERE doc_id IN (${ids}) AND image_path IS NOT NULL
+      UNION SELECT image_path FROM chat_messages WHERE doc_id IN (${ids}) AND image_path IS NOT NULL`).all(id, id)
+    this.db.prepare('DELETE FROM doc_sites WHERE id = ?').run(id) // cascades as a single transaction
+    for (const page of pages) {
+      if (!page.filePath) continue
+      const file = path.resolve(this.rootDir, page.filePath)
+      if (isPathInsideDir(file, filesDir)) fs.rmSync(file, { force: true })
+    }
+    const assets = path.join(filesDir, `site-${id}-assets`)
+    if (isPathInsideDir(assets, filesDir)) fs.rmSync(assets, { recursive: true, force: true })
+    this.removeUnreferencedCaptures(captures.map(row => String(row.image_path)))
   }
 
   deleteDocument(docId: string): void {

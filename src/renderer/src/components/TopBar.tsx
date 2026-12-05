@@ -1,3 +1,4 @@
+import { shortFormatLabel } from '../engine/formatLabels'
 import React, { useEffect, useState } from 'react'
 import {
   ArrowUpCircle,
@@ -32,6 +33,7 @@ import type { DocumentRecord } from '../../../shared/types'
 import { BrandLogo } from './BrandLogo'
 
 interface TopBarProps {
+  favorite?: boolean
   doc: DocumentRecord | null
   leftOpen: boolean
   rightOpen: boolean
@@ -74,6 +76,7 @@ interface TopBarProps {
 
 export const TopBar: React.FC<TopBarProps> = ({
   doc,
+  favorite = doc?.isFavorite,
   leftOpen,
   rightOpen,
   theme,
@@ -149,7 +152,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
             <div className="topbar-title-wrap">
               <span className="topbar-title">{doc.title}</span>
-              <span className="format-pill">{doc.sourceRemoved ? '来源已移除 · 离线存档' : doc.format}</span>
+              <span className="format-pill">{doc.sourceRemoved ? '来源已移除 · 离线存档' : shortFormatLabel(doc.format)}</span>
             </div>
           </>
         ) : (
@@ -289,13 +292,13 @@ export const TopBar: React.FC<TopBarProps> = ({
         {doc && (
           <>
             <button
-              className={`icon-btn ${doc.isFavorite ? 'active' : ''}`}
+              className={`icon-btn ${favorite ? 'active' : ''}`}
               onClick={onToggleFavorite}
-              title={doc.isFavorite ? '取消收藏' : '收藏文档'}
-              aria-label={doc.isFavorite ? '取消收藏' : '收藏文档'}
-              aria-pressed={doc.isFavorite}
+              title={favorite ? '取消收藏' : doc.siteId ? '收藏文档站' : '收藏文档'}
+              aria-label={favorite ? '取消收藏' : doc.siteId ? '收藏文档站' : '收藏文档'}
+              aria-pressed={favorite}
             >
-              <Heart size={15} fill={doc.isFavorite ? 'currentColor' : 'none'} />
+              <Heart size={15} fill={favorite ? 'currentColor' : 'none'} />
             </button>
             <button className="icon-btn" onClick={onImport} title={`导入文档 (${isMac ? '⌘O' : 'Ctrl+O'})`}>
               <FolderOpen size={15} />

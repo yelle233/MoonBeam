@@ -16,6 +16,7 @@ import type {
   MarketplacePluginEntry,
   PageRegionRect,
   SiteImportActivity,
+  ShelfOwner,
   TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
@@ -246,18 +247,23 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) win.webContents.send('site:progress', site)
     }, resolveSiteProxy, activity)
-    return db.listDocSites().find(site => site.id === id)!
+    return db.listDocSites(id)[0]
   }
   ipcMain.handle('site:resync', async (_e, siteId: string) => {
     const { resyncSite } = await import('./sites/siteTasks')
     await resyncSite(siteId, paths, resolveSiteProxy)
-    const site = db.listDocSites().find(s => s.id === siteId)!
+    const site = db.listDocSites(siteId)[0]
     getMainWindow()?.webContents.send('site:progress', site)
     return site
   })
   ipcMain.handle('site:cancel', async (_e, siteId: string) => {
     const { cancelSiteSync } = await import('./sites/siteTasks')
     cancelSiteSync(siteId)
+  })
+  ipcMain.handle('site:delete-summary', (_e, id: string) => db.getSiteDeleteSummary(id))
+  ipcMain.handle('site:delete', async (_e, id: string) => {
+    const { deleteSite } = await import('./sites/siteTasks')
+    await deleteSite(id, paths)
   })
   ipcMain.handle('site:list', () => db.listDocSites())
   ipcMain.handle('site:pages', (_e, siteId: string) => db.listSitePages(siteId))
@@ -348,13 +354,13 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return new Uint8Array(fs.readFileSync(absPath))
   })
 
-  ipcMain.handle('doc:read-cover', (_e, docId: string, coverId: string) => {
-    const png = db.readDocumentCover(docId, coverId)
+  ipcMain.handle('doc:read-cover', (_e, docId: string, coverId: string, owner?: ShelfOwner) => {
+    const png = db.readDocumentCover(docId, coverId, owner)
     return png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null
   })
 
-  ipcMain.handle('doc:choose-cover', async (_e, docId: string) => {
-    if (!db.getDocument(docId)) throw new Error('未找到文档')
+  ipcMain.handle('doc:choose-cover', async (_e, docId: string, owner?: ShelfOwner) => {
+    if (!(owner === 'site' ? db.listDocSites(docId)[0] : db.getDocument(docId))) throw new Error('未找到文档')
     const options: OpenDialogOptions = {
       title: '选择封面图片',
       properties: ['openFile'],
@@ -381,19 +387,19 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
         height: Math.max(1, Math.round(height * scale)),
         quality: 'best'
       })
-      return db.setDocumentCover(docId, cover.toPNG())
+      return db.setDocumentCover(docId, cover.toPNG(), owner)
     } finally {
       await file.close()
     }
   })
 
-  ipcMain.handle('doc:reset-cover', (_e, docId: string) => db.resetDocumentCover(docId))
+  ipcMain.handle('doc:reset-cover', (_e, docId: string, owner?: ShelfOwner) => db.resetDocumentCover(docId, owner))
 
-  ipcMain.handle('doc:set-favorite', (_e, docId: string, isFavorite: boolean) => {
-    db.setDocumentFavorite(docId, isFavorite)
+  ipcMain.handle('doc:set-favorite', (_e, docId: string, isFavorite: boolean, owner?: ShelfOwner) => {
+    db.setDocumentFavorite(docId, isFavorite, owner)
   })
 
-  ipcMain.handle('doc:rename', (_e, docId: string, title: string) => db.renameDocument(docId, title))
+  ipcMain.handle('doc:rename', (_e, docId: string, title: string, owner?: ShelfOwner) => db.renameDocument(docId, title, owner))
 
   ipcMain.handle('doc:mark-opened', (_e, docId: string) => {
     return db.markDocumentOpened(docId)

@@ -112,7 +112,16 @@ export type DocumentAnchor =
       imagePath?: string
     }
 
+export type ShelfOwner = 'document' | 'site'
+export interface SiteDeleteSummary { pages: number; notes: number; sessions: number }
 export interface DocSite {
+  format: 'html'
+  coverId: string | null
+  isFavorite: boolean
+  createdAt: number
+  lastOpenedAt: number | null
+  openPageId: string | null
+  readPages: number
   revision: number
   id: string
   title: string
@@ -493,6 +502,8 @@ export interface BanduApi {
   listDocSites: () => Promise<DocSite[]>
   listSitePages: (siteId: string) => Promise<SitePage[]>
   resyncSite: (id: string) => Promise<DocSite>
+  getSiteDeleteSummary: (id: string) => Promise<SiteDeleteSummary>
+  deleteSite: (id: string) => Promise<void>
   cancelSiteSync: (id: string) => Promise<void>
   listSiteNavTrail: (siteId: string, docId: string, fragment: string) => Promise<number[]>
   listSiteNavChildren: (siteId: string, parent: number | null) => Promise<SiteNavNode[]>
@@ -505,11 +516,11 @@ export interface BanduApi {
   importPaths: (paths: string[]) => Promise<ImportResult>
   importSampleDocument: () => Promise<DocumentRecord>
   readDocumentBytes: (docId: string) => Promise<Uint8Array>
-  readDocumentCover: (docId: string, coverId: string) => Promise<string | null>
-  chooseDocumentCover: (docId: string) => Promise<string | null>
-  resetDocumentCover: (docId: string) => Promise<void>
-  setDocumentFavorite: (docId: string, isFavorite: boolean) => Promise<void>
-  renameDocument: (docId: string, title: string) => Promise<string>
+  readDocumentCover: (docId: string, coverId: string, owner?: ShelfOwner) => Promise<string | null>
+  chooseDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<string | null>
+  resetDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<void>
+  setDocumentFavorite: (docId: string, isFavorite: boolean, owner?: ShelfOwner) => Promise<void>
+  renameDocument: (docId: string, title: string, owner?: ShelfOwner) => Promise<string>
   markDocumentOpened: (docId: string) => Promise<number>
   recordReadingInterval: (docId: string, start: number, end: number) => Promise<void>
   listReadingDays: (month: string) => Promise<ReadingDay[]>

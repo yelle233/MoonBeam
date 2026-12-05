@@ -153,6 +153,14 @@
   display: block;
 }
 
+/* Keep adjacent linked images on the same line in docsites; leave standalone illustrations alone. */
+[data-docsite] .prose-paper :is(a:has(+ a > img:only-child), a:has(> img:only-child) + a) > img:only-child {
+  display: inline-block;
+  vertical-align: middle;
+  margin: 0;
+  border-radius: 0;
+}
+
 .prose-paper a {
   color: var(--accent);
   text-decoration: underline;

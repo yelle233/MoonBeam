@@ -101,7 +101,7 @@ function resolvePublicIPv4(
   });
 }
 
-export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver) {
+export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver, allowExplicitLAN = true) {
   const host = root.hostname.replace(/^\[|\]$/g, ""),
     family = isIP(host);
   const explicitLAN =
@@ -133,7 +133,7 @@ export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver) {
   ): Promise<https.RequestOptions> => {
     if (
       url.origin !== root.origin ||
-      (family && !publicIP(host) && !explicitLAN)
+      (family && !publicIP(host) && !(allowExplicitLAN && explicitLAN))
     )
       throw denied();
     const route = resolveProxy

@@ -1,11 +1,10 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronLeft, FileText, FolderOpen, Link2, Paintbrush, Palette, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
 import type { DocFormat, SiteImportActivity } from '../../../shared/types'
+import { formatLabels } from '../engine/formatLabels'
 import { AppearanceControls } from './AppearanceControls'
 import type { AppearanceSettings } from './AppearanceControls'
 import '../styles/bookshelf-controls.css'
-
-export const formatLabels = { pdf: 'PDF', md: 'Markdown', docx: 'Word', txt: 'TXT', html: '文档站' }
 
 export interface BookshelfFilters {
   format: DocFormat | 'all'

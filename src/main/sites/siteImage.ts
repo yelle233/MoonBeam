@@ -1,0 +1,32 @@
+// Badge endpoints often have no extension. Use the response type and signature,
+// never an external URL's filename, to choose the local image format.
+export function imageExtension(mime: string, bytes: Buffer): string {
+  const head = bytes.toString("latin1", 0, 12);
+  switch (mime) {
+    case "image/png":
+      if (head.startsWith("\x89PNG\r\n\x1a\n")) return ".png";
+      break;
+    case "image/jpeg":
+      if (head.startsWith("\xff\xd8\xff")) return ".jpg";
+      break;
+    case "image/gif":
+      if (/^GIF8[79]a/.test(head)) return ".gif";
+      break;
+    case "image/webp":
+      if (head.startsWith("RIFF") && head.slice(8) === "WEBP") return ".webp";
+      break;
+    case "image/bmp":
+      if (head.startsWith("BM")) return ".bmp";
+      break;
+    case "image/svg+xml": {
+      const prefix = bytes.toString("utf8", 0, 4096).trimStart();
+      if (
+        /^(?:<\?xml\s[^?]*\?>\s*)?(?:<!--(?:[^-]|-(?!->))*-->\s*)*<svg(?=[\s/>])/.test(
+          prefix,
+        )
+      )
+        return ".svg";
+    }
+  }
+  throw new Error(`不支持的图片内容：${mime}`);
+}

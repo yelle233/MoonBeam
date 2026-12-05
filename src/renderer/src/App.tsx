@@ -483,6 +483,7 @@ export const App: React.FC = () => {
       const openedAt = Date.now()
       const openedDoc: DocumentRecord = { ...freshDoc, lastOpenedAt: openedAt }
       setActiveDoc(openedDoc)
+      if (doc.siteId && !doc.sourceRemoved) setSites(prev => prev.map(s => s.id === doc.siteId ? { ...s, openPageId: doc.id, lastOpenedAt: openedAt } : s))
       setDocs((prev) => prev.map((d) => (d.id === doc.id ? { ...d, lastOpenedAt: openedAt } : d)))
 
       void window.api
@@ -514,8 +515,9 @@ export const App: React.FC = () => {
     resetReader()
     setTopbarRevealed(false)
     setActiveDoc(null)
+    if (activeDoc?.siteId) void window.api.listDocSites().then(setSites).catch(() => showToast('无法刷新文档站进度'))
     requestAnimationFrame(() => document.getElementById('bookshelf-title')?.focus())
-  }, [resetReader])
+  }, [activeDoc?.siteId, resetReader, showToast])
 
   const getDocumentById = useCallback((docId: string) =>
     docsRef.current.find(item => item.id === docId) ?? window.api.getDocument(docId), [])
@@ -536,6 +538,18 @@ export const App: React.FC = () => {
     setSites(sites)
     return list
   }, [])
+
+  const [syncingSites, setSyncingSites] = useState<Set<string>>(() => new Set())
+  const syncSite = async (site: DocSite) => {
+    try {
+      if (syncingSites.has(site.id)) { await window.api.cancelSiteSync(site.id); return }
+      setSyncingSites(prev => new Set(prev).add(site.id))
+      try {
+        const updated = await window.api.resyncSite(site.id)
+        showToast(updated.revision === site.revision ? '站点已是最新版本' : '站点同步完成')
+      } finally { setSyncingSites(prev => { const next = new Set(prev); next.delete(site.id); return next }) }
+    } catch (err) { showToast(String(err)) }
+  }
 
   const importSiteUrl = async (url: string) => {
     setSiteImport({ url, activity: { phase: 'queued' } })
@@ -1078,6 +1092,7 @@ export const App: React.FC = () => {
     }
   }
 
+  const activeSite = activeDoc?.siteId ? sites.find(s => s.id === activeDoc.siteId) : undefined
   const isPdf = activeDoc?.format === 'pdf'
   const isFullscreenReading = isFullscreen && activeDoc !== null
   const availableUpdateVersion =
@@ -1146,6 +1161,7 @@ export const App: React.FC = () => {
       <div onMouseLeave={() => isFullscreenReading && setTopbarRevealed(false)}>
         <TopBar
           doc={activeDoc}
+          favorite={activeSite?.isFavorite ?? activeDoc?.isFavorite}
           leftOpen={leftOpen}
           rightOpen={rightOpen}
           theme={effectiveSettings.theme}
@@ -1177,7 +1193,13 @@ export const App: React.FC = () => {
           onImport={() => void handleImportDialog()}
           onToggleTheme={() => saveQuickAppearance({ theme: effectiveSettings.theme === 'light' ? 'dark' : 'light' })}
           onToggleFavorite={() => {
-            if (activeDoc) void handleToggleFavorite(activeDoc.id)
+            if (activeSite) {
+              const next = !activeSite.isFavorite
+              void window.api.setDocumentFavorite(activeSite.id, next, 'site').then(() => {
+                setSites(prev => prev.map(s => s.id === activeSite.id ? { ...s, isFavorite: next } : s))
+                showToast(next ? '文档站已添加到收藏' : '已取消收藏')
+              }).catch(() => showToast('无法更新收藏'))
+            } else if (activeDoc) void handleToggleFavorite(activeDoc.id)
           }}
           onOpenSettings={() => {
             setSettingsInitialTab('model')
@@ -1210,6 +1232,8 @@ export const App: React.FC = () => {
         <Bookshelf
           docs={docs}
           sites={sites}
+          syncingSites={syncingSites}
+          onSync={syncSite}
           siteImport={siteImport}
           onImportUrl={importSiteUrl}
           onImportFolder={() => void handleImportDialog('folder')}
@@ -1232,18 +1256,27 @@ export const App: React.FC = () => {
           onOpen={(doc) => void openDoc(doc)}
           onNotice={showToast}
           onCoverChange={(docId, coverId) => {
+            setSites(prev => prev.map(s => s.id === docId ? { ...s, coverId } : s))
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, coverId } : doc))
           }}
           onFavoriteChange={(docId, isFavorite) => {
+            setSites(prev => prev.map(s => s.id === docId ? { ...s, isFavorite } : s))
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, isFavorite } : doc))
             setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, isFavorite } : cur))
           }}
-          onRename={async (docId, title) => {
-            const savedTitle = await window.api.renameDocument(docId, title)
+          onRename={async (docId, title, owner) => {
+            const savedTitle = await window.api.renameDocument(docId, title, owner)
+            if (owner === 'site') { setSites(prev => prev.map(s => s.id === docId ? { ...s, title: savedTitle } : s)); return }
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, title: savedTitle } : doc))
             setActiveDoc((current) => current?.id === docId ? { ...current, title: savedTitle } : current)
           }}
-          onDelete={(docId) => handleDeleteDoc(docId)}
+          onDelete={async (id, owner) => {
+            if (owner !== 'site') return handleDeleteDoc(id)
+            await window.api.deleteSite(id)
+            setSites(prev => prev.filter(s => s.id !== id))
+            showToast('已删除文档站')
+            requestAnimationFrame(() => document.getElementById('bookshelf-title')?.focus())
+          }}
         />
       ) : (
         <div
@@ -1257,7 +1290,7 @@ export const App: React.FC = () => {
           }
         >
           <LeftDrawer
-            site={activeDoc?.siteId ? sites.find(s => s.id === activeDoc.siteId) : undefined}
+            site={activeSite}
             siteFragment={tocJumpTarget?.headingId.startsWith('site-anchor-') ? tocJumpTarget.headingId.slice('site-anchor-'.length) : ''}
             onOpenPage={(docId, fragment) => {
               if (!fragment) setTocJumpTarget(null)
@@ -1284,7 +1317,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          <main ref={readerMainRef} style={{ flex: 1, minWidth: 0, height: '100%', position: 'relative' }}>
+          <main ref={readerMainRef} data-docsite={activeDoc.siteId ? true : undefined} style={{ flex: 1, minWidth: 0, height: '100%', position: 'relative' }}>
             <FindBar
               open={findOpen}
               focusNonce={findFocusNonce}

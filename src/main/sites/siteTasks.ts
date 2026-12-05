@@ -10,10 +10,11 @@ const syncs = new Map<string, Int32Array>();
 function enqueue(
   paths: AppPaths,
   task:
+    | { deleteSiteId: string }
     | { directory: string }
     | { url: string }
     | { siteId: string; cancel: SharedArrayBuffer },
-  resolveProxy: ProxyResolver,
+  resolveProxy?: ProxyResolver,
   progress?: (site: DocSite) => void,
   activity?: (event: SiteImportActivity) => void,
 ) {
@@ -28,7 +29,7 @@ function enqueue(
           },
         });
         worker.on("message", (msg) => {
-          if (msg.resolveProxy) {
+          if (msg.resolveProxy && resolveProxy) {
             void resolveProxy(msg.resolveProxy).then(
               route => worker.postMessage({ route }),
               error => worker.postMessage({ error: String(error) }),
@@ -42,11 +43,12 @@ function enqueue(
         worker.once("exit", () => reject(new Error("文档站任务意外结束")));
       }),
   );
-  pending = result.then(
-    () => {},
-    () => {},
-  );
+  pending = result.then(() => {}, () => {});
   return result;
+}
+// Use the same serial worker queue: deletion cannot race an import/resync or block the Electron UI.
+export function deleteSite(siteId: string, paths: AppPaths) {
+  return enqueue(paths, { deleteSiteId: siteId });
 }
 export function importSiteSource(
   source: { directory: string } | { url: string },

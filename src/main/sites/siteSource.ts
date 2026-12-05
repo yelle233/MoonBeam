@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import { createSiteConnection, type ProxyResolver } from "./siteConnection";
+import { imageExtension } from "./siteImage";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
@@ -10,9 +11,14 @@ interface Resource {
   stamp: string;
   bytes?: Buffer;
   basePath?: string;
+  imageExt?: string;
 }
 export interface SiteSource {
   root: string;
+  externalImages: {
+    resolve(src: string): string | null;
+    read(url: string, previous?: string): Promise<Resource>;
+  };
   resolve(
     page: string,
     href: string,
@@ -62,7 +68,7 @@ function resolve(root: URL, page: string, href: string) {
 const notFound = (error: unknown) =>
   (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
-export async function localSiteSource(directory: string): Promise<SiteSource> {
+export async function localSiteSource(directory: string, resolveProxy?: ProxyResolver): Promise<SiteSource> {
   const root = await fs.realpath(directory);
   const file = async (relative: string) => {
     const candidate = path.resolve(root, relative);
@@ -79,6 +85,7 @@ export async function localSiteSource(directory: string): Promise<SiteSource> {
   };
   return {
     root,
+    externalImages: httpTransport(localBase, resolveProxy).externalImages,
     resolve: (p, href) => resolve(localBase, p, href),
     async exists(p) {
       try {
@@ -118,19 +125,27 @@ export function httpSiteSource(
   root.pathname = root.pathname
     .replace(/[^/]+\.html?$/i, "")
     .replace(/\/?$/, "/");
-  const connection = createSiteConnection(root, resolveProxy);
+  return { root: root.href, resolve: (p, href) => resolve(root, p, href), ...httpTransport(root, resolveProxy) };
+}
+
+function httpTransport(root: URL, resolveProxy?: ProxyResolver) {
+  const connections = new Map<string, ReturnType<typeof createSiteConnection>>();
+  const externalAllowed = (url: URL) => url.protocol === "https:" && !url.username && !url.password &&
+    !url.port && url.hostname !== root.hostname;
   let nextRequest = 0;
   async function request(
     relative: string,
     method: "HEAD" | "GET",
     previous?: string,
+    externalImage = false,
   ): Promise<Resource> {
-    let url = new URL(encodePath(relative), root);
+    let url = externalImage ? new URL(relative) : new URL(encodePath(relative), root);
+    const limit = externalImage ? 8 * 1024 * 1024 : maxBytes;
     const notModified = previous
       ? (JSON.parse(previous) as [string, string, string])
       : null;
     for (let hop = 0; hop <= 5; hop++) {
-      if (!inScope(root, url)) throw new Error("请求超出文档站来源或路径范围");
+      if (!(externalImage ? externalAllowed(url) : inScope(root, url))) throw new Error("请求超出文档站来源或路径范围");
       // All callers await each request: at most one connection, with a minimum gap between starts.
       if (Date.now() < nextRequest) await delay(nextRequest - Date.now());
       nextRequest = Date.now() + 100;
@@ -142,6 +157,11 @@ export function httpSiteSource(
           headers["If-Modified-Since"] = notModified[2];
       }
       const signal = AbortSignal.timeout(30_000);
+      let connection = connections.get(url.origin);
+      if (!connection) {
+        connection = createSiteConnection(url, resolveProxy, !externalImage);
+        connections.set(url.origin, connection);
+      }
       const options = await connection(url, signal);
       const res = await new Promise<http.IncomingMessage>((ok, fail) => {
         const req = (url.protocol === "https:" ? https : http).request(
@@ -168,7 +188,7 @@ export function httpSiteSource(
           continue;
         }
         if (status === 404 || status === 410)
-          throw Object.assign(new Error(`找不到站内文件：${relative}`), {
+          throw Object.assign(new Error(`找不到文档站资源：${relative}`), {
             code: "ENOENT",
           });
         if (
@@ -181,14 +201,16 @@ export function httpSiteSource(
         if (status !== 200)
           throw new Error(`无法读取 ${relative}（HTTP ${status}）`);
         if (method === "HEAD") return { stamp: "" };
-        if (Number(res.headers["content-length"]) > maxBytes)
-          throw new Error(`站内文件过大：${relative}`);
+        if (Number(res.headers["content-length"]) > limit)
+          throw new Error(`文档站资源过大：${relative}`);
+        const mime = res.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+        if (externalImage && !mime?.startsWith("image/")) throw new Error(`不是图片：${relative}`);
         const parts: Buffer[] = [];
         let total = 0;
         const started = Date.now();
         for await (const chunk of res) {
           total += chunk.length;
-          if (total > maxBytes) throw new Error(`站内文件过大：${relative}`);
+          if (total > limit) throw new Error(`文档站资源过大：${relative}`);
           parts.push(chunk);
           const wait =
             started + (total / (8 * 1024 * 1024)) * 1000 - Date.now();
@@ -204,7 +226,7 @@ export function httpSiteSource(
         return {
           bytes: previous === stamp ? undefined : bytes,
           stamp,
-          basePath: relativePath(root, url),
+          ...(externalImage ? { imageExt: imageExtension(mime!, bytes) } : { basePath: relativePath(root, url) }),
         };
       } finally {
         // Let bodyless responses finish normally so the next request can reuse
@@ -216,9 +238,17 @@ export function httpSiteSource(
     throw new Error("文档站重定向次数过多");
   }
   return {
-    root: root.href,
-    resolve: (p, href) => resolve(root, p, href),
-    async exists(p) {
+    externalImages: {
+      resolve(src: string) {
+        try {
+          const url = new URL(src, root);
+          url.hash = "";
+          return externalAllowed(url) ? url.href : null;
+        } catch { return null; }
+      },
+      read: (url: string, stamp?: string) => request(url, "GET", stamp, true),
+    },
+    async exists(p: string) {
       try {
         await request(p, "HEAD");
         return true;
@@ -227,6 +257,6 @@ export function httpSiteSource(
         throw e;
       }
     },
-    read: (p, stamp) => request(p, "GET", stamp),
+    read: (p: string, stamp?: string) => request(p, "GET", stamp),
   };
 }

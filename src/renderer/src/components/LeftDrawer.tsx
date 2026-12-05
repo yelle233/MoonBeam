@@ -1,3 +1,4 @@
+import { shortFormatLabel } from '../engine/formatLabels'
 import React, { useState } from 'react'
 import { FileText, Heart, Trash2, Upload } from 'lucide-react'
 import { SiteNavigation } from './SiteNavigation'
@@ -164,7 +165,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                         color: 'var(--text-muted)'
                       }}
                     >
-                      <span className="format-pill">{doc.format}</span>
+                      <span className="format-pill">{shortFormatLabel(doc.format)}</span>
                       <span>
                         {formatRelativeTime(
                           docScope === 'recent' ? (doc.lastOpenedAt ?? doc.updatedAt) : doc.updatedAt

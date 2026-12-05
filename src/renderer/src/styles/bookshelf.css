@@ -549,6 +549,24 @@
   background: linear-gradient(145deg, #f3e7dc, #f9eee5);
 }
 
+/* Site volumes share the book proportions; stacked page edges distinguish their cover. */
+.book-cover[data-format='html'].is-placeholder {
+  color: #f0f4e8;
+  background: #28493f;
+}
+
+.book-cover[data-format='html'].is-placeholder::before {
+  left: 30%;
+  bottom: -10%;
+  width: 85%;
+  height: 46%;
+  aspect-ratio: auto;
+  border: 1px solid #9ab9a4;
+  border-radius: 6px;
+  background: #385c4e;
+  box-shadow: -8px 7px #385c4e, -9px 8px #9ab9a4, -16px 14px #385c4e, -17px 15px #9ab9a4;
+}
+
 .book-cover[data-format='docx'].is-placeholder {
   --cover-wave: linear-gradient(130deg, #6b92bb, #315986);
   padding-top: clamp(25px, 4.5vw, 68px);
@@ -917,8 +935,7 @@
   }
 }
 
-.site-card { align-self: start; border: 1px solid var(--border-subtle); border-radius: 10px; padding: 12px; }
-.site-card summary { cursor: pointer; font-size: var(--ui-text-15); }
-.site-card small { display: block; color: var(--text-muted); font-size: var(--ui-text-12); }
-.site-card ul { max-height: 16rem; overflow-y: auto; padding-inline-start: 1rem; }
-.site-card button { text-align: start; font-size: var(--ui-text-13); }
+
+.shelf-delete-dialog h2 { overflow-wrap: anywhere; }
+.shelf-delete-dialog p:not([role='alert']) { color: var(--text-secondary); }
+.shelf-delete-dialog .delete-site-button { background: #873f3b; color: white; }

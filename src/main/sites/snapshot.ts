@@ -3,6 +3,8 @@
 export interface PageInputs {
   stamp: string
   next?: string | null
+  // Absent on pre-external-image snapshots; false retries unavailable images on resync.
+  imagesComplete?: boolean
   assets: Record<string, { stamp: string; stored: string }>
 }
 export interface SiteDocState {
