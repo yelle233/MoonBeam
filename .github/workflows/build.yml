@@ -231,5 +231,8 @@ jobs:
             gh release create "$MOONBEAM_RELEASE_TAG" "${assets[@]}" --draft --verify-tag --generate-notes "${release_flags[@]}"
           fi
 
+          gh release view "$MOONBEAM_RELEASE_TAG" --json tagName,name,body,assets \
+            | node scripts/ci-packages.mjs manifest > "$RUNNER_TEMP/latest.json"
+          gh release upload "$MOONBEAM_RELEASE_TAG" "$RUNNER_TEMP/latest.json" --clobber
           read_release | node scripts/ci-packages.mjs verify-remote uploaded
           gh release edit "$MOONBEAM_RELEASE_TAG" --draft=false "${release_flags[@]}"

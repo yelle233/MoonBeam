@@ -430,6 +430,9 @@ function createWindow(): BrowserWindow {
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
+  if (!app.isPackaged) {
+    console.warn('MoonBeam 已有实例正在运行')
+  }
   app.quit()
 } else {
   app.on('open-file', (event, filePath) => {

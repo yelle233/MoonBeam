@@ -2185,6 +2185,83 @@ test('Independent vision model routes image requests without disturbing text mod
   }
 })
 
+function releasePageResponse(url, init) {
+  return Object.defineProperty(new Response(null, init), 'url', { value: url })
+}
+
+test('Update checker reads the release page before requesting optional tag-specific details (#57)', async (t) => {
+  const { buildUpdateManifest, packageNames, verifyReleaseInventory } = await import('../scripts/ci-packages.mjs')
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { checkLatestRelease } = await server.ssrLoadModule('/src/main/updater.ts')
+    const version = '1.2.3', tag = `v${version}`, repo = 'yelle233/MoonBeam'
+    const base = `https://github.com/${repo}/releases`
+    const installers = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+      .flatMap(target => packageNames(target, version))
+      .map(name => ({ name, size: 123, state: 'uploaded' }))
+    const release = { tagName: tag, name: 'MoonBeam 1.2.3', body: '修复阅读进度', assets: installers }
+    const manifest = buildUpdateManifest(release, version, repo)
+    const uploaded = [...installers, { name: 'latest.json', size: 1024, state: 'uploaded' }]
+    assert.deepEqual(buildUpdateManifest({ ...release, assets: uploaded }, version, repo), manifest, 'draft retry excludes the manifest itself')
+    assert.throws(() => buildUpdateManifest({ ...release, assets: installers.slice(1) }, version, repo), /Missing:/)
+    assert.throws(() => verifyReleaseInventory(installers, version, tag, { withManifest: true }), /Missing: latest.json/)
+    verifyReleaseInventory(uploaded, version, tag, { withManifest: true })
+
+    const tagUrl = `${base}/tag/${tag}`
+    const check = async (options = {}, manifestResponse, page = releasePageResponse(tagUrl)) => {
+      const requests = []
+      const result = await checkLatestRelease({
+        currentVersion: '1.0.5', ...options,
+        fetchImpl: async (url, init) => {
+          requests.push([init.method, url])
+          return requests.length === 1 ? page : manifestResponse
+        }
+      })
+      const expected = [['HEAD', `${base}/latest`]]
+      if (manifestResponse) expected.push(['GET', `${base}/download/${tag}/latest.json`])
+      assert.deepEqual(requests, expected)
+      return result
+    }
+    for (const [platform, arch, suffix] of [
+      ['win32', 'x64', 'windows-x64.exe'], ['darwin', 'arm64', 'macos-arm64.dmg'],
+      ['darwin', 'x64', 'macos-x64.dmg'], ['linux', 'x64', 'linux-amd64.deb']
+    ]) {
+      const res = await check({ platform, arch }, Response.json(manifest))
+      assert.equal(res.status, 'update-available')
+      assert.equal(res.latestVersion, version)
+      assert.equal(res.releaseNotes, release.body)
+      assert.equal(res.releaseName, release.name)
+      assert.equal(res.htmlUrl, `${base}/tag/${tag}`)
+      assert.equal(res.asset?.url, `${base}/download/${tag}/MoonBeam-${version}-${suffix}`)
+    }
+    for (const currentVersion of [version, '2.0.0']) {
+      assert.equal((await check({ currentVersion })).status, 'up-to-date')
+    }
+    for (const optional of [
+      new Response(null, { status: 404 }), new Response('Not JSON'),
+      Response.json({ ...manifest, tag_name: 'v9.0.0' })
+    ]) {
+      const res = await check({}, optional)
+      assert.equal(res.status, 'update-available')
+      assert.equal(res.latestVersion, version)
+      assert.equal(res.htmlUrl, tagUrl)
+      assert.equal(res.asset, undefined)
+    }
+    assert.equal((await check({}, undefined, releasePageResponse('https://github.com/login'))).status, 'error')
+    const denied = await check({}, undefined, releasePageResponse(tagUrl, { status: 403 }))
+    assert.match(denied.error, /被拒绝.*403/)
+    const now = Date.UTC(2026, 11, 5, 12)
+    t.mock.method(Date, 'now', () => now)
+    const limited = await check({}, undefined, releasePageResponse(tagUrl, { status: 429, headers: { 'Retry-After': '60' } }))
+    assert.ok(limited.error.includes(new Date(now + 60_000).toLocaleString('zh-CN', { hour12: false })))
+  } finally {
+    await server.close()
+  }
+})
+
 test('Update checker compares semver, selects platform assets, and contributors metadata exist (#39, #51)', async () => {
   const server = await createServer({
     configFile: false,
@@ -2209,22 +2286,6 @@ test('Update checker compares semver, selects platform assets, and contributors 
     assert.equal(selectPlatformReleaseAsset(sampleAssets, 'darwin', 'arm64')?.name, 'MoonBeam-1.0.5-macos-arm64.dmg')
     assert.equal(selectPlatformReleaseAsset(sampleAssets, 'darwin', 'x64')?.name, 'MoonBeam-1.0.5-macos-x64.dmg')
     assert.equal(selectPlatformReleaseAsset(sampleAssets, 'linux', 'x64')?.name, 'MoonBeam-1.0.5-linux-amd64.deb')
-
-    const updateRes = await checkLatestRelease({
-      currentVersion: '1.0.4',
-      platform: 'win32',
-      arch: 'x64',
-      fetchImpl: async () => new Response(JSON.stringify({
-        tag_name: 'v1.0.5',
-        name: 'v1.0.5',
-        body: 'Release notes',
-        html_url: 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.5',
-        assets: sampleAssets
-      }), { status: 200 })
-    })
-    assert.equal(updateRes.status, 'update-available')
-    assert.equal(updateRes.latestVersion, '1.0.5')
-    assert.equal(updateRes.asset?.name, 'MoonBeam-1.0.5-windows-x64.exe')
 
     const offlineRes = await checkLatestRelease({
       currentVersion: '1.0.4',

@@ -610,8 +610,8 @@ export const App: React.FC = () => {
       void window.api
         .checkForUpdates(false)
         .then((res) => {
-          if (!cancelled && res.status === 'update-available') {
-            setUpdateCheckResult(res)
+          if (!cancelled && !res.skippedByCooldown) {
+            setUpdateCheckResult(previous => previous && previous.checkedAt > res.checkedAt ? previous : res)
           }
         })
         .catch(() => undefined)
