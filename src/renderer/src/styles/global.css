@@ -1915,6 +1915,59 @@ button {
   transform: translateX(16px);
 }
 
+.select-menu {
+  position: relative;
+  min-width: 0;
+}
+
+.select-menu-trigger,
+.select-menu-list {
+  width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-paper);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--ui-text-11-5);
+}
+
+.select-menu-trigger,
+.select-menu-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.select-menu-trigger { min-height: 26px; padding: 0 6px; }
+.select-menu :is(.select-menu-trigger, .select-menu-option) > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.select-menu svg { flex: none; }
+.select-menu-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) { border-color: var(--accent); }
+.select-menu-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.select-menu-trigger:disabled { opacity: 0.6; cursor: default; }
+
+.select-menu-list {
+  position: absolute;
+  z-index: 12;
+  top: calc(100% + 4px);
+  left: 0;
+  max-height: 164px;
+  overflow-y: auto;
+  padding: 3px;
+  box-shadow: var(--shadow-float);
+}
+.select-menu-option { min-height: 26px; padding: 3px 6px; border-radius: 4px; }
+.select-menu-option[aria-selected="true"] { background: var(--accent-soft); color: var(--accent); }
+.select-menu-option:hover { background: var(--bg-hover); }
+.select-menu-option[data-active] { outline: 1px solid var(--accent); outline-offset: -1px; }
+.select-menu-group { padding: 5px 6px 2px; color: var(--text-muted); font-size: var(--ui-text-11); }
+
 /* ---------- Installed plugins management tab ---------- */
 
 /* Installed plugins and plugin dialogs */
@@ -2332,11 +2385,38 @@ button {
   color: var(--accent);
 }
 
-.plugin-market-options .form-select {
-  flex: 1;
-  width: auto;
-  min-height: 31px;
+.plugin-market-options .select-menu {
+  flex: 1 1 130px;
+}
+
+.plugin-market-options .select-menu-trigger,
+.plugin-market-options .select-menu-list {
+  border-radius: 9px;
   font-size: var(--ui-text-12);
+}
+
+.plugin-market-options .select-menu-trigger {
+  justify-content: flex-start;
+  min-height: 34px;
+  padding-inline: 9px;
+}
+
+.plugin-market-options .select-menu-trigger > span {
+  flex: 1;
+}
+
+.plugin-market-options .select-menu-trigger > svg {
+  color: var(--accent);
+}
+
+.plugin-market-options .select-menu-list {
+  padding: 4px;
+}
+
+.plugin-market-options .select-menu-option {
+  min-height: 29px;
+  padding-inline: 8px;
+  border-radius: 6px;
 }
 
 .plugin-market-notices {

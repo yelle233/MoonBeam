@@ -969,7 +969,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (settingsOpen) {
-        if (e.key === 'Escape') {
+        if (e.key === 'Escape' && !document.querySelector('dialog:modal')) {
           e.preventDefault()
           closeSettings()
         }

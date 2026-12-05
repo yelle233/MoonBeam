@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Github, Plus, Puzzle, RefreshCw, Search, ShieldAlert } from 'lucide-react'
+import { ArrowDownWideNarrow, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Github, ListFilter, Plus, Puzzle, RefreshCw, Search, ShieldAlert } from 'lucide-react'
 import {
   comparePluginSemver,
   getPluginClassification,
@@ -17,6 +17,7 @@ import type {
 import type { PluginCategory, PluginPlatform } from '../../../shared/plugins'
 import { PluginClassification, PluginCover, pluginCategoryIcons, pluginPlatformIcons } from './PluginArtwork'
 import { PluginDialog } from './PluginDialog'
+import { SelectMenu } from './SelectMenu'
 
 const PAGE_SIZE = 12
 
@@ -497,20 +498,32 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
               })}
             </div>
             <div className="plugin-market-options">
-              <select className="form-select" aria-label="安装状态" value={statusFilter}
-                onChange={(event) => setStatusFilter(event.target.value as StatusFilter)}>
-                <option value="all">所有状态</option>
-                <option value="not-installed">未安装</option>
-                <option value="installed">已安装</option>
-                <option value="updatable">可更新{updatableCount > 0 ? `（${updatableCount}）` : ''}</option>
-              </select>
-              <select className="form-select" aria-label="排序方式" value={sortMode}
-                onChange={(event) => setSortMode(event.target.value as SortMode)}>
-                <option value="default">默认排序</option>
-                <option value="stars">最多 Star</option>
-                <option value="updated">最近更新</option>
-                <option value="name">名称排序</option>
-              </select>
+              <SelectMenu<StatusFilter>
+                label="安装状态"
+                title="按安装状态筛选"
+                icon={<ListFilter size={15} aria-hidden="true" />}
+                value={statusFilter}
+                onChange={setStatusFilter}
+                options={[
+                  { value: 'all', label: '所有状态' },
+                  { value: 'not-installed', label: '未安装' },
+                  { value: 'installed', label: '已安装' },
+                  { value: 'updatable', label: updatableCount > 0 ? `可更新（${updatableCount}）` : '可更新' }
+                ]}
+              />
+              <SelectMenu<SortMode>
+                label="排序方式"
+                title="调整插件排序"
+                icon={<ArrowDownWideNarrow size={15} aria-hidden="true" />}
+                value={sortMode}
+                onChange={setSortMode}
+                options={[
+                  { value: 'default', label: '默认排序' },
+                  { value: 'stars', label: '最多 Star' },
+                  { value: 'updated', label: '最近更新' },
+                  { value: 'name', label: '名称排序' }
+                ]}
+              />
             </div>
           </div>
 

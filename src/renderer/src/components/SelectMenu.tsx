@@ -1,25 +1,26 @@
 import { Fragment, useEffect, useId, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 
-interface Choice {
-  value: string
+interface Choice<T extends string> {
+  value: T
   label: string
   group?: string
 }
 
-interface TutorSelectProps {
+interface SelectMenuProps<T extends string> {
   label: string
   title: string
-  value: string
+  value: T
+  icon?: ReactNode
   placeholder?: string
-  options: Choice[]
+  options: Choice<T>[]
   disabled?: boolean
-  onChange: (value: string) => void
+  onChange: (value: T) => void
 }
 
 /** A select-only combobox. DOM focus stays on the trigger while browsing. */
-export function TutorSelect({ label, title, value, options, placeholder, disabled, onChange }: TutorSelectProps) {
+export function SelectMenu<T extends string>({ label, title, value, icon, options, placeholder, disabled, onChange }: SelectMenuProps<T>) {
   const listId = useId()
   const root = useRef<HTMLDivElement>(null)
   const [cursor, setCursor] = useState<string | null>(null)
@@ -50,7 +51,7 @@ export function TutorSelect({ label, title, value, options, placeholder, disable
   function show(): void {
     setCursor((selected ?? options[0])?.value ?? '')
   }
-  function choose(item: Choice): void {
+  function choose(item: Choice<T>): void {
     setCursor(null)
     if (item.value !== value) onChange(item.value)
   }
@@ -79,22 +80,23 @@ export function TutorSelect({ label, title, value, options, placeholder, disable
   }
 
   return (
-    <div className="tutor-select" ref={root}>
-      <button type="button" className="tutor-select-trigger" role="combobox" aria-label={label}
+    <div className="select-menu" ref={root}>
+      <button type="button" className="select-menu-trigger" role="combobox" aria-label={label}
         aria-expanded={open} aria-controls={open ? listId : undefined} aria-activedescendant={open ? activeId : undefined}
         title={title} disabled={unavailable} onKeyDown={onKeyDown} onClick={() => open ? setCursor(null) : show()}>
+        {icon}
         <span>{selected?.label ?? placeholder}</span><ChevronDown size={13} aria-hidden="true" />
       </button>
       {open && (
-        <div id={listId} role="listbox" aria-label={label} className="tutor-select-list">
+        <div id={listId} role="listbox" aria-label={label} className="select-menu-list">
           {options.map((item, index) => (
             <Fragment key={item.value}>
               {item.group && item.group !== options[index - 1]?.group && (
-                <div className="tutor-select-group" aria-hidden="true">{item.group}</div>
+                <div className="select-menu-group" aria-hidden="true">{item.group}</div>
               )}
               <div id={`${listId}-${index}`} role="option" aria-selected={item.value === value}
                 aria-label={item.group ? `${item.group}：${item.label}` : undefined}
-                data-active={item === active || undefined} className="tutor-select-option"
+                data-active={item === active || undefined} className="select-menu-option"
                 onMouseDown={(event) => event.preventDefault()} onClick={() => choose(item)}>
                 <span>{item.label}</span>{item.value === value && <Check size={13} aria-hidden="true" />}
               </div>
