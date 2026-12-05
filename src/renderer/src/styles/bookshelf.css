@@ -403,6 +403,7 @@
 .shelf-continue-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
   gap: 4px 10px;
   color: var(--text-secondary);
   font-size: calc(clamp(13px, 1.3vw, 20px) * var(--ui-font-scale));
