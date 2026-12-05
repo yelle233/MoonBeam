@@ -3217,6 +3217,109 @@ test('Docsite: URL and directory sources produce the same offline links, navigat
   } finally { db?.close(); await server.close(); fs.rmSync(temp, { recursive: true, force: true }) }
 })
 
+test('Docsite: cancel URL import before reservation or after publishing removes the partial archive', { timeout: 10000 }, async () => {
+  const vite = await createServer({ configFile:false, optimizeDeps:{noDiscovery:true}, server:{middlewareMode:true,hmr:false,watch:null} })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-cancel-import-'))
+  const files = path.join(root, 'files'); fs.mkdirSync(files)
+  const { Worker } = await import('node:worker_threads')
+  const { transferableAbortController } = await import('node:util')
+  const http = (await import('node:http')).default
+  const sockets = new Set(), proxy = http.createServer()
+  let holdGuide = false
+  const origin = http.createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://fixture').pathname
+    if (holdGuide && req.method === 'GET' && pathname === '/guide/index.html') return
+    const file = path.join('tests/fixtures/sphinx', pathname)
+    if (!fs.existsSync(file)) res.writeHead(404).end()
+    else res.end(req.method === 'HEAD' ? undefined : fs.readFileSync(file))
+  })
+  proxy.on('connect', (_req, socket) => {
+    sockets.add(socket); socket.on('close', () => sockets.delete(socket))
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'); origin.emit('connection', socket)
+  })
+  const dbPath = path.join(root, 'library.db')
+  let db, worker
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    db = new LibraryDatabase(dbPath, root)
+    const { build } = await import('esbuild')
+    const { outputFiles } = await build({ entryPoints:['src/main/sites/importWorker.ts'], bundle:true, packages:'external', platform:'node', format:'cjs', write:false })
+    await new Promise(ok => proxy.listen(0, '127.0.0.1', ok))
+    async function run(cancelAt) {
+      holdGuide = cancelAt === 'published' // Simulate an outstanding read after the homepage was published.
+      const ctrl = transferableAbortController()
+      worker = new Worker(outputFiles[0].text, { eval:true, workerData:{ url:'http://93.184.215.14/', archiveRoot:root, dbPath, signal:ctrl.signal }, transferList:[ctrl.signal] })
+      return new Promise((ok, fail) => {
+        worker.on('error', fail); worker.on('exit', code => { if (code) fail(Error(`worker exit ${code}`)) })
+        worker.on('message', msg => {
+          if (msg.resolveProxy) {
+            const page = new URL(msg.resolveProxy).pathname
+            if (cancelAt === 'paths' && page === '/guide.html') { ctrl.abort(Error('cancel')); return }
+            worker.postMessage({ route:`PROXY 127.0.0.1:${proxy.address().port}` })
+          } else if (cancelAt === 'published' && msg.progress?.readyCount === 1) ctrl.abort(Error('cancel'))
+          else if (msg.cancelled) ok(null)
+          else if (msg.id) ok(msg.id)
+          else if (msg.error) fail(Error(msg.error))
+        })
+      })
+    }
+    for (const phase of ['paths', 'published']) {
+      assert.equal(await run(phase), null)
+      assert.deepEqual(db.listDocSites(), [])
+      assert.deepEqual(fs.readdirSync(files), []) // no page HTML, images or temp files
+    }
+    const id = await run() // adding again starts clean
+    assert.equal(db.listDocSites(id)[0].readyCount, 2)
+    assert.equal(await run('paths'), null) // cancelling a duplicate must not erase the original
+    assert.equal(db.listDocSites(id)[0].readyCount, 2)
+  } finally {
+    await worker?.terminate(); for (const socket of sockets) socket.destroy()
+    await new Promise(ok => proxy.close(ok)); db?.close(); await vite.close(); fs.rmSync(root, {recursive:true, force:true})
+  }
+})
+
+test('Docsite: URL import overlaps pages and shared images, drains failures and resumes in order', { timeout: 8000 }, async () => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-site-window-'))
+  fs.mkdirSync(path.join(root, 'files'))
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importSphinxSite } = await vite.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const source = httpSiteSource('https://docs.example/v1/'), calls = []
+    let fail = true, active = 0, peak = 0
+    let signalOverlap
+    const overlap = new Promise(resolve => { signalOverlap = resolve })
+    source.read = async name => {
+      calls.push(name)
+      active++; peak = Math.max(peak, active)
+      try {
+        const bytes = name === 'searchindex.js' ? 'Search.setIndex({"docnames":["index","a","b"]})'
+          : name === 'index.html' ? '<script src="documentation_options.js"></script><main><a href="a.html">A</a><a href="b.html">B</a></main>'
+          : name.endsWith('.png') ? 'image' : `<main><h1>${name}</h1><img src="shared.png"><img src="other.png"></main>`
+        if (name === 'a.html' && fail) {
+          await overlap // b is already fetching images, but cannot be published ahead of a
+          throw Error('broken page a')
+        }
+        if (name === 'other.png') signalOverlap()
+        if (name.endsWith('.png')) await new Promise(r => setImmediate(r))
+        return { bytes: Buffer.from(bytes), stamp: 'v1' }
+      } finally { active-- }
+    }
+    await assert.rejects(importSphinxSite(source, root, db), /broken page a/)
+    const [site] = db.listDocSites()
+    assert.deepEqual(db.listSitePages(site.id).map(p => p.ready), [true, false, false])
+    assert.equal(active, 0)
+    fail = false; calls.length = 0; peak = 0
+    assert.equal(await importSphinxSite(source, root, db), site.id)
+    assert.equal(db.listDocSites()[0].readyCount, 3)
+    assert.equal(peak, 2, 'both unique image reads may run together')
+    for (const image of ['shared.png','other.png']) assert.equal(calls.filter(p => p === image).length, 1)
+  } finally { db?.close(); await vite.close(); fs.rmSync(root, { recursive: true, force: true }) }
+})
+
 test('Docsite: explicitly selected LAN origins, redirects and proxied DNS stay scoped', async t => {
   const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
   try {

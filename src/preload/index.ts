@@ -30,9 +30,8 @@ const api: BanduApi = {
   listSiteNavTrail: (id, docId, fragment) => ipcRenderer.invoke('site:nav-trail', id, docId, fragment),
   listSiteNavChildren: (id, parent) => ipcRenderer.invoke('site:nav-children', id, parent),
   getSiteNeighbors: id => ipcRenderer.invoke('site:neighbors', id),
-  importSiteUrl: async (url, onActivity) => {
-    if (!onActivity) return ipcRenderer.invoke('site:import-url', url)
-    const id = crypto.randomUUID()
+  cancelSiteImport: id => ipcRenderer.invoke('site:cancel-import', id),
+  importSiteUrl: async (url, id, onActivity) => {
     const handler = (_event: Electron.IpcRendererEvent, requestId: string, activity: SiteImportActivity) => {
       if (requestId === id) onActivity(activity)
     }

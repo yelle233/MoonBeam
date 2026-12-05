@@ -351,14 +351,24 @@
 .shelf-add-choice svg { width: 17px; height: 17px; flex: none; color: var(--text-secondary); }
 .shelf-add-choice kbd { margin-inline-start: auto; font: inherit; font-size: var(--ui-text-11); color: var(--text-secondary); }
 .shelf-add-panel:has(form) { width: min(340px, calc(100vw - 24px)); }
-.shelf-add-panel form { display: grid; gap: 9px; padding: 8px; }
+.shelf-add-panel form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 6px 8px; }
 .shelf-add-panel label { font-size: var(--ui-text-15); font-weight: 600; }
-.shelf-add-panel p { margin: 0; font-size: var(--ui-text-12); color: var(--text-secondary); }
+.shelf-add-panel .form-input {
+  min-height: 36px; border-radius: 7px; background: var(--bg-paper); font-size: var(--ui-text-14);
+}
+.shelf-add-panel .form-input:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.shelf-add-panel .form-input[aria-invalid='true'] { border-color: var(--danger); }
+.shelf-add-panel .form-input[aria-invalid='true']:focus-visible { outline-color: var(--danger); }
+.shelf-add-panel p { margin: 0; font-size: var(--ui-text-13); line-height: 1.55; color: var(--text-secondary); }
 .shelf-add-panel .shelf-add-error { color: var(--danger); overflow-wrap: anywhere; }
+.shelf-add-panel form .btn-sm { min-height: 32px; padding-inline: 14px; border-radius: 7px; font-size: var(--ui-text-13); }
 .shelf-add-panel .btn-primary { justify-self: end; }
+.shelf-add-panel .btn-primary:disabled { background: var(--bg-muted); color: var(--text-secondary); }
+.shelf-add-panel .btn-secondary:not(:hover) { background: transparent; }
+.shelf-add-panel .btn-secondary { border: 1px solid var(--border-strong); }
 
-.shelf-import-status { display: grid; gap: 5px; font-size: var(--ui-text-12); }
-.shelf-import-status > div { display: flex; justify-content: space-between; gap: 8px; }
-.shelf-import-status span { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.shelf-import-status { display: grid; min-width: 0; gap: 8px; font-size: var(--ui-text-12); }
+.shelf-import-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.shelf-import-actions span { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .shelf-import-status progress { display: block; width: 100%; height: 5px; accent-color: var(--accent); }
-.shelf-import-status p { overflow-wrap: anywhere; }
+.shelf-import-status .shelf-import-resource { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--ui-text-12); }

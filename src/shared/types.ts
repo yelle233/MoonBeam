@@ -508,7 +508,8 @@ export interface BanduApi {
   listSiteNavTrail: (siteId: string, docId: string, fragment: string) => Promise<number[]>
   listSiteNavChildren: (siteId: string, parent: number | null) => Promise<SiteNavNode[]>
   getSiteNeighbors: (id: string) => Promise<SiteNeighbors>
-  importSiteUrl: (url: string, onActivity?: (activity: SiteImportActivity) => void) => Promise<DocSite>
+  importSiteUrl: (url: string, requestId: string, onActivity: (activity: SiteImportActivity) => void) => Promise<DocSite | null>
+  cancelSiteImport: (requestId: string) => Promise<void>
   getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>
   openFileDialog: () => Promise<ImportResult>

@@ -1,3 +1,4 @@
+import { downloadSlots } from "./importConcurrency";
 import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
@@ -108,9 +109,9 @@ export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver, al
     family === 4
       ? lan.check(host, "ipv4")
       : family === 6 && lan.check(host, "ipv6") && !host.startsWith("::ffff:");
-  // One serial import per worker. Pools are scoped to this origin and route;
+  // Pools are scoped to this origin and route;
   // idle sockets are unreferenced and released when the worker exits.
-  const pool = { keepAlive: true, maxSockets: 1, maxFreeSockets: 1 };
+  const pool = { keepAlive: true, maxSockets: downloadSlots, maxFreeSockets: downloadSlots };
   const proxies = new Map<string, HttpsProxyAgent<string>>();
   const direct: https.RequestOptions = {
     agent:
@@ -126,7 +127,7 @@ export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver, al
       });
     },
   };
-  const pins = new Map<string, string>(); // One immutable target per system proxy for this import.
+  const pins = new Map<string, Promise<string>>(); // One immutable target per system proxy for this import.
   return async (
     url: URL,
     signal: AbortSignal,
@@ -151,25 +152,21 @@ export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver, al
           : new HttpsProxyAgent(`http://${match[2]}` as const, pool);
       proxies.set(route, proxy);
     }
-    let address = family ? host : pins.get(route);
-    if (!address) {
-      const rows = await dns.promises.lookup(host, { all: true });
-      if (rows.length && rows.every((r) => publicIP(r.address)))
-        address = rows[0].address;
-      else if (
-        rows.length &&
-        rows.every((r) => r.family === 4 && fakeRange.check(r.address))
-      ) {
-        try {
-          address = await resolvePublicIPv4(host, proxy, signal);
-        } catch (err) {
-          throw new Error(
-            `系统代理下无法验证 ${host} 的公网地址：${(err as Error).message}`,
-          );
+    let pin = pins.get(route);
+    if (!family && !pin) {
+      const agent = proxy;
+      pin = (async () => {
+        const rows = await dns.promises.lookup(host, { all: true });
+        if (rows.length && rows.every((r) => publicIP(r.address))) return rows[0].address;
+        if (rows.length && rows.every((r) => r.family === 4 && fakeRange.check(r.address))) {
+          try { return await resolvePublicIPv4(host, agent, signal); }
+          catch (err) { throw new Error(`系统代理下无法验证 ${host} 的公网地址：${(err as Error).message}`); }
         }
-      } else throw denied();
-      pins.set(route, address);
+        throw denied();
+      })().catch(err => { pins.delete(route); throw err; });
+      pins.set(route, pin);
     }
+    const address = family ? host : await pin!;
     // CONNECT the checked numeric address. The original name stays on HTTP Host and TLS SNI.
     return {
       hostname: address,

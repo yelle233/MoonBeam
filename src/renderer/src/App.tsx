@@ -14,7 +14,6 @@ import type {
   DocChunk,
   DocChunkInput,
   DocSite,
-  SiteImportActivity,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
@@ -29,7 +28,7 @@ import type { AppearanceSettings } from './components/AppearanceControls'
 import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
 import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
-import type { BookshelfFilters } from './components/BookshelfControls'
+import type { BookshelfFilters, ShelfLinkImport } from './components/BookshelfControls'
 import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
 import { LeftDrawer } from './components/LeftDrawer'
@@ -142,7 +141,7 @@ export const App: React.FC = () => {
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
   const [sites, setSites] = useState<DocSite[]>([])
-  const [siteImport, setSiteImport] = useState<{ url: string; activity: SiteImportActivity } | null>(null)
+  const [siteImport, setSiteImport] = useState<ShelfLinkImport | null>(null)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
   const readingRevision = useReadingHistory(activeDoc?.id ?? null)
   const [notes, setNotes] = useState<NoteRecord[]>([])
@@ -552,12 +551,31 @@ export const App: React.FC = () => {
   }
 
   const importSiteUrl = async (url: string) => {
-    setSiteImport({ url, activity: { phase: 'queued' } })
+    const id = crypto.randomUUID()
+    setSiteImport({ id, url, cancelling: false, activity: { phase: 'queued' } })
     try {
-      const site = await window.api.importSiteUrl(url, activity => setSiteImport({ url, activity }))
+      const site = await window.api.importSiteUrl(url, id, activity =>
+        setSiteImport(current => current?.id === id && !current.cancelling ? { ...current, activity } : current))
+      if (!site) {
+        setSites(await window.api.listDocSites())
+        showToast('已取消添加')
+        return false
+      }
       showToast(`文档站《${site.title}》已导入，${site.readyCount} 页可读`)
+      return true
     } finally {
       setSiteImport(null)
+    }
+  }
+
+  const cancelSiteImport = async () => {
+    if (!siteImport || siteImport.cancelling) return
+    const { id } = siteImport
+    setSiteImport(current => current?.id === id ? { ...current, cancelling: true } : current)
+    try { await window.api.cancelSiteImport(id) }
+    catch (error) {
+      setSiteImport(current => current?.id === id ? { ...current, cancelling: false } : current)
+      showToast(String(error))
     }
   }
 
@@ -1236,6 +1254,7 @@ export const App: React.FC = () => {
           onSync={syncSite}
           siteImport={siteImport}
           onImportUrl={importSiteUrl}
+          onCancelImport={cancelSiteImport}
           onImportFolder={() => void handleImportDialog('folder')}
           loading={libraryLoading}
           view={shelfView}

@@ -1,4 +1,5 @@
 /// <reference types="electron-vite/node" />
+import { waitWithSignal } from "./importConcurrency";
 import createWorker from "./importWorker?nodeWorker";
 import type { DocSite, SiteImportActivity } from "../../shared/types";
 import type { ProxyResolver } from "./siteConnection";
@@ -17,13 +18,18 @@ function enqueue(
   resolveProxy?: ProxyResolver,
   progress?: (site: DocSite) => void,
   activity?: (event: SiteImportActivity) => void,
+  signal?: AbortSignal,
 ) {
-  const result = pending.then(
+  const previous = pending;
+  const result = waitWithSignal(previous, signal).then(
     () =>
       new Promise<string>((resolve, reject) => {
+        signal?.throwIfAborted();
         const worker = createWorker({
+          transferList: signal ? [signal] : [],
           workerData: {
             ...task,
+            signal,
             archiveRoot: paths.rootDir,
             dbPath: paths.dbPath,
           },
@@ -36,6 +42,7 @@ function enqueue(
             );
           } else if (msg.progress) progress?.(msg.progress);
           else if (msg.activity) activity?.(msg.activity);
+          else if (msg.cancelled && signal?.aborted) reject(signal.reason);
           else if (msg.id) resolve(msg.id);
           else reject(new Error(msg.error));
         });
@@ -43,7 +50,8 @@ function enqueue(
         worker.once("exit", () => reject(new Error("文档站任务意外结束")));
       }),
   );
-  pending = result.then(() => {}, () => {});
+  // Cancelling a queued item must not let the following item jump the active writer.
+  pending = Promise.allSettled([previous, result]).then(() => {});
   return result;
 }
 // Use the same serial worker queue: deletion cannot race an import/resync or block the Electron UI.
@@ -56,8 +64,9 @@ export function importSiteSource(
   progress: (site: DocSite) => void,
   resolveProxy: ProxyResolver,
   activity?: (event: SiteImportActivity) => void,
+  signal?: AbortSignal,
 ) {
-  return enqueue(paths, source, resolveProxy, progress, activity);
+  return enqueue(paths, source, resolveProxy, progress, activity, signal);
 }
 export async function resyncSite(siteId: string, paths: AppPaths, resolveProxy: ProxyResolver) {
   if (syncs.has(siteId)) throw new Error("该站点正在同步");

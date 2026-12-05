@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import { createSiteConnection, type ProxyResolver } from "./siteConnection";
+import { downloadSlots, limitActive, waitWithSignal } from "./importConcurrency";
 import { imageExtension } from "./siteImage";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -111,6 +112,7 @@ const maxBytes = 32 * 1024 * 1024;
 export function httpSiteSource(
   input: string,
   resolveProxy?: ProxyResolver,
+  importSignal?: AbortSignal,
 ): SiteSource {
   const root = new URL(input);
   if (
@@ -125,14 +127,15 @@ export function httpSiteSource(
   root.pathname = root.pathname
     .replace(/[^/]+\.html?$/i, "")
     .replace(/\/?$/, "/");
-  return { root: root.href, resolve: (p, href) => resolve(root, p, href), ...httpTransport(root, resolveProxy) };
+  return { root: root.href, resolve: (p, href) => resolve(root, p, href), ...httpTransport(root, resolveProxy, importSignal) };
 }
 
-function httpTransport(root: URL, resolveProxy?: ProxyResolver) {
+function httpTransport(root: URL, resolveProxy?: ProxyResolver, importSignal?: AbortSignal) {
   const connections = new Map<string, ReturnType<typeof createSiteConnection>>();
   const externalAllowed = (url: URL) => url.protocol === "https:" && !url.username && !url.password &&
     !url.port && url.hostname !== root.hostname;
-  let nextRequest = 0;
+  const run = limitActive(downloadSlots);
+  let nextRequest = 0, nextBytes = 0;
   async function request(
     relative: string,
     method: "HEAD" | "GET",
@@ -146,9 +149,6 @@ function httpTransport(root: URL, resolveProxy?: ProxyResolver) {
       : null;
     for (let hop = 0; hop <= 5; hop++) {
       if (!(externalImage ? externalAllowed(url) : inScope(root, url))) throw new Error("请求超出文档站来源或路径范围");
-      // All callers await each request: at most one connection, with a minimum gap between starts.
-      if (Date.now() < nextRequest) await delay(nextRequest - Date.now());
-      nextRequest = Date.now() + 100;
       const headers: Record<string, string> = { "Accept-Encoding": "identity" };
       if (notModified?.[0] === url.href) {
         if (notModified[1] === "etag")
@@ -156,13 +156,19 @@ function httpTransport(root: URL, resolveProxy?: ProxyResolver) {
         if (notModified[1] === "date")
           headers["If-Modified-Since"] = notModified[2];
       }
-      const signal = AbortSignal.timeout(30_000);
+      importSignal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(30_000);
+      const signal = importSignal ? AbortSignal.any([timeout, importSignal]) : timeout;
       let connection = connections.get(url.origin);
       if (!connection) {
         connection = createSiteConnection(url, resolveProxy, !externalImage);
         connections.set(url.origin, connection);
       }
-      const options = await connection(url, signal);
+      const options = await waitWithSignal(connection(url, signal), signal);
+      // Reserve starts across all hosts, including redirects, after proxy resolution.
+      const now = performance.now(), start = Math.max(now, nextRequest);
+      nextRequest = start + 100;
+      if (start > now) await delay(start - now, undefined, { signal });
       const res = await new Promise<http.IncomingMessage>((ok, fail) => {
         const req = (url.protocol === "https:" ? https : http).request(
           url,
@@ -207,14 +213,14 @@ function httpTransport(root: URL, resolveProxy?: ProxyResolver) {
         if (externalImage && !mime?.startsWith("image/")) throw new Error(`不是图片：${relative}`);
         const parts: Buffer[] = [];
         let total = 0;
-        const started = Date.now();
         for await (const chunk of res) {
           total += chunk.length;
           if (total > limit) throw new Error(`文档站资源过大：${relative}`);
           parts.push(chunk);
-          const wait =
-            started + (total / (8 * 1024 * 1024)) * 1000 - Date.now();
-          if (wait >= 30) await delay(wait);
+          const now = performance.now();
+          nextBytes = Math.max(nextBytes, now) + (chunk.length / (8 * 1024 * 1024)) * 1000;
+          const wait = nextBytes - now;
+          if (wait >= 30) await delay(wait, undefined, { signal });
         }
         const bytes = Buffer.concat(parts);
         const validator = res.headers.etag
@@ -246,17 +252,17 @@ function httpTransport(root: URL, resolveProxy?: ProxyResolver) {
           return externalAllowed(url) ? url.href : null;
         } catch { return null; }
       },
-      read: (url: string, stamp?: string) => request(url, "GET", stamp, true),
+      read: (url: string, stamp?: string) => run(() => request(url, "GET", stamp, true)),
     },
     async exists(p: string) {
       try {
-        await request(p, "HEAD");
+        await run(() => request(p, "HEAD"));
         return true;
       } catch (e) {
         if (notFound(e)) return false;
         throw e;
       }
     },
-    read: (p: string, stamp?: string) => request(p, "GET", stamp),
+    read: (p: string, stamp?: string) => run(() => request(p, "GET", stamp)),
   };
 }

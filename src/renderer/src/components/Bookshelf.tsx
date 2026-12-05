@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { ArrowRight, BookOpen, CalendarDays, Clock, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, RefreshCw, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
-import type { DocSite, DocumentRecord, SiteImportActivity, SiteDeleteSummary, ShelfOwner } from '../../../shared/types'
+import type { DocSite, DocumentRecord, SiteDeleteSummary, ShelfOwner } from '../../../shared/types'
 import type { AppearanceSettings } from './AppearanceControls'
 import { getPdfCover } from '../engine/bookCover'
 import { formatLabels } from '../engine/formatLabels'
 import { BookshelfControls } from './BookshelfControls'
-import type { BookshelfFilters } from './BookshelfControls'
+import type { BookshelfFilters, ShelfLinkImport } from './BookshelfControls'
 import { ReadingCalendar } from './ReadingCalendar'
 import { DeleteSiteDialog } from './DeleteSiteDialog'
 import { RenameDocumentDialog } from './RenameDocumentDialog'
@@ -317,8 +317,9 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing
   syncingSites: ReadonlySet<string>
   sites: DocSite[]
   onImportFolder: () => void
-  onImportUrl: (url: string) => Promise<void>
-  siteImport: { url: string; activity: SiteImportActivity } | null
+  onImportUrl: (url: string) => Promise<boolean>
+  onCancelImport: () => void
+  siteImport: ShelfLinkImport | null
   docs: DocumentRecord[]
   loading: boolean
   view: BookshelfView
@@ -369,7 +370,7 @@ function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpe
 }
 
 export function Bookshelf({
-  sites = [], syncingSites, onSync, onImportFolder, onImportUrl, siteImport,
+  sites = [], syncingSites, onSync, onImportFolder, onImportUrl, onCancelImport, siteImport,
   docs,
   loading,
   view,
@@ -466,6 +467,7 @@ export function Bookshelf({
               onImport={onImport}
               onImportFolder={onImportFolder}
               onImportUrl={onImportUrl}
+              onCancelImport={onCancelImport}
               siteImport={siteImport}
               onNotice={onNotice}
             />

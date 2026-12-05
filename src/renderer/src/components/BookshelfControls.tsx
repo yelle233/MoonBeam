@@ -54,17 +54,39 @@ const importLabels = {
   page: '正在读取页面', asset: '正在下载图片', navigation: '正在整理导航'
 } satisfies Record<SiteImportActivity['phase'], string>
 
-function ImportStatus({ activity }: { activity: SiteImportActivity }) {
+const invalidUrlHint = '请输入有效网址'
+
+function isSiteUrl(value: string): boolean {
+  if (!/^https?:\/\/[^/\\?#\s]/i.test(value)) return false
+  try {
+    const url = new URL(value)
+    return !!url.hostname && !url.username && !url.password
+  } catch { return false }
+}
+
+function ImportStatus({ activity, cancelling, onCancel }: {
+  activity: SiteImportActivity; cancelling: boolean; onCancel: () => void
+}) {
+  const count = activity.phase === 'paths' ? `已确认 ${activity.checked} / ${activity.total} 项`
+    : 'ready' in activity ? `已完成 ${activity.ready} / ${activity.total} 页` : ''
   return (
-    <div className="shelf-import-status" role="status">
-      <div><strong>{importLabels[activity.phase]}</strong>
-        {activity.phase === 'paths' && <span>已确认 {activity.checked}/{activity.total} 项</span>}
-        {'ready' in activity && <span>已完成 {activity.ready}/{activity.total} 页</span>}
+    <div className="shelf-import-status">
+      <p id="bookshelf-link-hint" role="status">{importLabels[activity.phase]}</p>
+      <progress aria-label="导入进度" aria-valuetext={count || undefined} value={activity.phase === 'paths' ? activity.checked : 'ready' in activity ? activity.ready : undefined} max={'total' in activity ? activity.total : undefined} />
+      {'resource' in activity && <p className="shelf-import-resource" dir="auto" title={activity.resource}>{activity.resource}</p>}
+      <div className="shelf-import-actions"><span>{count}</span>
+        <button type="button" className="btn-secondary btn-sm" disabled={cancelling} onClick={onCancel}
+          title="停止导入并移除本次未完成的站点">{cancelling ? '正在取消…' : '取消添加'}</button>
       </div>
-      <progress aria-label="导入进度" value={activity.phase === 'paths' ? activity.checked : 'ready' in activity ? activity.ready : undefined} max={'total' in activity ? activity.total : undefined} />
-      {'resource' in activity && <p dir="auto">{activity.resource}</p>}
     </div>
   )
+}
+
+export interface ShelfLinkImport {
+  id: string
+  url: string
+  activity: SiteImportActivity
+  cancelling: boolean
 }
 
 interface BookshelfControlsProps {
@@ -76,8 +98,9 @@ interface BookshelfControlsProps {
   onAppearanceChange: (patch: Partial<AppearanceSettings>) => void
   onImport: () => void
   onImportFolder: () => void
-  onImportUrl: (url: string) => Promise<void>
-  siteImport: { url: string; activity: SiteImportActivity } | null
+  onImportUrl: (url: string) => Promise<boolean>
+  onCancelImport: () => void
+  siteImport: ShelfLinkImport | null
   onNotice: (message: string) => void
 }
 
@@ -88,7 +111,7 @@ export function BookshelfControls({
   onQueryChange,
   onFiltersChange,
   onAppearanceChange,
-  onImport, onImportFolder, onImportUrl, siteImport, onNotice
+  onImport, onImportFolder, onImportUrl, onCancelImport, siteImport, onNotice
 }: BookshelfControlsProps) {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [searchOpen, setSearchOpen] = useState(false)
@@ -98,14 +121,21 @@ export function BookshelfControls({
   const dialog = useRef<HTMLDialogElement>(null)
   const detailTrigger = useRef<HTMLButtonElement>(null)
   const addPanel = useRef<HTMLDivElement>(null)
+  const linkInput = useRef<HTMLInputElement>(null)
   const [enteringLink, setEnteringLink] = useState(false)
   const [link, setLink] = useState('')
   const [linkError, setLinkError] = useState('')
   async function submitLink() {
     if (siteImport) return
+    const url = link.trim()
+    if (!isSiteUrl(url)) {
+      setLinkError(invalidUrlHint)
+      linkInput.current?.focus()
+      return
+    }
     setLinkError('')
     try {
-      await onImportUrl(link.trim())
+      if (!await onImportUrl(url)) return
       setLink('')
       if (addPanel.current?.matches(':popover-open') && addPanel.current.querySelector('form')) addPanel.current.hidePopover()
     } catch (error) {
@@ -224,15 +254,24 @@ export function BookshelfControls({
       <div id="bookshelf-add-panel" className="shelf-add-panel" popover="auto" role="group" aria-label="添加到书架" ref={addPanel}
         onBeforeToggle={event => { if (event.newState === 'open') setEnteringLink(false) }}>
         {enteringLink ? (
-          <form onSubmit={event => { event.preventDefault(); void submitLink() }}>
+          <form noValidate onSubmit={event => { event.preventDefault(); void submitLink() }}>
             <label htmlFor="bookshelf-add-url">粘贴链接</label>
-            <input id="bookshelf-add-url" className="form-input" type="url" autoFocus required readOnly={!!siteImport}
-              value={siteImport?.url ?? link} placeholder="https://…" aria-describedby="bookshelf-link-hint" aria-invalid={linkError ? true : undefined}
+            <input id="bookshelf-add-url" ref={linkInput} className="form-input" type="url" autoFocus required readOnly={!!siteImport}
+              value={siteImport?.url ?? link} placeholder="https://…" aria-describedby="bookshelf-link-hint" aria-invalid={linkError === invalidUrlHint || undefined}
               onChange={event => { setLink(event.target.value); setLinkError('') }} />
-            <p id="bookshelf-link-hint">{siteImport ? '可以关闭此面板，导入会继续。' : '目前支持 Sphinx 文档站，请粘贴站点首页地址。'}</p>
-            {siteImport && <ImportStatus activity={siteImport.activity} />}
-            {linkError && <p className="shelf-add-error" role="alert">{linkError}</p>}
-            <button className="btn-primary btn-sm" disabled={!!siteImport || !link.trim()}>{siteImport ? '正在添加…' : '添加到书架'}</button>
+            {siteImport ? (
+              <ImportStatus activity={siteImport.activity} cancelling={siteImport.cancelling} onCancel={() => {
+                setLink(siteImport.url)
+                onCancelImport()
+              }} />
+            ) : (
+              <>
+                <p id="bookshelf-link-hint" aria-live="polite" aria-atomic="true" className={linkError ? 'shelf-add-error' : undefined}>
+                  {linkError || '支持 Sphinx 文档站，请粘贴首页网址。'}
+                </p>
+                <button type="submit" className="btn-primary btn-sm" disabled={!link.trim()}>添加到书架</button>
+              </>
+            )}
           </form>
         ) : (
           <>

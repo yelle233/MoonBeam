@@ -11,6 +11,7 @@ import type { DocSite, SiteImportActivity } from '../../shared/types'
 import profile from './sphinx.json'
 import type { ProxyResolver } from './siteConnection'
 import { localSiteSource, httpSiteSource, type SiteSource } from './siteSource'
+import { downloadSlots, inOrder } from './importConcurrency'
 import { indexNavigation, pageNavigation } from './siteNavigation'
 import type { PageInputs, PageChange } from './snapshot'
 import { startSiteStage, siteAssetRefs } from './siteStage'
@@ -30,7 +31,7 @@ const assetExt = /\.(?:png|jpe?g|gif|webp|bmp|svg)$/i
 
 type ReportActivity = (activity: SiteImportActivity) => void
 
-async function readSite(source: SiteSource, checkCancel?: () => void, activity?: ReportActivity) {
+async function readSite(source: SiteSource, checkCancel?: () => void, activity?: ReportActivity, width = 1) {
   activity?.({ phase: 'home' })
   const entry = await source.read('index.html')
   const index = parseHTML(entry.bytes!.toString('utf8')).document
@@ -48,11 +49,11 @@ async function readSite(source: SiteSource, checkCancel?: () => void, activity?:
     }
   }
   const paths = new Set(['index.html'])
-  for (const [checked, name] of names.entries()) {
+  let checked = 0
+  await inOrder(names, width, async name => {
     checkCancel?.()
     let page = `${name}.html`
-    if (paths.has(page)) continue
-    if (!linked.has(page)) {
+    if (!paths.has(page) && !linked.has(page)) {
       activity?.({ phase: 'paths', resource: page, checked, total: names.length })
       if (!await source.exists(page)) {
         page = `${name}/index.html`
@@ -60,18 +61,17 @@ async function readSite(source: SiteSource, checkCancel?: () => void, activity?:
         if (!await source.exists(page)) throw new Error(`找不到索引中的页面：${name}`)
       }
     }
-    paths.add(page)
-  }
+    return page
+  }, page => { paths.add(page); checked++ })
   const siteTitle = index.querySelector('title')?.textContent?.trim() || source.root
   return { paths, siteTitle, entry, tree: indexNavigation(index, source, base, paths) }
 }
 
 function assetLoader(source: SiteSource, archiveRoot: string, assetDir: string, stage?: string, onRead?: (relative: string) => void) {
-  const cache = new Map<string, PageInputs['assets'][string] | Error>()
-  return async (key: string, prior?: PageInputs['assets'][string]) => {
-    const cached = cache.get(key)
-    if (cached instanceof Error) { if (prior) throw cached; return null }
-    if (cached) return cached
+  type Asset = PageInputs['assets'][string]
+  const cache = new Map<string, Promise<Asset | Error>>()
+  const writes = new Map<string, Promise<void>>() // Different URLs can return identical bytes.
+  async function fetchAsset(key: string, prior?: Asset) {
     const external = key.startsWith('https://')
     const relative = external ? key : key.slice(2) // Internal asset keys are prefixed with ./
     onRead?.(relative)
@@ -80,28 +80,37 @@ function assetLoader(source: SiteSource, archiveRoot: string, assetDir: string, 
       try { resource = await source.externalImages.read(relative, prior?.stamp) }
       catch (cause) {
         const error = new Error(`无法归档外部图片 ${relative}：${cause instanceof Error ? cause.message : cause}`, { cause })
-        cache.set(key, error)
-        if (prior) throw error // A resync must not discard a previously published image.
-        return null
+        return error
       }
     } else resource = await source.read(relative, prior?.stamp)
     const { bytes, stamp: sourceStamp } = resource
-    if (!bytes && prior) { cache.set(key, prior); return prior }
+    if (!bytes && prior) return prior
     if (!bytes) throw new Error(`缺少资源内容：${relative}`)
     const stored = `${createHash('sha256').update(bytes).digest('hex')}${resource.imageExt ?? path.extname(relative).toLowerCase()}`
-    const dir = stage ?? path.join(archiveRoot, 'files', assetDir)
-    await fs.mkdir(dir, { recursive: true })
-    const target = path.join(dir, stored)
-    // Content-addressed images are immutable. Don't replace files already used by the reader.
-    try { await fs.writeFile(target, bytes, { flag: 'wx' }) }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error }
-    const asset = { stamp: sourceStamp, stored }; cache.set(key, asset)
+    let write = writes.get(stored)
+    if (!write) {
+      const dir = stage ?? path.join(archiveRoot, 'files', assetDir)
+      write = fs.mkdir(dir, { recursive: true }).then(() => fs.writeFile(path.join(dir, stored), bytes, { flag: 'wx' }))
+        .catch(error => { if (error.code !== 'EEXIST') throw error })
+      writes.set(stored, write)
+    }
+    await write
+    return { stamp: sourceStamp, stored }
+  }
+  return async (key: string, prior?: Asset) => {
+    let pending = cache.get(key)
+    if (!pending) { pending = fetchAsset(key, prior); cache.set(key, pending) }
+    const asset = await pending
+    if (asset instanceof Error) {
+      if (prior) throw asset // A resync must not discard a previously published image.
+      return null
+    }
     return asset
   }
 }
 
 async function extractPage(source: SiteSource, page: { path: string }, byPath: Map<string, string>, assetDir: string,
-  loadAsset: ReturnType<typeof assetLoader>, resource: Awaited<ReturnType<SiteSource['read']>>, prior?: PageInputs | null) {
+  loadAsset: ReturnType<typeof assetLoader>, resource: Awaited<ReturnType<SiteSource['read']>>, prior?: PageInputs | null, width = 1) {
   const doc = parseHTML(resource.bytes!.toString('utf8')).document
   const base = resource.basePath ?? page.path
   const next = doc.querySelector(profile.next)?.getAttribute('href')
@@ -112,6 +121,7 @@ async function extractPage(source: SiteSource, page: { path: string }, byPath: M
   const headings: string[] = []
   const blocks: { headingPath: string; text: string }[] = []
   const title = body.querySelector('h1')?.textContent?.trim() || doc.querySelector('title')?.textContent?.trim() || page.path
+  const images: { el: Element; key: string | null }[] = []
   // Copy only content markup. Source CSS, event handlers, internal data attributes and remote loads are not trusted.
   for (const el of Array.from(body.querySelectorAll('*'))) {
     const tag = el.localName.toLowerCase()
@@ -137,18 +147,19 @@ async function extractPage(source: SiteSource, page: { path: string }, byPath: M
       const ref = src && source.resolve(base, src)
       // Prefix local keys so a path from the document can never select the external transport.
       const key = ref && assetExt.test(ref.relative) ? `./${ref.relative}` : src && !ref ? source.externalImages.resolve(src) : null
-      if (key) {
-        const asset = await loadAsset(key, prior?.assets[key])
-        if (asset) {
-          inputs.assets[key] = asset
-          el.setAttribute('src', `moonbeam-asset://files/${assetDir}/${asset.stored}`)
-          continue
-        }
-        inputs.imagesComplete = false
-      }
-      el.replaceWith(doc.createTextNode(el.getAttribute('alt') ?? ''))
+      images.push({ el, key })
     }
   }
+  // Fetch concurrently; apply in DOM order so dependency manifests and block text stay deterministic.
+  await inOrder(images, width, async ({ key }) => key ? loadAsset(key, prior?.assets[key]) : null, (asset, { el, key }) => {
+    if (asset && key) {
+      inputs.assets[key] = asset
+      el.setAttribute('src', `moonbeam-asset://files/${assetDir}/${asset.stored}`)
+    } else {
+      if (key) inputs.imagesComplete = false
+      el.replaceWith(doc.createTextNode(el.getAttribute('alt') ?? ''))
+    }
+  })
   for (const el of body.querySelectorAll('h1,h2,h3,h4,h5,h6,p,pre,li,dt,dd,blockquote,table')) {
     // Nested list items/paragraphs belong to the enclosing text block, not both.
     if (el.parentElement?.closest('[data-block-index]')) continue
@@ -167,44 +178,65 @@ async function extractPage(source: SiteSource, page: { path: string }, byPath: M
 }
 
 /** Import or resume the initial snapshot; never overwrite already published pages. */
-export async function importSphinxSite(source: SiteSource, archiveRoot: string, db: LibraryDatabase, progress?: (site: DocSite) => void, activity?: ReportActivity) {
-  const { paths, siteTitle, tree, entry } = await readSite(source, undefined, activity)
-  const siteId = db.beginSite(source.root, siteTitle, profile.id, [...paths].map(p => ({ path: p, title: p })), tree)
-  const pages = db.listSitePages(siteId)
-  const byPath = new Map(pages.map(page => [page.path, page.id]))
-  const assetDir = `site-${siteId}-assets`
-  let readyCount = pages.filter(p => p.ready).length
-  const loadAsset = assetLoader(source, archiveRoot, assetDir, undefined, resource =>
-    activity?.({ phase: 'asset', resource, ready: readyCount, total: pages.length }))
-  const wasComplete = readyCount === pages.length
-  let lastEvent = 0
-  const report = () => { if (progress) progress(db.listDocSites(siteId)[0]) }
-  report()
-  for (const page of pages) {
-    if (page.ready) continue
-    activity?.({ phase: 'page', resource: page.path, ready: readyCount, total: pages.length })
-    const { html, title, chunks, inputs } = await extractPage(source, page, byPath, assetDir, loadAsset, page.path === 'index.html' ? entry : await source.read(page.path))
-    const filePath = `files/${page.id}.html`
-    const dest = path.join(archiveRoot, filePath)
-    const temp = `${dest}.${randomUUID()}.tmp`
-    try {
-      await fs.writeFile(temp, html)
-      await fs.rename(temp, dest)
-      db.publishInitialPage(page.id, filePath, createHash('sha256').update(html).digest('hex'), chunks, title, inputs)
-    } finally { await fs.rm(temp, { force: true }) }
-    readyCount++
-    if (readyCount < pages.length && Date.now() - lastEvent > 250) {
-      report()
-      lastEvent = Date.now()
+export async function importSphinxSite(source: SiteSource, archiveRoot: string, db: LibraryDatabase, progress?: (site: DocSite) => void, activity?: ReportActivity, signal?: AbortSignal) {
+  const width = /^https?:\/\//i.test(source.root) ? downloadSlots : 1
+  let incompleteSiteId: string | undefined
+  try {
+    signal?.throwIfAborted()
+    const { paths, siteTitle, tree, entry } = await readSite(source, () => signal?.throwIfAborted(), activity, width)
+    signal?.throwIfAborted()
+    const siteId = db.beginSite(source.root, siteTitle, profile.id, [...paths].map(p => ({ path: p, title: p })), tree)
+    const pages = db.listSitePages(siteId)
+    const byPath = new Map(pages.map(page => [page.path, page.id]))
+    const assetDir = `site-${siteId}-assets`
+    let readyCount = pages.filter(p => p.ready).length
+    const loadAsset = assetLoader(source, archiveRoot, assetDir, undefined, resource =>
+      activity?.({ phase: 'asset', resource, ready: readyCount, total: pages.length }))
+    const unread = pages.filter(page => !page.ready)
+    if (unread.length) incompleteSiteId = siteId
+    const reportPage = (i: number) => {
+      if (i < unread.length) activity?.({ phase: 'page', resource: unread[i].path, ready: readyCount, total: pages.length })
     }
-  }
-  if (!wasComplete) {
-    activity?.({ phase: 'navigation', ready: readyCount, total: pages.length })
-    const next = new Map(db.siteSnapshot(siteId).pages.map(p => [p.path, p.inputs && JSON.parse(p.inputs).next]))
-    db.setInitialNavigation(siteId, pageNavigation(new Set(byPath.keys()), db.siteNavEntries(siteId), next))
+    let lastEvent = 0
+    const report = () => { if (progress) progress(db.listDocSites(siteId)[0]) }
     report()
+    reportPage(0)
+    await inOrder(unread, width, async page => {
+      signal?.throwIfAborted()
+      const resource = page.path === 'index.html' ? entry : await source.read(page.path)
+      return extractPage(source, page, byPath, assetDir, loadAsset, resource, undefined, width)
+    }, async ({ html, title, chunks, inputs }, page, i) => {
+      signal?.throwIfAborted()
+      const filePath = `files/${page.id}.html`
+      const dest = path.join(archiveRoot, filePath)
+      const temp = `${dest}.${randomUUID()}.tmp`
+      try {
+        await fs.writeFile(temp, html)
+        signal?.throwIfAborted()
+        await fs.rename(temp, dest)
+        db.publishInitialPage(page.id, filePath, createHash('sha256').update(html).digest('hex'), chunks, title, inputs)
+      } finally { await fs.rm(temp, { force: true }) }
+      readyCount++
+      reportPage(i + 1)
+      if (readyCount < pages.length && Date.now() - lastEvent > 250) {
+        report()
+        lastEvent = Date.now()
+      }
+    })
+    if (unread.length) {
+      activity?.({ phase: 'navigation', ready: readyCount, total: pages.length })
+      signal?.throwIfAborted()
+      const next = new Map(db.siteSnapshot(siteId).pages.map(p => [p.path, p.inputs && JSON.parse(p.inputs).next]))
+      db.setInitialNavigation(siteId, pageNavigation(new Set(byPath.keys()), db.siteNavEntries(siteId), next))
+      report()
+    }
+    return siteId
+  } catch (error) {
+    if (!signal?.aborted) throw error // Network failures can still be retried.
+    // inOrder has drained all page/image writes. Never delete a completed duplicate.
+    if (incompleteSiteId) db.deleteSite(incompleteSiteId)
+    throw signal.reason
   }
-  return siteId
 }
 
 export async function resyncSphinxSite(siteId: string, archiveRoot: string, db: LibraryDatabase,
