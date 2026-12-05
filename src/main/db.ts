@@ -1,3 +1,4 @@
+import type { PageChange, PageInputs, SiteDocState } from './sites/snapshot'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -28,6 +29,7 @@ import type {
 
 interface RawDocRow {
   site_id: string | null
+  source_removed: number
   id: string
   title: string
   format: string
@@ -114,7 +116,7 @@ function mapDoc(row: RawDocRow): DocumentRecord {
   return {
     id: row.id,
     title: row.title,
-    ...(row.site_id ? { siteId: row.site_id } : {}),
+    ...(row.site_id ? { siteId: row.site_id, sourceRemoved: Boolean(row.source_removed) } : {}),
     format: row.format as DocFormat,
     filePath: row.file_path,
     fileHash: row.file_hash,
@@ -364,6 +366,14 @@ export class LibraryDatabase {
           PRAGMA user_version = 1;
         `)
       }
+      if (this.db.prepare('PRAGMA user_version').get()?.user_version === 1) {
+        this.db.exec(`
+          ALTER TABLE doc_sites ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+          ALTER TABLE documents ADD COLUMN site_inputs TEXT;
+          ALTER TABLE documents ADD COLUMN source_removed INTEGER NOT NULL DEFAULT 0;
+          PRAGMA user_version = 2;
+        `)
+      }
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)')
       this.db.exec('COMMIT')
     } catch (error) {
@@ -398,16 +408,57 @@ export class LibraryDatabase {
   }
 
   listDocSites(): DocSite[] {
-    return this.db.prepare(`SELECT s.id, s.title, COUNT(d.id) AS pageCount, COUNT(d.file_path) AS readyCount
-      FROM doc_sites s LEFT JOIN documents d ON d.site_id = s.id GROUP BY s.id ORDER BY s.title, s.id`)
+    return this.db.prepare(`SELECT s.id, s.title, s.revision, COUNT(d.id) AS pageCount, COUNT(d.file_path) AS readyCount
+      FROM doc_sites s LEFT JOIN documents d ON d.site_id = s.id AND NOT d.source_removed GROUP BY s.id ORDER BY s.title, s.id`)
       .all() as unknown as DocSite[]
   }
 
   listSitePages(siteId: string): SitePage[] {
     return this.db.prepare(`SELECT id, site_path AS path, title, file_path IS NOT NULL AS ready
-      FROM documents WHERE site_id = ? ORDER BY nav_order`).all(siteId).map(row => ({
+      FROM documents WHERE site_id = ? AND NOT source_removed ORDER BY nav_order`).all(siteId).map(row => ({
         id: String(row.id), path: String(row.path), title: String(row.title), ready: Boolean(row.ready)
       }))
+  }
+
+  siteSnapshot(siteId: string) {
+    const site = this.db.prepare('SELECT source_root AS root, title, revision FROM doc_sites WHERE id = ?')
+      .get(siteId) as { root: string; title: string; revision: number } | undefined
+    if (!site) throw new Error('文档站不存在')
+    const pages = this.db.prepare(`SELECT id, site_path AS path, file_path AS filePath, file_hash AS hash, title,
+      nav_order AS "order", site_inputs AS inputs, source_removed AS removed FROM documents WHERE site_id = ?`)
+      .all(siteId) as unknown as SiteDocState[]
+    return { ...site, pages }
+  }
+
+  // Load staged blocks a page at a time: a large update must not keep an entire site in JS memory.
+  publishSiteDelta(siteId: string, revision: number, title: string, changes: PageChange[], missing: string[], loadChunks: (docId: string) => DocChunkInput[], checkCancel: () => void): void {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!this.db.prepare('UPDATE doc_sites SET title = ?, revision = revision + 1 WHERE id = ? AND revision = ?')
+        .run(title, siteId, revision).changes) throw new Error('站点版本已变化，请重新同步')
+      const now = Date.now()
+      const store = this.db.prepare(`INSERT INTO documents
+        (id, site_id, site_path, nav_order, title, format, file_path, file_hash, site_inputs, updated_at, created_at)
+        VALUES (?, ?, ?, ?, ?, 'html', ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET nav_order = excluded.nav_order, title = excluded.title,
+        file_path = COALESCE(excluded.file_path, documents.file_path), file_hash = COALESCE(excluded.file_hash, documents.file_hash),
+        site_inputs = excluded.site_inputs, source_removed = 0, updated_at = excluded.updated_at`)
+      for (const page of changes) {
+        checkCancel()
+        store.run(page.id, siteId, page.path, page.order, page.title, page.content?.filePath ?? null,
+          page.content?.hash ?? null, JSON.stringify(page.inputs), now, now)
+        if (page.content) this.writeChunks(page.id, loadChunks(page.id))
+      }
+      // Inspect user data under the publishing write lock, not while enumerating files.
+      // Keep page-owned chat sessions too until the site-level chat migration lands.
+      const drop = this.db.prepare(`DELETE FROM documents WHERE id = ? AND site_id = ?
+        AND NOT EXISTS (SELECT 1 FROM notes WHERE doc_id = documents.id)
+        AND NOT EXISTS (SELECT 1 FROM chat_sessions WHERE doc_id = documents.id)`)
+      const retain = this.db.prepare('UPDATE documents SET source_removed = 1 WHERE id = ? AND site_id = ?')
+      for (const id of missing) if (!drop.run(id, siteId).changes) retain.run(id, siteId)
+      checkCancel()
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
   }
 
   // Reserve IDs before extracting any links. A NULL archive path is a pending page.
@@ -431,11 +482,11 @@ export class LibraryDatabase {
     }
   }
 
-  publishInitialPage(docId: string, filePath: string, fileHash: string, chunks: DocChunkInput[], title: string): void {
+  publishInitialPage(docId: string, filePath: string, fileHash: string, chunks: DocChunkInput[], title: string, inputs: PageInputs): void {
     this.db.exec('BEGIN')
     try {
-      const updated = this.db.prepare(`UPDATE documents SET file_path = ?, file_hash = ?, title = ?, updated_at = ?
-        WHERE id = ? AND site_id IS NOT NULL AND file_path IS NULL`).run(filePath, fileHash, title, Date.now(), docId)
+      const updated = this.db.prepare(`UPDATE documents SET file_path = ?, file_hash = ?, title = ?, site_inputs = ?, updated_at = ?
+        WHERE id = ? AND site_id IS NOT NULL AND file_path IS NULL`).run(filePath, fileHash, title, JSON.stringify(inputs), Date.now(), docId)
       if (updated.changes !== 1) throw new Error('页面已导入或不存在')
       this.writeChunks(docId, chunks)
       this.db.exec('COMMIT')

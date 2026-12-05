@@ -2999,3 +2999,90 @@ test('Docsite: local Sphinx pages, images, notes and calendar targets survive re
     assert.ok(db.getChunks(guide.id).some(chunk => chunk.content.includes('连接超时默认为五秒')))
   } finally { db?.close(); await server.close(); fs.rmSync(temp, { recursive: true, force: true }) }
 })
+
+test('Docsite: incremental sync publishes the whole batch or discards it, preserving concurrent notes', async () => {
+  const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, watch: null } })
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-site-sync-'))
+  const root = path.join(temp, 'source'), archive = path.join(temp, 'library'), database = path.join(archive, 'library.db')
+  fs.cpSync(new URL('./fixtures/sphinx', import.meta.url), root, { recursive: true })
+  fs.mkdirSync(path.join(archive, 'files'), { recursive: true })
+  const guide = path.join(root, 'guide/index.html'), image = path.join(root, '_images/diagram.svg')
+  const guideSource = fs.readFileSync(guide, 'utf8').replace('</main>', '<img src="../_images/diagram.svg"></main>')
+  fs.writeFileSync(guide, guideSource)
+  let db, reader
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { importSphinxDirectory, resyncSphinxDirectory } = await server.ssrLoadModule('/src/main/sites/localSphinx.ts')
+    db = new LibraryDatabase(database, archive)
+    reader = new LibraryDatabase(database, archive)
+    const id = await importSphinxDirectory(root, archive, db)
+    const [a, b] = reader.listSitePages(id)
+    const html = page => fs.readFileSync(path.join(archive, reader.getDocument(page.id).filePath), 'utf8')
+    const assets = text => /src="moonbeam-asset:\/\/(files\/[^\"]+)"/.exec(text)[1]
+    const files = () => fs.readdirSync(path.join(archive, 'files'), { recursive: true }).filter(name => fs.statSync(path.join(archive, 'files', name)).isFile()).sort()
+    const snapshot = () => ({ site: reader.listDocSites(), nav: reader.listSitePages(id), files: files(), a: html(a), b: html(b), chunks: [reader.getChunks(a.id), reader.getChunks(b.id)] })
+    const old = snapshot(), oldImage = fs.readFileSync(path.join(archive, assets(old.a)))
+    const sync = (options = {}) => resyncSphinxDirectory(id, archive, db, options)
+    fs.appendFileSync(image, '\n<!-- edited -->') // A's HTML did not change; it still depends on this image.
+    fs.writeFileSync(guide, '<html><body>missing main</body></html>')
+    let note
+    await assert.rejects(sync({ onPrepared(page) {
+      if (page !== a.path) return
+      assert.equal(html(a), old.a)
+      note = reader.createNote({ docId: a.id, contentMd: 'written during synchronization' })
+    } }), /正文/)
+    reader.close(); reader = new LibraryDatabase(database, archive)
+    assert.deepEqual(snapshot(), old)
+    assert.deepEqual(fs.readFileSync(path.join(archive, assets(old.a))), oldImage)
+    assert.equal(reader.listNotes(a.id)[0].id, note.id)
+    fs.writeFileSync(guide, guideSource.replace('五秒', '七秒'))
+    const cancel = new AbortController()
+    await assert.rejects(sync({ signal: cancel.signal, onPrepared: () => cancel.abort() }), /abort|取消/i)
+    assert.deepEqual(snapshot(), old)
+    await sync()
+    const next = snapshot()
+    assert.equal(next.site[0].revision, old.site[0].revision + 1)
+    assert.notEqual(assets(next.a), assets(old.a)); assert.equal(assets(next.a), assets(next.b))
+    assert.match(next.b, /七秒/); assert.ok(reader.searchChunks(b.id, '七秒', 5).some(c => c.content.includes('七秒')))
+    assert.deepEqual(next.nav.map(p => p.id), [a.id, b.id])
+    await sync(); assert.deepEqual(snapshot(), next, 'no-op sync does not churn revisions, archives or chunk IDs')
+    fs.writeFileSync(path.join(root, 'searchindex.js'), 'Search.setIndex({"docnames":["index"]})')
+    fs.unlinkSync(guide)
+    await sync({ onPrepared() {
+      if (!reader.listNotes(b.id).length) reader.createNote({ docId: b.id, contentMd: 'added after enumeration' })
+    } })
+    assert.deepEqual(reader.listSitePages(id).map(p => p.id), [a.id])
+    assert.equal(reader.listNotes(b.id).length, 1); assert.ok(reader.getDocument(b.id).sourceRemoved); assert.match(html(b), /七秒/)
+    assert.deepEqual(fs.readdirSync(path.join(archive, 'site-staging')), [])
+  } finally { reader?.close(); db?.close(); await server.close(); fs.rmSync(temp, { recursive: true, force: true }) }
+})
+
+test('Docsite: restart cleans promoted files according to the committed revision', async () => {
+  const server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, watch: null } })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-site-recovery-'))
+  fs.mkdirSync(path.join(root, 'files'))
+  let db
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { importSphinxDirectory } = await server.ssrLoadModule('/src/main/sites/localSphinx.ts')
+    const { startSiteStage, recoverSiteStages } = await server.ssrLoadModule('/src/main/sites/siteStage.ts')
+    const dbPath = path.join(root, 'library.db')
+    db = new LibraryDatabase(dbPath, root)
+    const id = await importSphinxDirectory(path.resolve('tests/fixtures/sphinx'), root, db)
+    const page = db.siteSnapshot(id).pages.find(p => p.path === 'index.html')
+    const newPath = `files/${page.id}-new.html`, changed = { id: page.id, path: page.path, order: page.order, title: page.title,
+      inputs: JSON.parse(page.inputs), content: { filePath: newPath, hash: 'new' } }
+    for (const commit of [false, true]) {
+      const stage = await startSiteStage(root, id, db)
+      const src = path.join(stage.dir, 'new.html'); fs.writeFileSync(src, '<p>new</p>'); stage.add(src, newPath)
+      await stage.promote([page.filePath], () => {})
+      if (commit) db.publishSiteDelta(id, 0, 'new site title', [changed], [], () => [], () => {})
+      // Simulate process exit after promote or COMMIT but before finish().
+      db.close(); db = new LibraryDatabase(dbPath, root); await recoverSiteStages(root, db)
+      assert.equal(db.getDocument(page.id).filePath, commit ? newPath : page.filePath)
+      assert.equal(fs.existsSync(path.join(root, newPath)), commit)
+      assert.equal(fs.existsSync(path.join(root, page.filePath)), !commit)
+      assert.deepEqual(fs.readdirSync(path.join(root, 'site-staging')), [])
+    }
+  } finally { db?.close(); await server.close(); fs.rmSync(root, { recursive: true, force: true }) }
+})

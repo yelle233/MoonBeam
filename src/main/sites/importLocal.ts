@@ -3,19 +3,34 @@ import createWorker from './importWorker?nodeWorker'
 import type { DocSite } from '../../shared/types'
 import type { AppPaths } from '../paths'
 
-// Serialize initial imports, including re-selecting a directory while its first import is running.
+// A single writer prepares archives; rendering and user notes continue on the main connection.
 let pending = Promise.resolve()
-export function importLocalSite(directory: string, paths: AppPaths, progress: (site: DocSite) => void): Promise<string> {
+const syncs = new Map<string, Int32Array>()
+function enqueue(paths: AppPaths, task: { directory: string } | { siteId: string; cancel: SharedArrayBuffer }, progress?: (site: DocSite) => void) {
   const result = pending.then(() => new Promise<string>((resolve, reject) => {
-    const worker = createWorker({ workerData: { directory, archiveRoot: paths.rootDir, dbPath: paths.dbPath } })
+    const worker = createWorker({ workerData: { ...task, archiveRoot: paths.rootDir, dbPath: paths.dbPath } })
     worker.on('message', msg => {
-      if (msg.progress) progress(msg.progress)
+      if (msg.progress) progress?.(msg.progress)
       else if (msg.id) resolve(msg.id)
       else reject(new Error(msg.error))
     })
     worker.once('error', reject)
-    worker.once('exit', () => reject(new Error('文档站导入任务意外结束')))
+    worker.once('exit', () => reject(new Error('文档站任务意外结束')))
   }))
   pending = result.then(() => {}, () => {})
   return result
+}
+export function importLocalSite(directory: string, paths: AppPaths, progress: (site: DocSite) => void) {
+  return enqueue(paths, { directory }, progress)
+}
+export async function resyncLocalSite(siteId: string, paths: AppPaths) {
+  if (syncs.has(siteId)) throw new Error('该站点正在同步')
+  const cancel = new SharedArrayBuffer(4)
+  syncs.set(siteId, new Int32Array(cancel))
+  try { return await enqueue(paths, { siteId, cancel }) }
+  finally { syncs.delete(siteId) }
+}
+export function cancelSiteSync(siteId: string) {
+  const flag = syncs.get(siteId)
+  if (flag) Atomics.store(flag, 0, 1)
 }

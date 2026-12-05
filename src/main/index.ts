@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getWindowBgColor } from '../shared/appearance'
 import type { CloseBehavior, PaperBgPreset } from '../shared/types'
 import { LibraryDatabase } from './db'
+import { recoverSiteStages } from './sites/siteStage'
 import { importLocalFiles, registerIpcHandlers } from './ipc'
 import { LlmGateway } from './llm'
 import { isAllowedMoonbeamAssetPath } from './markdownAssets'
@@ -460,7 +461,7 @@ if (!gotLock) {
     isQuitting = true
   })
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     const paths = getAppPaths()
 
     // Grant local-fonts permission for user custom font enumeration in Settings
@@ -491,6 +492,7 @@ if (!gotLock) {
     })
 
     dbInstance = new LibraryDatabase(paths.dbPath, paths.rootDir)
+    await recoverSiteStages(paths.rootDir, dbInstance)
     dbInstance.cleanupOrphanCaptures(0)
     settingsInstance = new SettingsStore(paths.settingsPath)
     llmInstance = new LlmGateway(settingsInstance, paths.rootDir)

@@ -149,7 +149,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             </button>
             <div className="topbar-title-wrap">
               <span className="topbar-title">{doc.title}</span>
-              <span className="format-pill">{doc.format}</span>
+              <span className="format-pill">{doc.sourceRemoved ? '来源已移除 · 离线存档' : doc.format}</span>
             </div>
           </>
         ) : (

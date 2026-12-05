@@ -22,6 +22,8 @@ const api: BanduApi = {
   },
   listDocSites: () => ipcRenderer.invoke('site:list'),
   listSitePages: (id) => ipcRenderer.invoke('site:pages', id),
+  resyncSite: (id) => ipcRenderer.invoke('site:resync', id),
+  cancelSiteSync: (id) => ipcRenderer.invoke('site:cancel', id),
   importLocalSite: () => ipcRenderer.invoke('site:import-local'),
   getDocument: (id) => ipcRenderer.invoke('doc:get', id),
   // Documents

@@ -336,6 +336,7 @@ function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpe
 }
 
 function SiteCard({ site, onOpen, onNotice }: { site: DocSite; onOpen: (id: string) => void; onNotice: (message: string) => void }) {
+  const [syncing, setSyncing] = useState(false)
   const [pages, setPages] = useState<SitePage[]>([])
   const [open, setOpen] = useState(false)
   useEffect(() => {
@@ -344,9 +345,21 @@ function SiteCard({ site, onOpen, onNotice }: { site: DocSite; onOpen: (id: stri
     void window.api.listSitePages(site.id).then(rows => { if (!disposed) setPages(rows) })
       .catch(() => { if (!disposed) onNotice('无法读取站点目录') })
     return () => { disposed = true }
-  }, [open, site.id, site.readyCount, onNotice])
+  }, [open, site.id, site.readyCount, site.revision, onNotice])
   return <details className="site-card" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary><strong>{site.title}</strong><small>文档站 · {site.readyCount}/{site.pageCount} 页可读</small></summary>
+    <button type="button" disabled={site.readyCount !== site.pageCount} onClick={async () => {
+      if (syncing) {
+        try { await window.api.cancelSiteSync(site.id) } catch (error) { onNotice(String(error)) }
+        return
+      }
+      setSyncing(true)
+      try {
+        const updated = await window.api.resyncSite(site.id)
+        onNotice(updated.revision === site.revision ? '站点已是最新版本' : '站点同步完成')
+      } catch (error) { onNotice(String(error)) }
+      finally { setSyncing(false) }
+    }}>{syncing ? '取消同步' : '重新同步'}</button>
     <ul>{pages.map(page => <li key={page.id}><button type="button" disabled={!page.ready} onClick={() => onOpen(page.id)}>{page.title}{page.ready ? '' : '（尚未导入）'}</button></li>)}</ul>
   </details>
 }

@@ -113,6 +113,7 @@ export type DocumentAnchor =
     }
 
 export interface DocSite {
+  revision: number
   id: string
   title: string
   pageCount: number
@@ -127,6 +128,7 @@ export interface SitePage {
 }
 
 export interface DocumentRecord {
+  sourceRemoved?: boolean
   siteId?: string
   id: string
   title: string
@@ -474,6 +476,8 @@ export interface BanduApi {
   onSiteProgress: (callback: (site: DocSite) => void) => () => void
   listDocSites: () => Promise<DocSite[]>
   listSitePages: (siteId: string) => Promise<SitePage[]>
+  resyncSite: (id: string) => Promise<DocSite>
+  cancelSiteSync: (id: string) => Promise<void>
   importLocalSite: () => Promise<DocSite | null>
   getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>

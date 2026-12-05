@@ -246,6 +246,17 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     })
     return db.listDocSites().find(site => site.id === id)!
   }
+  ipcMain.handle('site:resync', async (_e, siteId: string) => {
+    const { resyncLocalSite } = await import('./sites/importLocal')
+    await resyncLocalSite(siteId, paths)
+    const site = db.listDocSites().find(s => s.id === siteId)!
+    getMainWindow()?.webContents.send('site:progress', site)
+    return site
+  })
+  ipcMain.handle('site:cancel', async (_e, siteId: string) => {
+    const { cancelSiteSync } = await import('./sites/importLocal')
+    cancelSiteSync(siteId)
+  })
   ipcMain.handle('site:list', () => db.listDocSites())
   ipcMain.handle('site:pages', (_e, siteId: string) => db.listSitePages(siteId))
   ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
