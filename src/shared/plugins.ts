@@ -173,6 +173,10 @@ export interface MarketplacePluginEntry extends PluginClassification {
 const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{1,62}$/
 const SAFE_SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 
+function normalizeRelativeAsset(filePath: string): string {
+  return filePath.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
+}
+
 function isSafeRelativeAsset(filePath: string): boolean {
   const trimmed = filePath.trim()
   if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('\\')) return false
@@ -213,16 +217,19 @@ export function validatePluginManifest(
   }
   const description = typeof rec.description === 'string' ? rec.description.trim() : ''
   const author = typeof rec.author === 'string' ? rec.author.trim() : 'Community'
-  const main = typeof rec.main === 'string' && rec.main.trim() ? rec.main.trim() : 'main.js'
-  if (!isSafeRelativeAsset(main)) {
+  const rawMain = typeof rec.main === 'string' ? rec.main.trim() : ''
+  const main = rawMain ? normalizeRelativeAsset(rawMain) : 'main.js'
+  if (!main || !isSafeRelativeAsset(main)) {
     return { ok: false, error: 'manifest.main 必须是安全的相对路径' }
   }
-  const styles = typeof rec.styles === 'string' && rec.styles.trim() ? rec.styles.trim() : undefined
-  if (styles && !isSafeRelativeAsset(styles)) {
+  const rawStyles = typeof rec.styles === 'string' ? rec.styles.trim() : ''
+  const styles = rawStyles ? normalizeRelativeAsset(rawStyles) : undefined
+  if (rawStyles && (!styles || !isSafeRelativeAsset(styles))) {
     return { ok: false, error: 'manifest.styles 必须是安全的相对路径' }
   }
-  const cover = typeof rec.cover === 'string' ? rec.cover.trim().replace(/\\/g, '/') : ''
-  if (cover && (!isSafeRelativeAsset(cover) || /[:?#%]/.test(cover) || !pluginCoverMime(cover) ||
+  const rawCover = typeof rec.cover === 'string' ? rec.cover.trim() : ''
+  const cover = rawCover ? normalizeRelativeAsset(rawCover) : ''
+  if (rawCover && (!cover || !isSafeRelativeAsset(cover) || /[:?#%]/.test(cover) || !pluginCoverMime(cover) ||
       [main, styles].some((asset) => asset?.replace(/\\/g, '/').toLowerCase() === cover.toLowerCase()))) {
     return { ok: false, error: 'manifest.cover 必须是指向 PNG、JPEG 或 WebP 图片的相对路径' }
   }

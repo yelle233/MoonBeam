@@ -338,6 +338,11 @@ export class PluginManager {
   private readonly registryPath: string
   private marketCoverEntries = new Map(BUILTIN_FALLBACK_MARKETPLACE.map((entry) => [entry.id, entry]))
   private marketCovers = new Map<string, Promise<string | null>>()
+  private lastMarketIndex: {
+    entries: MarketplacePluginEntry[]
+    fromFallback: boolean
+    fetchedAt: number
+  } | null = null
   private readonly configDir: string
 
   constructor(pluginsDir: string, settingsStore: SettingsStore, llm: LlmGateway) {
@@ -447,6 +452,9 @@ export class PluginManager {
       }
       const data = await cover
       if (data) return data
+      if (this.marketCovers.get(url) === cover) {
+        this.marketCovers.delete(url)
+      }
     }
 
     const bundled = BUILTIN_FALLBACK_MARKETPLACE.find((item) => item.id === pluginId)?.bundledExampleId
@@ -629,7 +637,9 @@ export class PluginManager {
       resolvePluginHomepageUrl({ homepage: options?.homepage ?? entry.homepage, repo: resolvedRepo }) ??
       undefined
     const coverUrl = publicPluginAssetUrl(entry.coverUrl)
-    const bundled = BUILTIN_FALLBACK_MARKETPLACE.find((item) => item.bundledExampleId === entry.bundledExampleId)?.bundledExampleId
+    const bundled = entry.bundledExampleId
+      ? BUILTIN_FALLBACK_MARKETPLACE.find((item) => item.bundledExampleId === entry.bundledExampleId)?.bundledExampleId
+      : undefined
     if (bundled) {
       const exampleDir = resolveExamplePluginDir(bundled)
       if (exampleDir) {
@@ -1036,7 +1046,31 @@ export class PluginManager {
     pluginId: string,
     fetchImpl: typeof fetch = fetch
   ): Promise<InstalledPluginRecord> {
-    const result = await this.checkPluginUpdates({ pluginId, fetchImpl })
+    let cachedMarketIndex:
+      | { entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }
+      | undefined
+    if (
+      fetchImpl === fetch &&
+      this.lastMarketIndex &&
+      Date.now() - this.lastMarketIndex.fetchedAt < 120_000
+    ) {
+      const cachedEntry = this.lastMarketIndex.entries.find((e) => e.id === pluginId)
+      const installed = this.listInstalled().find((p) => p.manifest.id === pluginId)
+      if (
+        cachedEntry &&
+        (!installed || comparePluginSemver(cachedEntry.version, installed.manifest.version) > 0)
+      ) {
+        cachedMarketIndex = {
+          entries: this.lastMarketIndex.entries,
+          fromFallback: this.lastMarketIndex.fromFallback
+        }
+      }
+    }
+    const result = await this.checkPluginUpdates({
+      pluginId,
+      fetchImpl,
+      ...(cachedMarketIndex ? { marketIndex: cachedMarketIndex } : {})
+    })
     const item = result.items[pluginId]
     if (!item) {
       throw new Error(`未找到已安装插件：${pluginId}`)
@@ -1059,10 +1093,11 @@ export class PluginManager {
         enabled,
         installSource: existing.installSource,
         installedAt: existing.installedAt,
-        updatedAt: Date.now(),
+        updatedAt: prevMeta?.updatedAt ?? existing.updatedAt,
         dirName: existing.dirName,
         repo: existing.repo ?? prevMeta?.repo,
-        homepage: prevMeta?.homepage
+        homepage: prevMeta?.homepage,
+        coverUrl: prevMeta?.coverUrl ?? existing.coverUrl
       }
       this.writeMetaMap(metaMap)
     }
@@ -1109,6 +1144,7 @@ export class PluginManager {
     if (!primaryUrl || !/^https?:\/\//i.test(primaryUrl)) {
       this.marketCoverEntries = new Map(BUILTIN_FALLBACK_MARKETPLACE.map((entry) => [entry.id, entry]))
       this.marketCovers.clear()
+      this.lastMarketIndex = null
       return { entries: BUILTIN_FALLBACK_MARKETPLACE, fromFallback: true }
     }
     const candidates =
@@ -1145,6 +1181,7 @@ export class PluginManager {
           const enriched = await enrichMarketplaceEntries(entries, fetchImpl)
           this.marketCoverEntries = new Map(enriched.map((entry) => [entry.id, entry]))
           this.marketCovers.clear()
+          this.lastMarketIndex = { entries: enriched, fromFallback: false, fetchedAt: Date.now() }
           return { entries: enriched, fromFallback: false }
         }
         lastError = '远程插件索引为空'
@@ -1157,6 +1194,7 @@ export class PluginManager {
 
     this.marketCoverEntries = new Map(BUILTIN_FALLBACK_MARKETPLACE.map((entry) => [entry.id, entry]))
     this.marketCovers.clear()
+    this.lastMarketIndex = null
     return {
       entries: BUILTIN_FALLBACK_MARKETPLACE,
       fromFallback: true,

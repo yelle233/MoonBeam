@@ -123,7 +123,12 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
 
   useEffect(() => {
     setPage(1)
+    setConfirmUninstallId(null)
   }, [search, statusFilter, sortMode, categoryFilter, platformFilter])
+
+  useEffect(() => {
+    setConfirmUninstallId(null)
+  }, [clampedPage, open])
 
   useEffect(() => {
     if (page > totalPages) setPage(totalPages)

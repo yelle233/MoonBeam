@@ -2987,6 +2987,101 @@ test('Plugin semver comparison, homepage resolution, dual-source update checking
       assert.ok(html.includes('已安装'), 'plugins tab should render installed-plugins management view')
       assert.ok(html.includes('浏览社区市场'))
     }
+
+    // 6. Regression fixes (#1-#5): ./ asset paths, setEnabled coverUrl & order preservation,
+    //    transient cover failure retry, bundledExampleId undefined guard, deferred save & uninstall reset
+    {
+      const { validatePluginManifest } = await importTypeScript('../src/shared/plugins.ts')
+      const dotPrefixed = validatePluginManifest({
+        id: 'dot-asset-plugin',
+        name: 'Dot Asset Plugin',
+        version: '1.0.0',
+        description: 'desc',
+        author: 'author',
+        main: './main.js',
+        styles: './styles.css',
+        cover: './cover.webp',
+        permissions: ['ui:popover']
+      })
+      assert.equal(dotPrefixed.ok, true)
+      if (dotPrefixed.ok) {
+        assert.equal(dotPrefixed.manifest.main, 'main.js')
+        assert.equal(dotPrefixed.manifest.styles, 'styles.css')
+        assert.equal(dotPrefixed.manifest.cover, 'cover.webp')
+      }
+      assert.equal(validatePluginManifest({
+        id: 'bad-dot-plugin',
+        name: 'Bad',
+        version: '1.0.0',
+        description: 'desc',
+        author: 'author',
+        main: './',
+        permissions: []
+      }).ok, false)
+      assert.equal(validatePluginManifest({
+        id: 'bad-traversal-plugin',
+        name: 'Bad',
+        version: '1.0.0',
+        description: 'desc',
+        author: 'author',
+        main: '../evil.js',
+        permissions: []
+      }).ok, false)
+
+      const regManager = new PluginManager(
+        path.join(tempPluginsDir, 'm-reg'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      const coverUrlA = 'https://raw.githubusercontent.com/octo/plugin-a/main/cover.png'
+      regManager.installFromZipBuffer(buildPluginZip('plugin-a', '1.0.0'), 'marketplace', {
+        repo: 'octo/plugin-a',
+        coverUrl: coverUrlA
+      })
+      await new Promise((r) => setTimeout(r, 15))
+      regManager.installFromZipBuffer(buildPluginZip('plugin-b', '1.0.0'), 'marketplace', {
+        repo: 'octo/plugin-b',
+        coverUrl: 'https://raw.githubusercontent.com/octo/plugin-b/main/cover.png'
+      })
+      const beforeOrder = regManager.listInstalled().map((p) => p.manifest.id)
+      const beforeAUpdatedAt = regManager.listInstalled().find((p) => p.manifest.id === 'plugin-a')?.updatedAt
+      const afterToggle = regManager.setEnabled('plugin-a', false)
+      assert.deepEqual(afterToggle.map((p) => p.manifest.id), beforeOrder, 'setEnabled must preserve list order')
+      const toggledA = afterToggle.find((p) => p.manifest.id === 'plugin-a')
+      assert.equal(toggledA?.coverUrl, coverUrlA, 'setEnabled must preserve coverUrl')
+      assert.equal(toggledA?.updatedAt, beforeAUpdatedAt, 'setEnabled must not bump updatedAt')
+
+      const validPng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13])
+      let coverAttempts = 0
+      const retryFetch = async () => {
+        coverAttempts += 1
+        return coverAttempts === 1
+          ? new Response('unavailable', { status: 503 })
+          : new Response(validPng, { status: 200 })
+      }
+      assert.equal(await regManager.readPluginCover('plugin-a', false, retryFetch), null)
+      const retriedCover = await regManager.readPluginCover('plugin-a', false, retryFetch)
+      assert.match(retriedCover ?? '', /^data:image\/png;base64,/)
+      assert.equal(coverAttempts, 2)
+
+      // undefined bundledExampleId must never short-circuit to a bundled example
+      await assert.rejects(
+        () => regManager.installFromMarketplace({
+          id: 'non-bundled-plugin',
+          name: 'Non Bundled',
+          version: '1.0.0',
+          description: '',
+          author: 'octo',
+          permissions: []
+        }),
+        /缺少有效的 zipUrl/
+      )
+
+      const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+      assert.ok(settingsSrc.includes('pluginEnabledDraft') && settingsSrc.includes('hasPluginToggleChanges'))
+      const marketSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PluginMarketplaceModal.tsx'), 'utf8')
+      assert.ok(marketSrc.includes('setConfirmUninstallId(null)') && marketSrc.includes('[clampedPage, open]'))
+    }
   } finally {
     await server.close()
     fs.rmSync(tempPluginsDir, { recursive: true, force: true })
