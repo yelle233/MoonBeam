@@ -1186,6 +1186,27 @@ test('macOS port preserves its assets, entitlements, and both architecture build
   assert.ok(settingsModalSrc.includes("platform === 'darwin'"))
   assert.ok(globalCss.includes('.app-shell.is-mac:not(.is-fullscreen) .topbar'))
   assert.ok(bookshelfCss.includes('.app-shell.is-mac.is-bookshelf:not(.is-fullscreen) .topbar'))
+
+  const afterPackSrc = fs.readFileSync(path.resolve('scripts/after-pack.mjs'), 'utf8')
+  for (const token of [
+    "context.electronPlatformName === 'darwin'",
+    'codesign',
+    "'--force'",
+    "'--deep'",
+    "'--sign'",
+    "'-'",
+    "'--verify'",
+    '--entitlements',
+    'entitlements.mac.plist'
+  ]) {
+    assert.ok(afterPackSrc.includes(token), `scripts/after-pack.mjs missing ad-hoc signing token: ${token}`)
+  }
+
+  const buildWorkflow = fs.readFileSync(path.resolve('.github/workflows/build.yml'), 'utf8')
+  assert.ok(
+    buildWorkflow.includes('codesign --verify --deep --strict'),
+    '.github/workflows/build.yml should verify macOS signatures with codesign --verify --deep --strict'
+  )
 })
 
 test('CI names daily packages with the commit hash and release packages with the version', async () => {

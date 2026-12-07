@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: npm run "$PACKAGE_SCRIPT" -- --publish never
 
-      - name: Verify macOS application architecture
+      - name: Verify macOS application architecture and signature
         if: runner.os == 'macOS'
         env:
           EXPECTED_ARCH: ${{ matrix.mac-arch }}
@@ -86,6 +86,19 @@ jobs:
           executable=$(find dist -type f -path '*/MoonBeam.app/Contents/MacOS/MoonBeam' -print -quit)
           test -n "$executable"
           test "$(lipo -archs "$executable")" = "$EXPECTED_ARCH"
+
+          app_bundle=$(find dist -maxdepth 2 -type d -name 'MoonBeam.app' -print -quit)
+          test -n "$app_bundle"
+          codesign --verify --deep --strict --verbose=2 "$app_bundle"
+
+          zip_file=$(find dist -maxdepth 1 -type f -name '*-macos-*.zip' -print -quit)
+          test -n "$zip_file"
+          zip_dir=$(mktemp -d)
+          trap 'rm -rf "$zip_dir"' EXIT
+          ditto -xk "$zip_file" "$zip_dir"
+          zip_app=$(find "$zip_dir" -maxdepth 2 -type d -name 'MoonBeam.app' -print -quit)
+          test -n "$zip_app"
+          codesign --verify --deep --strict --verbose=2 "$zip_app"
 
       - name: Verify .deb install, shared libraries, AppArmor, and purge
         if: runner.os == 'Linux'

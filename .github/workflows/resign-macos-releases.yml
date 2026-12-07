@@ -1,0 +1,132 @@
+name: Re-sign macOS Release Assets
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Rebuild ${{ matrix.tag }} ${{ matrix.platform.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: [v1.0.4, v1.0.5, v1.0.6]
+        platform:
+          - target: macos-arm64
+            runner: macos-15
+            script: build:mac:apple
+            mac-arch: arm64
+          - target: macos-x64
+            runner: macos-15-intel
+            script: build:mac:intel
+            mac-arch: x86_64
+    runs-on: ${{ matrix.platform.runner }}
+    timeout-minutes: 30
+    env:
+      MOONBEAM_RELEASE_TAG: ${{ matrix.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.tag }}
+          persist-credentials: false
+
+      - name: Fetch updated after-pack hook
+        shell: bash
+        run: |
+          git fetch origin "${{ github.sha }}" --depth=1
+          git show "${{ github.sha }}:scripts/after-pack.mjs" > scripts/after-pack.mjs
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build macOS installers
+        shell: bash
+        run: npm run "${{ matrix.platform.script }}" -- --publish never
+
+      - name: Verify architecture and signature
+        env:
+          EXPECTED_ARCH: ${{ matrix.platform.mac-arch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          executable=$(find dist -type f -path '*/MoonBeam.app/Contents/MacOS/MoonBeam' -print -quit)
+          test -n "$executable"
+          test "$(lipo -archs "$executable")" = "$EXPECTED_ARCH"
+
+          app_bundle=$(find dist -maxdepth 2 -type d -name 'MoonBeam.app' -print -quit)
+          test -n "$app_bundle"
+          codesign --verify --deep --strict --verbose=2 "$app_bundle"
+
+          zip_file=$(find dist -maxdepth 1 -type f -name '*-macos-*.zip' -print -quit)
+          test -n "$zip_file"
+          zip_dir=$(mktemp -d)
+          trap 'rm -rf "$zip_dir"' EXIT
+          ditto -xk "$zip_file" "$zip_dir"
+          zip_app=$(find "$zip_dir" -maxdepth 2 -type d -name 'MoonBeam.app' -print -quit)
+          test -n "$zip_app"
+          codesign --verify --deep --strict --verbose=2 "$zip_app"
+          codesign -dvv "$zip_app" 2>&1 || true
+
+      - name: Stage release-named packages
+        shell: bash
+        run: node scripts/ci-packages.mjs stage "${{ matrix.platform.target }}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resigned-${{ matrix.tag }}-${{ matrix.platform.target }}
+          path: ci-packages/*
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  replace-releases:
+    name: Replace macOS release assets
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: resigned-*
+          path: resigned
+          merge-multiple: false
+
+      - name: Replace macOS assets on v1.0.4, v1.0.5, and v1.0.6
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          for tag in v1.0.4 v1.0.5 v1.0.6; do
+            files=(resigned/resigned-${tag}-*/*)
+            test "${#files[@]}" = 4
+            ls -lh "${files[@]}"
+            gh release upload "$tag" "${files[@]}" --clobber
+
+            if [ "$tag" = "v1.0.6" ]; then
+              gh release view "$tag" --json tagName,name,body,assets \
+                | MOONBEAM_RELEASE_TAG="$tag" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+                  node scripts/ci-packages.mjs manifest > "$RUNNER_TEMP/latest.json"
+              gh release upload "$tag" "$RUNNER_TEMP/latest.json" --clobber
+            fi
+
+            gh release view "$tag" --json assets --jq '.assets[] | "\(.name)\t\(.size)\t\(.state)"'
+          done
