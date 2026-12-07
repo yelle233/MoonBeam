@@ -21,7 +21,7 @@
   font-size: var(--reader-font-size, 16.5px);
   line-height: 1.84;
   color: var(--text-primary);
-  word-break: break-word;
+  overflow-wrap: break-word;
 }
 
 .prose-paper > *:first-child,
@@ -139,6 +139,13 @@
   border: 1px solid var(--border-subtle);
   padding: 8px 11px;
   text-align: left;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+
+.prose-paper th :is(a, code),
+.prose-paper td :is(a, code) {
+  overflow-wrap: anywhere;
 }
 
 .prose-paper th {
@@ -159,6 +166,42 @@
   vertical-align: middle;
   margin: 0;
   border-radius: 0;
+}
+
+:root:not([data-theme='dark']) .prose-paper img.mb-only-dark,
+[data-theme='dark'] .prose-paper img.mb-only-light {
+  display: none;
+}
+
+[data-docsite] .prose-paper :is(h1, h2, h3, h4, h5, h6) a {
+  text-decoration: none;
+}
+
+[data-docsite] .prose-paper :is(h1, h2, h3, h4, h5, h6) a:hover {
+  text-decoration: underline;
+}
+
+[data-docsite] .prose-paper a.mb-card {
+  display: block;
+  margin: 0.7em 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  text-decoration: none;
+  color: var(--text-primary);
+}
+
+[data-docsite] .prose-paper a.mb-card:hover {
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+}
+
+[data-docsite] .prose-paper a.mb-card > :first-child {
+  margin-top: 0;
+}
+
+[data-docsite] .prose-paper a.mb-card > :last-child {
+  margin-bottom: 0;
 }
 
 .prose-paper a {

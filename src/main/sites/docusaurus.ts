@@ -506,15 +506,59 @@ export async function readDocusaurus(
     entryUrl.pathname,
     ...sidebarUrls.map((u) => u.pathname),
   ]);
-  const sidebarRoot = commonDir(
-    [...allSidebarPaths].map((p) => folderOfPath(p, allSidebarPaths)),
+  const entryDir = folderOfPath(entryUrl.pathname, allSidebarPaths);
+  const preFetched = new Map<string, Resource>();
+  let sidebarRoot = entryDir;
+  const offBranchSidebarUrls = sidebarUrls.filter(
+    (u) => !folderOfPath(u.pathname, allSidebarPaths).startsWith(entryDir),
   );
+  if (offBranchSidebarUrls.length > 0 && (!remote || !source.rebase)) {
+    sidebarRoot = commonDir(
+      [...allSidebarPaths].map((p) => folderOfPath(p, allSidebarPaths)),
+    );
+  } else if (offBranchSidebarUrls.length > 0 && remote && source.rebase) {
+    // Only widen beyond the entry directory when off-branch sidebar links point to pages in the same docs scope.
+    const verifiedPaths = [entryDir];
+    const byBranch = new Map<string, URL>();
+    for (const url of offBranchSidebarUrls) {
+      const folder = folderOfPath(url.pathname, allSidebarPaths);
+      if (!byBranch.has(folder)) byBranch.set(folder, url);
+    }
+    await Promise.all(
+      [...byBranch.entries()].slice(0, 8).map(async ([folder, url]) => {
+        checkCancel?.();
+        const candRoot = commonDir([entryDir, folder]);
+        const probeSource = source.rebase!(candRoot);
+        const rel = resolveSiteRef(
+          new URL(probeSource.root),
+          "index.html",
+          url.href,
+        );
+        if (!rel) return;
+        try {
+          const res = await probeSource.read(rel.relative);
+          if (!res.bytes) return;
+          const doc = parseHTML(res.bytes.toString("utf8")).document;
+          if (
+            docusaurusScope(doc) === scope &&
+            selectProfileBody(doc, profile.body)
+          ) {
+            const finalHref = stampUrl(res.stamp) ?? url.href;
+            preFetched.set(new URL(finalHref).pathname, res);
+            verifiedPaths.push(folder);
+          }
+        } catch {
+          checkCancel?.();
+        }
+      }),
+    );
+    sidebarRoot = commonDir(verifiedPaths);
+  }
   const { excludedEls } = switcherAlternatives(
     entryDoc,
     entryUrl,
     canonicalOrigin,
   );
-  const preFetched = new Map<string, Resource>();
   let docsRootPath = sidebarRoot;
 
   if (remote && source.rebase) {

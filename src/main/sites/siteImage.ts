@@ -40,9 +40,12 @@ export function imageExtension(mime: string, bytes: Buffer): string {
       if (head.startsWith("BM")) return ".bmp";
       break;
     case "image/svg+xml": {
-      const prefix = bytes.toString("utf8", 0, 4096).trimStart();
+      const prefix = bytes
+        .toString("utf8", 0, 8192)
+        .replace(/^\uFEFF/, "")
+        .trimStart();
       if (
-        /^(?:<\?xml\s[^?]*\?>\s*)?(?:<!--(?:[^-]|-(?!->))*-->\s*)*<svg(?=[\s/>])/.test(
+        /^(?:<\?xml\s[^?]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+svg(?:\s+[^>[<]*)?\s*(?:\[[\s\S]*?\]\s*)?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg(?=[\s/>])/i.test(
           prefix,
         )
       )

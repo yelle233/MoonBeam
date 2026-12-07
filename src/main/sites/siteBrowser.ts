@@ -173,6 +173,7 @@ export function createElectronSiteBrowser(
     try {
       await new Promise<void>((resolve, reject) => {
         let done = false;
+        let subresourceGraceTimer: ReturnType<typeof setTimeout> | null = null;
         const timer = setTimeout(() => {
           finish(new Error(`页面渲染超时：${req.url}`));
         }, RENDER_TIMEOUT_MS);
@@ -181,14 +182,21 @@ export function createElectronSiteBrowser(
           if (done) return;
           done = true;
           clearTimeout(timer);
+          if (subresourceGraceTimer) clearTimeout(subresourceGraceTimer);
           signal?.removeEventListener("abort", onAbort);
           w.webContents.removeListener("did-finish-load", onLoad);
+          w.webContents.removeListener("dom-ready", onDomReady);
           w.webContents.removeListener("did-fail-load", onFail);
           w.webContents.removeListener("did-navigate", onNavigate);
           if (err) reject(err);
           else resolve();
         };
         const onLoad = () => finish();
+        // Do not let a hanging third-party async script or beacon hold did-finish-load indefinitely once DOM is ready.
+        const onDomReady = () => {
+          if (subresourceGraceTimer) return;
+          subresourceGraceTimer = setTimeout(() => finish(), 3_500);
+        };
         const onNavigate = (_ev: Electron.Event, _u: string, code: number) => {
           if (code > 0) httpStatus = code;
         };
@@ -205,6 +213,7 @@ export function createElectronSiteBrowser(
         };
         signal?.addEventListener("abort", onAbort, { once: true });
         w.webContents.once("did-finish-load", onLoad);
+        w.webContents.once("dom-ready", onDomReady);
         w.webContents.on("did-navigate", onNavigate);
         w.webContents.on("did-fail-load", onFail);
         void w.loadURL(req.url).catch((err) => finish(err));

@@ -20,6 +20,11 @@ import {
   DocusaurusNavigation,
   readDocusaurusSidebar,
 } from "./docusaurusNavigation";
+import {
+  SphinxNavigation,
+  extractSphinxPageNav,
+  type SphinxNavData,
+} from "./sphinxNavigation";
 import { readPluginSite } from "./pluginSite";
 import type { ProxyResolver } from "./siteConnection";
 import { imageExtension } from "./siteImage";
@@ -53,6 +58,90 @@ function getDocnames(source: string): string[] {
   )
     throw new Error("不支持此 Sphinx 搜索索引格式");
   return index.docnames;
+}
+
+function isBotChallengePage(doc: Document): boolean {
+  if (
+    doc.querySelector(
+      'link[href*="/.within.website/"], script[src*="/.within.website/"], script[src*="/cdn-cgi/challenge-platform"]',
+    )
+  )
+    return true;
+  const title = doc.querySelector("title")?.textContent?.trim() ?? "";
+  return /^(?:making sure you(?:'|’)?re not a bot!?|just a moment\.{0,3}|attention required!?)$/i.test(
+    title,
+  );
+}
+
+const CARD_ELEMENT_RE = /(?:^|[\s_-])(?:doc-card|card|tile)(?:$|[\s_-])/i;
+const CARD_CONTAINER_RE = /(?:^|[\s_-])(?:doc-card-grid|cards)(?:$|[\s_-])/i;
+const INLINE_BLOCK_SKIP_RE = /^(?:h[1-6]|p|div|ul|ol|pre|blockquote|table|hr|section|figure|dl)$/i;
+const HOVER_ICON_CLASS_RE = /iconHover|hover[-_]?icon|--hover/i;
+const ONLY_LIGHT_CLASS_RE = /\bonly-light\b|themedComponent--light/i;
+const ONLY_DARK_CLASS_RE = /\bonly-dark\b|themedComponent--dark/i;
+
+function normalizeCardLayout(body: Element, doc: Document) {
+  const cardLinks = new Set<Element>();
+  const cardElements = new Set<Element>();
+  for (const el of Array.from(body.querySelectorAll("*"))) {
+    if (el.closest("pre, code, table")) continue;
+    const cls = el.getAttribute("class") ?? "";
+    const parentCls = el.parentElement?.getAttribute("class") ?? "";
+    const isCardLink =
+      el.localName === "a" &&
+      (CARD_ELEMENT_RE.test(cls) ||
+        CARD_CONTAINER_RE.test(parentCls) ||
+        Boolean(el.querySelector("h1, h2, h3, h4, h5, h6, p, div")));
+    if (isCardLink) {
+      cardLinks.add(el);
+      cardElements.add(el);
+    } else if (CARD_ELEMENT_RE.test(cls)) {
+      cardElements.add(el);
+    }
+  }
+  for (const card of cardElements) {
+    const nodes = Array.from(card.childNodes);
+    for (let i = 0; i < nodes.length - 1; i++) {
+      const curr = nodes[i];
+      const next = nodes[i + 1];
+      if (curr.nodeType !== 1 || next.nodeType !== 1) continue;
+      const prevEl = curr as Element;
+      const nextEl = next as Element;
+      if (
+        INLINE_BLOCK_SKIP_RE.test(prevEl.localName) ||
+        INLINE_BLOCK_SKIP_RE.test(nextEl.localName) ||
+        ["br", "img", "small", "sub", "sup"].includes(nextEl.localName.toLowerCase()) ||
+        ["br", "img"].includes(prevEl.localName.toLowerCase())
+      )
+        continue;
+      const nextText = (nextEl.textContent ?? "").trimStart();
+      if (!nextText || /^[,.;:!?)\]}]/.test(nextText)) continue;
+      const sep =
+        (prevEl.localName === "strong" || prevEl.localName === "b") &&
+        nextEl.localName === "span"
+          ? " — "
+          : " ";
+      card.insertBefore(doc.createTextNode(sep), nextEl);
+    }
+    const hasBlockChild = Boolean(
+      card.querySelector("h1, h2, h3, h4, h5, h6, p, div, ul, ol, pre, blockquote, table"),
+    );
+    const inInlineOrBlock = Boolean(
+      card.parentElement?.closest("p, li, td, th, dt, dd, h1, h2, h3, h4, h5, h6, a"),
+    );
+    if (!hasBlockChild && !inInlineOrBlock && (card.textContent ?? "").trim()) {
+      if (card.localName === "div") {
+        const p = doc.createElement("p");
+        p.append(...Array.from(card.childNodes));
+        card.replaceWith(p);
+      } else if (card.localName === "a") {
+        const p = doc.createElement("p");
+        card.parentNode?.insertBefore(p, card);
+        p.appendChild(card);
+      }
+    }
+  }
+  return cardLinks;
 }
 
 const allowedTags = new Set(
@@ -370,10 +459,14 @@ async function readSite(
   if (
     !index.querySelector(sphinx.marker) ||
     !selectProfileBody(index, sphinx.body)
-  )
+  ) {
+    if (isBotChallengePage(index)) {
+      throw new Error("文档站启用了反爬或人机验证，无法直接抓取");
+    }
     throw new Error(
       "不支持此站点，请选择 Sphinx、Docusaurus 或已启用插件支持的文档首页",
     );
+  }
   const names = getDocnames(
     (await entrySource.read(sphinx.index)).bytes!.toString("utf8"),
   );
@@ -388,6 +481,26 @@ async function readSite(
       if (ref) linked.add(ref.relative);
     }
   }
+  let htmlVotes = 0;
+  let dirHtmlVotes = 0;
+  for (const name of names) {
+    if (name === "index") continue;
+    if (linked.has(`${name}.html`)) htmlVotes++;
+    else if (linked.has(`${name}/index.html`)) dirHtmlVotes++;
+  }
+  const preferDirHtml = dirHtmlVotes > htmlVotes;
+  const probeInScope = async (pagePath: string): Promise<string | null> => {
+    try {
+      if (entrySource.probe) return await entrySource.probe(pagePath);
+      return (await entrySource.exists(pagePath)) ? pagePath : null;
+    } catch (err) {
+      if (remote && (err as NodeJS.ErrnoException)?.code === "ERR_OUT_OF_SCOPE")
+        return null;
+      throw err;
+    }
+  };
+  const existsInScope = async (pagePath: string) =>
+    Boolean(await probeInScope(pagePath));
   const paths = new Set(["index.html"]);
   let checked = 0;
   const unlinkedNames = names.filter(
@@ -410,7 +523,10 @@ async function readSite(
             checked,
             total: names.length,
           });
-          if (!(await entrySource.exists(page))) {
+          const resolvedHtml = await probeInScope(page);
+          if (resolvedHtml) {
+            page = resolvedHtml;
+          } else {
             page = `${name}/index.html`;
             activity?.({
               phase: "paths",
@@ -418,8 +534,10 @@ async function readSite(
               checked,
               total: names.length,
             });
-            if (!(await entrySource.exists(page)))
+            const resolvedDir = await probeInScope(page);
+            if (!resolvedDir)
               throw new Error(`找不到索引中的页面：${name}`);
+            page = resolvedDir;
           }
         }
         return page;
@@ -430,20 +548,13 @@ async function readSite(
       },
     );
   } else {
-    let htmlVotes = 0;
-    let dirHtmlVotes = 0;
-    for (const name of names) {
-      if (name === "index") continue;
-      if (linked.has(`${name}.html`)) htmlVotes++;
-      else if (linked.has(`${name}/index.html`)) dirHtmlVotes++;
-    }
-    let defaultDirHtml = dirHtmlVotes > htmlVotes;
+    let defaultDirHtml = preferDirHtml;
     if (htmlVotes === 0 && dirHtmlVotes === 0 && unlinkedNames.length > 0) {
       checkCancel?.();
       const sample = unlinkedNames[0];
       if (
-        !(await entrySource.exists(`${sample}.html`)) &&
-        (await entrySource.exists(`${sample}/index.html`))
+        !(await existsInScope(`${sample}.html`)) &&
+        (await existsInScope(`${sample}/index.html`))
       ) {
         defaultDirHtml = true;
       }
@@ -472,17 +583,18 @@ async function readSite(
     try {
       return await entrySource.read(pagePath, previous);
     } catch (err) {
-      if (!remote || !missingFile(err) || pagePath === "index.html") throw err;
+      if (!remote || !skippableRemoteError(err) || pagePath === "index.html")
+        throw err;
       const alt = alternateSphinxPath(pagePath);
       if (!alt) throw err;
       return entrySource.read(alt, previous);
     }
   };
   const sphinxPageExists = async (pagePath: string) => {
-    if (await entrySource.exists(pagePath)) return true;
+    if (await existsInScope(pagePath)) return true;
     if (!remote || pagePath === "index.html") return false;
     const alt = alternateSphinxPath(pagePath);
-    return alt ? entrySource.exists(alt) : false;
+    return alt ? existsInScope(alt) : false;
   };
   return {
     profile: sphinx as typeof sphinx & { title?: string },
@@ -630,8 +742,15 @@ async function extractPage(
   let body = selectProfileBody(doc, profile.body);
   if ((!body || !body.textContent?.trim()) && !prior && metaRefreshHref(doc))
     return null;
+  const docusaurusStaticMain =
+    profile.id === "docusaurus" &&
+    Boolean(doc.querySelector(docusaurus.marker)) &&
+    !doc.querySelector(profile.body) &&
+    (doc.querySelector("main")?.textContent?.replace(/\s+/g, " ").trim().length ??
+      0) >= 200;
   if (
     (!body || !body.textContent?.trim()) &&
+    !docusaurusStaticMain &&
     site.browserMode &&
     site.browserMode !== "static" &&
     site.renderPage &&
@@ -691,8 +810,38 @@ async function extractPage(
     inputs.sidebar = readDocusaurusSidebar(doc, (href) =>
       site.resolvePage(base, href),
     );
+  else if (profile.id === "sphinx")
+    inputs.sphinxNav = extractSphinxPageNav(
+      doc,
+      page.path,
+      (href) => site.resolvePage(base, href),
+      page.path === site.entryPath,
+    );
+  if (!body && docusaurusStaticMain) body = doc.querySelector("main");
   if (!body) throw new Error(`未找到文档正文：${page.path}`);
   body.querySelectorAll(profile.remove).forEach((el) => el.remove());
+  for (const noiseEl of Array.from(
+    body.querySelectorAll(
+      '[hidden], [style*="display:none" i], [style*="display: none" i], pre button, .copybtn, [class*="copyButton" i], button[aria-label*="copy" i], button[title*="copy" i]',
+    ),
+  )) {
+    noiseEl.remove();
+  }
+  const onlyLightImgs = new Set<Element>();
+  const onlyDarkImgs = new Set<Element>();
+  for (const imgEl of Array.from(body.querySelectorAll("img"))) {
+    const cls = imgEl.getAttribute("class") ?? "";
+    if (
+      HOVER_ICON_CLASS_RE.test(cls) &&
+      (imgEl.parentElement?.querySelectorAll("img").length ?? 0) > 1
+    ) {
+      imgEl.remove();
+      continue;
+    }
+    if (ONLY_LIGHT_CLASS_RE.test(cls)) onlyLightImgs.add(imgEl);
+    else if (ONLY_DARK_CLASS_RE.test(cls)) onlyDarkImgs.add(imgEl);
+  }
+  const cardLinks = normalizeCardLayout(body, doc);
   const headings: string[] = [];
   const blocks: { headingPath: string; text: string }[] = [];
   const title =
@@ -726,6 +875,12 @@ async function extractPage(
       if (!["alt", "title", "colspan", "rowspan"].includes(attr.name))
         el.removeAttribute(attr.name);
     }
+    const preservedClasses: string[] = [];
+    if (cardLinks.has(el)) preservedClasses.push("mb-card");
+    if (onlyLightImgs.has(el)) preservedClasses.push("mb-only-light");
+    if (onlyDarkImgs.has(el)) preservedClasses.push("mb-only-dark");
+    if (preservedClasses.length)
+      el.setAttribute("class", preservedClasses.join(" "));
     if (id) el.id = `site-anchor-${id}`;
     if (tag === "a" && href) {
       const ref = site.resolvePage(base, href);
@@ -1023,8 +1178,12 @@ export async function importDocSite(
       });
       signal?.throwIfAborted();
       const next = new Map<string, string | null>();
-      const sidebar =
+      const docusNav =
         site.profile.id === "docusaurus" ? new DocusaurusNavigation() : null;
+      const sphinxNav =
+        site.profile.id === "sphinx"
+          ? new SphinxNavigation(site.tree, site.entryPath)
+          : null;
       const published = new Map(
         db.siteSnapshot(siteId).pages.map((p) => [p.path, p]),
       );
@@ -1033,9 +1192,10 @@ export async function importDocSite(
         if (!page?.inputs || page.removed) continue;
         const inputs: PageInputs = JSON.parse(page.inputs);
         next.set(pagePath, inputs.next ?? null);
-        sidebar?.add(pagePath, page.title, inputs.sidebar ?? []);
+        docusNav?.add(pagePath, page.title, inputs.sidebar ?? []);
+        sphinxNav?.add(pagePath, page.title, inputs.sphinxNav ?? null);
       }
-      const entries = sidebar?.entries();
+      const entries = docusNav?.entries() ?? sphinxNav?.entries();
       db.setInitialNavigation(
         siteId,
         pageNavigation(
@@ -1121,8 +1281,12 @@ export async function resyncDocSite(
       stage.dir,
     );
     const next = new Map<string, string | null>();
-    const sidebar =
+    const docusNav =
       site.profile.id === "docusaurus" ? new DocusaurusNavigation() : null;
+    const sphinxNav =
+      site.profile.id === "sphinx"
+        ? new SphinxNavigation(site.tree, site.entryPath)
+        : null;
     await inOrder(
       [...paths],
       resyncWidth,
@@ -1137,7 +1301,8 @@ export async function resyncDocSite(
           !old?.removed &&
           (!membershipChanged || !!site.scope) &&
           prior?.imagesComplete === true &&
-          (!sidebar || prior.sidebar !== undefined);
+          (!docusNav || prior.sidebar !== undefined) &&
+          (!sphinxNav || prior.sphinxNav !== undefined);
         let resource: Resource;
         try {
           resource =
@@ -1211,10 +1376,15 @@ export async function resyncDocSite(
         checkCancel();
         if (outcome.kind === "unchanged") {
           next.set(pagePath, outcome.prior.next ?? null);
-          sidebar?.add(
+          docusNav?.add(
             pagePath,
             outcome.old.title,
             outcome.prior.sidebar ?? [],
+          );
+          sphinxNav?.add(
+            pagePath,
+            outcome.old.title,
+            outcome.prior.sphinxNav ?? null,
           );
           return;
         }
@@ -1224,7 +1394,8 @@ export async function resyncDocSite(
         }
         const { result } = outcome;
         next.set(pagePath, result.inputs.next ?? null);
-        sidebar?.add(pagePath, result.title, result.inputs.sidebar ?? []);
+        docusNav?.add(pagePath, result.title, result.inputs.sidebar ?? []);
+        sphinxNav?.add(pagePath, result.title, result.inputs.sphinxNav ?? null);
         if (outcome.kind === "same") return;
         const { id, hash, old } = outcome;
         const change: PageChange = {
@@ -1277,7 +1448,8 @@ export async function resyncDocSite(
     const changedPaths = new Set(changes.map((p) => p.path));
     const members = new Set(next.keys());
     const tree =
-      sidebar?.entries() ??
+      docusNav?.entries() ??
+      sphinxNav?.entries() ??
       site.tree.filter((node) => !node.path || members.has(node.path));
     const nav = pageNavigation(members, tree, next, site.entryPath).filter(
       (n) => {

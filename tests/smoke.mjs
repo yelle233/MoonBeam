@@ -5036,3 +5036,140 @@ test('DocSite UX refinements: paper footer nav, site search box, inline clickabl
   assert.ok(drawerSource.includes("msg.role === 'user' && msg.docTitle"), 'Origin badge should only appear on user messages')
   assert.ok(drawerSource.includes('delete next[fallbackKey]'), 'Successful jump should clear stale evidence fallback state')
 })
+
+test('Docsite hardening: DOCTYPE SVGs, Sphinx dirhtml redirects, bot gates, Docusaurus off-branch isolation, Sphinx cross-page tree, and card/icon normalization', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-hardening-'))
+  fs.mkdirSync(path.join(temp, 'files'))
+  const https = (await import('node:https')).default
+  const { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+
+  const svgWithDoctype = Buffer.from(
+    '\uFEFF<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<!-- comment --><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>'
+  )
+
+  const routes = new Map([
+    // 1. Jinja-like dirhtml site with out-of-scope 302 on .html probe
+    ['https://jinja.example/en/stable/', { status: 200, type: 'text/html', body: `<html><head><title>Jinja</title><script src="_static/documentation_options.js"></script></head><body><div role="main"><h1>Jinja</h1><ul><li class="toctree-l1"><a href="api/">API</a></li></ul></div></body></html>` }],
+    ['https://jinja.example/en/stable/index.html', { status: 200, type: 'text/html', body: `<html><head><title>Jinja</title><script src="_static/documentation_options.js"></script></head><body><div role="main"><h1>Jinja</h1><ul><li class="toctree-l1"><a href="api/">API</a></li></ul></div></body></html>` }],
+    ['https://jinja.example/en/stable/searchindex.js', { status: 200, type: 'application/javascript', body: 'Search.setIndex({"docnames":["index","api","tricks"]})' }],
+    ['https://jinja.example/en/stable/api.html', { status: 302, location: 'https://jinja.example/en/3.1.x/en/stable/api.html' }],
+    ['https://jinja.example/en/stable/tricks.html', { status: 302, location: 'https://jinja.example/en/3.1.x/en/stable/tricks.html' }],
+    ['https://jinja.example/en/stable/api/index.html', { status: 200, type: 'text/html', body: '<html><head><title>API</title></head><body><div role="main"><h1>API</h1><p><img src="../_images/logo.svg" alt="Logo"></p></div></body></html>' }],
+    ['https://jinja.example/en/stable/tricks/index.html', { status: 200, type: 'text/html', body: '<html><head><title>Tricks</title></head><body><div role="main"><h1>Tricks</h1><p>Body</p></div></body></html>' }],
+    ['https://jinja.example/en/stable/_images/logo.svg', { status: 200, type: 'image/svg+xml', body: svgWithDoctype }],
+
+    // 2. Requests-like dirhtml site where .html 302s in-scope to clean /
+    ['https://req.example/en/latest/index.html', { status: 200, type: 'text/html', body: `<html><head><title>Req</title><script src="_static/documentation_options.js"></script></head><body><div role="main"><h1>Req</h1><ul><li class="toctree-l1"><a href="user/install/">Install</a></li></ul></div></body></html>` }],
+    ['https://req.example/en/latest/searchindex.js', { status: 200, type: 'application/javascript', body: 'Search.setIndex({"docnames":["index","user/install"]})' }],
+    ['https://req.example/en/latest/user/install.html', { status: 302, location: 'https://req.example/en/latest/user/install/' }],
+    ['https://req.example/en/latest/user/install/', { status: 200, type: 'text/html', body: '<html><head><title>Install</title></head><body><div role="main"><h1>Install</h1><p>pip install</p></div></body></html>' }],
+
+    // 3. PyData-like custom landing Sphinx site with subpage main toctree + autosummary + cards + hover/theme icons
+    ['https://pydata.example/', { status: 200, type: 'text/html', body: `<html><head><title>PyData</title><script src="_static/documentation_options.js"></script></head><body><nav><a href="user/index.html">User Guide</a><a href="api/index.html">API</a></nav><main><h1>PyData</h1><p>Welcome</p><div class="doc-card-grid"><div class="doc-card"><strong>Local</strong><span>Sensors connect directly.</span></div><a class="doc-card" href="user/index.html"><strong>SDK <small>2.0</small></strong><span>Read tactile frames.</span></a></div><p><img class="only-light" src="_images/logo.svg" alt="L"><img class="only-dark" src="_images/logo.svg" alt="D"></p><div><img class="iconDefault_a" src="_images/logo.svg" alt="I"><img class="iconHover_b" src="_images/logo.svg" alt="H"></div></main></body></html>` }],
+    ['https://pydata.example/index.html', { status: 200, type: 'text/html', body: `<html><head><title>PyData</title><script src="_static/documentation_options.js"></script></head><body><nav><a href="user/index.html">User Guide</a><a href="api/index.html">API</a></nav><main><h1>PyData</h1><p>Welcome</p><div class="doc-card-grid"><div class="doc-card"><strong>Local</strong><span>Sensors connect directly.</span></div><a class="doc-card" href="user/index.html"><strong>SDK <small>2.0</small></strong><span>Read tactile frames.</span></a></div><p><img class="only-light" src="_images/logo.svg" alt="L"><img class="only-dark" src="_images/logo.svg" alt="D"></p><div><img class="iconDefault_a" src="_images/logo.svg" alt="I"><img class="iconHover_b" src="_images/logo.svg" alt="H"></div></main></body></html>` }],
+    ['https://pydata.example/searchindex.js', { status: 200, type: 'application/javascript', body: 'Search.setIndex({"docnames":["index","user/index","user/start","api/index","api/fn","orphan/cmd-a.1","orphan/cmd-b.1"]})' }],
+    ['https://pydata.example/user/index.html', { status: 200, type: 'text/html', body: '<html><head><title>User Guide</title></head><body><main><h1>User Guide</h1><ul><li class="toctree-l1"><a href="start.html">Getting Started</a></li></ul></main></body></html>' }],
+    ['https://pydata.example/user/start.html', { status: 200, type: 'text/html', body: '<html><head><title>Getting Started</title></head><body><main><h1>Getting Started</h1><pre><code>npm run dev</code><button aria-label="Copy code">Copy</button></pre></main></body></html>' }],
+    ['https://pydata.example/api/index.html', { status: 200, type: 'text/html', body: '<html><head><title>API</title></head><body><main><h1>API</h1><table class="autosummary"><tr><td><a href="fn.html">pkg.fn</a></td><td>Run fn</td></tr></table></main></body></html>' }],
+    ['https://pydata.example/api/fn.html', { status: 200, type: 'text/html', body: '<html><head><title>pkg.fn</title></head><body><main><h1>pkg.fn</h1><p>Docs</p></main></body></html>' }],
+    ['https://pydata.example/orphan/cmd-a.1.html', { status: 200, type: 'text/html', body: '<html><head><title>cmd-a</title></head><body><main><h1>NAME</h1><p>cmd-a</p></main></body></html>' }],
+    ['https://pydata.example/orphan/cmd-b.1.html', { status: 200, type: 'text/html', body: '<html><head><title>cmd-b</title></head><body><main><h1>NAME</h1><p>cmd-b</p></main></body></html>' }],
+    ['https://pydata.example/_images/logo.svg', { status: 200, type: 'image/svg+xml', body: svgWithDoctype }],
+
+    // 4. Bot challenge interstitial
+    ['https://bot.example/index.html', { status: 200, type: 'text/html', body: '<html><head><title>Making sure you&#39;re not a bot!</title><link rel="stylesheet" href="/.within.website/x/xess.min.css"></head><body><p>Challenge</p></body></html>' }],
+    ['https://cfbot.example/index.html', { status: 429, cfMitigated: 'challenge', type: 'text/html', body: '<html><head><title>Just a moment...</title></head></html>' }],
+
+    // 5. Docusaurus with off-branch sidebar link & static SSR non-article page
+    ['https://remo.example/docs/', { status: 200, type: 'text/html', body: `<html><head><title>Docs</title><meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en"><meta name="docusaurus_tag" content="docs-default-current"><link rel="canonical" href="https://remo.example/docs/"></head><body><aside><ul class="theme-doc-sidebar-menu"><li><a class="menu__link" href="/docs/">Intro</a></li><li><a class="menu__link" href="/templates">Templates</a></li></ul></aside><article><div class="theme-doc-markdown"><h1>Intro</h1><p>Docs home</p></div></article></body></html>` }],
+    ['https://remo.example/docs/index.html', { status: 200, type: 'text/html', body: `<html><head><title>Docs</title><meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en"><meta name="docusaurus_tag" content="docs-default-current"><link rel="canonical" href="https://remo.example/docs/"></head><body><aside><ul class="theme-doc-sidebar-menu"><li><a class="menu__link" href="/docs/">Intro</a></li><li><a class="menu__link" href="/templates">Templates</a></li></ul></aside><article><div class="theme-doc-markdown"><h1>Intro</h1><p>Docs home</p></div></article></body></html>` }],
+    ['https://remo.example/templates', { status: 200, type: 'text/html', body: `<html><head><title>Templates</title><meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en"><meta name="docusaurus_tag" content="docs-templates-current"></head><body><article><div class="theme-doc-markdown"><h1>Templates</h1></div></article></body></html>` }],
+    ['https://remo.example/sitemap.xml', { status: 200, type: 'text/xml', body: '<urlset><url><loc>https://remo.example/docs/</loc></url><url><loc>https://remo.example/docs/landing</loc></url><url><loc>https://remo.example/about</loc></url></urlset>' }],
+    ['https://remo.example/docs/landing', { status: 200, type: 'text/html', body: `<html><head><title>Landing</title><meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en"><meta name="docusaurus_tag" content="docs-default-current"></head><body><main><h1>Landing Hero</h1><p>${'SSR landing content without article wrapper. '.repeat(10)}</p></main></body></html>` }],
+    ['https://remo.example/about', { status: 200, type: 'text/html', body: '<html><head><title>About</title></head><body><main>About page</main></body></html>' }],
+  ])
+
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    const req = new EventEmitter()
+    req.end = () => {
+      const entry = routes.get(url.href)
+      if (!entry) {
+        respond(Object.assign(Readable.from([]), { statusCode: 404, headers: {} }))
+        return
+      }
+      if (entry.status === 302) {
+        respond(Object.assign(Readable.from([]), { statusCode: 302, headers: { location: entry.location } }))
+        return
+      }
+      respond(Object.assign(Readable.from(opts.method === 'HEAD' ? [] : [Buffer.from(entry.body)]), {
+        statusCode: entry.status,
+        headers: {
+          'content-type': entry.type,
+          ...(entry.cfMitigated ? { 'cf-mitigated': entry.cfMitigated } : {}),
+        }
+      }))
+    }
+    return req
+  })
+
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { imageExtension, detectImageMime } = await vite.ssrLoadModule('/src/main/sites/siteImage.ts')
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    db = new LibraryDatabase(path.join(temp, 'library.db'), temp)
+
+    assert.equal(imageExtension('image/svg+xml', svgWithDoctype), '.svg')
+    assert.equal(detectImageMime(svgWithDoctype), 'image/svg+xml')
+
+    // 1. Jinja dirhtml out-of-scope fallback + DOCTYPE SVG stored cleanly
+    const jinjaId = await importDocSite(httpSiteSource('https://jinja.example/en/stable/'), temp, db)
+    assert.deepEqual(db.listSitePages(jinjaId).map(p => p.path), ['index.html', 'api/index.html', 'tricks/index.html'])
+    const jinjaApiHtml = fs.readFileSync(path.join(temp, db.getDocument(db.listSitePages(jinjaId)[1].id).filePath), 'utf8')
+    assert.match(jinjaApiHtml, /moonbeam-asset:\/\/files\/.*\.svg/)
+
+    // 2. Requests dirhtml redirect probe resolution
+    const reqId = await importDocSite(httpSiteSource('https://req.example/en/latest/'), temp, db)
+    assert.deepEqual(db.listSitePages(reqId).map(p => p.path), ['index.html', 'user/install/index.html'])
+    assert.equal(db.siteNavChildren(reqId, null)[1].docId, db.listSitePages(reqId)[1].id)
+
+    // 3. PyData custom Sphinx landing + autosummary + folder-grouped orphans + card/icon sanitization
+    const pydataId = await importDocSite(httpSiteSource('https://pydata.example/'), temp, db)
+    const pdRoots = db.siteNavChildren(pydataId, null)
+    const orphanRoot = pdRoots.find(r => r.title === 'orphan')
+    assert.equal(orphanRoot?.children, true)
+    assert.deepEqual(db.siteNavChildren(pydataId, orphanRoot.key).map(c => c.title), ['cmd-a.1', 'cmd-b.1'])
+    const userRoot = pdRoots.find(r => r.title === 'User Guide')
+    assert.deepEqual(db.siteNavChildren(pydataId, userRoot.key).map(c => c.title), ['Getting Started'])
+    const startHtml = fs.readFileSync(path.join(temp, db.getDocument(db.listSitePages(pydataId).find(p => p.path === 'user/start.html').id).filePath), 'utf8')
+    assert.ok(!startHtml.includes('devCopy') && startHtml.includes('npm run dev'))
+    const apiRoot = pdRoots.find(r => r.title === 'API')
+    assert.deepEqual(db.siteNavChildren(pydataId, apiRoot.key).map(c => c.title), ['pkg.fn'])
+
+    const pdHomeHtml = fs.readFileSync(path.join(temp, db.getDocument(db.listSitePages(pydataId)[0].id).filePath), 'utf8')
+    assert.ok(pdHomeHtml.includes('<strong>Local</strong> — <span>Sensors connect directly.</span>'))
+    assert.ok(pdHomeHtml.includes('<strong>SDK <small>2.0</small></strong> — <span>Read tactile frames.</span>'))
+    assert.ok(pdHomeHtml.includes('class="mb-card"'))
+    assert.ok(pdHomeHtml.includes('class="mb-only-light"') && pdHomeHtml.includes('class="mb-only-dark"'))
+    assert.equal((pdHomeHtml.match(/alt="[IH]"/g) ?? []).length, 1, 'duplicate hover icon should be dropped')
+
+    // 4. Bot challenge interstitial & cf-mitigated immediate stop
+    await assert.rejects(importDocSite(httpSiteSource('https://bot.example/'), temp, db), /反爬或人机验证/)
+    await assert.rejects(importDocSite(httpSiteSource('https://cfbot.example/'), temp, db), /反爬或人机验证/)
+
+    // 5. Docusaurus off-branch sidebar /templates does NOT widen /docs/ up to /; SSR landing skips renderPage
+    let rendered = 0
+    const remoId = await importDocSite(httpSiteSource('https://remo.example/docs/'), temp, db, undefined, undefined, undefined, {
+      renderPage: async () => { rendered++; return { finalUrl: '', html: '' } }
+    })
+    assert.deepEqual(db.listSitePages(remoId).map(p => p.path), ['index.html', 'landing'])
+    assert.equal(rendered, 0, 'non-empty Docusaurus SSR landing should not trigger Chromium renderPage')
+    assert.ok(fs.readFileSync(path.join(temp, db.getDocument(db.listSitePages(remoId)[1].id).filePath), 'utf8').includes('Landing Hero'))
+  } finally {
+    db?.close()
+    await vite.close()
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+})

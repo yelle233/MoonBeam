@@ -1,4 +1,5 @@
 import type { SidebarItem } from './docusaurusNavigation'
+import type { SphinxNavData } from './sphinxNavigation'
 import { createHash } from 'node:crypto'
 
 // Keep forward links stable when a sitemap candidate leaves and later rejoins the scope.
@@ -11,6 +12,7 @@ export function scopedPageId(siteId: string, path: string) {
 export interface PageInputs {
   stamp: string
   sidebar?: SidebarItem[]
+  sphinxNav?: SphinxNavData | null
   next?: string | null
   // Absent on pre-external-image snapshots; false retries unavailable images on resync.
   imagesComplete?: boolean

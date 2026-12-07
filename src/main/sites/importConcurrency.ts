@@ -1,7 +1,7 @@
 // One worker per import. HTTP transport enforces downloadSlots on live requests,
 // while orderLookahead keeps slow images from stalling downstream page fetches.
-export const downloadSlots = 48;
-export const orderLookahead = downloadSlots * 8;
+export const downloadSlots = 20;
+export const orderLookahead = downloadSlots * 5;
 
 export function limitActive(limit: number) {
   let active = 0;
