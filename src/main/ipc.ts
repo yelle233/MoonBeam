@@ -134,7 +134,7 @@ export function importLocalFiles(
   if (files.length === 0 && pathsInput.length > 0) {
     skipped.push({
       filePath: pathsInput[0],
-      reason: '未找到受支持的文档格式（支持 .pdf / .md / .docx / .txt / .epub）'
+      reason: '未找到受支持的文档格式'
     })
     return { imported, skipped }
   }

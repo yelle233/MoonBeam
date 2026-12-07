@@ -2730,18 +2730,18 @@ button {
 .about-release-notes ol:last-child { margin-bottom: 0; }
 
 /* ---- EPUB ebook typography (#68) ---- */
-.prose .mb-epub-chapter-anchor.is-chapter-break {
+.prose-paper .mb-epub-chapter-anchor.is-chapter-break {
   margin: 2.2em 0 1.6em;
   border-top: 1px solid var(--border-subtle);
 }
 
-.prose .mb-epub-cover-wrap {
+.prose-paper .mb-epub-cover-wrap {
   display: flex;
   justify-content: center;
   margin: 1.4em auto;
 }
 
-.prose .mb-epub-cover-wrap img {
+.prose-paper .mb-epub-cover-wrap img {
   max-width: min(72%, 420px);
   height: auto;
   border-radius: 10px;
@@ -2749,26 +2749,26 @@ button {
   box-shadow: var(--shadow-float);
 }
 
-.prose figure {
+.prose-paper figure {
   margin: 1.2em auto;
   text-align: center;
 }
 
-.prose figcaption {
+.prose-paper figcaption {
   margin-top: 0.5em;
   font-size: 0.86em;
   color: var(--text-secondary);
   line-height: 1.5;
 }
 
-.prose svg {
+.prose-paper svg {
   max-width: 100%;
   height: auto;
   display: block;
   margin: 1.1em auto;
 }
 
-.prose .chapter-label {
+.prose-paper .chapter-label {
   display: block;
   margin-bottom: 0.4em;
   font-size: 0.82em;
@@ -2778,7 +2778,7 @@ button {
   color: var(--text-secondary);
 }
 
-.prose .formula {
+.prose-paper .formula {
   margin: 1em auto;
   padding: 10px 16px;
   border-radius: 10px;
@@ -2788,7 +2788,7 @@ button {
   overflow-x: auto;
 }
 
-.prose .formula-note {
+.prose-paper .formula-note {
   margin: 0.6em auto;
   font-size: 0.86em;
   color: var(--text-secondary);

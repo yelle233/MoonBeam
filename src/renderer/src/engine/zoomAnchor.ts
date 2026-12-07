@@ -144,3 +144,21 @@ export function computeFlowZoomScroll(
   const anchorContentY = newBlockTop - newStageTop + currentScrollTop + anchor.fracY * newBlockHeight
   return clamp(anchorContentY - anchor.viewportY, 0, Math.max(0, maxScrollTop))
 }
+
+/**
+ * Rescales previously measured virtual-section heights in-place when the layout
+ * changes (zoom / font size / paper width), keeping unmounted spacer estimates
+ * tightly accurate so the first reflow render doesn't jump.
+ */
+export function scaleMeasuredHeights(
+  measured: Map<number, number>,
+  prevLayout: { fontSize: number; contentWidth: number },
+  nextLayout: { fontSize: number; contentWidth: number }
+): void {
+  const fontRatio = nextLayout.fontSize / Math.max(1, prevLayout.fontSize)
+  const widthRatio = Math.max(1, prevLayout.contentWidth) / Math.max(1, nextLayout.contentWidth)
+  const scale = Math.min(2.0, Math.max(0.5, fontRatio * Math.pow(widthRatio, 0.85)))
+  for (const [key, height] of measured) {
+    measured.set(key, Math.max(48, Math.round(height * scale)))
+  }
+}

@@ -1521,9 +1521,6 @@ export const App: React.FC = () => {
           <strong style={{ fontSize: 'var(--ui-text-18)', color: 'var(--accent)' }}>
             {activeDoc ? '松开鼠标以打开文档' : '松开鼠标以添加到书架'}
           </strong>
-          <span style={{ fontSize: 'var(--ui-text-13-5)', color: 'var(--text-secondary)' }}>
-            支持 PDF、Markdown、Word 与 TXT 文件
-          </span>
         </div>
       )}
 

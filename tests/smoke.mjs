@@ -3715,3 +3715,55 @@ test('EPUB import archives book, extracts cover/images/OPF metadata, builds hier
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('#71 flow zoom lock rescales measured heights and pins the anchor across renders', async () => {
+  const { scaleMeasuredHeights } = await importTypeScript('../src/renderer/src/engine/zoomAnchor.ts')
+
+  // zoom-in: font 16 -> 20, same width => scale = 1.25
+  const measured = new Map([[0, 200], [1, 480], [2, 120]])
+  scaleMeasuredHeights(measured, { fontSize: 16, contentWidth: 640 }, { fontSize: 20, contentWidth: 640 })
+  assert.equal(measured.get(0), 250)
+  assert.equal(measured.get(1), 600)
+  assert.equal(measured.get(2), 150)
+  assert.equal(measured.size, 3, 'all keys must be preserved')
+
+  // zoom-out decreases heights smoothly
+  scaleMeasuredHeights(measured, { fontSize: 20, contentWidth: 640 }, { fontSize: 16, contentWidth: 640 })
+  assert.equal(measured.get(0), 200)
+  assert.equal(measured.get(1), 480)
+
+  // narrower width (more line wraps) increases height even at same font size
+  const m2 = new Map([[0, 300]])
+  scaleMeasuredHeights(m2, { fontSize: 16, contentWidth: 800 }, { fontSize: 16, contentWidth: 400 })
+  assert.ok(m2.get(0) > 300, 'narrower content width should increase estimated heights')
+
+  // clamping: extreme zoom never exceeds factor 2.0 / 0.5, never below 48px
+  const m3 = new Map([[0, 100], [1, 2000]])
+  scaleMeasuredHeights(m3, { fontSize: 10, contentWidth: 640 }, { fontSize: 40, contentWidth: 640 })
+  assert.equal(m3.get(1), 4000, 'scale clamped at 2.0')
+  scaleMeasuredHeights(m3, { fontSize: 40, contentWidth: 640 }, { fontSize: 10, contentWidth: 640 })
+  assert.ok(m3.get(0) >= 48, 'heights never drop below 48px floor')
+
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  assert.ok(flowSrc.includes('zoomLockRef'), 'FlowReader must use the persistent zoomLockRef session')
+  assert.ok(flowSrc.includes('scaleMeasuredHeights(measuredHeightsRef.current'), 'FlowReader must rescale measured heights instead of clearing them')
+  assert.ok(flowSrc.includes('applyZoomAnchorLock'), 'FlowReader must implement applyZoomAnchorLock')
+  assert.ok(flowSrc.includes('scheduleZoomLockRelease'), 'FlowReader must keep the lock alive across re-measure renders')
+  // measuredHeightsRef.clear() is only legitimate on docId switch, never on zoom layout change
+  const clearCalls = flowSrc.match(/measuredHeightsRef\.current\.clear\(\)/g) ?? []
+  assert.ok(clearCalls.length <= 1, 'measuredHeightsRef must not be cleared on zoom layout change')
+  assert.ok(!flowSrc.includes('pendingFlowAnchorRef'), 'old one-shot pendingFlowAnchorRef must be gone')
+  assert.ok(
+    flowSrc.includes("stage.addEventListener('wheel'") && flowSrc.includes("stage.addEventListener('pointerdown'"),
+    'zoom lock must release on real user wheel/pointer interaction'
+  )
+  assert.ok(
+    flowSrc.includes('pinnedSectionIndex: zoomLockRef.current?.anchor.sectionIndex ?? pinnedSectionIndex'),
+    'zoom-locked section must stay pinned into the visible range'
+  )
+
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  assert.ok(css.includes('.prose-paper .mb-epub-chapter-anchor'), 'EPUB chapter break CSS must target .prose-paper')
+  assert.ok(!css.includes('.prose .mb-epub-chapter-anchor'), 'EPUB CSS must not target bare .prose')
+  assert.ok(css.includes('.prose-paper .formula') && css.includes('.prose-paper svg'), 'EPUB formula/svg CSS must target .prose-paper')
+})
