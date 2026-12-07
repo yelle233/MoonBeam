@@ -30,6 +30,12 @@ import { renderMermaidInContainer, useDocumentTheme, type DocumentTheme } from '
 import { getRestoredScrollTop, getScrollReadingPercent } from '../../renderer/src/engine/readingPercent'
 import { useScrollSave } from '../../renderer/src/engine/useScrollSave'
 import { resolveMobileAssetUrl } from '../nativeBridge'
+import {
+  computeFlowZoomAnchor,
+  computeFlowZoomScroll,
+  scaleMeasuredHeights,
+  type FlowZoomAnchor
+} from '../../renderer/src/engine/zoomAnchor'
 
 export interface MobileTextSelection {
   quote: string
@@ -191,6 +197,9 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     bottomSpacerHeight: 0
   })
   const compensatedScrollTopRef = useRef<number | null>(null)
+  const prevLayoutKeyRef = useRef<string | null>(null)
+  const prevLayoutMetricsRef = useRef<{ fontSize: number; contentWidth: number } | null>(null)
+  const zoomLockRef = useRef<{ anchor: FlowZoomAnchor; timerId: number | null } | null>(null)
   const pendingScrollTopRef = useRef<{
     top: number
     isInitial: boolean
@@ -216,6 +225,54 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
 
   const isVirtualized = sections.length > VIRTUALIZE_MIN_SECTIONS
   const layoutKey = `${fontSize}|${stageWidth}|${readerFontFamily}`
+  const effectiveContentWidth = Math.max(240, stageWidth - 36)
+
+  // #71: capture the exact zoom/layout anchor during render while the DOM still
+  // carries the OLD layout, and rescale measured heights before metrics recompute.
+  if (
+    hasRestoredInitialScrollRef.current &&
+    !loading &&
+    !loadError &&
+    prevLayoutKeyRef.current !== null &&
+    prevLayoutKeyRef.current !== layoutKey
+  ) {
+    const stage = stageRef.current
+    const prose = proseRef.current
+    if (stage && prose) {
+      const stageRect = stage.getBoundingClientRect()
+      let anchor: FlowZoomAnchor | null = zoomLockRef.current?.anchor ?? null
+      if (!anchor) {
+        const blocks: Array<{ blockIndex: number; sectionIndex: number; top: number; height: number }> = []
+        for (const el of Array.from(prose.querySelectorAll('[data-block-index]')) as HTMLElement[]) {
+          const rect = el.getBoundingClientRect()
+          if (rect.bottom < stageRect.top - 200 || rect.top > stageRect.bottom + 200) continue
+          const sectionEl = el.closest('.flow-vsection[data-section-index]') as HTMLElement | null
+          blocks.push({
+            blockIndex: Number(el.getAttribute('data-block-index') ?? '0'),
+            sectionIndex: sectionEl ? Number(sectionEl.getAttribute('data-section-index') ?? '0') : 0,
+            top: rect.top,
+            height: rect.height
+          })
+        }
+        anchor = computeFlowZoomAnchor(
+          { left: stageRect.left, top: stageRect.top, width: stage.clientWidth, height: stage.clientHeight },
+          blocks,
+          null
+        )
+      }
+      if (anchor) {
+        zoomLockRef.current = { anchor, timerId: zoomLockRef.current?.timerId ?? null }
+      }
+      if (isVirtualized && prevLayoutMetricsRef.current) {
+        scaleMeasuredHeights(measuredHeightsRef.current, prevLayoutMetricsRef.current, {
+          fontSize,
+          contentWidth: effectiveContentWidth
+        })
+      }
+    }
+  }
+  prevLayoutKeyRef.current = layoutKey
+  prevLayoutMetricsRef.current = { fontSize, contentWidth: effectiveContentWidth }
 
   const metrics = useMemo(() => {
     void metricsVersion
@@ -502,7 +559,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
       totalHeight: metrics.totalHeight,
       scrollTop: Math.max(0, desiredScrollTop - proseTop),
       viewportHeight,
-      pinnedSectionIndex,
+      pinnedSectionIndex: zoomLockRef.current?.anchor.sectionIndex ?? pinnedSectionIndex,
       hysteresisPx: DEFAULT_HYSTERESIS_PX,
       prevRange: visibleRangeRef.current
     })
@@ -542,6 +599,95 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     }
   }, [isVirtualized, loading, loadError, visibleRange, metrics])
 
+  const clearZoomLock = useCallback((): void => {
+    if (zoomLockRef.current?.timerId !== null && zoomLockRef.current?.timerId !== undefined) {
+      window.clearTimeout(zoomLockRef.current.timerId)
+    }
+    zoomLockRef.current = null
+  }, [])
+
+  const scheduleZoomLockRelease = useCallback((ms = 320): void => {
+    const lock = zoomLockRef.current
+    if (!lock) return
+    if (lock.timerId !== null) window.clearTimeout(lock.timerId)
+    lock.timerId = window.setTimeout(() => {
+      zoomLockRef.current = null
+    }, ms)
+  }, [])
+
+  const applyZoomAnchorLock = useCallback((): boolean => {
+    const lock = zoomLockRef.current
+    const stage = stageRef.current
+    const prose = proseRef.current
+    if (!lock || !stage || !prose) return false
+    const block = prose.querySelector(`[data-block-index="${lock.anchor.blockIndex}"]`) as HTMLElement | null
+    if (!block) return false
+    const stageRect = stage.getBoundingClientRect()
+    const blockRect = block.getBoundingClientRect()
+    const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight)
+    const targetTop = computeFlowZoomScroll(
+      lock.anchor,
+      stageRect.top,
+      blockRect.top,
+      blockRect.height,
+      stage.scrollTop,
+      maxScroll
+    )
+    if (Math.abs(stage.scrollTop - targetTop) >= 0.5) {
+      isProgrammaticScrollRef.current = true
+      stage.scrollTop = targetTop
+      compensatedScrollTopRef.current = targetTop
+      isProgrammaticScrollRef.current = false
+    }
+    scrollRatioRef.current = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
+    return true
+  }, [])
+
+  const handledLayoutKeyRef = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (loading || loadError || !hasRestoredInitialScrollRef.current) return
+    const stage = stageRef.current
+    if (!stage) return
+    if (zoomLockRef.current) {
+      applyZoomAnchorLock()
+      scheduleZoomLockRelease(320)
+      handledLayoutKeyRef.current = layoutKey
+      return
+    }
+    if (handledLayoutKeyRef.current === null || handledLayoutKeyRef.current === layoutKey) {
+      handledLayoutKeyRef.current = layoutKey
+      return
+    }
+    handledLayoutKeyRef.current = layoutKey
+    if (!isVirtualized) {
+      const maxScroll = stage.scrollHeight - stage.clientHeight
+      if (maxScroll > 0) {
+        isProgrammaticScrollRef.current = true
+        stage.scrollTop = Math.round(scrollRatioRef.current * maxScroll)
+        isProgrammaticScrollRef.current = false
+      }
+    }
+  }, [layoutKey, visibleRange, metrics, isVirtualized, loading, loadError, applyZoomAnchorLock, scheduleZoomLockRelease])
+
+  // Cancel the zoom lock on real user interaction.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const cancel = (): void => clearZoomLock()
+    const onWheel = (e: WheelEvent): void => {
+      if (!e.ctrlKey && !e.metaKey) clearZoomLock()
+    }
+    stage.addEventListener('wheel', onWheel, { passive: true })
+    stage.addEventListener('pointerdown', cancel, { passive: true })
+    stage.addEventListener('touchstart', cancel, { passive: true })
+    return () => {
+      stage.removeEventListener('wheel', onWheel)
+      stage.removeEventListener('pointerdown', cancel)
+      stage.removeEventListener('touchstart', cancel)
+      clearZoomLock()
+    }
+  }, [clearZoomLock, loading])
+
   const handleSectionMeasure = useCallback((index: number, height: number): void => {
     const prevMeasured = measuredHeightsRef.current.get(index)
     if (prevMeasured !== undefined && Math.abs(prevMeasured - height) < 1) return
@@ -554,7 +700,10 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     const secBottom = (curMetrics.offsets[index] ?? 0) + prevEffective
 
     const wasAboveViewport = stage ? secBottom <= stage.scrollTop + 40 : false
-    if (
+    if (zoomLockRef.current) {
+      applyZoomAnchorLock()
+      scheduleZoomLockRelease(260)
+    } else if (
       stage &&
       hasRestoredInitialScrollRef.current &&
       !isProgrammaticScrollRef.current &&
@@ -572,7 +721,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
         setMetricsVersion((v) => v + 1)
       })
     }
-  }, [])
+  }, [applyZoomAnchorLock, scheduleZoomLockRelease])
 
   const jumpToHeadingId = useCallback(
     (headingId: string, nonce = Date.now()): void => {
@@ -709,7 +858,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
           totalHeight: curMetrics.totalHeight,
           scrollTop: Math.max(0, curStage.scrollTop - proseTop),
           viewportHeight: curStage.clientHeight || viewportHeight,
-          pinnedSectionIndex,
+          pinnedSectionIndex: zoomLockRef.current?.anchor.sectionIndex ?? pinnedSectionIndex,
           hysteresisPx: DEFAULT_HYSTERESIS_PX,
           prevRange: visibleRangeRef.current
         })

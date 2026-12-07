@@ -402,6 +402,19 @@ class MainActivity : AppCompatActivity() {
         if (!file.exists() || !file.isFile) {
             return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
         }
+        if (doc.optString("format", "") == "epub") {
+            val bookJson = File(db.filesDir, "$docId-assets/book.json")
+            if (!bookJson.exists()) {
+                try {
+                    EpubArchive.extractAndArchive(file.readBytes(), docId, db.filesDir)
+                } catch (_: Exception) {}
+            }
+            if (!bookJson.exists()) {
+                return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+            }
+            val headers = mapOf("Access-Control-Allow-Origin" to "*")
+            return WebResourceResponse("application/json", "UTF-8", 200, "OK", headers, FileInputStream(bookJson))
+        }
         val headers = mapOf("Access-Control-Allow-Origin" to "*")
         return WebResourceResponse("application/octet-stream", null, 200, "OK", headers, FileInputStream(file))
     }
@@ -618,6 +631,7 @@ class MainActivity : AppCompatActivity() {
             lower.endsWith(".md") || lower.endsWith(".markdown") || mimeType == "text/markdown" -> "md" to ".md"
             lower.endsWith(".docx") || mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx" to ".docx"
             lower.endsWith(".txt") || mimeType == "text/plain" -> "txt" to ".txt"
+            lower.endsWith(".epub") || mimeType == "application/epub+zip" -> "epub" to ".epub"
             else -> null
         }
     }
@@ -633,7 +647,7 @@ class MainActivity : AppCompatActivity() {
                 if (fmtPair == null) {
                     skipped.put(JSONObject().apply {
                         put("filePath", fileName)
-                        put("reason", "不支持的文件格式（仅支持 PDF / MD / DOCX / TXT）")
+                        put("reason", "未找到受支持的文档格式")
                     })
                     continue
                 }
@@ -642,6 +656,16 @@ class MainActivity : AppCompatActivity() {
                 val hash = sha256Hex(bytes)
                 val existing = db.findDocumentByHash(hash)
                 if (existing != null) {
+                    if (fmtPair.first == "epub") {
+                        val existingId = existing.getString("id")
+                        val bookJson = File(db.filesDir, "$existingId-assets/book.json")
+                        val archivedEpub = File(dataRootDir, existing.optString("filePath", ""))
+                        if (!bookJson.exists() && archivedEpub.exists()) {
+                            try {
+                                EpubArchive.extractAndArchive(archivedEpub.readBytes(), existingId, db.filesDir)
+                            } catch (_: Exception) {}
+                        }
+                    }
                     db.touchDocument(existing.getString("id"))
                     imported.put(db.getDocument(existing.getString("id")) ?: existing)
                     continue
@@ -649,8 +673,22 @@ class MainActivity : AppCompatActivity() {
                 val docId = UUID.randomUUID().toString()
                 val relPath = "files/$docId${fmtPair.second}"
                 File(dataRootDir, relPath).writeBytes(bytes)
-                val title = fileName.substringBeforeLast('.').ifBlank { "未命名文档" }
+                var title = fileName.substringBeforeLast('.').ifBlank { "未命名文档" }
+                var epubCoverBytes: ByteArray? = null
+                if (fmtPair.first == "epub") {
+                    val parsed = EpubArchive.extractAndArchive(bytes, docId, db.filesDir)
+                    if (!parsed.title.isNullOrBlank()) title = parsed.title
+                    epubCoverBytes = parsed.coverBytes
+                }
                 val record = db.insertDocument(docId, title, fmtPair.first, relPath, hash)
+                if (epubCoverBytes != null) {
+                    val coverPng = EpubArchive.convertCoverToPng(epubCoverBytes)
+                    if (coverPng != null) {
+                        try {
+                            db.setDocumentCover(docId, coverPng)
+                        } catch (_: Exception) {}
+                    }
+                }
                 imported.put(record)
             } catch (e: Exception) {
                 skipped.put(JSONObject().apply {
@@ -868,6 +906,7 @@ class MainActivity : AppCompatActivity() {
                             "text/markdown",
                             "text/plain",
                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "application/epub+zip",
                             "*/*"
                         )
                     )
@@ -990,10 +1029,30 @@ class MainActivity : AppCompatActivity() {
                         "settings:fetch-llm-models" -> llmClient.fetchModels(args.optJSONObject(0) ?: JSONObject())
                         "settings:get-data-dir" -> dataRootDir.absolutePath
                         "app:get-version" -> BuildConfig.VERSION_NAME
-                        "app:check-updates" -> llmClient.checkForUpdates(BuildConfig.VERSION_NAME)
+                        "app:check-updates" -> {
+                            val force = args.length() > 0 && !args.isNull(0) && args.optBoolean(0, false)
+                            val autoEnabled = settingsStore.getPublicSettings().optBoolean("autoCheckUpdates", true)
+                            if (!force && !autoEnabled) {
+                                JSONObject().apply {
+                                    put("status", "up-to-date")
+                                    put("currentVersion", BuildConfig.VERSION_NAME)
+                                    put("checkedAt", settingsStore.getPublicSettings().optLong("lastUpdateCheckAt", 0L))
+                                    put("skippedByCooldown", true)
+                                }
+                            } else {
+                                val res = llmClient.checkForUpdates(BuildConfig.VERSION_NAME)
+                                if (res.optString("status", "") != "error") {
+                                    settingsStore.saveSettings(JSONObject().apply {
+                                        put("lastUpdateCheckAt", System.currentTimeMillis())
+                                    })
+                                }
+                                res
+                            }
+                        }
                         "app:get-contributors" -> llmClient.fetchContributors()
                         "plugin:list" -> pluginStore.listInstalled()
                         "plugin:read-bundle" -> pluginStore.readBundle(args.getString(0))
+                        "plugin:read-cover" -> pluginStore.readPluginCover(args.getString(0), args.optBoolean(1, false))
                         "plugin:marketplace-index" -> pluginStore.fetchMarketplaceIndex()
                         "plugin:install-marketplace" -> pluginStore.installFromMarketplace(args.getJSONObject(0))
                         "plugin:install-github" -> pluginStore.installFromGithubRepo(args.getString(0))

@@ -18,9 +18,18 @@ import {
 import {
   comparePluginSemver,
   extractGithubRepoFromUrl,
+  getPluginClassification,
+  PLUGIN_CATEGORIES,
   PLUGIN_PERMISSION_META,
+  PLUGIN_PLATFORMS,
   resolvePluginHomepageUrl
 } from '../../shared/plugins'
+import type { PluginCategory } from '../../shared/plugins'
+import { PluginPanel } from '../../renderer/src/components/PluginPanel'
+import type { RegisteredPluginPanel } from '../../renderer/src/engine/pluginRuntime'
+import type { DocumentRecord, NoteRecord } from '../../shared/types'
+import { MobileBottomSheet } from './MobileBottomSheet'
+import { Settings2 } from 'lucide-react'
 import type {
   InstalledPluginRecord,
   MarketplacePluginEntry,
@@ -57,6 +66,9 @@ interface MobilePluginsSheetProps {
   onNotice: (msg: string) => void
   onPluginsChanged: () => void
   appVersion: string
+  pluginSettingsPanels?: RegisteredPluginPanel[]
+  activeDoc?: DocumentRecord | null
+  notes?: NoteRecord[]
 }
 
 export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
@@ -64,9 +76,67 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
   onClose,
   onNotice,
   onPluginsChanged,
-  appVersion
+  appVersion,
+  pluginSettingsPanels = [],
+  activeDoc = null,
+  notes = []
 }) => {
   const [view, setView] = useState<SubView>('installed')
+  const [categoryFilter, setCategoryFilter] = useState<'all' | PluginCategory>('all')
+  const [settingsPanelPluginId, setSettingsPanelPluginId] = useState<string | null>(null)
+  const coverCacheRef = useRef<Map<string, string>>(new Map())
+  const inflightCoversRef = useRef<Set<string>>(new Set())
+  const [, forceCoverTick] = useState(0)
+
+  useEffect(() => {
+    if (open) {
+      coverCacheRef.current.clear()
+      inflightCoversRef.current.clear()
+    }
+  }, [open])
+
+  const pluginCoverUrl = useCallback((pluginId: string, marketplace: boolean): string | null | undefined => {
+    const key = `${marketplace ? 'm' : 'i'}:${pluginId}`
+    if (coverCacheRef.current.has(key)) return coverCacheRef.current.get(key)
+    if (inflightCoversRef.current.has(key)) return undefined
+    inflightCoversRef.current.add(key)
+    void window.api.readPluginCover(pluginId, marketplace).then((url) => {
+      if (url) {
+        coverCacheRef.current.set(key, url)
+        forceCoverTick((v) => v + 1)
+      }
+    }).catch(() => undefined).finally(() => {
+      inflightCoversRef.current.delete(key)
+    })
+    return undefined
+  }, [])
+
+  const renderCover = (pluginId: string, marketplace: boolean): React.ReactNode => {
+    const url = pluginCoverUrl(pluginId, marketplace)
+    if (!url) {
+      return (
+        <div className="m-plugin-cover is-placeholder">
+          <Puzzle size={18} />
+        </div>
+      )
+    }
+    return (
+      <div className="m-plugin-cover">
+        <img src={url} alt="" loading="lazy" />
+      </div>
+    )
+  }
+
+  const platformBadges = (plugin: { categories?: PluginCategory[]; platforms?: Array<keyof typeof PLUGIN_PLATFORMS>; isDesktopOnly?: boolean; tags?: string[] }): React.ReactNode => {
+    const cls = getPluginClassification(plugin)
+    return (
+      <>
+        {cls.platforms.map((pf) => (
+          <span key={pf} className="m-plugin-platform-badge">{PLUGIN_PLATFORMS[pf]}</span>
+        ))}
+      </>
+    )
+  }
   const [installed, setInstalled] = useState<InstalledPluginRecord[]>([])
   const [marketEntries, setMarketEntries] = useState<MarketplacePluginEntry[]>([])
   const [marketError, setMarketError] = useState<string | null>(null)
@@ -396,6 +466,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
     let list = marketEntries.filter((e) => {
       if (!showDesktopOnly && e.isDesktopOnly) return false
       if (activeTag && !(e.tags ?? []).includes(activeTag)) return false
+      if (categoryFilter !== 'all' && !getPluginClassification(e).categories.includes(categoryFilter)) return false
       if (q) {
         const hay = `${e.name} ${e.description} ${e.author} ${(e.tags ?? []).join(' ')} ${e.id}`.toLowerCase()
         if (!hay.includes(q)) return false
@@ -420,7 +491,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
       list = [...list].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
     }
     return list
-  }, [marketEntries, marketSearch, statusFilter, sortMode, activeTag, showDesktopOnly, installedIds, updateMap, installed])
+  }, [marketEntries, marketSearch, statusFilter, sortMode, activeTag, categoryFilter, showDesktopOnly, installedIds, updateMap, installed])
 
   const pageCount = Math.max(1, Math.ceil(filteredMarket.length / PAGE_SIZE))
   const safePage = Math.min(page, pageCount - 1)
@@ -527,14 +598,18 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
     return (
       <div key={rec.manifest.id} className="m-plugin-card">
         <div className="m-plugin-card-head">
-          <div className="m-plugin-card-title-row">
-            <span className="m-plugin-name">{rec.manifest.name}</span>
-            <span className="m-plugin-version">v{rec.manifest.version}</span>
-            {updateStatusBadge(rec.manifest.id, rec.manifest.version)}
-          </div>
-          <div className="m-plugin-sub">
-            {rec.manifest.author || 'Community'}
-            {rec.manifest.isDesktopOnly ? ' · 仅桌面端' : ''}
+          {renderCover(rec.manifest.id, false)}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="m-plugin-card-title-row">
+              <span className="m-plugin-name">{rec.manifest.name}</span>
+              <span className="m-plugin-version">v{rec.manifest.version}</span>
+              {updateStatusBadge(rec.manifest.id, rec.manifest.version)}
+            </div>
+            <div className="m-plugin-sub">
+              {rec.manifest.author || 'Community'}
+              {rec.manifest.isDesktopOnly ? ' · 仅桌面端' : ''}
+            </div>
+            <div className="m-plugin-platforms">{platformBadges(rec.manifest)}</div>
           </div>
         </div>
         {rec.manifest.description && <div className="m-plugin-desc">{rec.manifest.description}</div>}
@@ -561,6 +636,16 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               onClick={() => void window.api.openExternal(homepage)}
             >
               <Github size={17} />
+            </button>
+          )}
+          {pluginSettingsPanels.some((panel) => panel.pluginId === rec.manifest.id) && (
+            <button
+              type="button"
+              className="m-icon-btn"
+              aria-label="插件设置"
+              onClick={() => setSettingsPanelPluginId(rec.manifest.id)}
+            >
+              <Settings2 size={17} />
             </button>
           )}
           {item?.status === 'update-available' ? (
@@ -780,16 +865,22 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
           setDetailEntry(entry)
         }}
       >
-        <div className="m-plugin-card-title-row">
-          <span className="m-plugin-name">{entry.name}</span>
-          <span className="m-plugin-version">v{entry.version}</span>
-          {entry.isDesktopOnly && <span className="m-plugin-badge">仅桌面端</span>}
-          {isInstalled && <span className="m-plugin-badge is-latest">已安装</span>}
-          {isInstalled && hasUpdate && <span className="m-plugin-badge is-updatable">可更新</span>}
-        </div>
-        <div className="m-plugin-sub">
-          {entry.author || 'Community'}
-          {typeof entry.stars === 'number' && entry.stars > 0 ? ` · ★ ${entry.stars}` : ''}
+        <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
+          {renderCover(entry.id, true)}
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div className="m-plugin-card-title-row">
+              <span className="m-plugin-name">{entry.name}</span>
+              <span className="m-plugin-version">v{entry.version}</span>
+              {entry.isDesktopOnly && <span className="m-plugin-badge">仅桌面端</span>}
+              {isInstalled && <span className="m-plugin-badge is-latest">已安装</span>}
+              {isInstalled && hasUpdate && <span className="m-plugin-badge is-updatable">可更新</span>}
+            </div>
+            <div className="m-plugin-sub">
+              {entry.author || 'Community'}
+              {typeof entry.stars === 'number' && entry.stars > 0 ? ` · ★ ${entry.stars}` : ''}
+            </div>
+            <div className="m-plugin-platforms">{platformBadges(entry)}</div>
+          </div>
         </div>
         {entry.description && <div className="m-plugin-desc">{entry.description}</div>}
         {(entry.tags ?? []).length > 0 && (
@@ -946,6 +1037,26 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               </button>
             </div>
 
+            <div className="m-pill-row" style={{ marginBottom: 8 }}>
+              <button
+                type="button"
+                className={`m-pill ${categoryFilter === 'all' ? 'active' : ''}`}
+                onClick={() => setCategoryFilter('all')}
+              >
+                全部
+              </button>
+              {(Object.keys(PLUGIN_CATEGORIES) as PluginCategory[]).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={`m-pill ${categoryFilter === cat ? 'active' : ''}`}
+                  onClick={() => setCategoryFilter(cat)}
+                >
+                  {PLUGIN_CATEGORIES[cat]}
+                </button>
+              ))}
+            </div>
+
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
               <MobileSelect
                 variant="pill"
@@ -1064,6 +1175,26 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
           </>
         )}
       </div>
+
+      <MobileBottomSheet
+        open={settingsPanelPluginId !== null}
+        onClose={() => setSettingsPanelPluginId(null)}
+        title="插件设置"
+      >
+        <div style={{ padding: '4px 2px 12px' }}>
+          {pluginSettingsPanels
+            .filter((panel) => panel.pluginId === settingsPanelPluginId)
+            .map((panel) => (
+              <PluginPanel
+                key={panel.id}
+                panel={panel}
+                activeDoc={activeDoc}
+                notes={notes}
+                onShowToast={onNotice}
+              />
+            ))}
+        </div>
+      </MobileBottomSheet>
     </div>
   )
 }

@@ -29,6 +29,7 @@ const FORMAT_CHOICES: Array<{ value: FormatFilter; label: string }> = [
   { value: 'pdf', label: 'PDF' },
   { value: 'md', label: 'Markdown' },
   { value: 'docx', label: 'Word' },
+  { value: 'epub', label: 'EPUB' },
   { value: 'txt', label: 'TXT' }
 ]
 
@@ -51,13 +52,16 @@ interface MobileBookshelfProps {
   onChooseCover: (docId: string) => Promise<void>
   onResetCover: (docId: string) => Promise<void>
   onDeleteDoc: (docId: string) => void
+  availableUpdateVersion?: string | null
+  onOpenUpdateNotice?: () => void
 }
 
 const COVER_TINTS: Record<string, string> = {
   pdf: 'linear-gradient(155deg, rgba(190,62,72,0.11), rgba(190,62,72,0.03))',
   md: 'linear-gradient(155deg, rgba(47,94,78,0.13), rgba(47,94,78,0.03))',
   docx: 'linear-gradient(155deg, rgba(47,109,184,0.13), rgba(47,109,184,0.03))',
-  txt: 'linear-gradient(155deg, rgba(164,132,74,0.13), rgba(164,132,74,0.03))'
+  txt: 'linear-gradient(155deg, rgba(164,132,74,0.13), rgba(164,132,74,0.03))',
+  epub: 'linear-gradient(155deg, rgba(185,106,69,0.16), rgba(125,63,34,0.05))'
 }
 
 const MobileBookCard: React.FC<{
@@ -99,11 +103,15 @@ const MobileBookCard: React.FC<{
     <div className="m-book-card" onClick={onOpen}>
       <div
         className="m-book-cover"
+        data-format={doc.format}
         style={{ background: COVER_TINTS[doc.format] ?? COVER_TINTS.md }}
       >
         <div className="m-book-cover-spine" />
         {coverUrl && <img src={coverUrl} alt="" loading="lazy" />}
         <span className="m-book-format-badge">{doc.format.toUpperCase()}</span>
+        {!coverUrl && doc.format === 'epub' && (
+          <BookOpen className="m-book-cover-mark" size={26} strokeWidth={1.35} />
+        )}
         {!coverUrl && <div className="m-book-cover-title">{doc.title}</div>}
         {doc.isFavorite && (
           <span className="m-book-fav-dot" aria-label="已收藏">
@@ -157,7 +165,9 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onRenameDoc,
   onChooseCover,
   onResetCover,
-  onDeleteDoc
+  onDeleteDoc,
+  availableUpdateVersion,
+  onOpenUpdateNotice
 }) => {
   const [scope, setScope] = useState<ShelfScope>('all')
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all')
@@ -232,6 +242,16 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             <h1>MoonBeam</h1>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            {availableUpdateVersion && onOpenUpdateNotice && (
+              <button
+                type="button"
+                className="m-update-pill"
+                onClick={onOpenUpdateNotice}
+                aria-label={`发现新版本 v${availableUpdateVersion}`}
+              >
+                新版本 v{availableUpdateVersion}
+              </button>
+            )}
             <button
               type="button"
               className={`m-icon-btn ${hasActiveFilter ? 'active' : ''}`}
@@ -302,7 +322,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
           <h2>{docs.length === 0 ? '书架还是空的' : '没有匹配的文档'}</h2>
           <p>
             {docs.length === 0
-              ? '支持 PDF、Markdown、Word 与 TXT 文件'
+              ? '点击右上角导入本地文档，开始专注精读。'
               : '换个关键词或切换上方分组试试。'}
           </p>
           {docs.length === 0 && (

@@ -16,15 +16,19 @@ import {
 } from 'lucide-react'
 import {
   ACCENT_PRESETS,
+  clampUiFontScale,
   DEFAULT_APPEARANCE,
   PAPER_BG_PRESETS
 } from '../../shared/appearance'
+import { MarkdownView } from '../../renderer/src/components/MarkdownView'
 import { DEFAULT_PROMPTS } from '../../shared/defaultPrompts'
 import { isLocalModelEndpoint } from '../../shared/modelProviders'
 import type {
   AppSettings,
   AppSettingsUpdate,
   ContributorInfo,
+  DocumentRecord,
+  NoteRecord,
   CustomPrompts,
   ModelProviderProfile,
   NoteMarkStyle,
@@ -70,6 +74,11 @@ interface MobileSettingsProps {
   onNotice: (msg: string) => void
   pluginSnapshot?: LoadedPluginSnapshot
   onPluginsChanged?: () => void
+  initialUpdateResult?: UpdateCheckResult | null
+  onUpdateResultChange?: (res: UpdateCheckResult | null) => void
+  activeDoc?: DocumentRecord | null
+  notes?: NoteRecord[]
+  updateNoticeNonce?: number
 }
 
 const PROMPT_FIELDS: Array<{ key: keyof CustomPrompts; label: string }> = [
@@ -97,7 +106,12 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   onQuickAppearance,
   onNotice,
   pluginSnapshot,
-  onPluginsChanged
+  onPluginsChanged,
+  initialUpdateResult = null,
+  onUpdateResultChange,
+  activeDoc = null,
+  notes = [],
+  updateNoticeNonce = 0
 }) => {
   const [providers, setProviders] = useState<ProviderDraft[]>(() => toDrafts(settings.modelProviders))
   const [activeProviderId, setActiveProviderId] = useState(settings.activeProviderId)
@@ -127,8 +141,25 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   const [visionTestMsg, setVisionTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [pluginsOpen, setPluginsOpen] = useState(false)
   const [updateChecking, setUpdateChecking] = useState(false)
-  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(null)
+  const [updateResult, setUpdateResultState] = useState<UpdateCheckResult | null>(initialUpdateResult)
+  const setUpdateResult = (res: UpdateCheckResult | null): void => {
+    setUpdateResultState(res)
+    onUpdateResultChange?.(res)
+  }
+
+  useEffect(() => {
+    if (initialUpdateResult) setUpdateResultState(initialUpdateResult)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialUpdateResult])
   const [contributors, setContributors] = useState<ContributorInfo[]>([])
+
+  useEffect(() => {
+    if (updateNoticeNonce > 0) {
+      window.setTimeout(() => {
+        document.querySelector('.m-about-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }, 60)
+    }
+  }, [updateNoticeNonce])
 
   useEffect(() => {
     setProviders(toDrafts(settings.modelProviders))
@@ -662,6 +693,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 fontSize: DEFAULT_APPEARANCE.fontSize,
                 readerFontFamily: DEFAULT_APPEARANCE.readerFontFamily,
                 uiFontFamily: DEFAULT_APPEARANCE.uiFontFamily,
+                uiFontScale: DEFAULT_APPEARANCE.uiFontScale,
                 defaultMarkStyle: DEFAULT_APPEARANCE.defaultMarkStyle
               })
             }
@@ -756,6 +788,20 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             step={0.5}
             value={settings.fontSize}
             onChange={(e) => onQuickAppearance({ fontSize: Number(e.target.value) })}
+          />
+        </div>
+
+        <div className="m-field">
+          <label className="m-label">
+            界面字号缩放：{Math.round(clampUiFontScale(settings.uiFontScale))}%
+          </label>
+          <input
+            type="range"
+            min={80}
+            max={130}
+            step={5}
+            value={clampUiFontScale(settings.uiFontScale)}
+            onChange={(e) => onQuickAppearance({ uiFontScale: Number(e.target.value) })}
           />
         </div>
 
@@ -943,6 +989,29 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           月光相伴，沉浸式 AI 阅读助手
         </div>
 
+        <button
+          type="button"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            padding: '10px 2px',
+            marginBottom: 8,
+            fontSize: 13,
+            color: 'var(--text-primary)',
+            background: 'none',
+            border: 'none',
+            cursor: 'pointer'
+          }}
+          onClick={() => void onSave({ autoCheckUpdates: !settings.autoCheckUpdates })}
+        >
+          <span>启动时自动静默检查更新</span>
+          <span className={`m-switch ${settings.autoCheckUpdates !== false ? 'active' : ''}`}>
+            <span className="m-switch-knob" />
+          </span>
+        </button>
+
         {updateResult && (
           <div
             className="m-card-elevated"
@@ -961,20 +1030,41 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                     {updateResult.releaseName}
                   </div>
                 )}
-                <button
-                  type="button"
-                  className="m-btn m-btn-primary m-btn-sm"
-                  onClick={() =>
-                    void window.api.openExternal(
-                      updateResult.asset?.url ??
-                        updateResult.htmlUrl ??
-                        'https://github.com/yelle233/MoonBeam/releases'
-                    )
-                  }
-                >
-                  <Download size={13} />
-                  {updateResult.asset ? '下载 APK' : '前往发布页'}
-                </button>
+                {updateResult.releaseNotes && (
+                  <div className="m-about-release-notes">
+                    <MarkdownView content={updateResult.releaseNotes} />
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="m-btn m-btn-primary m-btn-sm"
+                    onClick={() =>
+                      void window.api.openExternal(
+                        updateResult.asset?.url ??
+                          updateResult.htmlUrl ??
+                          'https://github.com/yelle233/MoonBeam/releases'
+                      )
+                    }
+                  >
+                    <Download size={13} />
+                    {updateResult.asset ? '下载 APK' : '前往发布页'}
+                  </button>
+                  {updateResult.latestVersion && settings.ignoredUpdateVersion !== updateResult.latestVersion && (
+                    <button
+                      type="button"
+                      className="m-btn m-btn-secondary m-btn-sm"
+                      onClick={() => void onSave({ ignoredUpdateVersion: updateResult.latestVersion })}
+                    >
+                      忽略此版本
+                    </button>
+                  )}
+                  {settings.ignoredUpdateVersion === updateResult.latestVersion && (
+                    <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>
+                      已忽略此版本
+                    </span>
+                  )}
+                </div>
               </>
             ) : updateResult.status === 'up-to-date' ? (
               <div style={{ fontSize: 13, color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1020,6 +1110,9 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         onClose={() => setPluginsOpen(false)}
         onNotice={onNotice}
         onPluginsChanged={() => onPluginsChanged?.()}
+        pluginSettingsPanels={pluginSnapshot?.settingsPanels ?? []}
+        activeDoc={activeDoc ?? null}
+        notes={notes ?? []}
       />
     </div>
   )

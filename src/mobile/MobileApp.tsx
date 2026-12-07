@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen, Calendar, Settings } from 'lucide-react'
 import {
+  clampUiFontScale,
   computeAccentTokens,
   DEFAULT_APPEARANCE,
   getPaperPalette,
@@ -19,7 +20,8 @@ import type {
   HighlightColor,
   NoteMarkStyle,
   NoteRecord,
-  ReadingPosition
+  ReadingPosition,
+  UpdateCheckResult
 } from '../shared/types'
 import { PluginRuntimeManager } from '../renderer/src/engine/pluginRuntime'
 import { MobileBookshelf } from './components/MobileBookshelf'
@@ -103,6 +105,8 @@ export const MobileApp: React.FC = () => {
     defaultMonoUrl: null
   })
   const [toast, setToast] = useState<string | null>(null)
+  const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null)
+  const [updateNoticeNonce, setUpdateNoticeNonce] = useState(0)
 
   const toastTimerRef = useRef<number | null>(null)
   const navEpochRef = useRef(0)
@@ -220,6 +224,7 @@ export const MobileApp: React.FC = () => {
     const palette = getPaperPalette(theme, settings.paperBgPreset)
 
     root.style.setProperty('--reader-font-size', `${settings.fontSize}px`)
+    root.style.setProperty('--ui-font-scale', String(clampUiFontScale(settings.uiFontScale) / 100))
     root.style.setProperty('--font-ui', uiStack)
     root.style.setProperty('--font-reader', readerStack)
 
@@ -241,6 +246,39 @@ export const MobileApp: React.FC = () => {
     const barBg = activeDoc ? palette.bgPaper : getWindowBgColor(theme, settings.paperBgPreset)
     syncMobileSystemBars(theme === 'dark', barBg)
   }, [settings, uiStack, readerStack, activeDoc])
+
+  // #69: silent background startup update check — never blocks rendering and
+  // stays completely silent on network errors or when already up-to-date.
+  useEffect(() => {
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      window.api
+        .checkForUpdates(false)
+        .then((res) => {
+          if (!cancelled && !res.skippedByCooldown && res.status !== 'error') {
+            setUpdateCheckResult(res)
+          }
+        })
+        .catch(() => undefined)
+    }, 3000)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [])
+
+  const availableUpdateVersion =
+    updateCheckResult?.status === 'update-available' &&
+    updateCheckResult.latestVersion &&
+    updateCheckResult.latestVersion !== settings.ignoredUpdateVersion
+      ? updateCheckResult.latestVersion
+      : null
+
+  const openUpdateNotice = useCallback(() => {
+    setActiveDoc(null)
+    setHomeTab('settings')
+    setUpdateNoticeNonce((n) => n + 1)
+  }, [])
 
   // Home tab back button handler
   useEffect(() => {
@@ -675,6 +713,8 @@ export const MobileApp: React.FC = () => {
           onQuickAppearance={handleQuickAppearance}
           onSwitchProvider={(id) => void handleSwitchProvider(id)}
           onNotice={showToast}
+          availableUpdateVersion={availableUpdateVersion}
+          onOpenUpdateNotice={openUpdateNotice}
         />
       ) : (
         <>
@@ -695,6 +735,8 @@ export const MobileApp: React.FC = () => {
                 onChooseCover={handleChooseCover}
                 onResetCover={handleResetCover}
                 onDeleteDoc={(id) => void handleDeleteDoc(id)}
+                availableUpdateVersion={availableUpdateVersion}
+                onOpenUpdateNotice={openUpdateNotice}
               />
             ) : homeTab === 'calendar' ? (
               <MobileCalendar docs={docs} onOpenDoc={(doc) => void openDoc(doc)} />
@@ -708,6 +750,11 @@ export const MobileApp: React.FC = () => {
                 onNotice={showToast}
                 pluginSnapshot={pluginSnapshot}
                 onPluginsChanged={() => void reloadPlugins(settings.pluginSafeMode)}
+                initialUpdateResult={updateCheckResult}
+                onUpdateResultChange={setUpdateCheckResult}
+                updateNoticeNonce={updateNoticeNonce}
+                activeDoc={activeDoc}
+                notes={notes}
               />
             )}
           </div>

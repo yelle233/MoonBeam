@@ -361,11 +361,11 @@ export function installMobileApi(): void {
       nativeAvailable ? invokeNative('settings:get-data-dir') : Promise.resolve(''),
     openDataDir: () => Promise.resolve(),
     getAppVersion: () =>
-      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.5'),
-    checkForUpdates: () =>
+      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.6'),
+    checkForUpdates: (force?: boolean) =>
       nativeAvailable
-        ? invokeNative('app:check-updates')
-        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.5', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
+        ? invokeNative('app:check-updates', [Boolean(force)])
+        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.6', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
     getContributors: () =>
       nativeAvailable ? invokeNative('app:get-contributors') : Promise.resolve([]),
     openExternal: (url) =>
@@ -384,6 +384,10 @@ export function installMobileApi(): void {
       nativeAvailable ? invokeNative('plugin:list') : Promise.resolve([]),
     readPluginBundle: (pluginId) =>
       nativeAvailable ? invokeNative('plugin:read-bundle', [pluginId]) : Promise.resolve(null),
+    readPluginCover: (pluginId, marketplace) =>
+      nativeAvailable
+        ? invokeNative<string | null>('plugin:read-cover', [pluginId, Boolean(marketplace)])
+        : Promise.resolve(null),
     fetchPluginMarketplace: () =>
       nativeAvailable
         ? invokeNative('plugin:marketplace-index')

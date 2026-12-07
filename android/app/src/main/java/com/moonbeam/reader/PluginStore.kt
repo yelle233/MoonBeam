@@ -1,6 +1,7 @@
 package com.moonbeam.reader
 
 import android.content.Context
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -71,10 +72,17 @@ class PluginStore(
             throw IllegalArgumentException("插件 version 必须符合语义化版本格式（如 1.0.0）")
         }
         val main = raw.optStr("main", "main.js").ifBlank { "main.js" }
+            .replace('\\', '/').removePrefix("./").removePrefix("./")
         if (!isSafeRelativeAsset(main)) throw IllegalArgumentException("manifest.main 必须是安全的相对路径")
         val styles = raw.optStr("styles", "").trim()
+            .replace('\\', '/').removePrefix("./").removePrefix("./")
         if (styles.isNotEmpty() && !isSafeRelativeAsset(styles)) {
             throw IllegalArgumentException("manifest.styles 必须是安全的相对路径")
+        }
+        val cover = raw.optStr("cover", "").trim()
+            .replace('\\', '/').removePrefix("./").removePrefix("./")
+        if (cover.isNotEmpty() && !isSafeRelativeAsset(cover)) {
+            throw IllegalArgumentException("manifest.cover 必须是安全的相对路径")
         }
         val perms = JSONArray()
         val rawPerms = raw.optJSONArray("permissions") ?: JSONArray()
@@ -100,6 +108,11 @@ class PluginStore(
             put("isDesktopOnly", raw.optBoolean("isDesktopOnly", false))
             put("main", main)
             if (styles.isNotEmpty()) put("styles", styles)
+            if (cover.isNotEmpty()) put("cover", cover)
+            val categories = raw.optJSONArray("categories")
+            if (categories != null && categories.length() > 0) put("categories", categories)
+            val platforms = raw.optJSONArray("platforms")
+            if (platforms != null && platforms.length() > 0) put("platforms", platforms)
             put("permissions", perms)
             if (Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(homepage)) put("homepage", homepage)
         }
@@ -233,6 +246,8 @@ class PluginStore(
                     if (repo != null) put("repo", repo)
                     val resolved = resolveHomepageUrl(manifestHomepage.ifBlank { metaHomepage }, repo)
                     if (resolved != null) put("homepage", resolved)
+                    val metaCoverUrl = meta?.optStr("coverUrl", "") ?: ""
+                    if (metaCoverUrl.isNotBlank()) put("coverUrl", metaCoverUrl)
                 })
             } catch (_: Exception) {
                 // ignore broken plugin folder
@@ -275,7 +290,7 @@ class PluginStore(
         }
     }
 
-    private fun writePluginFiles(manifest: JSONObject, files: Map<String, ByteArray>, installSource: String, repo: String?, homepage: String?): JSONObject {
+    private fun writePluginFiles(manifest: JSONObject, files: Map<String, ByteArray>, installSource: String, repo: String?, homepage: String?, coverUrl: String? = null): JSONObject {
         if (manifest.optBoolean("isDesktopOnly", false)) {
             throw IllegalArgumentException("该插件仅支持桌面端（isDesktopOnly: true），暂不支持在手机端安装")
         }
@@ -303,6 +318,17 @@ class PluginStore(
             }
         }
 
+        val coverRel = manifest.optStr("cover", "").replace('\\', '/')
+        if (coverRel.isNotEmpty()) {
+            val coverBytes = files[coverRel]
+            if (coverBytes != null) {
+                val destCover = File(targetDir, coverRel).canonicalFile
+                if (!isInsideDir(destCover, targetDir)) throw IllegalArgumentException("非法的封面文件路径 $coverRel")
+                destCover.parentFile?.mkdirs()
+                destCover.writeBytes(coverBytes)
+            }
+        }
+
         val metaMap = readMetaMap()
         val now = System.currentTimeMillis()
         val prev = metaMap.optJSONObject(id)
@@ -316,6 +342,8 @@ class PluginStore(
             val finalHomepage = homepage ?: prev?.optStr("homepage", "")?.ifBlank { null }
             if (finalRepo != null) put("repo", finalRepo)
             if (finalHomepage != null) put("homepage", finalHomepage)
+            val finalCoverUrl = coverUrl ?: prev?.optStr("coverUrl", "")?.ifBlank { null }
+            if (finalCoverUrl != null) put("coverUrl", finalCoverUrl)
         }
         metaMap.put(id, entry)
         writeMetaMap(metaMap)
@@ -423,6 +451,14 @@ class PluginStore(
                 put("permissions", JSONArray().apply {
                     for (perm in listOf("ui:popover", "ui:panel", "ui:styles", "ui:commands", "markdown:transform", "notes:export", "ai:chat")) put(perm)
                 })
+                put("cover", "cover.webp")
+                put("categories", JSONArray().apply {
+                    put("functionality"); put("productivity")
+                })
+                put("platforms", JSONArray().apply {
+                    put("windows"); put("macos"); put("linux"); put("android")
+                })
+                put("coverUrl", "https://raw.githubusercontent.com/yelle233/MoonBeam/main/examples/reading-companion-plugin/cover.webp")
                 put("homepage", "https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin")
                 put("bundledExampleId", "reading-companion-plugin")
                 put("tags", JSONArray().apply {
@@ -528,11 +564,27 @@ class PluginStore(
         val files = mutableMapOf<String, ByteArray>()
         files["manifest.json"] = manifest.toString(2).toByteArray(Charsets.UTF_8)
         files[manifest.optStr("main", "main.js")] = fetchText(mainUrl)
+        val coverRel = manifest.optStr("cover", "")
+        var entryCoverUrl = entry.optStr("coverUrl", "")
+        if (coverRel.isNotBlank()) {
+            if (entryCoverUrl.isBlank()) {
+                entryCoverUrl = manifestUrl.substringBeforeLast('/') + "/" +
+                    coverRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+            }
+            try {
+                files[coverRel] = fetchText(entryCoverUrl)
+            } catch (_: Exception) {
+                // cover is best-effort
+            }
+        }
         val stylesUrl = entry.optStr("stylesUrl", "")
         if (stylesUrl.isNotBlank() && manifest.optStr("styles", "").isNotBlank()) {
             files[manifest.optStr("styles")] = fetchText(stylesUrl)
         }
-        return writePluginFiles(manifest, files, installSourceOverride ?: "marketplace", resolvedRepo, resolvedHomepage)
+        return writePluginFiles(
+            manifest, files, installSourceOverride ?: "marketplace", resolvedRepo, resolvedHomepage,
+            entryCoverUrl.ifBlank { null }
+        )
     }
 
     fun installFromGithubRepo(repoInput: String): JSONObject {
@@ -610,7 +662,19 @@ class PluginStore(
             val (sc, sb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/${stylesRel.removePrefix("/")}", 8000)
             if (sc in 200..299) files[stylesRel] = sb
         }
-        return writePluginFiles(manifest, files, "github", repo, homepage)
+        val coverRel = manifest.optStr("cover", "")
+        var coverUrl: String? = null
+        if (coverRel.isNotBlank()) {
+            val encoded = coverRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+            coverUrl = "https://raw.githubusercontent.com/$repo/$resolvedBranch/$encoded"
+            try {
+                val (cc, cb) = httpGet(coverUrl, 8000)
+                if (cc in 200..299 && cb.size <= MAX_PLUGIN_ASSET_BYTES) files[coverRel] = cb
+            } catch (_: Exception) {
+                // cover is best-effort
+            }
+        }
+        return writePluginFiles(manifest, files, "github", repo, homepage, coverUrl)
     }
 
     // ---------- update checking ----------
@@ -819,6 +883,128 @@ class PluginStore(
         }
     }
 
+    // ---------- plugin cover artwork (#64) ----------
+
+    private fun coverDataUrl(bytes: ByteArray): String? {
+        if (bytes.isEmpty() || bytes.size > MAX_PLUGIN_ASSET_BYTES) return null
+        val mime = when {
+            bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+                bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "image/png"
+            bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "image/jpeg"
+            bytes.size >= 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+                bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+                bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte() -> "image/webp"
+            bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() -> "image/gif"
+            else -> return null
+        }
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        return "data:$mime;base64,$b64"
+    }
+
+    private val remoteCoverCache = HashMap<String, String?>()
+
+    private fun fetchRemoteCover(url: String): String? {
+        if (!url.startsWith("https://raw.githubusercontent.com") && !url.startsWith("https://cdn.jsdelivr.net")) {
+            return null
+        }
+        if (remoteCoverCache.containsKey(url)) return remoteCoverCache[url]
+        val result = try {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    setRequestProperty("User-Agent", "MoonBeam-Android")
+                }
+                if (conn.responseCode !in 200..299) null
+                else {
+                    val bytes = conn.inputStream.use { stream ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(buf)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_PLUGIN_ASSET_BYTES) break
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    }
+                    if (bytes.size > MAX_PLUGIN_ASSET_BYTES) null else coverDataUrl(bytes)
+                }
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {
+            null
+        }
+        // Cache only successes — transient failures must be retried on the next read.
+        if (result != null) remoteCoverCache[url] = result
+        return result
+    }
+
+    fun readPluginCover(pluginId: String, marketplace: Boolean): String? {
+        if (!marketplace) {
+            val arr = listInstalled()
+            var rec: JSONObject? = null
+            for (i in 0 until arr.length()) {
+                val candidate = arr.getJSONObject(i)
+                if (candidate.getJSONObject("manifest").optStr("id") == pluginId) {
+                    rec = candidate
+                    break
+                }
+            }
+            if (rec != null) {
+                val manifest = rec.getJSONObject("manifest")
+                val coverRel = manifest.optStr("cover", "").replace('\\', '/')
+                if (coverRel.isNotEmpty() && isSafeRelativeAsset(coverRel)) {
+                    val coverFile = File(File(pluginsDir, rec.optStr("dirName")), coverRel).canonicalFile
+                    val pluginRoot = File(pluginsDir, rec.optStr("dirName")).canonicalFile
+                    if (isInsideDir(coverFile, pluginRoot) && coverFile.exists() && coverFile.length() <= MAX_PLUGIN_ASSET_BYTES) {
+                        coverDataUrl(coverFile.readBytes())?.let { return it }
+                    }
+                }
+                val coverUrl = rec.optStr("coverUrl", "")
+                if (coverUrl.isNotBlank()) return fetchRemoteCover(coverUrl)
+            }
+            return null
+        }
+
+        // Marketplace entries: remote coverUrl first, bundled example assets as fallback
+        try {
+            val index = fetchMarketplaceIndex()
+            val entries = index.optJSONArray("entries")
+            if (entries != null) {
+                for (i in 0 until entries.length()) {
+                    val entry = entries.optJSONObject(i) ?: continue
+                    if (entry.optStr("id") != pluginId) continue
+                    val coverUrl = entry.optStr("coverUrl", "")
+                    if (coverUrl.isNotBlank()) {
+                        fetchRemoteCover(coverUrl)?.let { return it }
+                    }
+                    val bundledId = entry.optStr("bundledExampleId", "")
+                    val coverRel = entry.optStr("cover", "").ifBlank { "cover.webp" }
+                    if (bundledId.isNotBlank()) {
+                        val safeId = bundledId.replace(Regex("[^a-zA-Z0-9._-]"), "")
+                        val safeCover = coverRel.replace(Regex("[^a-zA-Z0-9._-]"), "")
+                        try {
+                            context.assets.open("examples/$safeId/$safeCover").use { stream ->
+                                coverDataUrl(stream.readBytes())?.let { return it }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                    return null
+                }
+            }
+        } catch (_: Exception) {}
+        // Installed plugin may carry the cover even when marketplace lookup fails
+        return null
+    }
+
     // ---------- lifecycle / config / proxy ----------
 
     fun setEnabled(pluginId: String, enabled: Boolean): JSONArray {
@@ -838,12 +1024,16 @@ class PluginStore(
                 put("enabled", enabled)
                 put("installSource", existing.optStr("installSource", "local"))
                 put("installedAt", existing.optLong("installedAt", System.currentTimeMillis()))
-                put("updatedAt", System.currentTimeMillis())
+                // Toggling enabled must not reshuffle the plugin list order.
+                put("updatedAt", prevMeta?.optLong("updatedAt", existing.optLong("updatedAt", System.currentTimeMillis()))
+                    ?: existing.optLong("updatedAt", System.currentTimeMillis()))
                 put("dirName", existing.optStr("dirName"))
                 val repo = existing.optStr("repo", "").ifBlank { prevMeta?.optStr("repo", "") ?: "" }
                 if (repo.isNotBlank()) put("repo", repo)
                 val hp = prevMeta?.optStr("homepage", "") ?: ""
                 if (hp.isNotBlank()) put("homepage", hp)
+                val coverUrl = prevMeta?.optStr("coverUrl", "") ?: ""
+                if (coverUrl.isNotBlank()) put("coverUrl", coverUrl)
             })
             writeMetaMap(metaMap)
         }

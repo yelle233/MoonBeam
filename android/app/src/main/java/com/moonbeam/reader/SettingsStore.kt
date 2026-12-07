@@ -155,6 +155,7 @@ class SettingsStore(context: Context, rootDir: File) {
             put("aiSearchModel", "")
             put("aiSearchExtraBody", "")
             put("fontSize", 16.5)
+            put("uiFontScale", 100)
             put("paperWidth", 760)
             put("paperMarginX", 18)
             put("pdfFitWidth", true)
@@ -277,6 +278,7 @@ class SettingsStore(context: Context, rootDir: File) {
             put("aiSearchApiKeyPreview", maskKey(aiSearchKey))
             put("aiSearchExtraBody", state.optStr("aiSearchExtraBody", ""))
             put("fontSize", state.optDouble("fontSize", 16.5))
+            put("uiFontScale", state.optInt("uiFontScale", 100).coerceIn(50, 200))
             put("paperWidth", state.optInt("paperWidth", 760))
             put("paperMarginX", state.optInt("paperMarginX", 18))
             put("pdfFitWidth", state.optBoolean("pdfFitWidth", true))
@@ -351,7 +353,7 @@ class SettingsStore(context: Context, rootDir: File) {
 
         val simpleKeys = listOf(
             "theme", "searchProvider", "searxngUrl", "aiSearchBaseUrl", "aiSearchModel",
-            "aiSearchExtraBody", "fontSize", "paperWidth", "paperMarginX", "pdfFitWidth",
+            "aiSearchExtraBody", "fontSize", "uiFontScale", "paperWidth", "paperMarginX", "pdfFitWidth",
             "readerFontFamily", "uiFontFamily", "accentColor", "paperBgPreset",
             "defaultMarkStyle", "temperature", "maxTokens", "pdfLayoutMode",
             "visionProviderId", "autoCheckUpdates", "ignoredUpdateVersion", "lastUpdateCheckAt",

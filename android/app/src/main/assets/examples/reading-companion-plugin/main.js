@@ -1,5 +1,7 @@
 module.exports = {
   async onload(ctx) {
+    let config = await ctx.storage.get()
+
     // 1. Custom popover action: summarize / extract flashcards from selected text via secure AI proxy
     ctx.registerPopoverAction({
       id: 'make-flashcard',
@@ -11,7 +13,7 @@ module.exports = {
           `请将以下阅读摘录提炼成一张简洁的中英对照记忆卡片（正面问题 + 背面核心解答 + 关键术语）：\n\n「${input.quote}」`,
           {
             systemPrompt: '你是月光插件提供的学习制卡助手，输出精炼清晰的 Markdown 卡片。',
-            useFastModel: true
+            useFastModel: config.useFastModel !== false
           }
         )
         if (!res.ok) {
@@ -75,6 +77,48 @@ module.exports = {
         }
         card.appendChild(btn)
         container.appendChild(card)
+      }
+    })
+
+    ctx.registerPanel({
+      id: 'flashcard-settings',
+      title: '制卡设置',
+      placement: 'settings',
+      render(container) {
+        const form = document.createElement('form')
+        form.className = 'mb-companion-panel-card'
+        const useFastModel = document.createElement('input')
+        useFastModel.type = 'checkbox'
+        useFastModel.checked = config.useFastModel !== false
+        const label = document.createElement('label')
+        label.append(useFastModel, ' 制卡时使用快速模型')
+
+        const save = document.createElement('button')
+        save.type = 'submit'
+        save.className = 'btn-secondary btn-sm'
+        save.textContent = '保存插件设置'
+        const status = document.createElement('p')
+        status.setAttribute('role', 'status')
+        form.append(label, save, status)
+        container.appendChild(form)
+
+        form.onsubmit = async (event) => {
+          event.preventDefault()
+          if (save.disabled) return
+          save.disabled = true
+          useFastModel.disabled = true
+          const next = { ...config, useFastModel: useFastModel.checked }
+          try {
+            await ctx.storage.set(next)
+            config = next
+            status.textContent = '已保存'
+          } catch {
+            status.textContent = '保存失败，请重试'
+          } finally {
+            save.disabled = false
+            useFastModel.disabled = false
+          }
+        }
       }
     })
 

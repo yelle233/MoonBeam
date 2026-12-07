@@ -124,6 +124,8 @@ interface MobileReaderProps {
   onQuickAppearance: (patch: Partial<AppSettingsUpdate>) => void
   onSwitchProvider: (providerId: string) => void
   onNotice: (msg: string) => void
+  availableUpdateVersion?: string | null
+  onOpenUpdateNotice?: () => void
 }
 
 function runLlmOnce(
@@ -233,9 +235,20 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   onExportNotes,
   onQuickAppearance,
   onSwitchProvider,
-  onNotice
+  onNotice,
+  availableUpdateVersion,
+  onOpenUpdateNotice
 }) => {
   useReadingHistory(doc.id)
+
+  const handleCreateSession = (): void => {
+    const active = chatSessions.find((sess) => sess.id === activeSessionId)
+    if (active && !active.archivedAt && chatMessages.length === 0) {
+      onNotice('当前已是空白会话')
+      return
+    }
+    onCreateSession()
+  }
 
   const [chromeVisible, setChromeVisible] = useState(true)
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null)
@@ -872,6 +885,17 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             <span className="m-reader-title">{doc.title}</span>
             <span className="m-reader-subtitle">{subtitleText}</span>
           </div>
+          {availableUpdateVersion && onOpenUpdateNotice && (
+            <button
+              type="button"
+              className="m-icon-btn m-update-dot-btn"
+              onClick={onOpenUpdateNotice}
+              aria-label={`发现新版本 v${availableUpdateVersion}`}
+            >
+              <span className="m-update-dot" aria-hidden="true" />
+              <Sparkles size={19} />
+            </button>
+          )}
           <button
             type="button"
             className={`m-icon-btn ${findOpen ? 'active' : ''}`}
@@ -1415,7 +1439,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 onClick={() => {
                   setSessionMenuId(null)
                   setConfirmDeleteSessionId(null)
-                  onCreateSession()
+                  handleCreateSession()
                 }}
               >
                 <Plus size={13} />

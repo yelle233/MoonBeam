@@ -818,58 +818,105 @@ class LlmClient(
     }
 
     /**
-     * App update check (#39): queries GitHub Releases for the latest version,
-     * preferring an .apk asset when present.
+     * Lightweight update check (#57): HEAD /releases/latest follows the redirect
+     * to /releases/tag/vX.Y.Z without burning any GitHub API quota; when a newer
+     * version is detected, release metadata comes from the published latest.json.
      */
     fun checkForUpdates(currentVersion: String): JSONObject {
         val checkedAt = System.currentTimeMillis()
+        val releasesUrl = "https://github.com/yelle233/MoonBeam/releases"
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL("https://api.github.com/repos/yelle233/MoonBeam/releases/latest").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
+            conn = (URL("$releasesUrl/latest").openConnection() as HttpURLConnection).apply {
+                requestMethod = "HEAD"
+                instanceFollowRedirects = true
                 connectTimeout = 8000
                 readTimeout = 8000
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "MoonBeam/$currentVersion")
+                setRequestProperty("User-Agent", "MoonBeam-Android/$currentVersion")
             }
-            if (conn.responseCode !in 200..299) {
+            val code = conn.responseCode
+            if (code == 403 || code == 429) {
                 return JSONObject().apply {
                     put("status", "error")
                     put("currentVersion", currentVersion)
+                    put("htmlUrl", releasesUrl)
                     put("checkedAt", checkedAt)
-                    put("error", "无法连接 GitHub Releases (${conn.responseCode})")
+                    put("error", "GitHub 访问受限（$code），请稍后再试")
                 }
             }
-            val rel = JSONObject(conn.inputStream.bufferedReader().readText())
-            val tag = rel.optNonNullString("tag_name").trim().removePrefix("v").removePrefix("V")
-            val htmlUrl = rel.optNonNullString("html_url").ifBlank { "https://github.com/yelle233/MoonBeam/releases" }
-            val releaseName = rel.optNonNullString("name")
-            val releaseNotes = rel.optNonNullString("body")
-            val publishedAt = rel.optNonNullString("published_at")
+            val finalUrl = conn.url?.toString() ?: ""
+            val prefix = "$releasesUrl/tag/"
+            val tag = if (finalUrl.startsWith(prefix)) finalUrl.substring(prefix.length) else ""
+            val match = Regex("^v?(\\d+\\.\\d+\\.\\d+)$").find(tag)
+            if (code !in 200..399 || match == null) {
+                return JSONObject().apply {
+                    put("status", "error")
+                    put("currentVersion", currentVersion)
+                    put("htmlUrl", releasesUrl)
+                    put("checkedAt", checkedAt)
+                    put("error", if (code in 200..399) "无法从最新稳定版发布页确认版本号。" else "无法连接 GitHub Releases ($code)")
+                }
+            }
+            val latestVersion = match.groupValues[1]
+            val htmlUrl = "$releasesUrl/tag/$tag"
+            if (compareSemver(latestVersion, currentVersion) <= 0) {
+                return JSONObject().apply {
+                    put("status", "up-to-date")
+                    put("currentVersion", currentVersion)
+                    put("latestVersion", latestVersion)
+                    put("releaseName", tag)
+                    put("releaseUrl", htmlUrl)
+                    put("htmlUrl", htmlUrl)
+                    put("checkedAt", checkedAt)
+                }
+            }
 
+            // Newer version found — enrich from published latest.json (best-effort;
+            // failure here must never hide the detected update!)
+            var releaseName = tag
+            var releaseNotes = ""
+            var publishedAt = ""
             var asset: Any = JSONObject.NULL
-            val assets = rel.optJSONArray("assets")
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val a = assets.optJSONObject(i) ?: continue
-                    val name = a.optNonNullString("name")
-                    val url = a.optNonNullString("browser_download_url")
-                    if (name.endsWith(".apk", ignoreCase = true) && url.startsWith("https://")) {
-                        asset = JSONObject().apply {
-                            put("name", name)
-                            put("url", url)
-                            put("size", a.optLong("size", 0L))
+            var metaConn: HttpURLConnection? = null
+            try {
+                metaConn = (URL("$releasesUrl/download/$tag/latest.json").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    setRequestProperty("User-Agent", "MoonBeam-Android/$currentVersion")
+                }
+                if (metaConn.responseCode in 200..299) {
+                    val meta = JSONObject(metaConn.inputStream.bufferedReader().readText())
+                    releaseName = meta.optNonNullString("name").ifBlank { releaseName }
+                    releaseNotes = meta.optNonNullString("body").ifBlank { meta.optNonNullString("notes") }
+                    publishedAt = meta.optNonNullString("published_at").ifBlank { meta.optNonNullString("publishedAt") }
+                    val metaAssets = meta.optJSONArray("assets")
+                    if (metaAssets != null) {
+                        for (i in 0 until metaAssets.length()) {
+                            val a = metaAssets.optJSONObject(i) ?: continue
+                            val name = a.optNonNullString("name")
+                            val url = a.optNonNullString("browser_download_url").ifBlank { a.optNonNullString("url") }
+                            if (name.endsWith(".apk", ignoreCase = true) && url.startsWith("https://")) {
+                                asset = JSONObject().apply {
+                                    put("name", name)
+                                    put("url", url)
+                                    put("size", a.optLong("size", 0L))
+                                }
+                                break
+                            }
                         }
-                        break
                     }
                 }
+            } catch (_: Exception) {
+                // keep the bare update detection result
+            } finally {
+                try { metaConn?.disconnect() } catch (_: Exception) {}
             }
 
-            val isNewer = tag.isNotEmpty() && compareSemver(tag, currentVersion) > 0
             JSONObject().apply {
-                put("status", if (isNewer) "update-available" else "up-to-date")
+                put("status", "update-available")
                 put("currentVersion", currentVersion)
-                put("latestVersion", tag)
+                put("latestVersion", latestVersion)
                 put("releaseName", releaseName)
                 put("releaseNotes", releaseNotes)
                 put("releaseUrl", htmlUrl)
@@ -882,8 +929,9 @@ class LlmClient(
             JSONObject().apply {
                 put("status", "error")
                 put("currentVersion", currentVersion)
+                put("htmlUrl", releasesUrl)
                 put("checkedAt", checkedAt)
-                put("error", e.message ?: "检查更新失败")
+                put("error", "无法连接到更新服务器：${e.message ?: "检查更新失败"}")
             }
         } finally {
             try { conn?.disconnect() } catch (_: Exception) {}
