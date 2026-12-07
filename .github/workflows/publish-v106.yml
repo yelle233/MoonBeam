@@ -1,0 +1,46 @@
+name: Publish Verified v1.0.6 Assets
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+
+      - name: Download run 47743329151 artifacts and replace v1.0.6 release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MOONBEAM_RELEASE_TAG: v1.0.6
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p raw ci-packages
+          gh run download 47743329151 -R "$GITHUB_REPOSITORY" --dir raw
+          for f in raw/*/*; do
+            base="$(basename "$f")"
+            clean="${base/-da24e4dfca6f/}"
+            cp "$f" "ci-packages/$clean"
+          done
+          ls -lh ci-packages/
+          node scripts/ci-packages.mjs verify
+
+          gh release upload "$MOONBEAM_RELEASE_TAG" ci-packages/* --clobber
+          gh release view "$MOONBEAM_RELEASE_TAG" --json tagName,name,body,assets \
+            | node scripts/ci-packages.mjs manifest > "$RUNNER_TEMP/latest.json"
+          gh release upload "$MOONBEAM_RELEASE_TAG" "$RUNNER_TEMP/latest.json" --clobber
+          gh release view "$MOONBEAM_RELEASE_TAG" --json isDraft,assets \
+            | node scripts/ci-packages.mjs verify-remote uploaded
+          gh release view "$MOONBEAM_RELEASE_TAG" --json assets --jq '.assets[] | "\(.name)\t\(.size)\t\(.state)\t\(.updatedAt)"'
