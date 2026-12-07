@@ -42,7 +42,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   const [docScope, setDocScope] = useState<'all' | 'recent' | 'favorites'>('all')
 
   if (activeDoc?.siteId) return <aside className={`drawer drawer-left ${open ? '' : 'collapsed'}`} inert={!open}>
-    {open && <SiteNavigation key={`${activeDoc.siteId}:${site?.revision}`} siteId={activeDoc.siteId}
+    {open && <SiteNavigation key={`${activeDoc.siteId}:${site?.revision}:${site?.readyCount === site?.pageCount}`} siteId={activeDoc.siteId}
       title={site?.title ?? '站点目录'} readyCount={site?.readyCount ?? 0}
       current={activeDoc.id} fragment={siteFragment} onOpen={onOpenPage} />}
   </aside>

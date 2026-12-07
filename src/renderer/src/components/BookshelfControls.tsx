@@ -267,7 +267,7 @@ export function BookshelfControls({
             ) : (
               <>
                 <p id="bookshelf-link-hint" aria-live="polite" aria-atomic="true" className={linkError ? 'shelf-add-error' : undefined}>
-                  {linkError || '支持 Sphinx 文档站，请粘贴首页网址。'}
+                  {linkError || '支持 Sphinx 和 Docusaurus，请粘贴文档首页网址。'}
                 </p>
                 <button type="submit" className="btn-primary btn-sm" disabled={!link.trim()}>添加到书架</button>
               </>

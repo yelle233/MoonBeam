@@ -624,7 +624,7 @@
   display: -webkit-box;
   min-width: 0;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   font-size: calc(clamp(15px, 1.75vw, 26px) * var(--ui-font-scale));
@@ -666,6 +666,8 @@
 .book-card-title {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
   gap: 5px;
   padding-right: 32px;
   font-size: calc(clamp(14px, 1.23vw, 19px) * var(--ui-font-scale));
@@ -683,6 +685,13 @@
   color: var(--text-secondary);
   font-size: calc(clamp(12px, 1.16vw, 17px) * var(--ui-font-scale));
   line-height: var(--book-card-caption-line);
+}
+
+.book-card-format {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .book-card-progress {

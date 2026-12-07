@@ -28,6 +28,7 @@ my-plugin/
 | `isDesktopOnly` | `boolean` | 否 | 为 `true` 时表示仅桌面端可用，移动端市场自动过滤/提示 |
 | `main` | `string` | 否 | 入口文件名，默认为 `main.js`（仅允许安全相对路径） |
 | `styles` | `string` | 否 | 样式文件名，如 `styles.css` |
+| `siteProfiles` | `string[]` | 否 | 文档站框架画像 JSON 路径列表（仅允许安全相对路径；非空时 `permissions` 必须包含 `sites:profile`） |
 | `permissions` | `string[]` | 是 | 插件声明的权限清单，见第 2 节 |
 | `homepage` | `string` | 否 | 主页或源码仓库 HTTPS 地址 |
 
@@ -50,6 +51,7 @@ MoonBeam 安装与加载插件时遵循**最小权限原则**：
 - `notes:export`：注册自定义笔记导出格式
 - `network:fetch`：通过宿主代理发送免 CORS HTTP/HTTPS 请求
 - `ai:chat`：通过宿主 AI 网关请求补全结果
+- `sites:profile`：挂载第三方文档站框架画像 JSON（内置仅原生维护 Sphinx 与 Docusaurus，其余框架通过该权限由插件声明式挂载）
 
 ---
 
@@ -99,6 +101,20 @@ module.exports = {
 - **`ctx.ai.complete(prompt, options?)`**（需 `ai:chat`）：`options = { systemPrompt?, useFastModel? }`，返回 `{ ok, text?, error? }`。
 - **`ctx.ui.showToast(msg)`**：弹出非阻塞状态提示。
 - **`ctx.utils.escapeHtml(text)`**：安全转义 HTML 文本。
+
+---
+
+## 3.3 文档站框架画像扩展（`sites:profile` + `siteProfiles`）
+
+MoonBeam 核心仅内置 **Sphinx** 与 **Docusaurus**。其他静态或前端文档框架（如 VitePress、MkDocs、GitBook 或自定义 SPA 文档站）应通过插件包以**纯声明式 JSON** 挂载：
+
+- 插件包仍必须包含合法 `main.js` 与 `manifest.json`（不得构造无脚本纯 JSON 包），但宿主解析文档站时**直接读取校验通过的画像 JSON，不依赖执行 `main.js`**。
+- 开启「安全模式」或停用插件后，第三方站点画像自动失效（内置 Sphinx/Docusaurus 保持可用）。
+- 画像 JSON 字段契约：
+  - `id`（必填，不能使用保留字 `sphinx` / `docusaurus`）、`name`（可选）、`marker`（必填 CSS 选择器，用于识别入口页）、`body`（必填正文容器选择器）、`remove`（可选剔除选择器）。
+  - `enum`（必填枚举方式）：`"sitemap"`（兼容 `<urlset>` 与 `<sitemapindex>`，可选 `pathPrefix` / `excludePrefixes`）、`"search-json"`（如 `path: "search/search_index.json"`、`itemsKey`、`locationKey` 读取纯 JSON 文档列表）、`"nav-links"`（从入口 `sidebar`/`tree` 链接枚举）或 `"render-links"`（结构期走沙箱浏览器后按链接枚举）。
+  - `tree` / `sidebar` / `next` / `title`（可选选择器，提取导航层级、下一页与标题）与 `scope`（可选 `{ meta?, langAttr? }` 版本/语言隔离字段）。
+  - `browser`（可选，默认 `"static"`）：`{ mode: "static" | "structure" | "auto" | "render", readySelector?, settleMs?, expandSelector? }`。`"structure"` 仅在入口缺少静态正文或枚举失败时开启一次无痕隔离沙箱探测；`"auto"` 对单页静态正文为空时启用单页沙箱渲染兜底；网络同源限制、私网黑洞拦截与 HTML 清洗均由宿主强制执行，画像无法放宽权限。
 
 ---
 

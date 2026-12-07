@@ -7,6 +7,7 @@ export type PluginPermission =
   | 'notes:export'
   | 'network:fetch'
   | 'ai:chat'
+  | 'sites:profile'
 
 export const PLUGIN_PERMISSION_META: Record<
   PluginPermission,
@@ -43,12 +44,52 @@ export const PLUGIN_PERMISSION_META: Record<
   'ai:chat': {
     label: 'AI 伴读能力调用（不含明文密钥）',
     description: '通过宿主安全网关发起问答补全，无法读取 API Key'
+  },
+  'sites:profile': {
+    label: '文档站框架画像扩展',
+    description: '挂载额外文档站框架的识别、枚举与正文提取规则（不含可执行脚本）'
   }
 }
 
 export const ALL_PLUGIN_PERMISSIONS = new Set<PluginPermission>(
   Object.keys(PLUGIN_PERMISSION_META) as PluginPermission[]
 )
+
+export type SiteProfileBrowserMode = 'static' | 'structure' | 'auto' | 'render'
+
+export interface SiteProfileBrowser {
+  mode: SiteProfileBrowserMode
+  readySelector?: string
+  settleMs?: number
+  expandSelector?: string
+}
+
+export interface SiteProfileEnum {
+  mode: 'sitemap' | 'search-json' | 'nav-links' | 'render-links'
+  path?: string
+  itemsKey?: string
+  locationKey?: string
+  pathPrefix?: string
+  excludePrefixes?: string[]
+}
+
+export interface SiteProfile {
+  id: string
+  name?: string
+  marker: string
+  body: string
+  remove?: string
+  tree?: string
+  sidebar?: string
+  next?: string
+  title?: string
+  scope?: {
+    meta?: string[]
+    langAttr?: boolean
+  }
+  enum: SiteProfileEnum
+  browser?: SiteProfileBrowser
+}
 
 export interface PluginManifest {
   id: string
@@ -60,6 +101,7 @@ export interface PluginManifest {
   isDesktopOnly?: boolean
   main?: string
   styles?: string
+  siteProfiles?: string[]
   permissions: PluginPermission[]
   homepage?: string
 }
@@ -166,6 +208,23 @@ export function validatePluginManifest(
     return { ok: false, error: 'manifest.styles 必须是安全的相对路径' }
   }
 
+  const siteProfiles: string[] = []
+  if (rec.siteProfiles !== undefined) {
+    if (!Array.isArray(rec.siteProfiles)) {
+      return { ok: false, error: 'manifest.siteProfiles 必须是相对路径数组' }
+    }
+    if (rec.siteProfiles.length > 16) {
+      return { ok: false, error: 'manifest.siteProfiles 最多包含 16 个画像文件' }
+    }
+    for (const item of rec.siteProfiles) {
+      if (typeof item !== 'string' || !isSafeRelativeAsset(item) || !/\.json$/i.test(item.trim())) {
+        return { ok: false, error: 'manifest.siteProfiles 只能包含安全的相对 .json 文件路径' }
+      }
+      const norm = item.trim().replace(/\\/g, '/')
+      if (!siteProfiles.includes(norm)) siteProfiles.push(norm)
+    }
+  }
+
   const rawPerms = Array.isArray(rec.permissions) ? rec.permissions : []
   const permissions: PluginPermission[] = []
   for (const p of rawPerms) {
@@ -175,6 +234,9 @@ export function validatePluginManifest(
     } else {
       return { ok: false, error: `未知或不受支持的权限声明: ${String(p)}` }
     }
+  }
+  if (siteProfiles.length > 0 && !permissions.includes('sites:profile')) {
+    return { ok: false, error: '声明 siteProfiles 时必须在 permissions 中包含 sites:profile' }
   }
 
   const homepage =
@@ -198,9 +260,149 @@ export function validatePluginManifest(
       isDesktopOnly: Boolean(rec.isDesktopOnly),
       main,
       ...(styles ? { styles } : {}),
+      ...(siteProfiles.length > 0 ? { siteProfiles } : {}),
       permissions,
       ...(homepage ? { homepage } : {})
     }
+  }
+}
+
+const RESERVED_SITE_PROFILES = new Set(['sphinx', 'docusaurus'])
+const VALID_ENUM_MODES = new Set(['sitemap', 'search-json', 'nav-links', 'render-links'])
+const VALID_BROWSER_MODES = new Set(['static', 'structure', 'auto', 'render'])
+
+function cleanSelector(raw: unknown, label: string, required = false): string | undefined {
+  if (raw === undefined) {
+    if (required) throw new Error(`站点画像缺少必填选择器：${label}`)
+    return undefined
+  }
+  if (typeof raw !== 'string') throw new Error(`站点画像选择器格式无效：${label}`)
+  const trimmed = raw.trim()
+  if (required && !trimmed) throw new Error(`站点画像选择器不能为空：${label}`)
+  if (trimmed.length > 512) throw new Error(`站点画像选择器过长：${label}`)
+  return trimmed || undefined
+}
+
+export function validateSiteProfile(
+  raw: unknown
+): { ok: true; profile: SiteProfile } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, error: '站点画像文件必须是合法 JSON 对象' }
+  }
+  const rec = raw as Record<string, unknown>
+  const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+  if (!SAFE_ID_RE.test(id)) {
+    return { ok: false, error: '站点画像 id 必须由 2-63 位小写字母、数字或 ._- 组成' }
+  }
+  if (RESERVED_SITE_PROFILES.has(id)) {
+    return { ok: false, error: `第三方插件不能使用内置保留画像 id：${id}` }
+  }
+  try {
+    const marker = cleanSelector(rec.marker, 'marker', true)!
+    const body = cleanSelector(rec.body, 'body', true)!
+    const remove = cleanSelector(rec.remove, 'remove')
+    const tree = cleanSelector(rec.tree, 'tree')
+    const sidebar = cleanSelector(rec.sidebar, 'sidebar')
+    const next = cleanSelector(rec.next, 'next')
+    const title = cleanSelector(rec.title, 'title')
+    const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim().slice(0, 80) : undefined
+
+    const rawEnum = rec.enum
+    if (!rawEnum || typeof rawEnum !== 'object') {
+      return { ok: false, error: '站点画像必须声明 enum 枚举规则对象' }
+    }
+    const enumRec = rawEnum as Record<string, unknown>
+    const enumMode = typeof enumRec.mode === 'string' ? enumRec.mode.trim() : ''
+    if (!VALID_ENUM_MODES.has(enumMode)) {
+      return { ok: false, error: `不支持的站点枚举模式：${String(enumRec.mode)}` }
+    }
+    const enumCfg: SiteProfileEnum = {
+      mode: enumMode as SiteProfileEnum['mode']
+    }
+    if (enumCfg.mode === 'search-json') {
+      const jsonPath = typeof enumRec.path === 'string' ? enumRec.path.trim() : ''
+      const itemsKey = typeof enumRec.itemsKey === 'string' ? enumRec.itemsKey.trim() : ''
+      const locationKey = typeof enumRec.locationKey === 'string' ? enumRec.locationKey.trim() : ''
+      if (!jsonPath || !isSafeRelativeAsset(jsonPath)) {
+        return { ok: false, error: 'search-json 枚举缺少合法的相对 path' }
+      }
+      if (!itemsKey || !locationKey) {
+        return { ok: false, error: 'search-json 枚举必须提供 itemsKey 与 locationKey' }
+      }
+      enumCfg.path = jsonPath
+      enumCfg.itemsKey = itemsKey
+      enumCfg.locationKey = locationKey
+    }
+    if (typeof enumRec.pathPrefix === 'string' && enumRec.pathPrefix.trim()) {
+      const p = enumRec.pathPrefix.trim()
+      if (!p.startsWith('/') || p.includes('..')) {
+        return { ok: false, error: 'enum.pathPrefix 必须是以 / 开头的安全路径前缀' }
+      }
+      enumCfg.pathPrefix = p
+    }
+    if (enumRec.excludePrefixes !== undefined) {
+      if (!Array.isArray(enumRec.excludePrefixes) || enumRec.excludePrefixes.some((p) => typeof p !== 'string' || p.includes('..'))) {
+        return { ok: false, error: 'enum.excludePrefixes 必须是安全字符串数组' }
+      }
+      enumCfg.excludePrefixes = enumRec.excludePrefixes.map((p) => p.trim()).filter(Boolean).slice(0, 32)
+    }
+
+    let scope: SiteProfile['scope']
+    if (rec.scope !== undefined) {
+      if (!rec.scope || typeof rec.scope !== 'object') {
+        return { ok: false, error: '站点画像 scope 必须是对象' }
+      }
+      const s = rec.scope as Record<string, unknown>
+      const meta = Array.isArray(s.meta)
+        ? s.meta.filter((m): m is string => typeof m === 'string' && /^[a-z0-9_.:-]+$/i.test(m.trim())).map((m) => m.trim()).slice(0, 8)
+        : undefined
+      scope = { ...(meta?.length ? { meta } : {}), ...(s.langAttr !== undefined ? { langAttr: Boolean(s.langAttr) } : {}) }
+    }
+
+    let browser: SiteProfileBrowser | undefined
+    if (rec.browser !== undefined) {
+      if (!rec.browser || typeof rec.browser !== 'object') {
+        return { ok: false, error: '站点画像 browser 必须是对象' }
+      }
+      const b = rec.browser as Record<string, unknown>
+      const bMode = typeof b.mode === 'string' ? b.mode.trim() : ''
+      if (!VALID_BROWSER_MODES.has(bMode)) {
+        return { ok: false, error: `不支持的 browser.mode：${String(b.mode)}` }
+      }
+      const readySelector = cleanSelector(b.readySelector, 'browser.readySelector')
+      const expandSelector = cleanSelector(b.expandSelector, 'browser.expandSelector')
+      const rawSettle = b.settleMs !== undefined ? Number(b.settleMs) : undefined
+      const settleMs =
+        rawSettle !== undefined && Number.isFinite(rawSettle)
+          ? Math.max(0, Math.min(5000, Math.round(rawSettle)))
+          : undefined
+      browser = {
+        mode: bMode as SiteProfileBrowserMode,
+        ...(readySelector ? { readySelector } : {}),
+        ...(expandSelector ? { expandSelector } : {}),
+        ...(settleMs !== undefined ? { settleMs } : {})
+      }
+    }
+
+    return {
+      ok: true,
+      profile: {
+        id,
+        ...(name ? { name } : {}),
+        marker,
+        body,
+        ...(remove ? { remove } : {}),
+        ...(tree ? { tree } : {}),
+        ...(sidebar ? { sidebar } : {}),
+        ...(next ? { next } : {}),
+        ...(title ? { title } : {}),
+        ...(scope ? { scope } : {}),
+        enum: enumCfg,
+        ...(browser ? { browser } : {})
+      }
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
   }
 }
 

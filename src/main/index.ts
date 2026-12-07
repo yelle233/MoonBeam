@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { getWindowBgColor } from '../shared/appearance'
 import type { CloseBehavior, PaperBgPreset } from '../shared/types'
 import { LibraryDatabase } from './db'
+import { SiteAssetCacheManager } from './sites/siteAssetCache'
 import { recoverSiteStages } from './sites/siteStage'
 import { importLocalFiles, registerIpcHandlers } from './ipc'
 import { LlmGateway } from './llm'
@@ -473,17 +474,37 @@ if (!gotLock) {
       callback((permission as string) === 'local-fonts')
     })
 
-    // Serve local capture PNGs & archived Markdown assets safely via moonbeam-asset://
-    protocol.handle('moonbeam-asset', (request) => {
+    let assetCache: SiteAssetCacheManager | null = null
+    app.on('before-quit', () => {
+      assetCache?.cancelAll()
+    })
+
+    // Serve local capture PNGs & archived Markdown/Site assets safely via moonbeam-asset://
+    protocol.handle('moonbeam-asset', async (request) => {
       try {
         const parsed = new URL(request.url)
-        const rel = decodeURIComponent(`${parsed.hostname}${parsed.pathname}`).replace(/^\/+/, '')
+        const rel = decodeURIComponent(`${parsed.hostname}${parsed.pathname}`).replace(/^\/+/, '').replace(/\\/g, '/')
         const abs = path.resolve(paths.rootDir, rel)
         if (!isAllowedMoonbeamAssetPath(abs, paths.capturesDir, paths.filesDir)) {
           return new Response('Forbidden', { status: 403 })
         }
+        const lazyMatch = /^files\/site-([^/]+)-assets\/([a-f0-9]+\.cache)$/.exec(rel)
+        if (lazyMatch && assetCache) {
+          const served = await assetCache.serveSiteAsset(lazyMatch[1], lazyMatch[2], abs)
+          if (!served) {
+            return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+          }
+          return new Response(new Uint8Array(served.bytes), {
+            status: 200,
+            headers: {
+              'Content-Type': served.mime,
+              'Cache-Control': 'public, max-age=31536000, immutable',
+              'X-Content-Type-Options': 'nosniff',
+            },
+          })
+        }
         if (!fs.existsSync(abs)) {
-          return new Response('Not Found', { status: 404 })
+          return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
         }
         return net.fetch(pathToFileURL(abs).toString())
       } catch {
@@ -494,6 +515,17 @@ if (!gotLock) {
     dbInstance = new LibraryDatabase(paths.dbPath, paths.rootDir)
     await recoverSiteStages(paths.rootDir, dbInstance)
     dbInstance.cleanupOrphanCaptures(0)
+    assetCache = new SiteAssetCacheManager(
+      dbInstance,
+      paths.rootDir,
+      url => session.defaultSession.resolveProxy(url),
+      siteId => {
+        const site = dbInstance?.listDocSites(siteId)[0]
+        if (site && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('site:progress', site)
+        }
+      },
+    )
     settingsInstance = new SettingsStore(paths.settingsPath)
     llmInstance = new LlmGateway(settingsInstance, paths.rootDir)
 
@@ -502,6 +534,7 @@ if (!gotLock) {
       paths,
       settingsStore: settingsInstance,
       llm: llmInstance,
+      assetCache,
       getMainWindow: () => mainWindow,
       onRendererReady: () => {
         rendererReady = true

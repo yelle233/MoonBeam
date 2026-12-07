@@ -1,3 +1,24 @@
+const IMAGE_MIMES = [
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/svg+xml",
+] as const;
+
+export function detectImageMime(bytes: Buffer): string | null {
+  for (const mime of IMAGE_MIMES) {
+    try {
+      imageExtension(mime, bytes);
+      return mime;
+    } catch {
+      // try next signature
+    }
+  }
+  return null;
+}
+
 // Badge endpoints often have no extension. Use the response type and signature,
 // never an external URL's filename, to choose the local image format.
 export function imageExtension(mime: string, bytes: Buffer): string {

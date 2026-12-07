@@ -1,0 +1,9 @@
+{
+  "id": "docusaurus",
+  "marker": "meta[name=generator][content^='Docusaurus'], meta[name='docsearch:docusaurus_tag'][content]",
+  "body": "article .theme-doc-markdown, [class*='generatedIndexPage'], main article",
+  "switcher": "nav .dropdown__link[href]",
+  "sidebar": ".theme-doc-sidebar-menu, aside nav.menu > ul.menu__list",
+  "next": "a.pagination-nav__link--next",
+  "remove": ".hash-link, .theme-edit-this-page, nav, aside, script, style, template, noscript, form, iframe, object, embed, svg, math"
+}

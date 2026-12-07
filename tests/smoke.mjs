@@ -2990,18 +2990,18 @@ test('Docsite: local Sphinx pages, images, notes and calendar targets survive re
   let db
   try {
     const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
-    const { importSphinxSite } = await server.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { importDocSite } = await server.ssrLoadModule('/src/main/sites/docSite.ts')
     const { localSiteSource } = await server.ssrLoadModule('/src/main/sites/siteSource.ts')
     db = new LibraryDatabase(database, archive)
     // Exercise a failed initial import, followed by a successful retry with the same page IDs.
     const img = path.join(source, '_images/diagram.svg')
     fs.renameSync(img, img + '.saved')
-    await assert.rejects(importSphinxSite(await localSiteSource(source), archive, db), /diagram\.svg/)
+    await assert.rejects(importDocSite(await localSiteSource(source), archive, db), /diagram\.svg/)
     const [pending] = db.listDocSites()
     const reserved = db.listSitePages(pending.id).map(page => page.id)
     assert.equal(pending.readyCount, 0)
     fs.renameSync(img + '.saved', img)
-    const id = await importSphinxSite(await localSiteSource(source), archive, db)
+    const id = await importDocSite(await localSiteSource(source), archive, db)
     const pages = db.listSitePages(id)
     assert.deepEqual(pages.map(page => page.id), reserved)
     assert.equal(db.listDocSites()[0].readyCount, 2)
@@ -3040,18 +3040,18 @@ test('Docsite: incremental sync publishes the whole batch or discards it, preser
   let db, reader
   try {
     const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
-    const { importSphinxSite, resyncSphinxSite } = await server.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { importDocSite, resyncDocSite } = await server.ssrLoadModule('/src/main/sites/docSite.ts')
     const { localSiteSource } = await server.ssrLoadModule('/src/main/sites/siteSource.ts')
     db = new LibraryDatabase(database, archive)
     reader = new LibraryDatabase(database, archive)
-    const id = await importSphinxSite(await localSiteSource(root), archive, db)
+    const id = await importDocSite(await localSiteSource(root), archive, db)
     const [a, b] = reader.listSitePages(id)
     const html = page => fs.readFileSync(path.join(archive, reader.getDocument(page.id).filePath), 'utf8')
     const assets = text => /src="moonbeam-asset:\/\/(files\/[^\"]+)"/.exec(text)[1]
     const files = () => fs.readdirSync(path.join(archive, 'files'), { recursive: true }).filter(name => fs.statSync(path.join(archive, 'files', name)).isFile()).sort()
     const snapshot = () => ({ site: reader.listDocSites(), nav: reader.listSitePages(id), files: files(), a: html(a), b: html(b), chunks: [reader.getChunks(a.id), reader.getChunks(b.id)] })
     const old = snapshot(), oldImage = fs.readFileSync(path.join(archive, assets(old.a)))
-    const sync = (options = {}) => resyncSphinxSite(id, archive, db, options)
+    const sync = (options = {}) => resyncDocSite(id, archive, db, options)
     fs.appendFileSync(image, '\n<!-- edited -->') // A's HTML did not change; it still depends on this image.
     fs.writeFileSync(guide, '<html><body>missing main</body></html>')
     let note
@@ -3093,12 +3093,12 @@ test('Docsite: restart cleans promoted files according to the committed revision
   let db
   try {
     const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
-    const { importSphinxSite } = await server.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { importDocSite } = await server.ssrLoadModule('/src/main/sites/docSite.ts')
     const { localSiteSource } = await server.ssrLoadModule('/src/main/sites/siteSource.ts')
     const { startSiteStage, recoverSiteStages } = await server.ssrLoadModule('/src/main/sites/siteStage.ts')
     const dbPath = path.join(root, 'library.db')
     db = new LibraryDatabase(dbPath, root)
-    const id = await importSphinxSite(await localSiteSource(path.resolve('tests/fixtures/sphinx')), root, db)
+    const id = await importDocSite(await localSiteSource(path.resolve('tests/fixtures/sphinx')), root, db)
     const page = db.siteSnapshot(id).pages.find(p => p.path === 'index.html')
     const newPath = `files/${page.id}-new.html`, changed = { id: page.id, path: page.path, order: page.order, title: page.title,
       inputs: JSON.parse(page.inputs), content: { filePath: newPath, hash: 'new' } }
@@ -3150,7 +3150,7 @@ test('Docsite: URL and directory sources produce the same offline links, navigat
   let db
   try {
     const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
-    const { importSphinxSite, resyncSphinxSite } = await server.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { importDocSite, resyncDocSite } = await server.ssrLoadModule('/src/main/sites/docSite.ts')
     const { localSiteSource, httpSiteSource } = await server.ssrLoadModule('/src/main/sites/siteSource.ts')
     db = new LibraryDatabase(path.join(temp, 'library.db'), temp)
     const remote = httpSiteSource('http://docs.example/v1/index.html#start')
@@ -3159,9 +3159,9 @@ test('Docsite: URL and directory sources produce the same offline links, navigat
     assert.equal(remote.resolve('index.html', '/v1/guide/').relative, 'guide/index.html')
     await assert.rejects(remote.read('redirect'), /范围/)
     await assert.rejects(httpSiteSource('http://127.0.0.1/').read('index.html'), /公网/)
-    const localId = await importSphinxSite(await localSiteSource(source), temp, db)
+    const localId = await importDocSite(await localSiteSource(source), temp, db)
     const activity = []
-    const remoteId = await importSphinxSite(remote, temp, db, undefined, event => activity.push(event))
+    const remoteId = await importDocSite(remote, temp, db, undefined, event => activity.push(event))
     // The homepage links to api.html; guide has the alternate directory layout.
     assert.deepEqual(requests.filter(([method]) => method === 'HEAD').map(([, p]) => p), ['guide.html', 'guide/index.html'])
     assert.deepEqual(activity.slice(0, 2).map(e => e.phase), ['home', 'index'])
@@ -3193,25 +3193,25 @@ test('Docsite: URL and directory sources produce the same offline links, navigat
     assert.deepEqual(oldTree, db.siteNavEntries(localId))
     const neighbors = db.siteNeighbors(guidePage.id)
     assert.equal(neighbors.previous.id, home.id); assert.equal(neighbors.next.id, api.id)
-    await resyncSphinxSite(remoteId, temp, db); assert.ok(conditional > 0); assert.equal(db.siteSnapshot(remoteId).revision, 0)
+    await resyncDocSite(remoteId, temp, db); assert.ok(conditional > 0); assert.equal(db.siteSnapshot(remoteId).revision, 0)
     // Only the menu label changes; stored article, page IDs, reading order and chunks must not.
     const chunksBefore = db.getChunks(home.id)
     fs.writeFileSync(index, fs.readFileSync(index, 'utf8').replace('Other options', 'More install options'))
-    await resyncSphinxSite(remoteId, temp, db)
+    await resyncDocSite(remoteId, temp, db)
     assert.equal(db.siteSnapshot(remoteId).revision, 1); assert.deepEqual(db.getChunks(home.id), chunksBefore)
     assert.deepEqual(snapshot(remoteId), before); assert.equal(db.siteNavChildren(remoteId, roots[1].key)[0].title,'More install options')
     assert.deepEqual(db.siteNeighbors(guidePage.id),neighbors)
     const publishedTree = db.siteNavEntries(remoteId)
     fs.writeFileSync(index, fs.readFileSync(index,'utf8').replace('More install options', 'New group'))
     fs.appendFileSync(path.join(source, '_images/diagram.svg'), ' ')
-    await assert.rejects(resyncSphinxSite(remoteId, temp, db, { onPrepared() { fail = 'api.html' } }), /503/)
+    await assert.rejects(resyncDocSite(remoteId, temp, db, { onPrepared() { fail = 'api.html' } }), /503/)
     assert.deepEqual(db.siteNavEntries(remoteId),publishedTree); assert.deepEqual(snapshot(remoteId), before)
     assert.equal(db.siteSnapshot(remoteId).revision, 1)
     fail = null
     const cancel = new AbortController()
-    await assert.rejects(resyncSphinxSite(remoteId,temp,db,{ signal:cancel.signal, onPrepared() { cancel.abort() } }), /abort|取消/i)
+    await assert.rejects(resyncDocSite(remoteId,temp,db,{ signal:cancel.signal, onPrepared() { cancel.abort() } }), /abort|取消/i)
     assert.deepEqual(db.siteNavEntries(remoteId),publishedTree)
-    await resyncSphinxSite(remoteId, temp, db); assert.equal(db.siteSnapshot(remoteId).revision, 2)
+    await resyncDocSite(remoteId, temp, db); assert.equal(db.siteSnapshot(remoteId).revision, 2)
     assert.equal(db.siteNavChildren(remoteId, roots[1].key)[0].title,'New group')
     assert.notEqual(snapshot(remoteId)[0][1], before[0][1]); assert.ok(requests.some(([method,p]) => method === 'GET' && p === '_images/diagram.svg'))
   } finally { db?.close(); await server.close(); fs.rmSync(temp, { recursive: true, force: true }) }
@@ -3286,7 +3286,7 @@ test('Docsite: URL import overlaps pages and shared images, drains failures and 
   try {
     const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
     const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
-    const { importSphinxSite } = await vite.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { importDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
     db = new LibraryDatabase(path.join(root, 'library.db'), root)
     const source = httpSiteSource('https://docs.example/v1/'), calls = []
     let fail = true, active = 0, peak = 0
@@ -3308,12 +3308,12 @@ test('Docsite: URL import overlaps pages and shared images, drains failures and 
         return { bytes: Buffer.from(bytes), stamp: 'v1' }
       } finally { active-- }
     }
-    await assert.rejects(importSphinxSite(source, root, db), /broken page a/)
+    await assert.rejects(importDocSite(source, root, db), /broken page a/)
     const [site] = db.listDocSites()
     assert.deepEqual(db.listSitePages(site.id).map(p => p.ready), [true, false, false])
     assert.equal(active, 0)
     fail = false; calls.length = 0; peak = 0
-    assert.equal(await importSphinxSite(source, root, db), site.id)
+    assert.equal(await importDocSite(source, root, db), site.id)
     assert.equal(db.listDocSites()[0].readyCount, 3)
     assert.equal(peak, 2, 'both unique image reads may run together')
     for (const image of ['shared.png','other.png']) assert.equal(calls.filter(p => p === image).length, 1)
@@ -3435,14 +3435,14 @@ test('Docsite: external badges are local images; resync repairs old snapshots an
   try {
     const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
     const { localSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
-    const { importSphinxSite, resyncSphinxSite } = await vite.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
     db = new LibraryDatabase(database, root)
     const oldSource = await localSiteSource(source); oldSource.externalImages.resolve = () => null
-    const id = await importSphinxSite(oldSource, root, db), page = db.listSitePages(id).find(p => p.path === 'guide/index.html')
+    const id = await importDocSite(oldSource, root, db), page = db.listSitePages(id).find(p => p.path === 'guide/index.html')
     const read = () => parseHTML(fs.readFileSync(path.join(root, db.getDocument(page.id).filePath), 'utf8')).document
     // A pre-fix page has a current source stamp, but no recorded external image dependencies or policy marker.
     const raw = new DatabaseSync(database); raw.prepare("UPDATE documents SET site_inputs = json_remove(site_inputs, '$.imagesComplete') WHERE id = ?").run(page.id); raw.close()
-    const sync = () => resyncSphinxSite(id, root, db, { resolveProxy })
+    const sync = () => resyncDocSite(id, root, db, { resolveProxy })
     await sync(); assert.deepEqual(calls, [badge, ci]); assert.deepEqual(routes, calls)
     const links = read(), imgs = [...links.querySelectorAll('img')]; assert.equal(imgs.length, 2)
     assert.equal(imgs[0].parentElement.getAttribute('href'), 'https://docs.example/ros'); assert.equal(imgs[1].getAttribute('src'), imgs[0].getAttribute('src'))
@@ -3493,9 +3493,9 @@ test('Docsite shelf: personal metadata survives resync and restart; deletion rem
   try {
     const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
     const { localSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
-    const { importSphinxSite, resyncSphinxSite } = await vite.ssrLoadModule('/src/main/sites/sphinxSite.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
     db = new LibraryDatabase(database,archive)
-    const id = await importSphinxSite(await localSiteSource(source),archive,db), [home,guide] = db.listSitePages(id)
+    const id = await importDocSite(await localSiteSource(source),archive,db), [home,guide] = db.listSitePages(id)
     const site = () => db.listDocSites(id)[0]
     assert.equal(site().openPageId,home.id); assert.equal(site().lastOpenedAt,null)
     db.markDocumentOpened(guide.id); db.updateScrollPos(guide.id,200,undefined,100)
@@ -3504,7 +3504,7 @@ test('Docsite shelf: personal metadata survives resync and restart; deletion rem
     db.resetDocumentCover(id,'site'); assert.equal(db.readDocumentCover(id,cover,'site'),null)
     cover = db.setDocumentCover(id,png,'site')
     const index = path.join(source,'index.html'); fs.writeFileSync(index,fs.readFileSync(index,'utf8').replace('<title>离线手册','<title>新版本官方手册'))
-    await resyncSphinxSite(id,archive,db); db.close(); db = new LibraryDatabase(database,archive)
+    await resyncDocSite(id,archive,db); db.close(); db = new LibraryDatabase(database,archive)
     assert.equal(db.siteSnapshot(id).title,'新版本官方手册'); assert.equal(site().title,'我的导航手册'); assert.equal(site().isFavorite,true)
     assert.equal(site().coverId,cover); assert.deepEqual(db.readDocumentCover(id,cover,'site'),png)
     assert.equal(site().openPageId,guide.id); assert.equal(site().readPages,1); assert.equal(site().lastOpenedAt,db.getDocument(guide.id).lastOpenedAt)
@@ -3513,7 +3513,7 @@ test('Docsite shelf: personal metadata survives resync and restart; deletion rem
     db.createNote({docId:other.id,imagePath:'captures/shared.png',contentMd:'保留'}); db.createNote({docId:guide.id,imagePath:'captures/shared.png',contentMd:'站内笔记'})
     db.addChatMessage({sessionId:db.createChatSession(home.id).id,role:'user',content:'q',imagePath:'captures/private.png'})
     fs.unlinkSync(path.join(source,'guide/index.html')); fs.writeFileSync(path.join(source,'searchindex.js'),'Search.setIndex({"docnames":["index"]})')
-    await resyncSphinxSite(id,archive,db); assert.equal(site().openPageId,home.id); assert.equal(db.getDocument(guide.id).sourceRemoved,true)
+    await resyncDocSite(id,archive,db); assert.equal(site().openPageId,home.id); assert.equal(db.getDocument(guide.id).sourceRemoved,true)
     assert.deepEqual({...db.getSiteDeleteSummary(id)}, {pages:2,notes:1,sessions:1})
     const stored = db.siteSnapshot(id).pages.map(p=>p.filePath); db.deleteSite(id)
     assert.deepEqual(db.listDocSites(),[]); assert.deepEqual(db.listNotes(guide.id),[]); assert.equal(db.getChunks(home.id).length,0)
@@ -3522,4 +3522,1033 @@ test('Docsite shelf: personal metadata survives resync and restart; deletion rem
     for (const rel of ['files/other.md','captures/shared.png']) assert.ok(fs.existsSync(path.join(archive,rel)),rel)
     assert.ok(fs.existsSync(index)); assert.equal(db.listNotes(other.id).length,1)
   } finally { db?.close(); await vite.close(); fs.rmSync(temp,{recursive:true,force:true}) }
+})
+
+test('Docsite: Docusaurus sitemap and page metadata isolate the same snapshot locally and over HTTP', async t => {
+  const vite = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true } })
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-docusaurus-'))
+  const build = path.join(temp, 'build'), mount = '/docs/latest/'
+  fs.mkdirSync(path.join(build, 'api'), { recursive: true }); fs.mkdirSync(path.join(temp, 'files'))
+  const base = 'https://example.com', canonical = base + mount
+  const page = (title, locale = 'en', version = 'current') => `<html lang="${locale}"><head><title>${title}</title>
+    <meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="${locale}">
+    <meta name="docusaurus_tag" content="docs-default-${version}"><meta name="docusaurus_version" content="${version}">
+    <link rel="canonical" href="${canonical}"></head><body><article><div class="theme-doc-markdown"><h1>${title}</h1>
+    <p><a href="${mount}api/app#usage">API</a></p></div></article></body></html>`
+  const files = { 'index.html': page('Docs'), 'api/app.html': page('App'), 'zh/index.html': page('中文', 'zh'), 'old.html': page('Old', 'en', 'v1') }
+  const sitemap = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[canonical, canonical+'api/app', canonical+'zh/', canonical+'old', base+'/blog', base+'/zh'+mount, 'https://other.example/docs/latest/trap'].map(url => `<url><loc>${url}</loc></url>`).join('')}</urlset>`
+  for (const [file, html] of Object.entries({ ...files, 'sitemap.xml': sitemap })) {
+    fs.mkdirSync(path.dirname(path.join(build, file)), { recursive: true }); fs.writeFileSync(path.join(build, file), html)
+  }
+  const https = (await import('node:https')).default, { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const urls = []
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    assert.equal(url.origin, 'https://www.example.com'); assert.equal(opts.method, 'GET'); urls.push(url.pathname)
+    const relative = url.pathname.slice(mount.length), key = relative.endsWith('/') ? relative+'index.html' : relative+'.html'
+    const html = url.pathname === '/sitemap.xml' ? sitemap : url.pathname.startsWith(mount) ? files[relative] ?? files[key] : undefined
+    const redirected = url.pathname === '/docs/sitemap.xml'
+    const req = new EventEmitter(); req.end = () => respond(Object.assign(Readable.from(html ? [Buffer.from(html)] : []), {
+      statusCode: redirected ? 307 : html ? 200 : 404, headers: redirected ? { location: mount+'sitemap.xml' } : {}
+    })); return req
+  })
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    const { httpSiteSource, localSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    db = new LibraryDatabase(path.join(temp, 'library.db'), temp)
+    for (const source of [await localSiteSource(build), httpSiteSource('https://www.example.com'+mount)]) {
+      if (source.root.startsWith('https:')) files['api/app.html'] = files['api/app.html'].replace('</p>', '<img src="../images/missing.png" alt="Diagram"></p>')
+      const id = await importDocSite(source, temp, db), [home, app] = db.listSitePages(id)
+      assert.deepEqual(db.listSitePages(id).map(p => p.path), ['index.html', 'api/app'])
+      const [homeNode, apiGroup] = db.siteNavChildren(id, null)
+      assert.equal(homeNode.docId, home.id); assert.equal(apiGroup.title, 'api')
+      assert.deepEqual(db.siteNavChildren(id, apiGroup.key).map(n => n.docId), [app.id])
+      assert.ok(fs.readFileSync(path.join(temp, db.getDocument(home.id).filePath), 'utf8').includes(`moonbeam-doc://${app.id}#site-anchor-usage`))
+      if (source.root.startsWith('https:')) {
+        assert.deepEqual(urls.filter(u => u.endsWith('sitemap.xml')), [mount+'sitemap.xml', '/docs/sitemap.xml', '/sitemap.xml'])
+        assert.deepEqual(urls.filter(u => !u.endsWith('sitemap.xml')).sort(), ['api/app','images/missing.png','index.html','old','zh/'].map(p => mount+p).sort())
+        const archived = fs.readFileSync(path.join(temp, db.getDocument(app.id).filePath), 'utf8')
+        assert.ok(archived.includes('Diagram')); assert.ok(!archived.includes('<img'))
+        assert.equal(JSON.parse(db.siteSnapshot(id).pages.find(p => p.id === app.id).inputs).imagesComplete, false)
+      }
+      await resyncDocSite(id, temp, db); assert.equal(db.siteSnapshot(id).revision, 0)
+      if (source.root === build) continue
+      files['api/app.html'] = page('API 中文', 'zh'); files['old.html'] = '<html>Service unavailable</html>'
+      await assert.rejects(resyncDocSite(id, temp, db), /无法确认/)
+      assert.equal(db.siteSnapshot(id).revision, 0); assert.ok(db.getDocument(app.id))
+      files['old.html'] = page('New page'); await resyncDocSite(id, temp, db)
+      assert.deepEqual(db.listSitePages(id).map(p => p.path), ['index.html', 'old'])
+      files['api/app.html'] = page('Back'); await resyncDocSite(id, temp, db)
+      assert.equal(db.getDocument(app.id).title, 'Back')
+      files['index.html'] = page('Other version', 'en', 'v2')
+      await assert.rejects(resyncDocSite(id, temp, db), /首页的语言、版本/)
+    }
+  } finally { db?.close(); await vite.close(); fs.rmSync(temp, { recursive: true, force: true }) }
+})
+
+test('Docsite: merge collapsed Docusaurus sidebars on resume and publish menu-only updates atomically', async () => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-doc-sidebar-')), build = path.join(root, 'build')
+  fs.mkdirSync(build); fs.mkdirSync(path.join(root, 'files'))
+  const canonical = 'https://example.org/docs/'
+  const paths = ['', 'model', 'api/app', 'api/browser', 'es', 'extra/faq']
+  const link = (title, route) => `<li><a class="menu__link" href="${canonical}${route}">${title}</a></li>`
+  function category(title, children, route = null) {
+    const attr = route === null ? `role="button" href="${canonical}"` : `href="${canonical}${route}"`
+    return `<li class="theme-doc-sidebar-item-category"><div><a class="menu__link menu__link--sublist" ${attr}><span>${title}</span></a></div>${children ? `<ul>${children}</ul>` : ''}</li>`
+  }
+  function write(route, label = 'Application') {
+    const file = path.join(build, route ? route+'.html' : 'index.html')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const guide = route === '' ? link('Intro','') : route === 'model' ? link('Intro','') + link('Process model','model') : ''
+    const api = route.startsWith('api/') ? category('Modules', link(label,'api/app') + link('Browser','api/browser') + link('Fragment','api/app#ready')) : ''
+    const menu = category('Guide',guide) + category('API',api,'api/app') + category('Other language',link('Spanish','es'))
+    fs.writeFileSync(file, `<html lang="${route === 'es' ? 'es' : 'en'}"><head><meta name="generator" content="Docusaurus"><meta name="docusaurus_tag" content="docs-default-current"><link rel="canonical" href="${canonical}"></head>
+      <body><nav><a href="/blog">Blog</a></nav><aside><ul class="theme-doc-sidebar-menu">${route === 'es' ? link('Foreign sidebar','') : menu}</ul></aside><article><div class="theme-doc-markdown"><h1>${route || 'Introduction'}</h1><p>Body</p></div></article></body></html>`)
+  }
+  fs.writeFileSync(path.join(build, 'sitemap.xml'), `<urlset>${paths.map(p => `<url><loc>${canonical}${p}</loc></url>`).join('')}</urlset>`)
+  paths.filter(p => p !== 'api/browser').forEach(p => write(p))
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { localSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    db = new LibraryDatabase(path.join(root,'library.db'), root)
+    const source = await localSiteSource(build)
+    await assert.rejects(importDocSite(source,root,db), /ENOENT/)
+    const [partial] = db.listDocSites(); assert.equal(partial.readyCount, 3)
+    write('api/browser')
+    const id = await importDocSite(source,root,db); assert.equal(id,partial.id)
+    const children = parent => db.siteNavChildren(id,parent), labels = parent => children(parent).map(n => n.title)
+    assert.deepEqual(labels(null), ['Guide','API','extra'])
+    const [guide, api, extra] = children(null)
+    assert.equal(guide.docId,null); assert.deepEqual(labels(guide.key), ['Intro','Process model'])
+    assert.equal(db.getDocument(api.docId).title,'api/app'); assert.deepEqual(labels(api.key), ['Modules'])
+    assert.deepEqual(labels(extra.key), ['extra/faq'])
+    const [modules] = children(api.key); assert.deepEqual(labels(modules.key), ['Application','Browser','Fragment'])
+    const [app,,fragment] = children(modules.key); assert.equal(fragment.docId,app.docId); assert.equal(fragment.fragment,'ready')
+    assert.deepEqual(db.siteNavTrail(id,app.docId,'ready'),[api.key,modules.key,fragment.key])
+    const archived = db.getDocument(app.docId).filePath
+    const before = db.siteNavEntries(id)
+    await resyncDocSite(id,root,db); assert.equal(db.siteSnapshot(id).revision,0)
+    write('api/app','App module'); write('api/browser','App module')
+    fs.writeFileSync(path.join(build,'extra/faq.html'), '<html>Bad gateway</html>')
+    await assert.rejects(resyncDocSite(id,root,db),/无法确认/)
+    assert.deepEqual(db.siteNavEntries(id),before); assert.equal(db.siteSnapshot(id).revision,0)
+    write('extra/faq'); await resyncDocSite(id,root,db)
+    assert.deepEqual(labels(modules.key), ['App module','Browser','Fragment']); assert.deepEqual(labels(guide.key), ['Intro','Process model'])
+    assert.equal(db.getDocument(app.docId).filePath,archived); assert.equal(db.siteSnapshot(id).revision,1)
+  } finally { db?.close(); await vite.close(); fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('Docsite: Docusaurus subpage entry widens to mount root, isolates switchers, keeps entry navigable, and retries resets', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-doc-rebase-'))
+  fs.mkdirSync(path.join(root, 'files'))
+  const https = (await import('node:https')).default
+  const { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>')
+  const docPage = ({ title, tag = 'docs-default-0.88', version = '0.88', next = '', extra = '' }) => `<html><head><title>${title}</title>
+    <meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en">
+    <meta name="docusaurus_tag" content="${tag}"><meta name="docusaurus_version" content="${version}">
+    <link rel="canonical" href="https://example.org/docs/getting-started"></head><body>
+    <nav class="navbar"><div class="dropdown"><ul class="dropdown__menu">
+      <li><a class="dropdown__link dropdown__link--active" href="/docs/getting-started">Guides</a></li>
+      <li><a class="dropdown__link" href="/docs/components">Components</a></li>
+      <li><a class="dropdown__link" href="/architecture/overview">Architecture</a></li>
+    </ul></div></nav>
+    <nav class="secondaryNav_test"><div class="dropdown"><ul class="dropdown__menu">
+      <li><a class="dropdown__link" href="/docs/next/getting-started">Next</a></li>
+      <li><a class="dropdown__link dropdown__link--active" href="/docs/getting-started">0.88</a></li>
+      <li><a class="dropdown__link" href="/docs/0.87/getting-started">0.87</a></li>
+    </ul></div></nav>
+    <aside><ul class="theme-doc-sidebar-menu">
+      <li><a class="menu__link" href="/docs/getting-started">Introduction</a></li>
+      <li><a class="menu__link" href="/docs/components">Components</a></li>
+    </ul></aside>
+    <article><div class="theme-doc-markdown"><h1>${title}</h1>${extra}</div></article>
+    ${next ? `<a class="pagination-nav__link--next" href="${next}">Next</a>` : ''}
+    </body></html>`
+  const responses = new Map([
+    ['/sitemap.xml', { type: 'text/xml', body: `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[
+      '/docs/getting-started', '/docs/components', '/docs/0.87/getting-started', '/docs/0.87/other', '/docs/next/getting-started', '/architecture/overview'
+    ].map(p => `<url><loc>https://example.org${p}</loc></url>`).join('')}</urlset>` }],
+    ['/docs/getting-started', { type: 'text/html', etag: '"gs-v1"', body: docPage({
+      title: 'Introduction', next: '/docs/components',
+      extra: '<p><img src="/docs/assets/arch.svg" alt="Arch"><a href="/docs/0.87/getting-started">Legacy</a></p>'
+    }) }],
+    ['/docs/components', { type: 'text/html', etag: '"comp-v1"', body: docPage({ title: 'Components', extra: '<p>Built-ins</p>' }) }],
+    ['/architecture/overview', { type: 'text/html', etag: '"arch-v1"', body: docPage({ title: 'Arch', tag: 'docs-architecture-current', version: 'current' }) }],
+    ['/docs/assets/arch.svg', { type: 'image/svg+xml', etag: '"svg-v1"', body: svgBytes }],
+  ])
+  const calls = []
+  let failOnce = true
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    calls.push(url.pathname)
+    const req = new EventEmitter()
+    req.end = () => {
+      if (url.pathname === '/docs/components' && failOnce) {
+        failOnce = false
+        req.emit('error', Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }))
+        return
+      }
+      const entry = responses.get(url.pathname)
+      if (!entry) {
+        respond(Object.assign(Readable.from([]), { statusCode: 404, headers: {} }))
+        return
+      }
+      if (entry.etag && opts.headers['If-None-Match'] === entry.etag) {
+        respond(Object.assign(Readable.from([]), { statusCode: 304, headers: { etag: entry.etag } }))
+        return
+      }
+      respond(Object.assign(Readable.from([Buffer.from(entry.body)]), {
+        statusCode: 200,
+        headers: { 'content-type': entry.type, ...(entry.etag ? { etag: entry.etag } : {}) }
+      }))
+    }
+    return req
+  })
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const id = await importDocSite(httpSiteSource('https://example.org/docs/getting-started'), root, db)
+    assert.deepEqual(db.listSitePages(id).map(p => p.path), ['getting-started', 'components'])
+    assert.equal(calls.some(p => p.includes('/docs/0.87/') || p.includes('/docs/next/')), false)
+    assert.equal(calls.includes('/docs/'), false)
+    const [site] = db.listDocSites(id)
+    const [gs, comp] = db.listSitePages(id)
+    assert.equal(site.openPageId, gs.id)
+    assert.deepEqual({ ...db.siteNeighbors(gs.id).next }, { id: comp.id, title: 'Components' })
+    const archived = fs.readFileSync(path.join(root, db.getDocument(gs.id).filePath), 'utf8')
+    assert.match(archived, /src="moonbeam-asset:\/\/files\/site-[\w-]+-assets\/[\da-f]{64}\.svg"/)
+    assert.ok(archived.includes('href="https://example.org/docs/0.87/getting-started"'))
+    assert.ok(!archived.includes('moonbeam-doc://'))
+    await resyncDocSite(id, root, db)
+    assert.equal(db.siteSnapshot(id).revision, 0)
+  } finally { db?.close(); await vite.close(); fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('Docsite: Docusaurus landing discovery, multi-sidebar widening, origin/data images, reader block parity, and unsupported sites', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-doc-landing-'))
+  fs.mkdirSync(path.join(root, 'files'))
+  const { DOMParser, parseHTML } = await import('linkedom')
+  const prevDOMParser = globalThis.DOMParser
+  globalThis.DOMParser = class {
+    parseFromString(str, type) {
+      return type === 'text/html' && !/<body\b/i.test(str)
+        ? parseHTML(`<!doctype html><html><body>${str}</body></html>`).document
+        : new DOMParser().parseFromString(str, type)
+    }
+  }
+  const https = (await import('node:https')).default
+  const { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64')
+  const docHtml = (title, sidebar, body) => `<html><head><title>${title}</title>
+    <meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en">
+    <meta name="docusaurus_tag" content="docs-default-current"><meta name="docusaurus_version" content="current">
+    <link rel="canonical" href="https://docs.example/docs/dxl/intro"></head><body>
+    <nav class="navbar"><a href="/docs/dxl/intro">DXL</a><a href="/docs/systems/guide">Systems</a></nav>
+    <aside><ul class="theme-doc-sidebar-menu">${sidebar}</ul></aside>
+    <article><div class="theme-doc-markdown">${body}</div></article></body></html>`
+  const responses = new Map([
+    ['/sitemap.xml', { type: 'text/xml', body: `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[
+      '/', '/blog', '/docs/dxl/intro', '/docs/systems/guide'
+    ].map(p => `<url><loc>https://docs.example${p}</loc></url>`).join('')}</urlset>` }],
+    ['/', { type: 'text/html', etag: '"home-v1"', body: `<html><head><title>Portal</title>
+      <meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en">
+      <meta name="docusaurus_tag" content="default"></head><body>
+      <main><a href="/docs/dxl/intro">DXL Docs</a><a href="/docs/systems/guide">Systems</a><a href="/blog">Blog</a></main></body></html>` }],
+    ['/docs/dxl/intro', { type: 'text/html', etag: '"intro-v1"', body: docHtml(
+      'DXL Intro',
+      '<li><a class="menu__link" href="/docs/dxl/intro">Intro</a></li>',
+      `<h1 id="intro">Intro</h1><p>Lead <a href="/docs/systems/guide#spec">Spec</a></p>
+       <p><img src="/assets/images/diagram.png" alt="Diagram"><img src="data:image/png;base64,${png.toString('base64')}" alt="Inline"></p>
+       <h2>Details</h2><ul><li>One</li><li>Two</li></ul>`
+    ) }],
+    ['/docs/systems/guide', { type: 'text/html', etag: '"sys-v1"', body: docHtml(
+      'Systems Guide',
+      '<li><a class="menu__link" href="/docs/systems/guide">Guide</a></li>',
+      '<h1 id="spec">Guide</h1><p><img src="data:image/png;base64,AAAA" alt="BrokenInline"></p>'
+    ) }],
+    ['/assets/images/diagram.png', { type: 'image/png', etag: '"diag-v1"', body: png }],
+    ['/blog/only', { type: 'text/html', body: '<html><head><title>Blog</title><meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en"><meta name="docusaurus_tag" content="default"></head><body><main><a href="/blog/post">Post</a></main></body></html>' }],
+  ])
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    const req = new EventEmitter()
+    req.end = () => {
+      if (url.pathname === '/assets/images/redirect.png') {
+        respond(Object.assign(Readable.from([]), { statusCode: 302, headers: { location: 'https://evil.example/a.png' } }))
+        return
+      }
+      const entry = responses.get(url.pathname)
+      if (!entry) {
+        respond(Object.assign(Readable.from([]), { statusCode: 404, headers: {} }))
+        return
+      }
+      if (entry.etag && opts.headers['If-None-Match'] === entry.etag) {
+        respond(Object.assign(Readable.from([]), { statusCode: 304, headers: { etag: entry.etag } }))
+        return
+      }
+      respond(Object.assign(Readable.from([Buffer.from(entry.body)]), {
+        statusCode: 200,
+        headers: { 'content-type': entry.type, ...(entry.etag ? { etag: entry.etag } : {}) }
+      }))
+    }
+    return req
+  })
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    const { parseFlowDocument } = await vite.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const src = httpSiteSource('https://docs.example/')
+    assert.equal(src.externalImages.resolve('/assets/images/diagram.png'), null)
+    const subSrc = src.rebase('/docs/')
+    assert.equal(subSrc.originImages.resolve('dxl/intro', '/assets/images/diagram.png'), 'https://docs.example/assets/images/diagram.png')
+    await assert.rejects(subSrc.originImages.read('https://docs.example/assets/images/redirect.png'), /范围/)
+
+    const id = await importDocSite(src, root, db)
+    assert.deepEqual(db.listSitePages(id).map(p => p.path), ['dxl/intro', 'systems/guide'])
+    const [intro, guide] = db.listSitePages(id)
+    assert.equal(db.listDocSites(id)[0].openPageId, intro.id)
+    const introHtml = fs.readFileSync(path.join(root, db.getDocument(intro.id).filePath))
+    const introDom = new DOMParser().parseFromString(`<div>${introHtml.toString('utf8')}</div>`, 'text/html')
+    const archivedImgs = [...introDom.querySelectorAll('img')]
+    assert.equal(archivedImgs.length, 2)
+    for (const img of archivedImgs) {
+      const s = img.getAttribute('src')
+      assert.match(s, /^moonbeam-asset:\/\/files\/site-[\w-]+-assets\/[\da-f]{64}\.png$/)
+      assert.ok(fs.existsSync(path.join(root, s.slice('moonbeam-asset://'.length))))
+    }
+    assert.equal(JSON.parse(db.siteSnapshot(id).pages.find(p => p.id === intro.id).inputs).imagesComplete, true)
+    assert.equal(JSON.parse(db.siteSnapshot(id).pages.find(p => p.id === guide.id).inputs).imagesComplete, false)
+    assert.ok(fs.readFileSync(path.join(root, db.getDocument(guide.id).filePath), 'utf8').includes('BrokenInline'))
+
+    // Verify block indices & chunks match reader parseFlowDocument('html', ...)
+    const chunks = db.getChunks(intro.id)
+    const parsed = await parseFlowDocument('html', introHtml, { archivedChunks: chunks })
+    const domBlockIndices = [...introDom.querySelectorAll('[data-block-index]')].map(e => Number(e.getAttribute('data-block-index')))
+    assert.deepEqual(domBlockIndices, [0, 1, 2, 3, 4])
+    assert.equal(parsed.sections[0].minBlockIndex, 0)
+    assert.equal(parsed.sections.at(-1).maxBlockIndex, 4)
+    assert.deepEqual(parsed.toc.map(t => t.title), ['Intro', 'Details'])
+
+    // Resync with 304 keeps origin & data images without bumping revision
+    await resyncDocSite(id, root, db)
+    assert.equal(db.siteSnapshot(id).revision, 0)
+
+    // Unsupported Docusaurus blog-only site with no docs pages fails clearly
+    await assert.rejects(importDocSite(httpSiteSource('https://docs.example/blog/only'), root, db), /包含正文和语言、版本标记/)
+  } finally {
+    globalThis.DOMParser = prevDOMParser
+    db?.close(); await vite.close(); fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Docsite plugins: siteProfiles manifest validation, main.js requirement, toggle, and safe mode', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-site-profiles-'))
+  const pluginsDir = path.join(root, 'plugins')
+  const pkgMissingMain = path.join(root, 'pkg-no-main')
+  const pkgValid = path.join(root, 'pkg-valid')
+  fs.mkdirSync(path.join(pkgMissingMain, 'profiles'), { recursive: true })
+  fs.mkdirSync(path.join(pkgValid, 'profiles'), { recursive: true })
+
+  const vite = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) { return id === '\0test-electron' ? 'export const app = { getAppPath: () => process.cwd() }' : null }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { validatePluginManifest, validateSiteProfile } = await vite.ssrLoadModule('/src/shared/plugins.ts')
+    const { PluginManager } = await vite.ssrLoadModule('/src/main/pluginManager.ts')
+
+    assert.equal(validatePluginManifest({
+      id: 'bad-perm', name: 'Bad', version: '1.0.0', permissions: [], siteProfiles: ['profiles/vp.json']
+    }).ok, false)
+    assert.equal(validatePluginManifest({
+      id: 'bad-path', name: 'Bad', version: '1.0.0', permissions: ['sites:profile'], siteProfiles: ['../vp.json']
+    }).ok, false)
+    assert.equal(validateSiteProfile({
+      id: 'docusaurus', marker: 'meta', body: 'main', enum: { mode: 'sitemap' }
+    }).ok, false)
+
+    const validProfile = {
+      id: 'mkdocs-custom',
+      name: 'MkDocs Material',
+      marker: 'meta[name="generator"][content^="mkdocs"]',
+      body: '.md-content article',
+      remove: '.headerlink, script, style',
+      sidebar: '.md-nav--primary',
+      next: 'a[rel="next"]',
+      enum: { mode: 'search-json', path: 'search/search_index.json', itemsKey: 'docs', locationKey: 'location' }
+    }
+    const manifestJson = {
+      id: 'mkdocs-mount',
+      name: 'MkDocs Mount',
+      version: '1.0.0',
+      description: 'Mount MkDocs docsites',
+      author: 'tester',
+      main: 'main.js',
+      permissions: ['sites:profile'],
+      siteProfiles: ['profiles/mkdocs.json']
+    }
+    fs.writeFileSync(path.join(pkgMissingMain, 'manifest.json'), JSON.stringify(manifestJson))
+    fs.writeFileSync(path.join(pkgMissingMain, 'profiles/mkdocs.json'), JSON.stringify(validProfile))
+
+    let safeMode = false
+    const manager = new PluginManager(
+      pluginsDir,
+      { getPublicSettings: () => ({ pluginSafeMode: safeMode, pluginRegistryUrl: '' }) },
+      { streamChat: async () => {} }
+    )
+    assert.throws(() => manager.installFromLocalDir(pkgMissingMain), /缺少入口文件/)
+
+    fs.writeFileSync(path.join(pkgValid, 'manifest.json'), JSON.stringify(manifestJson))
+    fs.writeFileSync(path.join(pkgValid, 'main.js'), 'throw new Error("must not execute main.js on docsite load")')
+    fs.writeFileSync(path.join(pkgValid, 'profiles/mkdocs.json'), JSON.stringify(validProfile))
+
+    const rec = manager.installFromLocalDir(pkgValid)
+    assert.deepEqual(rec.manifest.siteProfiles, ['profiles/mkdocs.json'])
+    assert.equal(manager.listEnabledSiteProfiles().length, 1)
+    assert.equal(manager.listEnabledSiteProfiles()[0].id, 'mkdocs-custom')
+
+    manager.setEnabled('mkdocs-mount', false)
+    assert.deepEqual(manager.listEnabledSiteProfiles(), [])
+    manager.setEnabled('mkdocs-mount', true)
+    assert.equal(manager.listEnabledSiteProfiles().length, 1)
+
+    safeMode = true
+    assert.deepEqual(manager.listEnabledSiteProfiles(), [])
+  } finally { await vite.close(); fs.rmSync(root, { recursive: true, force: true }) }
+})
+
+test('Docsite hybrid L2/L3 & plugin mounting: sitemapindex, plugin search-json, CSR fallback, and SSRF guard', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-hybrid-'))
+  fs.mkdirSync(path.join(root, 'files'))
+  let winDestroyed = false, storageCleared = false, beforeRequestHook = null
+  const mockSession = {
+    setPermissionRequestHandler() {},
+    setPermissionCheckHandler() {},
+    on() {},
+    webRequest: { onBeforeRequest(fn) { beforeRequestHook = fn } },
+    async clearStorageData() { storageCleared = true }
+  }
+  const vite = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-browser-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron-browser' : null },
+      load(id) {
+        return id === '\0test-electron-browser'
+          ? `export const session = { fromPartition: () => globalThis.__mockSiteSession };
+             export class BrowserWindow {
+               constructor() {
+                 this.webContents = {
+                   setAudioMuted() {},
+                   setWindowOpenHandler() {},
+                   once(ev, cb) { if (ev === 'did-finish-load') setImmediate(cb) },
+                   on() {},
+                   removeListener() {},
+                   async executeJavaScript() {
+                     if (globalThis.__onMockExec) await globalThis.__onMockExec()
+                     return { html: '<html><body><h1>JS Rendered</h1></body></html>', finalUrl: 'https://spa.example/' }
+                   }
+                 }
+               }
+               async loadURL() {}
+               isDestroyed() { return false }
+               destroy() { globalThis.__mockWinDestroyed() }
+             }`
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  globalThis.__mockSiteSession = mockSession
+  globalThis.__mockWinDestroyed = () => { winDestroyed = true }
+
+  const https = (await import('node:https')).default
+  const dns = (await import('node:dns')).default
+  const { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64')
+
+  let evilSitemap = false
+  const routes = new Map([
+    // Host 1: MkDocs plugin site (static search-json)
+    ['https://mkdocs.example/', { type: 'text/html', etag: '"m1"', body: `<html><head><title>MkDocs</title><meta name="generator" content="mkdocs-1.6"></head><body>
+      <nav class="md-nav--primary"><ul><li><a href="guide/">Guide</a></li></ul></nav>
+      <div class="md-content"><article><h1>Home</h1><p>Start <a href="guide/">here</a></p></article></div></body></html>` }],
+    ['https://mkdocs.example/search/search_index.json', { type: 'application/json', body: JSON.stringify({ docs: [{ location: '' }, { location: 'guide/' }] }) }],
+    ['https://mkdocs.example/guide/', { type: 'text/html', etag: '"m2"', body: `<html><head><title>Guide</title><meta name="generator" content="mkdocs-1.6"></head><body>
+      <div class="md-content"><article><h1>Guide</h1><p>Body</p></article></div></body></html>` }],
+
+    // Host 2: Docusaurus with sitemapindex
+    ['https://idx.example/docs/', { type: 'text/html', etag: '"i0"', body: `<html><head><title>Index Docs</title><meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en"><meta name="docusaurus_tag" content="docs-default-current"><link rel="canonical" href="https://idx.example/docs/"></head><body><article><div class="theme-doc-markdown"><h1>Index</h1><p>Hi</p></div></article></body></html>` }],
+    ['https://idx.example/sitemap.xml', { type: 'text/xml', body: () => `<sitemapindex>${evilSitemap ? '<sitemap><loc>https://evil.example/s.xml</loc></sitemap>' : '<sitemap><loc>https://idx.example/sitemap-docs.xml</loc></sitemap>'}</sitemapindex>` }],
+    ['https://idx.example/sitemap-docs.xml', { type: 'text/xml', body: '<urlset><url><loc>https://idx.example/docs/</loc></url><url><loc>https://idx.example/docs/sub</loc></url></urlset>' }],
+    ['https://idx.example/docs/sub', { type: 'text/html', etag: '"i1"', body: `<html><head><title>Sub</title><meta name="generator" content="Docusaurus v3"><meta name="docusaurus_locale" content="en"><meta name="docusaurus_tag" content="docs-default-current"><link rel="canonical" href="https://idx.example/docs/sub"></head><body><article><div class="theme-doc-markdown"><h1>Sub</h1><p>Ok</p></div></article></body></html>` }],
+
+    // Host 3: SPA/VitePress-style CSR plugin site (L2 entry + L1 static + L3 CSR page)
+    ['https://spa.example/', { type: 'text/html', etag: '"s0"', body: '<html><head><title></title></head><body><div id="app">Loading</div></body></html>' }],
+    ['https://spa.example/guide', { type: 'text/html', etag: '"s1"', body: '<html><head><title>Guide</title></head><body><div id="VPContent"><div class="vp-doc"><h1>Static Guide</h1><p><img srcset="/assets/hero.png 2x" alt="Hero"></p></div></div></body></html>' }],
+    ['https://spa.example/csr-page', { type: 'text/html', etag: '"s2"', body: '<html><head><title>CSR</title></head><body><div id="VPContent"><div class="vp-doc"></div></div></body></html>' }],
+    ['https://spa.example/assets/hero.png', { type: 'image/png', etag: '"img1"', body: png }],
+  ])
+
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    const req = new EventEmitter()
+    req.end = () => {
+      const entry = routes.get(url.href)
+      if (!entry) {
+        respond(Object.assign(Readable.from([]), { statusCode: 404, headers: {} }))
+        return
+      }
+      if (entry.etag && opts.headers['If-None-Match'] === entry.etag) {
+        respond(Object.assign(Readable.from([]), { statusCode: 304, headers: { etag: entry.etag } }))
+        return
+      }
+      const body = typeof entry.body === 'function' ? entry.body() : entry.body
+      respond(Object.assign(Readable.from([Buffer.from(body)]), {
+        statusCode: 200,
+        headers: { 'content-type': entry.type, ...(entry.etag ? { etag: entry.etag } : {}) }
+      }))
+    }
+    return req
+  })
+
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    const { checkSiteHostSafety } = await vite.ssrLoadModule('/src/main/sites/siteConnection.ts')
+    const { createElectronSiteBrowser } = await vite.ssrLoadModule('/src/main/sites/siteBrowser.ts')
+
+    db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const mkdocsProfile = {
+      id: 'mkdocs-custom',
+      marker: 'meta[name="generator"][content^="mkdocs"]',
+      body: '.md-content article',
+      remove: '.headerlink, script, style',
+      sidebar: '.md-nav--primary',
+      enum: { mode: 'search-json', path: 'search/search_index.json', itemsKey: 'docs', locationKey: 'location' }
+    }
+    const spaProfile = {
+      id: 'vitepress-spa',
+      marker: '#VPContent',
+      body: '.vp-doc',
+      remove: 'script, style',
+      sidebar: '.vp-sidebar',
+      enum: { mode: 'render-links' },
+      browser: { mode: 'auto', readySelector: '.vp-doc' }
+    }
+
+    // 1. Plugin profile import & disabled-plugin protection on resync
+    const mkId = await importDocSite(httpSiteSource('https://mkdocs.example/'), root, db, undefined, undefined, undefined, {
+      profiles: [mkdocsProfile]
+    })
+    const mkPages = db.listSitePages(mkId)
+    assert.deepEqual(mkPages.map(p => p.path), ['index.html', 'guide'])
+    assert.ok(fs.readFileSync(path.join(root, db.getDocument(mkPages[0].id).filePath), 'utf8').includes(`moonbeam-doc://${mkPages[1].id}`))
+    await assert.rejects(resyncDocSite(mkId, root, db, { profiles: [] }), /启用对应插件并关闭安全模式/)
+    await resyncDocSite(mkId, root, db, { profiles: [mkdocsProfile] })
+    assert.equal(db.siteSnapshot(mkId).revision, 0)
+
+    // 2. Docusaurus sitemapindex + cross-origin child sitemap rejection
+    const idxId = await importDocSite(httpSiteSource('https://idx.example/docs/'), root, db)
+    assert.deepEqual(db.listSitePages(idxId).map(p => p.path), ['index.html', 'sub'])
+    evilSitemap = true
+    await assert.rejects(importDocSite(httpSiteSource('https://idx.example/docs/'), root, db), /超出文档站 sitemap 范围/)
+    evilSitemap = false
+
+    // 3. L2 entry discovery + L1 fast static page + L3 CSR page rendering with script stripping
+    const renderCalls = []
+    const mockRender = async (req) => {
+      renderCalls.push(req.url)
+      if (req.url === 'https://spa.example/') {
+        return {
+          finalUrl: 'https://spa.example/',
+          html: '<html><head><title>SPA Docs</title></head><body><div id="VPContent"><nav class="vp-sidebar"><a href="/guide">Guide</a><a href="/csr-page">CSR</a></nav><div class="vp-doc"><h1>Intro</h1><p>Booted</p></div></div></body></html>'
+        }
+      }
+      if (req.url === 'https://spa.example/csr-page') {
+        return {
+          finalUrl: 'https://spa.example/csr-page',
+          html: '<html><head><title>CSR Page</title></head><body><div id="VPContent"><div class="vp-doc"><h1>Dynamic</h1><script>alert(1)</script><p onclick="evil()">CSR Content</p></div></div></body></html>'
+        }
+      }
+      throw new Error(`unexpected render ${req.url}`)
+    }
+    const spaId = await importDocSite(httpSiteSource('https://spa.example/'), root, db, undefined, undefined, undefined, {
+      profiles: [spaProfile],
+      renderPage: mockRender
+    })
+    assert.deepEqual(renderCalls, ['https://spa.example/', 'https://spa.example/csr-page'])
+    const [spaIntro, spaGuide, spaCsr] = db.listSitePages(spaId)
+    assert.equal(db.listDocSites(spaId)[0].title, 'SPA Docs')
+    assert.ok(fs.readFileSync(path.join(root, db.getDocument(spaGuide.id).filePath), 'utf8').includes('moonbeam-asset://'))
+    const csrArchived = fs.readFileSync(path.join(root, db.getDocument(spaCsr.id).filePath), 'utf8')
+    assert.ok(csrArchived.includes('CSR Content') && !csrArchived.includes('<script') && !csrArchived.includes('onclick'))
+    assert.equal(db.getChunks(spaIntro.id).length > 0, true)
+
+    // 4. SSRF guard & Electron sandbox webRequest interception
+    assert.equal(await checkSiteHostSafety(new URL('http://127.0.0.1/')), false)
+    assert.equal(await checkSiteHostSafety(new URL('http://169.254.169.254/latest')), false)
+    assert.equal(await checkSiteHostSafety(new URL('http://192.168.1.5/')), false)
+    assert.equal(await checkSiteHostSafety(new URL('http://192.168.1.5/docs'), undefined, undefined, 'http://192.168.1.5'), true)
+    assert.equal(await checkSiteHostSafety(new URL('http://192.168.1.9/'), undefined, undefined, 'http://192.168.1.5'), false)
+
+    t.mock.method(dns.promises, 'lookup', async () => [{ address: '198.18.0.5', family: 4 }])
+    t.mock.method(https, 'get', (_u, _opts, cb) => {
+      cb(Object.assign(Readable.from([JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '93.184.215.14' }] })]), { statusCode: 200 }))
+      return new EventEmitter()
+    })
+    assert.equal(await checkSiteHostSafety(new URL('https://docs.example/'), async () => 'DIRECT'), false)
+    assert.equal(await checkSiteHostSafety(new URL('https://docs.example/'), async () => 'PROXY 127.0.0.1:7897'), true)
+
+    const browser = createElectronSiteBrowser(async () => 'PROXY 127.0.0.1:7897')
+    const checkWebReq = (reqUrl, resourceType) => new Promise((ok) => beforeRequestHook({ url: reqUrl, resourceType }, (r) => ok(r.cancel)))
+    let activeChecks = null
+    globalThis.__onMockExec = async () => {
+      activeChecks = {
+        evilXhr: await checkWebReq('https://evil.example/api', 'xhr'),
+        loopbackScript: await checkWebReq('http://127.0.0.1:8080/a.js', 'script'),
+        publicCss: await checkWebReq('https://docs.example/style.css', 'stylesheet'),
+        sameXhr: await checkWebReq('https://spa.example/data.json', 'xhr'),
+      }
+    }
+    const sbRes = await browser.render({ url: 'https://spa.example/', scopeOrigin: 'https://spa.example' })
+    assert.ok(sbRes.html.includes('JS Rendered'))
+    assert.deepEqual(activeChecks, { evilXhr: true, loopbackScript: true, publicCss: false, sameXhr: false })
+    // Once render settles, activeReq resets to null (fail-closed)
+    assert.equal(await checkWebReq('https://docs.example/style.css', 'stylesheet'), true)
+    await browser.dispose()
+    assert.equal(winDestroyed, true)
+    assert.equal(storageCleared, true)
+  } finally {
+    delete globalThis.__onMockExec
+    delete globalThis.__mockSiteSession
+    delete globalThis.__mockWinDestroyed
+    db?.close(); await vite.close(); fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Docsite HTTP transport: decodes gzip/br, blocks zip bombs, and retries 429 cleanly', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const https = (await import('node:https')).default
+  const zlib = await import('node:zlib')
+  const { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const calls = []
+  let rateLimitedOnce = true
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    calls.push({ path: url.pathname, enc: opts.headers['Accept-Encoding'] })
+    const req = new EventEmitter()
+    req.end = () => {
+      if (url.pathname === '/v1/index.html') {
+        if (rateLimitedOnce) {
+          rateLimitedOnce = false
+          respond(Object.assign(Readable.from([]), { statusCode: 429, headers: { 'retry-after': '0' } }))
+          return
+        }
+        respond(Object.assign(Readable.from([zlib.gzipSync(Buffer.from('<h1>Compressed</h1>'))]), {
+          statusCode: 200,
+          headers: { 'content-type': 'text/html', 'content-encoding': 'gzip', etag: '"gz1"' }
+        }))
+        return
+      }
+      if (url.pathname === '/v1/br.html') {
+        respond(Object.assign(Readable.from([zlib.brotliCompressSync(Buffer.from('<h1>Brotli</h1>'))]), {
+          statusCode: 200,
+          headers: { 'content-type': 'text/html', 'content-encoding': 'br' }
+        }))
+        return
+      }
+      if (url.pathname === '/v1/bomb.png') {
+        // Huge zero buffer compresses to tiny gzip payload (< 100 KB), exceeding 8 MiB image limit after decompression.
+        const huge = zlib.gzipSync(Buffer.alloc(9 * 1024 * 1024))
+        respond(Object.assign(Readable.from([huge]), {
+          statusCode: 200,
+          headers: { 'content-type': 'image/png', 'content-encoding': 'gzip', 'content-length': String(huge.length) }
+        }))
+        return
+      }
+      respond(Object.assign(Readable.from([]), { statusCode: 404, headers: {} }))
+    }
+    return req
+  })
+  try {
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const src = httpSiteSource('https://docs.example/v1/')
+    const idx = await src.read('index.html')
+    assert.equal(idx.bytes.toString('utf8'), '<h1>Compressed</h1>')
+    assert.ok(calls.every(c => c.enc === 'gzip, deflate, br'))
+    assert.equal(calls.filter(c => c.path === '/v1/index.html').length, 2)
+    assert.equal((await src.read('br.html')).bytes.toString('utf8'), '<h1>Brotli</h1>')
+    await assert.rejects(src.originImages.read('https://docs.example/v1/bomb.png'), /过大/)
+  } finally {
+    await vite.close()
+  }
+})
+
+test('Docsite lazy read-through image cache: skips remote images during import, caches permanently on first read, supports full cache, resync pruning, and Bookshelf status', async t => {
+  const vite = await createServer({
+    configFile: false,
+    esbuild: { jsx: 'automatic' },
+    plugins: [{ name: 'omit-pdf-cover', enforce: 'pre',
+      resolveId(id) { return id === '../engine/bookCover' ? '\0book-cover' : null },
+      load(id) { return id === '\0book-cover' ? 'export const getPdfCover = () => null' : null }
+    }],
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const https = (await import('node:https')).default
+  const { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-lazy-assets-'))
+  fs.mkdirSync(path.join(root, 'files'))
+
+  const pngBytes = Buffer.from('89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082', 'hex')
+  const gifBytes = Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;')
+  const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>')
+  const dataPng = `data:image/png;base64,${pngBytes.toString('base64')}`
+
+  let guideHtml = `<html lang="en"><head><title>Guide</title><meta name="generator" content="Docusaurus"><meta name="docusaurus_tag" content="docs-default-current"><link rel="canonical" href="https://docs.example/v1/guide"></head>
+    <body><aside><ul class="theme-doc-sidebar-menu"><li><a href="/v1/">Home</a></li><li><a href="/v1/guide">Guide</a></li></ul></aside>
+    <article><div class="theme-doc-markdown"><h1>Guide</h1>
+      <img src="${dataPng}" alt="Inline">
+      <img src="images/diagram.png" alt="Diagram">
+      <img src="/static/banner.gif" alt="Banner">
+      <img src="https://badges.example/ok.svg" alt="Badge">
+      <img src="https://badges.example/missing.png" alt="Missing">
+    </div></article></body></html>`
+  const homeHtml = `<html lang="en"><head><title>Home</title><meta name="generator" content="Docusaurus"><meta name="docusaurus_tag" content="docs-default-current"><link rel="canonical" href="https://docs.example/v1/"></head>
+    <body><aside><ul class="theme-doc-sidebar-menu"><li><a href="/v1/">Home</a></li><li><a href="/v1/guide">Guide</a></li></ul></aside>
+    <article><div class="theme-doc-markdown"><h1>Home</h1><p>Welcome</p></div></article></body></html>`
+  const sitemapXml = `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>https://docs.example/v1/</loc></url><url><loc>https://docs.example/v1/guide</loc></url></urlset>`
+
+  let offline = false
+  let guideEtag = '"g-v1"'
+  const assetCalls = []
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    const req = new EventEmitter()
+    req.end = () => {
+      if (url.hostname === 'badges.example' || url.pathname.endsWith('.png') || url.pathname.endsWith('.gif')) {
+        assetCalls.push(url.href)
+      }
+      if (offline) {
+        req.emit('error', Object.assign(new Error('offline'), { code: 'ENOTFOUND' }))
+        return
+      }
+      if (url.href === 'https://docs.example/v1/' || url.href === 'https://docs.example/v1/index.html') {
+        if (opts.headers['If-None-Match'] === '"home-v1"') {
+          respond(Object.assign(Readable.from([]), { statusCode: 304, headers: {} }))
+          return
+        }
+        respond(Object.assign(Readable.from([Buffer.from(homeHtml)]), { statusCode: 200, headers: { 'content-type': 'text/html', etag: '"home-v1"' } }))
+        return
+      }
+      if (url.href === 'https://docs.example/sitemap.xml') {
+        respond(Object.assign(Readable.from([Buffer.from(sitemapXml)]), { statusCode: 200, headers: { 'content-type': 'text/xml' } }))
+        return
+      }
+      if (url.href === 'https://docs.example/v1/guide' || url.href === 'https://docs.example/v1/guide/index.html') {
+        if (opts.headers['If-None-Match'] === guideEtag) {
+          respond(Object.assign(Readable.from([]), { statusCode: 304, headers: {} }))
+          return
+        }
+        respond(Object.assign(Readable.from([Buffer.from(guideHtml)]), { statusCode: 200, headers: { 'content-type': 'text/html', etag: guideEtag } }))
+        return
+      }
+      if (url.href === 'https://docs.example/v1/images/diagram.png') {
+        respond(Object.assign(Readable.from([pngBytes]), { statusCode: 200, headers: { 'content-type': 'image/png', etag: '"diag-1"' } }))
+        return
+      }
+      if (url.href === 'https://docs.example/static/banner.gif') {
+        respond(Object.assign(Readable.from([gifBytes]), { statusCode: 200, headers: { 'content-type': 'image/gif', etag: '"ban-1"' } }))
+        return
+      }
+      if (url.href === 'https://badges.example/ok.svg') {
+        respond(Object.assign(Readable.from([svgBytes]), { statusCode: 200, headers: { 'content-type': 'image/svg+xml', etag: '"svg-1"' } }))
+        return
+      }
+      respond(Object.assign(Readable.from([]), { statusCode: 404, headers: {} }))
+    }
+    return req
+  })
+
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    const { SiteAssetCacheManager } = await vite.ssrLoadModule('/src/main/sites/siteAssetCache.ts')
+    const { Bookshelf } = await vite.ssrLoadModule('/src/renderer/src/components/Bookshelf.tsx')
+    const { parseHTML } = await import('linkedom')
+
+    db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const siteId = await importDocSite(
+      httpSiteSource('https://docs.example/v1/'),
+      root,
+      db,
+      undefined,
+      undefined,
+      undefined,
+      { lazyAssets: true }
+    )
+
+    // 1. Remote images skipped on import, inline data URI kept, pendingAssetCount = 4.
+    assert.deepEqual(assetCalls, [])
+    const site = db.listDocSites(siteId)[0]
+    assert.equal(site.pendingAssetCount, 4)
+    assert.equal(db.isSiteLazyAssets(siteId), true)
+
+    const guideDoc = db.getDocument(db.listSitePages(siteId).find(p => p.path === 'guide').id)
+    const guideFileHtml = fs.readFileSync(path.join(root, guideDoc.filePath), 'utf8')
+    const cacheUrls = [...guideFileHtml.matchAll(/moonbeam-asset:\/\/files\/site-[^/]+-assets\/([a-f0-9]+\.cache)/g)].map(m => m[1])
+    assert.equal(cacheUrls.length, 4)
+    const assetDir = path.join(root, 'files', `site-${siteId}-assets`)
+    assert.equal(fs.readdirSync(assetDir).filter(f => f.endsWith('.cache')).length, 0)
+
+    // Verify Bookshelf keeps clean DocSite card format label without noisy pending-cache text.
+    const shelfDom = parseHTML(renderToStaticMarkup(createElement(Bookshelf, {
+      view: 'all', docs: [], filters: { format: 'all', sort: 'recent' },
+      syncingSites: new Set(), cachingSites: new Set(), sites: [site]
+    }))).document
+    assert.equal(shelfDom.querySelector('.book-card-format').textContent.trim(), 'DocSite')
+    assert.equal(site.pendingAssetCount, 4)
+
+    // 2. SSRF guard + Read-Through caching + Offline replay.
+    const cacheMgr = new SiteAssetCacheManager(db, root)
+    assert.equal(await cacheMgr.serveSiteAsset(siteId, 'deadbeefdeadbeefdeadbeefdeadbeef.cache', path.join(assetDir, 'deadbeefdeadbeefdeadbeefdeadbeef.cache')), null)
+
+    const diagStored = cacheUrls[0]
+    const firstRead = await cacheMgr.serveSiteAsset(siteId, diagStored, path.join(assetDir, diagStored))
+    assert.equal(firstRead.mime, 'image/png')
+    assert.deepEqual(firstRead.bytes, pngBytes)
+    assert.equal(assetCalls.length, 1)
+    assert.equal(db.listDocSites(siteId)[0].pendingAssetCount, 3)
+
+    // Go offline: reading the same image again succeeds purely from disk cache.
+    offline = true
+    const offlineRead = await cacheMgr.serveSiteAsset(siteId, diagStored, path.join(assetDir, diagStored))
+    assert.equal(offlineRead.mime, 'image/png')
+    assert.deepEqual(offlineRead.bytes, pngBytes)
+    assert.equal(assetCalls.length, 1)
+
+    // 3. Full cache catches remaining valid images and skips permanent 404 without staying pending.
+    offline = false
+    const fullRes = await cacheMgr.cacheSiteAssets(siteId)
+    assert.equal(fullRes.cached, 2)
+    assert.equal(fullRes.failed, 1)
+    assert.equal(fullRes.cancelled, false)
+    assert.equal(fullRes.site.pendingAssetCount, 0)
+
+    // 4. Resync skips cached/lazy assets on 304 and prunes removed lazy assets when HTML updates.
+    assetCalls.length = 0
+    await resyncDocSite(siteId, root, db)
+    assert.deepEqual(assetCalls, [])
+    assert.ok(fs.existsSync(path.join(assetDir, diagStored)))
+
+    // Update guide HTML to drop diagram.png and missing.png.
+    guideEtag = '"g-v2"'
+    guideHtml = guideHtml.replace('<img src="images/diagram.png" alt="Diagram">', '').replace('<img src="https://badges.example/missing.png" alt="Missing">', '')
+    await resyncDocSite(siteId, root, db)
+    assert.deepEqual(assetCalls, [])
+    assert.equal(fs.existsSync(path.join(assetDir, diagStored)), false)
+    assert.equal(db.getSiteAsset(siteId, diagStored), null)
+    assert.ok(fs.existsSync(path.join(assetDir, cacheUrls[1])))
+    assert.equal(db.listDocSites(siteId)[0].pendingAssetCount, 0)
+  } finally {
+    db?.close()
+    await vite.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Docsite audit fixes: entry 302 + meta refresh redirects, large Sphinx HEAD-skip + 503 backoff, and SSRF invariants', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-audit-sphinx-'))
+  fs.mkdirSync(path.join(root, 'files'))
+  const https = (await import('node:https')).default
+  const { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const names = ['index', ...Array.from({ length: 19 }, (_, k) => `p${k + 1}`)]
+  const requests = []
+  let transient503 = true
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    requests.push([opts.method, url.href])
+    const req = new EventEmitter()
+    req.end = () => {
+      if (url.href === 'https://docs.example/index.html') {
+        respond(Object.assign(Readable.from([]), { statusCode: 302, headers: { location: 'https://www.example.org/docs/latest/index.html' } }))
+        return
+      }
+      if (url.href === 'https://docs.example/lan-redirect') {
+        respond(Object.assign(Readable.from([]), { statusCode: 302, headers: { location: 'https://10.0.0.1/secret' } }))
+        return
+      }
+      if (url.href === 'https://www.example.org/docs/latest/index.html') {
+        respond(Object.assign(Readable.from([Buffer.from('<html><head><meta http-equiv="refresh" content="0; url=../2.0/index.html"></head></html>')]), {
+          statusCode: 200, headers: { 'content-type': 'text/html' }
+        }))
+        return
+      }
+      const prefix = 'https://www.example.org/docs/2.0/'
+      if (!url.href.startsWith(prefix)) {
+        respond(Object.assign(Readable.from([]), { statusCode: 404, headers: {} }))
+        return
+      }
+      const rel = url.href.slice(prefix.length)
+      if (rel === 'p3.html' && transient503) {
+        transient503 = false
+        respond(Object.assign(Readable.from([]), { statusCode: 503, headers: {} }))
+        return
+      }
+      if (rel === 'searchindex.js') {
+        respond(Object.assign(Readable.from([Buffer.from(`Search.setIndex({"docnames":${JSON.stringify(names)}})`)]), {
+          statusCode: 200, headers: { etag: '"si-1"' }
+        }))
+        return
+      }
+      if (rel === 'index.html') {
+        const links = '<a href="p1.html">P1</a>'
+        respond(Object.assign(Readable.from([Buffer.from(`<html><head><title>Redirected Sphinx</title><script src="documentation_options.js"></script></head><body><div role="main"><h1>Home</h1>${links}<img src="_images/arch.png" alt="Arch"></div></body></html>`)]), {
+          statusCode: 200, headers: { etag: '"idx-1"' }
+        }))
+        return
+      }
+      if (rel === '_images/arch.png') {
+        respond(Object.assign(Readable.from([Buffer.from('png')]), { statusCode: 200, headers: { 'content-type': 'image/png' } }))
+        return
+      }
+      const valid = rel === 'p19/index.html' || /^p(?:[1-9]|1[0-8])\.html$/.test(rel)
+      if (!valid) {
+        respond(Object.assign(Readable.from([]), { statusCode: 404, headers: {} }))
+        return
+      }
+      const body = opts.method === 'HEAD' ? [] : [Buffer.from(`<main><h1>Page ${rel}</h1><p>Content</p></main>`)]
+      respond(Object.assign(Readable.from(body), { statusCode: 200, headers: { etag: `"${rel}"` } }))
+    }
+    return req
+  })
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    db = new LibraryDatabase(path.join(root, 'library.db'), root)
+
+    // Subpage/direct reads MUST still reject cross-host redirects & private LAN redirects.
+    const directSrc = httpSiteSource('https://docs.example/')
+    await assert.rejects(directSrc.read('index.html'), /范围/)
+    await assert.rejects(directSrc.followEntryRedirect('https://10.0.0.1/secret'), /范围/)
+
+    // Initial entry follows cross-host 302 + meta-refresh without mass HEAD probing and survives transient 503.
+    const siteId = await importDocSite(directSrc, root, db, undefined, undefined, undefined, { lazyAssets: true })
+    assert.equal(db.listSitePages(siteId).length, 20)
+    assert.equal(db.listDocSites(siteId)[0].pendingAssetCount, 1)
+    assert.equal(requests.filter(([m]) => m === 'HEAD').length, 0)
+    assert.ok(requests.some(([m, u]) => m === 'GET' && u.endsWith('/p19/index.html')))
+    assert.equal(transient503, false)
+
+    // Resync re-follows the same redirects cleanly.
+    await resyncDocSite(siteId, root, db)
+    assert.equal(db.siteSnapshot(siteId).revision, 0)
+  } finally {
+    db?.close()
+    await vite.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Docsite audit fixes: Docusaurus docsearch tag, generatedIndexPage, trailing-slash, and benign subpage discards', async t => {
+  const vite = await createServer({ configFile: false, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-audit-docusaurus-'))
+  fs.mkdirSync(path.join(root, 'files'))
+  const https = (await import('node:https')).default
+  const { Readable } = await import('node:stream'), { EventEmitter } = await import('node:events')
+  const wrap = (title, tag, body, extra = '') =>
+    `<html lang="en"><head><title>${title}</title><meta name="docsearch:docusaurus_tag" content="${tag}">${extra}</head><body>${body}</body></html>`
+  const longCompliance = `<nav><a href="/">Home</a></nav><main><article><h1>Compliance FAQ</h1><p>${'Compliance information and legal policy details. '.repeat(8)}</p></article></main>`
+  const routes = new Map([
+    ['/', { code: 200, body: wrap('Landing', 'default', '<nav><a href="/ext-redirect">Ext</a><a href="/intro">Intro</a></nav><main><a href="/ext-redirect">Bad</a><a href="/intro">Start</a></main>') }],
+    ['/ext-redirect', { code: 302, loc: 'https://other.example/docs' }],
+    ['/intro', { code: 200, body: wrap('Intro', 'docs-default-2.0', '<aside><ul class="theme-doc-sidebar-menu"><li><a class="menu__link" href="/intro">Intro</a></li></ul></aside><main><article><h1>Intro</h1><p>Custom theme article without theme-doc-markdown</p></article></main>') }],
+    ['/category/guides', { code: 200, body: wrap('Guides', 'docs-default-2.0', '<main><div class="generatedIndexPage_abc"><nav class="theme-doc-breadcrumbs">Home</nav><header><h1>Guides Index</h1></header><section><a href="/intro">Intro Card</a></section><footer><nav class="pagination-nav">Next</nav></footer></div></main>') }],
+    ['/v8', { code: 200, body: wrap('V8', 'docs-default-2.0', '<main><article><div class="theme-doc-markdown"><h1>Preferred Body</h1></div><div><span>Outer chrome</span></div></article></main>') }],
+    ['/legacy-dir/', { code: 200, body: wrap('Legacy Dir', 'docs-default-2.0', '<main><article><h1>Legacy Dir Page</h1></article></main>') }],
+    ['/r/stub', { code: 200, body: wrap('Redirecting', 'docs-default-2.0', '', '<meta http-equiv="refresh" content="0; url=https://github.com/org/repo">') }],
+    ['/compliance', { code: 200, body: `<html><head><title>Compliance FAQ</title></head><body>${longCompliance}</body></html>` }],
+    ['/native-gone', { code: 308, loc: 'https://github.com/org/gone' }],
+    ['/sitemap.xml', {
+      code: 200,
+      body: `<urlset>${[
+        'https://pnpm-like.example/intro',
+        'https://pnpm-like.example/category/guides',
+        'https://pnpm-like.example/v8/',
+        'https://pnpm-like.example/legacy-dir',
+        'https://pnpm-like.example/r/stub',
+        'https://pnpm-like.example/compliance',
+        'https://pnpm-like.example/dead-link/',
+        'https://pnpm-like.example/native-gone',
+      ].map(u => `<url><loc>${u}</loc></url>`).join('')}</urlset>`
+    }],
+  ])
+  t.mock.method(https, 'request', (url, opts, respond) => {
+    const req = new EventEmitter()
+    req.end = () => {
+      if (url.pathname === '/legacy-dir') {
+        respond(Object.assign(Readable.from([]), { statusCode: 301, headers: { location: 'http://pnpm-like.example/legacy-dir/' } }))
+        return
+      }
+      const entry = routes.get(url.pathname)
+      if (!entry) {
+        respond(Object.assign(Readable.from([]), { statusCode: 404, headers: {} }))
+        return
+      }
+      if (entry.loc) {
+        respond(Object.assign(Readable.from([]), { statusCode: entry.code, headers: { location: entry.loc } }))
+        return
+      }
+      respond(Object.assign(Readable.from([Buffer.from(entry.body)]), {
+        statusCode: entry.code, headers: { 'content-type': 'text/html', etag: `"${url.pathname}"` }
+      }))
+    }
+    return req
+  })
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { httpSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    const { importDocSite, resyncDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const id = await importDocSite(httpSiteSource('https://pnpm-like.example/'), root, db)
+    const pages = db.listSitePages(id)
+    assert.deepEqual(pages.map(p => p.path).sort(), ['category/guides', 'intro', 'legacy-dir', 'v8'])
+    const v8Doc = fs.readFileSync(path.join(root, db.getDocument(pages.find(p => p.path === 'v8').id).filePath), 'utf8')
+    assert.ok(v8Doc.includes('Preferred Body') && !v8Doc.includes('Outer chrome'))
+    const catDoc = fs.readFileSync(path.join(root, db.getDocument(pages.find(p => p.path === 'category/guides').id).filePath), 'utf8')
+    assert.ok(catDoc.includes('Guides Index') && !catDoc.includes('pagination-nav'))
+    await resyncDocSite(id, root, db)
+    assert.equal(db.siteSnapshot(id).revision, 0)
+  } finally {
+    db?.close()
+    await vite.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })

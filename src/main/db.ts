@@ -210,6 +210,7 @@ export class LibraryDatabase {
     this.db.exec(`
       PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
 
       CREATE TABLE IF NOT EXISTS documents (
         id TEXT PRIMARY KEY,
@@ -399,6 +400,26 @@ export class LibraryDatabase {
             id TEXT NOT NULL, png BLOB NOT NULL);
           PRAGMA user_version = 5;`)
       }
+      if (this.db.prepare('PRAGMA user_version').get()?.user_version === 5) {
+        this.db.exec('ALTER TABLE doc_sites ADD COLUMN scope_key TEXT; PRAGMA user_version = 6;')
+      }
+      if (this.db.prepare('PRAGMA user_version').get()?.user_version === 6) {
+        this.db.exec(`
+          ALTER TABLE doc_sites ADD COLUMN lazy_assets INTEGER NOT NULL DEFAULT 0;
+          CREATE TABLE IF NOT EXISTS site_assets (
+            site_id TEXT NOT NULL REFERENCES doc_sites(id) ON DELETE CASCADE,
+            stored TEXT NOT NULL,
+            remote_url TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('site', 'origin', 'external')),
+            mime TEXT,
+            stamp TEXT,
+            cached INTEGER NOT NULL DEFAULT 0 CHECK (cached IN (0, 1, 2)),
+            PRIMARY KEY (site_id, stored)
+          );
+          CREATE INDEX IF NOT EXISTS idx_site_assets_pending ON site_assets(site_id, cached);
+          PRAGMA user_version = 7;
+        `)
+      }
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)')
       this.db.exec('COMMIT')
     } catch (error) {
@@ -437,6 +458,7 @@ export class LibraryDatabase {
       s.is_favorite AS isFavorite, c.id AS coverId, MIN(d.created_at) AS createdAt,
       COUNT(d.id) AS pageCount, COUNT(d.file_path) AS readyCount, MAX(d.last_opened_at) AS lastOpenedAt,
       COUNT(CASE WHEN d.reading_percent = 100 THEN 1 END) AS readPages,
+      (SELECT COUNT(*) FROM site_assets a WHERE a.site_id=s.id AND a.cached = 0) AS pendingAssetCount,
       (SELECT p.id FROM documents p WHERE p.site_id=s.id AND NOT p.source_removed AND p.file_path IS NOT NULL
        ORDER BY p.last_opened_at DESC, (p.site_path='index.html') DESC, p.nav_order, p.id LIMIT 1) AS openPageId
       FROM doc_sites s LEFT JOIN documents d ON d.site_id=s.id AND NOT d.source_removed
@@ -496,15 +518,19 @@ export class LibraryDatabase {
     for (const p of positions) set.run(p.order, siteId, p.path)
   }
 
-  setInitialNavigation(siteId: string, positions: NavPosition[]) {
+  setInitialNavigation(siteId: string, positions: NavPosition[], entries?: NavEntry[]) {
     this.db.exec('BEGIN')
-    try { this.writeNavigation(siteId, positions); this.db.exec('COMMIT') }
+    try {
+      this.writeNavigation(siteId, positions)
+      if (entries) this.replaceSiteNav(siteId, entries, new Map(this.listSitePages(siteId).map(p => [p.path, p.id])))
+      this.db.exec('COMMIT')
+    }
     catch (e) { this.db.exec('ROLLBACK'); throw e }
   }
 
   siteSnapshot(siteId: string) {
-    const site = this.db.prepare('SELECT source_root AS root, title, revision FROM doc_sites WHERE id = ?')
-      .get(siteId) as { root: string; title: string; revision: number } | undefined
+    const site = this.db.prepare('SELECT source_root AS root, profile_id AS profile, scope_key AS scope, title, revision FROM doc_sites WHERE id = ?')
+      .get(siteId) as { root: string; profile: string; scope: string | null; title: string; revision: number } | undefined
     if (!site) throw new Error('文档站不存在')
     const pages = this.db.prepare(`SELECT id, site_path AS path, file_path AS filePath, file_hash AS hash, title,
       nav_order AS "order", site_inputs AS inputs, source_removed AS removed FROM documents WHERE site_id = ?`)
@@ -546,18 +572,24 @@ export class LibraryDatabase {
   }
 
   // Reserve IDs before extracting any links. A NULL archive path is a pending page.
-  beginSite(root: string, title: string, profile: string, pages: { path: string; title: string }[], entries: NavEntry[]): string {
-    const existing = this.db.prepare('SELECT id FROM doc_sites WHERE source_root = ?').get(root)
-    if (existing) return String(existing.id)
+  // db.ts keeps no runtime imports from sites/ (the test loader cannot resolve them), so
+  // a scoped site passes the deterministic page-ID function in.
+  beginSite(root: string, title: string, profile: string, pages: { path: string; title: string }[], entries: NavEntry[],
+    scope: string | null = null, pageId: (siteId: string, path: string) => string = () => crypto.randomUUID(), lazyAssets = false): string {
+    const existing = this.db.prepare('SELECT id, profile_id, scope_key FROM doc_sites WHERE source_root = ?').get(root)
+    if (existing) {
+      if (existing.profile_id !== profile || existing.scope_key !== scope) throw new Error('文档首页的语言、版本或站点类型已变化')
+      return String(existing.id)
+    }
     const siteId = crypto.randomUUID()
     const now = Date.now()
     this.db.exec('BEGIN')
     try {
-      this.db.prepare('INSERT INTO doc_sites(id, title, profile_id, source_root) VALUES (?, ?, ?, ?)')
-        .run(siteId, title, profile, root)
+      this.db.prepare('INSERT INTO doc_sites(id, title, profile_id, source_root, scope_key, lazy_assets) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(siteId, title, profile, root, scope, lazyAssets ? 1 : 0)
       const reserve = this.db.prepare(`INSERT INTO documents
         (id, site_id, site_path, nav_order, title, format, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'html', ?, ?)`)
-      pages.forEach((page, i) => reserve.run(crypto.randomUUID(), siteId, page.path, i, page.title, now, now))
+      pages.forEach((page, i) => reserve.run(pageId(siteId, page.path), siteId, page.path, i, page.title, now, now))
       this.replaceSiteNav(siteId, entries, new Map(this.listSitePages(siteId).map(p => [p.path, p.id])))
       this.db.exec('COMMIT')
       return siteId
@@ -567,6 +599,10 @@ export class LibraryDatabase {
     }
   }
 
+  discardPendingSitePage(siteId: string, docId: string) {
+    this.db.prepare('DELETE FROM documents WHERE site_id = ? AND id = ? AND file_path IS NULL').run(siteId, docId)
+  }
+
   publishInitialPage(docId: string, filePath: string, fileHash: string, chunks: DocChunkInput[], title: string, inputs: PageInputs): void {
     this.db.exec('BEGIN')
     try {
@@ -574,6 +610,80 @@ export class LibraryDatabase {
         WHERE id = ? AND site_id IS NOT NULL AND file_path IS NULL`).run(filePath, fileHash, title, JSON.stringify(inputs), Date.now(), docId)
       if (updated.changes !== 1) throw new Error('页面已导入或不存在')
       this.writeChunks(docId, chunks)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  siteExists(siteId: string): boolean {
+    return Boolean(this.db.prepare('SELECT 1 FROM doc_sites WHERE id = ?').get(siteId))
+  }
+
+  isSiteLazyAssets(siteId: string): boolean {
+    const row = this.db.prepare('SELECT lazy_assets AS lazy FROM doc_sites WHERE id = ?').get(siteId) as { lazy: number } | undefined
+    return Boolean(row?.lazy)
+  }
+
+  registerSiteAssets(siteId: string, assets: Array<{ stored: string; remoteUrl: string; kind: 'site' | 'origin' | 'external' }>): void {
+    if (!assets.length) return
+    const upsert = this.db.prepare(`
+      INSERT INTO site_assets (site_id, stored, remote_url, kind)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(site_id, stored) DO UPDATE SET
+        remote_url = excluded.remote_url,
+        kind = excluded.kind,
+        cached = CASE WHEN site_assets.cached = 2 THEN 0 ELSE site_assets.cached END
+    `)
+    this.db.exec('BEGIN')
+    try {
+      for (const a of assets) upsert.run(siteId, a.stored, a.remoteUrl, a.kind)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  getSiteAsset(siteId: string, stored: string) {
+    const row = this.db.prepare(`
+      SELECT a.site_id AS siteId, a.stored, a.remote_url AS remoteUrl, a.kind, a.mime, a.stamp, a.cached, s.source_root AS siteRoot
+      FROM site_assets a JOIN doc_sites s ON s.id = a.site_id
+      WHERE a.site_id = ? AND a.stored = ?
+    `).get(siteId, stored) as {
+      siteId: string; stored: string; remoteUrl: string; kind: 'site' | 'origin' | 'external';
+      mime: string | null; stamp: string | null; cached: number; siteRoot: string
+    } | undefined
+    return row ?? null
+  }
+
+  listPendingSiteAssets(siteId: string) {
+    return this.db.prepare(`
+      SELECT a.stored, a.remote_url AS remoteUrl, a.kind, s.source_root AS siteRoot
+      FROM site_assets a JOIN doc_sites s ON s.id = a.site_id
+      WHERE a.site_id = ? AND a.cached = 0
+    `).all(siteId) as Array<{ stored: string; remoteUrl: string; kind: 'site' | 'origin' | 'external'; siteRoot: string }>
+  }
+
+  markSiteAssetCached(siteId: string, stored: string, mime: string, stamp: string): boolean {
+    return this.db.prepare('UPDATE site_assets SET cached = 1, mime = ?, stamp = ? WHERE site_id = ? AND stored = ?')
+      .run(mime, stamp, siteId, stored).changes > 0
+  }
+
+  markSiteAssetUnavailable(siteId: string, stored: string): boolean {
+    return this.db.prepare('UPDATE site_assets SET cached = 2 WHERE site_id = ? AND stored = ?')
+      .run(siteId, stored).changes > 0
+  }
+
+  pruneSiteAssets(siteId: string, liveStored: ReadonlySet<string>): void {
+    const rows = this.db.prepare('SELECT stored FROM site_assets WHERE site_id = ?').all(siteId) as Array<{ stored: string }>
+    const drop = this.db.prepare('DELETE FROM site_assets WHERE site_id = ? AND stored = ?')
+    this.db.exec('BEGIN')
+    try {
+      for (const row of rows) {
+        if (!liveStored.has(row.stored)) drop.run(siteId, row.stored)
+      }
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')

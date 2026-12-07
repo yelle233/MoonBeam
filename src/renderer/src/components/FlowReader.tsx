@@ -68,7 +68,7 @@ interface FlowReaderProps {
   findState?: FlowFindState
   onFindMatchCount?: (count: number) => void
   onEncodingDetected?: (encoding: DetectedTextEncoding) => void
-  onOpenLinkedDoc?: (req: { docId?: string; headingTarget?: string; rawHref?: string }) => void
+  onOpenLinkedDoc?: (req: { docId?: string; headingTarget?: string; rawHref?: string; siteUrl?: string }) => void
   onParsed: (toc: TocItem[], chunks: DocChunkInput[]) => void
   onSelect: (payload: PopoverSelectionPayload) => void
   onNoteClick: (noteId: string) => void
@@ -1045,7 +1045,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       const linkedDocId = link.getAttribute('data-linked-doc-id')
       if (linkedDocId) {
         const headingTarget = link.getAttribute('data-linked-heading') || undefined
-        onOpenLinkedDoc?.({ docId: linkedDocId, headingTarget })
+        onOpenLinkedDoc?.({ docId: linkedDocId, headingTarget, siteUrl: link.getAttribute('data-site-url') ?? undefined })
         return
       }
       const rawHref = (link.getAttribute('href') ?? '').trim()

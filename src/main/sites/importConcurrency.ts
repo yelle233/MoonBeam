@@ -1,18 +1,20 @@
-// One worker per import. Bound both the look-ahead window and active HTTP reads,
-// even when several pages reference many images at once.
-export const downloadSlots = 8;
+// One worker per import. HTTP transport enforces downloadSlots on live requests,
+// while orderLookahead keeps slow images from stalling downstream page fetches.
+export const downloadSlots = 48;
+export const orderLookahead = downloadSlots * 8;
 
 export function limitActive(limit: number) {
   let active = 0;
-  const waiting: (() => void)[] = [];
-  return async function run<T>(work: () => Promise<T>): Promise<T> {
-    if (active === limit)
-      await new Promise<void>((resolve) => waiting.push(resolve));
-    else active++;
+  const high: (() => void)[] = [];
+  const normal: (() => void)[] = [];
+  return async function run<T>(work: () => Promise<T>, priority = 1): Promise<T> {
+    if (active === limit) {
+      await new Promise<void>((resolve) => (priority === 0 ? high : normal).push(resolve));
+    } else active++;
     try {
       return await work();
     } finally {
-      const next = waiting.shift();
+      const next = high.shift() ?? normal.shift();
       if (next)
         next(); // transfer this slot to the next waiter
       else active--;

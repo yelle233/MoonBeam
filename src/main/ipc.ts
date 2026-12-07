@@ -30,6 +30,7 @@ import type { AppPaths } from './paths'
 import { PluginManager } from './pluginManager'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
+import type { SiteAssetCacheManager } from './sites/siteAssetCache'
 import { TutorChat } from './tutorChat'
 import { checkLatestRelease, fetchRepoContributors } from './updater'
 
@@ -223,6 +224,7 @@ export interface RegisterIpcDeps {
   paths: AppPaths
   settingsStore: SettingsStore
   llm: LlmGateway
+  assetCache: SiteAssetCacheManager
   getMainWindow: () => BrowserWindow | null
   onRendererReady: () => void
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
@@ -235,34 +237,68 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     paths,
     settingsStore,
     llm,
+    assetCache,
     getMainWindow,
     onRendererReady,
     onThemeChanged,
     onCloseBehaviorChanged
   } = deps
 
+  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
   const resolveSiteProxy = (url: string) => session.defaultSession.resolveProxy(url)
+  const syncAbortControllers = new Map<string, AbortController>()
   async function importSite(source: { directory: string } | { url: string }, activity?: (event: SiteImportActivity) => void, signal?: AbortSignal) {
-    const { importSiteSource } = await import('./sites/siteTasks')
-    const id = await importSiteSource(source, paths, site => {
-      const win = getMainWindow()
-      if (win && !win.isDestroyed()) win.webContents.send('site:progress', site)
-    }, resolveSiteProxy, activity, signal)
-    return db.listDocSites(id)[0]
+    const [{ importSiteSource }, { createElectronSiteBrowser }] = await Promise.all([
+      import('./sites/siteTasks'),
+      import('./sites/siteBrowser')
+    ])
+    const browser = 'url' in source ? createElectronSiteBrowser(resolveSiteProxy, signal) : null
+    try {
+      const id = await importSiteSource(source, paths, site => {
+        const win = getMainWindow()
+        if (win && !win.isDestroyed()) win.webContents.send('site:progress', site)
+      }, resolveSiteProxy, activity, signal, {
+        profiles: pluginManager.listEnabledSiteProfiles(),
+        renderPage: browser?.render,
+        lazyAssets: 'url' in source
+      })
+      return db.listDocSites(id)[0]
+    } finally {
+      await browser?.dispose()
+    }
   }
   ipcMain.handle('site:resync', async (_e, siteId: string) => {
-    const { resyncSite } = await import('./sites/siteTasks')
-    await resyncSite(siteId, paths, resolveSiteProxy)
-    const site = db.listDocSites(siteId)[0]
-    getMainWindow()?.webContents.send('site:progress', site)
-    return site
+    await assetCache.cancelSiteCache(siteId)
+    const [{ resyncSite }, { createElectronSiteBrowser }] = await Promise.all([
+      import('./sites/siteTasks'),
+      import('./sites/siteBrowser')
+    ])
+    const abortCtrl = new AbortController()
+    syncAbortControllers.set(siteId, abortCtrl)
+    const browser = createElectronSiteBrowser(resolveSiteProxy, abortCtrl.signal)
+    try {
+      await resyncSite(siteId, paths, resolveSiteProxy, {
+        profiles: pluginManager.listEnabledSiteProfiles(),
+        renderPage: browser.render
+      })
+      const site = db.listDocSites(siteId)[0]
+      getMainWindow()?.webContents.send('site:progress', site)
+      return site
+    } finally {
+      syncAbortControllers.delete(siteId)
+      await browser.dispose()
+    }
   })
   ipcMain.handle('site:cancel', async (_e, siteId: string) => {
     const { cancelSiteSync } = await import('./sites/siteTasks')
     cancelSiteSync(siteId)
+    syncAbortControllers.get(siteId)?.abort(new Error('同步已取消'))
   })
+  ipcMain.handle('site:cache-assets', (_e, siteId: string) => assetCache.cacheSiteAssets(siteId))
+  ipcMain.handle('site:cancel-cache', (_e, siteId: string) => assetCache.cancelSiteCache(siteId))
   ipcMain.handle('site:delete-summary', (_e, id: string) => db.getSiteDeleteSummary(id))
   ipcMain.handle('site:delete', async (_e, id: string) => {
+    await assetCache.cancelSiteCache(id)
     const { deleteSite } = await import('./sites/siteTasks')
     await deleteSite(id, paths)
   })
@@ -316,7 +352,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     const ordinary: string[] = []
     const result: ImportResult = { imported: [], skipped: [], siteCount: 0 }
     for (const input of rawPaths ?? []) {
-      if (!fs.existsSync(path.join(input, 'index.html')) || !fs.existsSync(path.join(input, 'searchindex.js'))) {
+      if (!fs.existsSync(path.join(input, 'index.html')) || !['searchindex.js', 'sitemap.xml'].some(index => fs.existsSync(path.join(input, index)))) {
         ordinary.push(input)
         continue
       }
@@ -618,7 +654,6 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return fetched.list
   })
 
-  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
   ipcMain.handle('plugin:list', () => pluginManager.listInstalled())
   ipcMain.handle('plugin:read-bundle', (_e, pluginId: string) =>
     pluginManager.readBundle(pluginId)

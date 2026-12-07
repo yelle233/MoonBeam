@@ -539,6 +539,26 @@ export const App: React.FC = () => {
   }, [])
 
   const [syncingSites, setSyncingSites] = useState<Set<string>>(() => new Set())
+  const [cachingSites, setCachingSites] = useState<Set<string>>(() => new Set())
+  const cacheSiteAssets = useCallback(async (site: DocSite) => {
+    try {
+      if (cachingSites.has(site.id)) {
+        await window.api.cancelSiteAssetCache(site.id)
+        return
+      }
+      setCachingSites(prev => new Set(prev).add(site.id))
+      try {
+        const res = await window.api.cacheSiteAssets(site.id)
+        setSites(prev => prev.map(s => s.id === res.site.id ? res.site : s))
+        if (res.cancelled) showToast(`已暂停缓存《${site.title}》，已离线保存 ${res.cached} 张图片`)
+        else if (res.failed > 0) showToast(`《${site.title}》已离线缓存 ${res.cached} 张图片（${res.failed} 张远端图片不可用）`)
+        else showToast(`《${site.title}》全部图片已离线缓存`)
+      } finally {
+        setCachingSites(prev => { const next = new Set(prev); next.delete(site.id); return next })
+      }
+    } catch (err) { showToast(String(err)) }
+  }, [cachingSites, showToast])
+
   const syncSite = async (site: DocSite) => {
     try {
       if (syncingSites.has(site.id)) { await window.api.cancelSiteSync(site.id); return }
@@ -561,7 +581,8 @@ export const App: React.FC = () => {
         showToast('已取消添加')
         return false
       }
-      showToast(`文档站《${site.title}》已导入，${site.readyCount} 页可读`)
+      setSites(prev => prev.some(s => s.id === site.id) ? prev.map(s => s.id === site.id ? site : s) : [site, ...prev])
+      showToast(`文档站《${site.title}》已导入`)
       return true
     } finally {
       setSiteImport(null)
@@ -806,7 +827,7 @@ export const App: React.FC = () => {
   )
 
   const handleOpenLinkedDoc = useCallback(
-    async (req: { docId?: string; headingTarget?: string; rawHref?: string }) => {
+    async (req: { docId?: string; headingTarget?: string; rawHref?: string; siteUrl?: string }) => {
       if (req.docId) {
         if (req.docId === activeDocIdRef.current) {
           if (req.headingTarget) {
@@ -820,6 +841,10 @@ export const App: React.FC = () => {
         const navigation = navigationRef.current
         const targetDoc = await getDocumentById(req.docId)
         if (navigation !== navigationRef.current) return
+        if ((!targetDoc || targetDoc.sourceRemoved) && activeDoc?.siteId && req.siteUrl && /^https?:\/\//i.test(req.siteUrl)) {
+          await window.api.openExternal(req.siteUrl)
+          return
+        }
         if (targetDoc) {
           if (req.headingTarget) {
             pendingLinkedHeadingRef.current = {
@@ -1252,6 +1277,8 @@ export const App: React.FC = () => {
           sites={sites}
           syncingSites={syncingSites}
           onSync={syncSite}
+          cachingSites={cachingSites}
+          onCacheAssets={cacheSiteAssets}
           siteImport={siteImport}
           onImportUrl={importSiteUrl}
           onCancelImport={cancelSiteImport}

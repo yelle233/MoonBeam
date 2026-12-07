@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { ArrowRight, BookOpen, CalendarDays, Clock, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, RefreshCw, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
+import { ArrowRight, BookOpen, CalendarDays, Clock, Download, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, RefreshCw, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
 import type { DocSite, DocumentRecord, SiteDeleteSummary, ShelfOwner } from '../../../shared/types'
 import type { AppearanceSettings } from './AppearanceControls'
 import { getPdfCover } from '../engine/bookCover'
@@ -117,10 +117,12 @@ interface BookCardProps {
   onDelete: (docId: string, owner?: ShelfOwner) => Promise<void> | void
   syncing?: boolean
   onSync?: (site: DocSite) => void
+  caching?: boolean
+  onCacheAssets?: (site: DocSite) => void
   onNotice: (message: string) => void
 }
 
-function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDelete, onNotice, syncing, onSync }: BookCardProps) {
+function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDelete, onNotice, syncing, onSync, caching, onCacheAssets }: BookCardProps) {
   const site = isSite(doc) ? doc : null, owner = site ? 'site' : 'document'
   const [deleteSummary, setDeleteSummary] = useState<SiteDeleteSummary | null>(null)
   const [renaming, setRenaming] = useState(false)
@@ -214,8 +216,8 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
       <button className="book-card-open" type="button" disabled={!!site && !site.openPageId} onClick={() => onOpen(doc)} title={doc.title}>
         <BookCover doc={doc} />
         <span className="book-card-details">
-          <span className="book-card-title shelf-book-name">
-            {doc.title}
+          <span className="book-card-title">
+            <span className="shelf-book-name">{doc.title}</span>
             {doc.isFavorite && (
               <Heart
                 className="book-card-fav-icon"
@@ -229,6 +231,7 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
             {formatLabels[doc.format]}
             {site && site.readyCount < site.pageCount && ` · ${site.readyCount}/${site.pageCount} 页可读`}
             {syncing && ' · 正在同步…'}
+            {caching && ` · 缓存图片中${site && site.pendingAssetCount > 0 ? ` (${site.pendingAssetCount})` : '…'}`}
           </span>
           <span className="book-card-progress">已阅读 <ReadingPercent percent={getShelfReadingPercent(doc)} /></span>
         </span>
@@ -283,9 +286,14 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
             </button>
             {site && <>
               <div className="book-actions-divider" role="separator" />
-              <button type="button" disabled={site.readyCount !== site.pageCount} onClick={() => { closeMenu(); onSync?.(site) }}>
+              <button type="button" disabled={site.readyCount !== site.pageCount || caching} onClick={() => { closeMenu(); onSync?.(site) }}>
                 <RefreshCw size={16} aria-hidden="true" /> {syncing ? '取消同步' : '重新同步'}
               </button>
+              {(site.pendingAssetCount > 0 || caching) && (
+                <button type="button" disabled={site.readyCount !== site.pageCount || syncing} onClick={() => { closeMenu(); onCacheAssets?.(site) }}>
+                  <Download size={16} aria-hidden="true" /> {caching ? '取消全量缓存' : `全量缓存图片 (${site.pendingAssetCount})`}
+                </button>
+              )}
             </>}
             <div className="book-actions-divider" role="separator" />
             <button
@@ -312,9 +320,10 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
   )
 }
 
-interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing'> {
+interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing' | 'caching'> {
   onOpen: (doc: DocumentRecord) => void
   syncingSites: ReadonlySet<string>
+  cachingSites?: ReadonlySet<string>
   sites: DocSite[]
   onImportFolder: () => void
   onImportUrl: (url: string) => Promise<boolean>
@@ -370,7 +379,7 @@ function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpe
 }
 
 export function Bookshelf({
-  sites = [], syncingSites, onSync, onImportFolder, onImportUrl, onCancelImport, siteImport,
+  sites = [], syncingSites, onSync, cachingSites, onCacheAssets, onImportFolder, onImportUrl, onCancelImport, siteImport,
   docs,
   loading,
   view,
@@ -502,6 +511,8 @@ export function Bookshelf({
                       onOpen={open}
                       syncing={syncingSites.has(doc.id)}
                       onSync={onSync}
+                      caching={Boolean(cachingSites?.has(doc.id))}
+                      onCacheAssets={onCacheAssets}
                       onCoverChange={onCoverChange}
                       onFavoriteChange={onFavoriteChange}
                       onRename={onRename}

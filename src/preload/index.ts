@@ -31,6 +31,8 @@ const api: BanduApi = {
   listSiteNavChildren: (id, parent) => ipcRenderer.invoke('site:nav-children', id, parent),
   getSiteNeighbors: id => ipcRenderer.invoke('site:neighbors', id),
   cancelSiteImport: id => ipcRenderer.invoke('site:cancel-import', id),
+  cacheSiteAssets: id => ipcRenderer.invoke('site:cache-assets', id),
+  cancelSiteAssetCache: id => ipcRenderer.invoke('site:cancel-cache', id),
   importSiteUrl: async (url, id, onActivity) => {
     const handler = (_event: Electron.IpcRendererEvent, requestId: string, activity: SiteImportActivity) => {
       if (requestId === id) onActivity(activity)

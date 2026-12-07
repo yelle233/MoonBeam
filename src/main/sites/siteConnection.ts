@@ -3,6 +3,7 @@ import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import { BlockList, isIP } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { HttpsProxyAgent } from "https-proxy-agent";
 
 export type ProxyResolver = (url: string) => Promise<string>;
@@ -35,7 +36,7 @@ for (const [ip, bits] of [
   ["3fff::", 20],
 ] as const)
   reserved.addSubnet(ip, bits, "ipv6");
-function publicIP(ip: string) {
+export function publicIP(ip: string) {
   return isIP(ip) === 4
     ? !reserved.check(ip, "ipv4")
     : isIP(ip) === 6 &&
@@ -56,7 +57,7 @@ const denied = () => new Error("仅支持公网域名或直接指定的局域网
 
 // Only used for all-Fake-IP DNS answers on an explicitly proxied public name.
 // Bootstrap the fixed resolver by public IP; verify its TLS certificate as dns.google.
-function resolvePublicIPv4(
+function resolvePublicIPv4Once(
   host: string,
   proxy: HttpsProxyAgent<string>,
   signal: AbortSignal,
@@ -102,17 +103,128 @@ function resolvePublicIPv4(
   });
 }
 
-export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver, allowExplicitLAN = true) {
+async function resolvePublicIPv4(
+  host: string,
+  proxy: HttpsProxyAgent<string>,
+  signal: AbortSignal,
+): Promise<string> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await resolvePublicIPv4Once(host, proxy, signal);
+    } catch (error) {
+      const code = error instanceof Error ? (error as NodeJS.ErrnoException).code : undefined;
+      const transient =
+        error instanceof Error &&
+        ((code && ["ECONNRESET", "EPIPE", "ETIMEDOUT", "EAI_AGAIN"].includes(code)) ||
+          /socket hang up|TLS connection was established|network socket disconnected/i.test(
+            error.message,
+          ));
+      if (!transient || signal.aborted || attempt === 2) throw error;
+      await delay(150 * (attempt + 1), undefined, { signal });
+    }
+  }
+  throw denied();
+}
+
+function isExplicitLanHost(root: URL, target: URL) {
+  if (target.origin !== root.origin) return false;
+  const host = target.hostname.replace(/^\[|\]$/g, "");
+  const family = isIP(host);
+  return family === 4
+    ? lan.check(host, "ipv4")
+    : family === 6 && lan.check(host, "ipv6") && !host.startsWith("::ffff:");
+}
+
+function createProxyAgent(route: string, pool: https.AgentOptions) {
+  const match = /^(PROXY|HTTP|HTTPS) ([^\s/@?#]+:\d+)$/i.exec(route);
+  if (!match)
+    throw new Error(`暂不支持此系统代理类型：${route.split(" ")[0]}`);
+  return match[1].toUpperCase() === "HTTPS"
+    ? new HttpsProxyAgent(`https://${match[2]}` as const, pool)
+    : new HttpsProxyAgent(`http://${match[2]}` as const, pool);
+}
+
+/**
+ * Verifies a URL does not target private, loopback, or reserved addresses
+ * unless it matches the user-selected explicit LAN site origin.
+ */
+export async function checkSiteHostSafety(
+  url: URL,
+  resolveProxy?: ProxyResolver,
+  signal?: AbortSignal,
+  explicitLanOrigin?: string,
+  cache?: Map<string, Promise<boolean>>,
+): Promise<boolean> {
+  if (
+    !["http:", "https:"].includes(url.protocol) ||
+    url.username ||
+    url.password
+  )
+    return false;
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const family = isIP(host);
+  const explicitLAN =
+    Boolean(explicitLanOrigin) &&
+    explicitLanOrigin === url.origin &&
+    (family === 4
+      ? lan.check(host, "ipv4")
+      : family === 6 && lan.check(host, "ipv6") && !host.startsWith("::ffff:"));
+  if (family) return publicIP(host) || explicitLAN;
+
+  let route = "DIRECT";
+  try {
+    route = resolveProxy
+      ? (await resolveProxy(url.href)).split(";")[0].trim()
+      : "DIRECT";
+  } catch {
+    return false;
+  }
+  const cacheKey = `${url.origin}|${route}`;
+  const existing = cache?.get(cacheKey);
+  if (existing) return existing;
+
+  const check = (async () => {
+    try {
+      const rows = await dns.promises.lookup(host, { all: true });
+      if (rows.length && rows.every((r) => publicIP(r.address))) return true;
+      if (
+        route !== "DIRECT" &&
+        rows.length &&
+        rows.every((r) => r.family === 4 && fakeRange.check(r.address))
+      ) {
+        const agent = createProxyAgent(route, { keepAlive: false, maxSockets: 2 });
+        try {
+          await resolvePublicIPv4(
+            host,
+            agent,
+            signal ?? AbortSignal.timeout(15_000),
+          );
+          return true;
+        } finally {
+          agent.destroy();
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  })();
+  cache?.set(cacheKey, check);
+  return check;
+}
+
+export function createSiteConnection(
+  root: URL,
+  resolveProxy?: ProxyResolver,
+  allowExplicitLAN = true,
+  proxies = new Map<string, HttpsProxyAgent<string>>(),
+) {
   const host = root.hostname.replace(/^\[|\]$/g, ""),
     family = isIP(host);
-  const explicitLAN =
-    family === 4
-      ? lan.check(host, "ipv4")
-      : family === 6 && lan.check(host, "ipv6") && !host.startsWith("::ffff:");
-  // Pools are scoped to this origin and route;
+  const explicitLAN = isExplicitLanHost(root, root);
+  // Pools are scoped by proxy route across this import;
   // idle sockets are unreferenced and released when the worker exits.
   const pool = { keepAlive: true, maxSockets: downloadSlots, maxFreeSockets: downloadSlots };
-  const proxies = new Map<string, HttpsProxyAgent<string>>();
   const direct: https.RequestOptions = {
     agent:
       root.protocol === "https:" ? new https.Agent(pool) : new http.Agent(pool),
@@ -141,15 +253,9 @@ export function createSiteConnection(root: URL, resolveProxy?: ProxyResolver, al
       ? (await resolveProxy(url.href)).split(";")[0].trim()
       : "DIRECT";
     if (route === "DIRECT") return direct;
-    const match = /^(PROXY|HTTP|HTTPS) ([^\s/@?#]+:\d+)$/i.exec(route);
-    if (!match)
-      throw new Error(`暂不支持此系统代理类型：${route.split(" ")[0]}`);
     let proxy = proxies.get(route);
     if (!proxy) {
-      proxy =
-        match[1].toUpperCase() === "HTTPS"
-          ? new HttpsProxyAgent(`https://${match[2]}` as const, pool)
-          : new HttpsProxyAgent(`http://${match[2]}` as const, pool);
+      proxy = createProxyAgent(route, pool);
       proxies.set(route, proxy);
     }
     let pin = pins.get(route);

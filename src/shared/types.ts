@@ -127,6 +127,14 @@ export interface DocSite {
   title: string
   pageCount: number
   readyCount: number
+  pendingAssetCount: number
+}
+
+export interface SiteCacheResult {
+  cached: number
+  failed: number
+  cancelled: boolean
+  site: DocSite
 }
 
 export type SiteImportActivity =
@@ -510,6 +518,8 @@ export interface BanduApi {
   getSiteNeighbors: (id: string) => Promise<SiteNeighbors>
   importSiteUrl: (url: string, requestId: string, onActivity: (activity: SiteImportActivity) => void) => Promise<DocSite | null>
   cancelSiteImport: (requestId: string) => Promise<void>
+  cacheSiteAssets: (siteId: string) => Promise<SiteCacheResult>
+  cancelSiteAssetCache: (siteId: string) => Promise<void>
   getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>
   openFileDialog: () => Promise<ImportResult>
