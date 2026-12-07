@@ -416,14 +416,14 @@ test('DocSite cards and continue reading use the same format and percentage labe
   })
   try {
     const { Bookshelf } = await server.ssrLoadModule('/src/renderer/src/components/Bookshelf.tsx')
-    const site = { id: 'opened', title: 'Guide', format: 'html', lastOpenedAt: 1, pageCount: 4, readyCount: 4, readPages: 1 }
+    const site = { id: 'opened', title: 'Guide', format: 'html', lastOpenedAt: 1, pageCount: 4, readyCount: 4, readPages: 1, openPageTitle: '快速上手' }
     const { document } = parseHTML(renderToStaticMarkup(createElement(Bookshelf, {
       view: 'all', docs: [], filters: { format: 'all', sort: 'recent' }, syncingSites: new Set(),
-      sites: [site, { ...site, id: 'unread', title: 'Reference', lastOpenedAt: null, readPages: 0 }]
+      sites: [site, { ...site, id: 'unread', title: 'Reference', lastOpenedAt: null, readPages: 0, openPageTitle: null }]
     })))
     assert.deepEqual([...document.querySelectorAll('.book-card-format')].map(el => el.textContent.trim()), ['DocSite', 'DocSite'])
     assert.deepEqual([...document.querySelectorAll('.book-card-progress')].map(el => el.textContent), ['已阅读 25%', '已阅读 0%'])
-    assert.equal(document.querySelector('.shelf-continue-meta').textContent, 'DocSite·已阅读 25%')
+    assert.equal(document.querySelector('.shelf-continue-meta').textContent, 'DocSite·已读 1/4 页·上次：快速上手')
   } finally {
     await server.close()
   }
@@ -5014,3 +5014,20 @@ test('Milestone 4: Evidence locator resolves heading-scoped and cross-block exce
   }
 })
 
+
+test('DocSite UX refinements: paper footer nav, site search box, inline clickable citations, user-only origin badge, and fallback reset', async () => {
+  const flowSource = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  assert.ok(flowSource.includes('flow-site-footer'), 'FlowReader should render paper-bottom site prev/next navigation')
+  assert.ok(flowSource.includes('siteNeighbors?.previous') || flowSource.includes('siteNeighbors.previous'))
+
+  const navSource = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/components/SiteNavigation.tsx'), 'utf8')
+  assert.ok(navSource.includes('site-search-input'), 'SiteNavigation should render a full-site search box')
+  assert.ok(navSource.includes('searchSiteChunks'), 'SiteNavigation should query searchSiteChunks')
+
+  const mdSource = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/components/MarkdownView.tsx'), 'utf8')
+  assert.ok(mdSource.includes('tutor-inline-cite') && mdSource.includes('data-cite-index'), 'MarkdownView should render clickable inline [原文 N] tags')
+
+  const drawerSource = fs.readFileSync(path.join(process.cwd(), 'src/renderer/src/components/RightDrawer.tsx'), 'utf8')
+  assert.ok(drawerSource.includes("msg.role === 'user' && msg.docTitle"), 'Origin badge should only appear on user messages')
+  assert.ok(drawerSource.includes('delete next[fallbackKey]'), 'Successful jump should clear stale evidence fallback state')
+})

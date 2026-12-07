@@ -596,7 +596,9 @@ export class LibraryDatabase {
       COUNT(CASE WHEN d.reading_percent = 100 THEN 1 END) AS readPages,
       (SELECT COUNT(*) FROM site_assets a WHERE a.site_id=s.id AND a.cached = 0) AS pendingAssetCount,
       (SELECT p.id FROM documents p WHERE p.site_id=s.id AND NOT p.source_removed AND p.file_path IS NOT NULL
-       ORDER BY p.last_opened_at DESC, (p.site_path='index.html') DESC, p.nav_order, p.id LIMIT 1) AS openPageId
+       ORDER BY p.last_opened_at DESC, (p.site_path='index.html') DESC, p.nav_order, p.id LIMIT 1) AS openPageId,
+      (SELECT p.title FROM documents p WHERE p.site_id=s.id AND NOT p.source_removed AND p.file_path IS NOT NULL
+       ORDER BY p.last_opened_at DESC, (p.site_path='index.html') DESC, p.nav_order, p.id LIMIT 1) AS openPageTitle
       FROM doc_sites s LEFT JOIN documents d ON d.site_id=s.id AND NOT d.source_removed
       LEFT JOIN site_covers c ON c.site_id=s.id ${siteId === undefined ? '' : 'WHERE s.id=?'}
       GROUP BY s.id ORDER BY title,s.id`).all(...(siteId === undefined ? [] : [siteId]))

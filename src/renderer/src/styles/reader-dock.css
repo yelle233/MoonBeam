@@ -526,3 +526,27 @@
 .tutor-select-option:hover { background: var(--bg-hover); }
 .tutor-select-option[data-active] { outline: 1px solid var(--accent); outline-offset: -1px; }
 .tutor-select-group { padding: 5px 6px 2px; color: var(--text-muted); font-size: var(--ui-text-11); }
+
+.tutor-inline-cite {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  margin: 0 2px;
+  padding: 0 5px;
+  height: 19px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--ui-text-11);
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.tutor-inline-cite:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}

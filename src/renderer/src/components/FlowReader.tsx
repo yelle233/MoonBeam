@@ -7,6 +7,7 @@ import type {
   DocumentEvidence,
   NoteRecord,
   ReadingPosition,
+  SiteNeighbors,
   TocItem
 } from '../../../shared/types'
 import { applyFlowHighlights, buildFlowAnchor, jumpToFlowAnchor } from '../engine/anchorUtils'
@@ -70,6 +71,8 @@ interface FlowReaderProps {
   evidenceJumpTarget?: { docId: string; evidence: DocumentEvidence; nonce: number } | null
   onEvidenceJumpResult?: (nonce: number, result: { ok: boolean; reason?: 'removed' | 'changed' }) => void
   onCurrentChunkChange?: (chunkIndex: number) => void
+  siteNeighbors?: SiteNeighbors | null
+  onOpenSitePage?: (docId: string) => void
   findState?: FlowFindState
   onFindMatchCount?: (count: number) => void
   onEncodingDetected?: (encoding: DetectedTextEncoding) => void
@@ -172,6 +175,8 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   evidenceJumpTarget,
   onEvidenceJumpResult,
   onCurrentChunkChange,
+  siteNeighbors,
+  onOpenSitePage,
   findState,
   onFindMatchCount,
   onEncodingDetected,
@@ -1330,6 +1335,36 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
               </>
             )}
           </div>
+        )}
+        {!loading && !loadError && siteNeighbors && (siteNeighbors.previous || siteNeighbors.next) && (
+          <nav className="flow-site-footer" aria-label="文档站上下页导航">
+            {siteNeighbors.previous ? (
+              <button
+                type="button"
+                className="flow-site-footer-btn is-prev"
+                title={siteNeighbors.previous.title}
+                onClick={() => onOpenSitePage?.(siteNeighbors.previous!.id)}
+              >
+                <span className="flow-site-footer-dir">← 上一页</span>
+                <span className="flow-site-footer-title">{siteNeighbors.previous.title}</span>
+              </button>
+            ) : (
+              <span aria-hidden="true" />
+            )}
+            {siteNeighbors.next ? (
+              <button
+                type="button"
+                className="flow-site-footer-btn is-next"
+                title={siteNeighbors.next.title}
+                onClick={() => onOpenSitePage?.(siteNeighbors.next!.id)}
+              >
+                <span className="flow-site-footer-dir">下一页 →</span>
+                <span className="flow-site-footer-title">{siteNeighbors.next.title}</span>
+              </button>
+            ) : (
+              <span aria-hidden="true" />
+            )}
+          </nav>
         )}
       </article>
 

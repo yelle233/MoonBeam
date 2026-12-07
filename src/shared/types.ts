@@ -121,6 +121,7 @@ export interface DocSite {
   createdAt: number
   lastOpenedAt: number | null
   openPageId: string | null
+  openPageTitle?: string | null
   readPages: number
   revision: number
   id: string

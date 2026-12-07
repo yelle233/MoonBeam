@@ -17,6 +17,7 @@ import type {
   DocumentAnchor,
   DocumentEvidence,
   DocumentRecord,
+  SiteNeighbors,
   HighlightColor,
   ImportResult,
   NoteMarkStyle,
@@ -33,6 +34,7 @@ import type { BookshelfFilters, ShelfLinkImport } from './components/BookshelfCo
 import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
 import { LeftDrawer } from './components/LeftDrawer'
+import type { SiteSearchHit } from './components/SiteNavigation'
 import { NoteHoverCard } from './components/NoteHoverCard'
 import { PdfReader } from './components/PdfReader'
 import { ReaderDock } from './components/ReaderDock'
@@ -211,6 +213,7 @@ export const App: React.FC = () => {
     null
   )
   const [activeChunkIndex, setActiveChunkIndex] = useState<number | undefined>(undefined)
+  const [siteNeighbors, setSiteNeighbors] = useState<SiteNeighbors | null>(null)
   const [evidenceJumpTarget, setEvidenceJumpTarget] = useState<{
     docId: string
     evidence: DocumentEvidence
@@ -510,7 +513,7 @@ export const App: React.FC = () => {
       const openedAt = Date.now()
       const openedDoc: DocumentRecord = { ...freshDoc, lastOpenedAt: openedAt }
       setActiveDoc(openedDoc)
-      if (doc.siteId && !doc.sourceRemoved) setSites(prev => prev.map(s => s.id === doc.siteId ? { ...s, openPageId: doc.id, lastOpenedAt: openedAt } : s))
+      if (doc.siteId && !doc.sourceRemoved) setSites(prev => prev.map(s => s.id === doc.siteId ? { ...s, openPageId: doc.id, openPageTitle: doc.title, lastOpenedAt: openedAt } : s))
       setDocs((prev) => prev.map((d) => (d.id === doc.id ? { ...d, lastOpenedAt: openedAt } : d)))
 
       void window.api
@@ -1031,6 +1034,22 @@ export const App: React.FC = () => {
     [activeDoc, openDoc]
   )
 
+  const handleOpenSiteSearchHit = useCallback(
+    (hit: SiteSearchHit) => {
+      void handleJumpToEvidence({
+        index: 0,
+        docId: hit.docId,
+        docTitle: hit.docTitle,
+        chunkIndex: hit.chunkIndex,
+        pageNumber: hit.pageNumber,
+        headingPath: hit.headingPath,
+        label: hit.headingPath ? `${hit.docTitle} · ${hit.headingPath}` : hit.docTitle,
+        excerpt: hit.content.slice(0, 180)
+      })
+    },
+    [handleJumpToEvidence]
+  )
+
   const handleUpdateNote = useCallback(
     async (
       id: string,
@@ -1243,6 +1262,19 @@ export const App: React.FC = () => {
   }
 
   const activeSite = activeDoc?.siteId ? sites.find(s => s.id === activeDoc.siteId) : undefined
+
+  useEffect(() => {
+    if (!activeDoc?.siteId) {
+      setSiteNeighbors(null)
+      return
+    }
+    let active = true
+    void window.api.getSiteNeighbors(activeDoc.id).then(
+      (value) => { if (active) setSiteNeighbors(value) },
+      () => { if (active) setSiteNeighbors(null) }
+    )
+    return () => { active = false }
+  }, [activeDoc?.id, activeDoc?.siteId, activeSite?.readyCount, activeSite?.revision])
   const isPdf = activeDoc?.format === 'pdf'
   const isFullscreenReading = isFullscreen && activeDoc !== null
   const availableUpdateVersion =
@@ -1449,6 +1481,7 @@ export const App: React.FC = () => {
               if (!fragment) setTocJumpTarget(null)
               void handleOpenLinkedDoc({ docId, headingTarget: fragment ? `site-anchor-${fragment}` : undefined })
             }}
+            onOpenSiteSearchHit={handleOpenSiteSearchHit}
             open={leftOpen}
             docs={docs}
             activeDoc={activeDoc}
@@ -1564,6 +1597,11 @@ export const App: React.FC = () => {
                 evidenceJumpTarget={evidenceJumpTarget}
                 onEvidenceJumpResult={handleEvidenceJumpResult}
                 onCurrentChunkChange={setActiveChunkIndex}
+                siteNeighbors={activeDoc.siteId ? siteNeighbors : null}
+                onOpenSitePage={(docId) => {
+                  setTocJumpTarget(null)
+                  void handleOpenLinkedDoc({ docId })
+                }}
                 findState={findState}
                 onFindMatchCount={(count) => {
                   setFindTotalMatches(count)

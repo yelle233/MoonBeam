@@ -170,6 +170,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const [chatError, setChatError] = useState<string | null>(null)
   const [expandedSourcesMap, setExpandedSourcesMap] = useState<Record<string, boolean>>({})
   const [evidenceFallbackMap, setEvidenceFallbackMap] = useState<Record<string, 'removed' | 'changed'>>({})
+  const [expandedEvidenceMap, setExpandedEvidenceMap] = useState<Record<string, boolean>>({})
 
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
   const [editingNoteText, setEditingNoteText] = useState('')
@@ -307,6 +308,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     setChatError(null)
     setChatMessages([])
     setEvidenceFallbackMap({})
+    setExpandedEvidenceMap({})
     setLoadedSessionId(alreadyLoaded ? id : '')
     setSessionId(id)
   }
@@ -401,6 +403,33 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
   const toggleSources = (id: string): void => {
     setExpandedSourcesMap((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
+
+  const handleJumpEvidenceItem = (msgId: string, item: DocumentEvidence): void => {
+    if (item.docId && onJumpToEvidence) {
+      const fallbackKey = `${msgId}:${item.index}`
+      void onJumpToEvidence(item).then((res) => {
+        if (!mountedRef.current) return
+        if (res.ok) {
+          setEvidenceFallbackMap((prev) => {
+            if (!(fallbackKey in prev)) return prev
+            const next = { ...prev }
+            delete next[fallbackKey]
+            return next
+          })
+        } else {
+          setExpandedEvidenceMap((prev) => ({ ...prev, [msgId]: true }))
+          setEvidenceFallbackMap((prev) => ({
+            ...prev,
+            [fallbackKey]: res.reason ?? 'changed'
+          }))
+        }
+      })
+      return
+    }
+    if (item.pageNumber != null && !versionMismatch) {
+      onJumpToPage(item.pageNumber)
+    }
   }
 
   const isProviderConfigured = (p: ModelProviderProfile): boolean =>
@@ -751,7 +780,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                     padding: '9px 11px'
                   }}
                 >
-                  {isSiteMode && msg.docTitle && msg.docId && msg.docId !== activeDoc?.id && (
+                  {isSiteMode && msg.role === 'user' && msg.docTitle && msg.docId && msg.docId !== activeDoc?.id && (
                     <button
                       type="button"
                       className="tutor-msg-origin"
@@ -860,9 +889,33 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                         </div>
                       )}
 
-                      <MarkdownView content={msg.content} />
+                      <MarkdownView
+                        content={msg.content}
+                        citationLabels={
+                          msg.evidence.length > 0
+                            ? Object.fromEntries(msg.evidence.map((ev) => [ev.index, ev.label]))
+                            : undefined
+                        }
+                        onCitationClick={
+                          msg.evidence.length > 0
+                            ? (idx) => {
+                                const hit = msg.evidence.find((ev) => ev.index === idx)
+                                if (hit) handleJumpEvidenceItem(msg.id, hit)
+                              }
+                            : undefined
+                        }
+                      />
                       {msg.evidence.length > 0 && (
-                        <details className="tutor-evidence">
+                        <details
+                          className="tutor-evidence"
+                          open={expandedEvidenceMap[msg.id] || undefined}
+                          onToggle={(e) => {
+                            const isOpen = e.currentTarget.open
+                            setExpandedEvidenceMap((prev) =>
+                              prev[msg.id] === isOpen ? prev : { ...prev, [msg.id]: isOpen }
+                            )
+                          }}
+                        >
                           <summary>原文依据 · {msg.evidence.length} 段</summary>
                           {msg.evidence.map((item) => {
                             const fallbackKey = `${msg.id}:${item.index}`
@@ -877,17 +930,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                                         <button
                                           type="button"
                                           className="btn-secondary btn-sm"
-                                          onClick={() => {
-                                            void onJumpToEvidence(item).then((res) => {
-                                              if (!mountedRef.current) return
-                                              if (!res.ok) {
-                                                setEvidenceFallbackMap((prev) => ({
-                                                  ...prev,
-                                                  [fallbackKey]: res.reason ?? 'changed'
-                                                }))
-                                              }
-                                            })
-                                          }}
+                                          onClick={() => handleJumpEvidenceItem(msg.id, item)}
                                         >
                                           定位
                                         </button>

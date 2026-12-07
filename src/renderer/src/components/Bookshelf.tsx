@@ -362,7 +362,19 @@ function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpe
         <span className="shelf-continue-meta" id="shelf-continue-meta">
           {formatLabels[doc.format]}
           <span aria-hidden="true">·</span>
-          <span>已阅读 <ReadingPercent percent={percent} /></span>
+          {isSite(doc) ? (
+            <>
+              <span>已读 {doc.readPages}/{doc.pageCount} 页</span>
+              {doc.openPageTitle && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="shelf-continue-last-page" title={doc.openPageTitle}>上次：{doc.openPageTitle}</span>
+                </>
+              )}
+            </>
+          ) : (
+            <span>已阅读 <ReadingPercent percent={percent} /></span>
+          )}
         </span>
         <span
           className="shelf-continue-progress"

@@ -949,3 +949,10 @@
 .shelf-delete-dialog h2 { overflow-wrap: anywhere; }
 .shelf-delete-dialog p:not([role='alert']) { color: var(--text-secondary); }
 .shelf-delete-dialog .delete-site-button { background: #873f3b; color: white; }
+
+.shelf-continue-last-page {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
