@@ -100,6 +100,17 @@ jobs:
           test -n "$zip_app"
           codesign --verify --deep --strict --verbose=2 "$zip_app"
 
+          dmg_file=$(find dist -maxdepth 1 -type f -name '*-macos-*.dmg' -print -quit)
+          test -n "$dmg_file"
+          dmg_mnt=$(mktemp -d)
+          trap 'hdiutil detach -force "$dmg_mnt" >/dev/null 2>&1 || true; rm -rf "$zip_dir" "$dmg_mnt"' EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$dmg_mnt" "$dmg_file"
+          find "$dmg_mnt/.background" -maxdepth 1 -type f | grep -q .
+          test -f "$dmg_mnt/.DS_Store"
+          grep -a -q "bplist00" "$dmg_mnt/.DS_Store"
+          ! grep -a -q "bybiplist" "$dmg_mnt/.DS_Store"
+          codesign --verify --deep --strict --verbose=2 "$dmg_mnt/MoonBeam.app"
+
       - name: Verify .deb install, shared libraries, AppArmor, and purge
         if: runner.os == 'Linux'
         shell: bash

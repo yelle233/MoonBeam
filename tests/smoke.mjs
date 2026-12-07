@@ -1220,6 +1220,16 @@ test('macOS port preserves its assets, entitlements, and both architecture build
   for (const token of ['background: resources/dmg-background.png', 'iconSize: 80', 'width: 640', 'height: 420']) {
     assert.ok(builderYml.includes(token), `electron-builder.yml missing dmg token: ${token}`)
   }
+  assert.ok(
+    buildWorkflow.includes('! grep -a -q "bybiplist"'),
+    '.github/workflows/build.yml should assert macOS DMG .DS_Store contains no bybiplist1.0 corruption'
+  )
+  const ebVer = String(pkgJson.devDependencies?.['electron-builder'] ?? '').replace(/^[~^]/, '')
+  const [ebMajor, ebMinor] = ebVer.split('.').map((n) => Number.parseInt(n, 10))
+  assert.ok(
+    ebMajor > 26 || (ebMajor === 26 && ebMinor >= 5),
+    `electron-builder must be >= 26.5.0 for macOS 26.2+ DMG background support (found ${ebVer})`
+  )
 })
 
 test('CI names daily packages with the commit hash and release packages with the version', async () => {
