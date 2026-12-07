@@ -27,13 +27,16 @@ import { isLocalModelEndpoint } from '../../../shared/modelProviders'
 import type {
   ChatMessage,
   ChatSession,
+  DocSite,
   DocumentAnchor,
+  DocumentEvidence,
   DocumentRecord,
   HighlightColor,
   ModelProviderProfile,
   NoteMarkStyle,
   NoteRecord,
-  SearchSource
+  SearchSource,
+  ShelfOwner
 } from '../../../shared/types'
 import {
   clampFloatingRect,
@@ -63,8 +66,12 @@ interface RightDrawerProps {
   activeTab: 'tutor' | 'notes'
   onTabChange: (tab: 'tutor' | 'notes') => void
   activeDoc: DocumentRecord | null
+  activeSite?: DocSite
   currentPdfPage?: number
+  currentChunkIndex?: number
   onJumpToPage: (page: number) => void
+  onJumpToEvidence?: (ev: DocumentEvidence) => Promise<{ ok: boolean; reason?: 'removed' | 'changed' }>
+  onOpenDocById?: (docId: string) => void
   activeProviderId: string
   modelProviders: ModelProviderProfile[]
   onSwitchProvider: (providerId: string) => void
@@ -106,8 +113,12 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   activeTab,
   onTabChange,
   activeDoc,
+  activeSite,
   currentPdfPage,
+  currentChunkIndex,
   onJumpToPage,
+  onJumpToEvidence,
+  onOpenDocById,
   activeProviderId,
   modelProviders,
   onSwitchProvider,
@@ -143,7 +154,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const [loadedSessionId, setLoadedSessionId] = useState('')
   const session = sessions.find((item) => item.id === sessionId)
   const chatReady = !loadingSessions && !changingSession && sessionId === loadedSessionId
-  const readOnly = session?.archivedAt != null || Boolean(session && session.documentVersion !== activeDoc?.fileHash)
+  const isSiteMode = Boolean(activeDoc?.siteId)
+  const scopeOwner: ShelfOwner = isSiteMode ? 'site' : 'document'
+  const scopeId = activeDoc?.siteId ?? activeDoc?.id ?? ''
+  const versionMismatch = !isSiteMode && Boolean(session && session.documentVersion !== activeDoc?.fileHash)
+  const readOnly = session?.archivedAt != null || versionMismatch
   const [enableWebSearch, setEnableWebSearch] = useState(false)
   const [includeFullText, setIncludeFullText] = useState(true)
   const [isInteracting, setIsInteracting] = useState(false)
@@ -154,6 +169,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const [streamingSources, setStreamingSources] = useState<SearchSource[]>([])
   const [chatError, setChatError] = useState<string | null>(null)
   const [expandedSourcesMap, setExpandedSourcesMap] = useState<Record<string, boolean>>({})
+  const [evidenceFallbackMap, setEvidenceFallbackMap] = useState<Record<string, 'removed' | 'changed'>>({})
 
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null)
   const [editingNoteText, setEditingNoteText] = useState('')
@@ -166,6 +182,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const clearAttachmentRef = useRef(onClearAttachedContext)
   useEffect(() => { clearAttachmentRef.current = onClearAttachedContext }, [onClearAttachedContext])
+  const attachedContextRef = useRef(attachedContext)
+  attachedContextRef.current = attachedContext
   const mountedRef = useRef(false)
   const sessionOpRef = useRef(false)
 
@@ -180,10 +198,9 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   }, [])
 
   useEffect(() => {
-    const docId = activeDoc?.id
-    if (!docId) return
+    if (!scopeId) return
     let disposed = false
-    void window.api.listChatSessions(docId).then((items) => {
+    void window.api.listChatSessions(scopeId, scopeOwner).then((items) => {
       if (disposed) return
       setSessions(items)
       setSessionId(items.find((item) => item.archivedAt == null)?.id ?? '')
@@ -192,11 +209,11 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
       if (!disposed) setChatError('无法加载伴读会话。')
     })
     return () => { disposed = true }
-  }, [activeDoc?.id])
+  }, [scopeOwner, scopeId])
 
   useEffect(() => {
     setConfirmDeleteSession(false)
-  }, [sessionId, activeDoc?.id])
+  }, [sessionId, scopeId])
 
   useEffect(() => {
     if (!confirmDeleteSession) return
@@ -261,7 +278,14 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
       setChatMessages((prev) => [...prev, message])
       if (message.role === 'user') {
         setInput('')
-        clearAttachmentRef.current()
+        const curAtt = attachedContextRef.current
+        if (
+          curAtt &&
+          (curAtt.quoteText ?? null) === (message.quoteText ?? null) &&
+          (curAtt.imagePath ?? null) === (message.imagePath ?? null)
+        ) {
+          clearAttachmentRef.current()
+        }
         setSessions((prev) => prev.map((item) => item.id === message.sessionId
           ? { ...item, title: item.title || Array.from(message.content.replace(/\s+/g, ' ')).slice(0, 32).join('') }
           : item))
@@ -282,12 +306,13 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     handleStop()
     setChatError(null)
     setChatMessages([])
+    setEvidenceFallbackMap({})
     setLoadedSessionId(alreadyLoaded ? id : '')
     setSessionId(id)
   }
 
   const updateSessions = async (action: 'create' | 'archive' | 'delete'): Promise<void> => {
-    if (!activeDoc || sessionOpRef.current || (action === 'create' && !canCreateSession)) return
+    if (!scopeId || sessionOpRef.current || (action === 'create' && !canCreateSession)) return
     setConfirmDeleteSession(false)
     handleStop()
     sessionOpRef.current = true
@@ -295,7 +320,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     setChatError(null)
     try {
       if (action === 'create') {
-        const created = await window.api.createChatSession(activeDoc.id)
+        const created = await window.api.createChatSession(scopeId, scopeOwner)
         if (!mountedRef.current) return
         setSessions((prev) => [created, ...prev])
         selectSession(created.id, true)
@@ -329,7 +354,15 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
   const handleSend = async (): Promise<void> => {
     const question = input.trim()
-    if (!activeDoc || !question || activeReqRef.current || sessionOpRef.current || !chatReady || readOnly) return
+    if (!activeDoc || !scopeId || !question || activeReqRef.current || sessionOpRef.current || !chatReady || readOnly) return
+    const snapshotDocId = activeDoc.id
+    const snapshotChunkIndex = currentChunkIndex
+    const snapshotPdfPage = currentPdfPage
+    const snapshotQuote = attachedContext?.quoteText
+    const snapshotPrior = attachedContext?.aiExplanation
+    const snapshotImage = attachedContext?.imagePath
+    const snapshotIncludeFull = includeFullText
+    const snapshotWebSearch = enableWebSearch
     const requestId = `tutor-${crypto.randomUUID()}`
     activeReqRef.current = requestId
     setIsStreaming(true)
@@ -338,7 +371,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     try {
       let target = sessionId
       if (!target) {
-        const created = await window.api.createChatSession(activeDoc.id)
+        const created = await window.api.createChatSession(scopeId, scopeOwner)
         if (!mountedRef.current) return
         setSessions((prev) => [created, ...prev])
         if (activeReqRef.current !== requestId) return
@@ -350,12 +383,14 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
         requestId,
         sessionId: target,
         question,
-        quoteText: attachedContext?.quoteText,
-        priorExplanation: attachedContext?.aiExplanation,
-        imagePath: attachedContext?.imagePath,
-        currentPage: currentPdfPage,
-        includeFullText,
-        enableWebSearch
+        activeDocId: snapshotDocId,
+        currentChunkIndex: snapshotChunkIndex,
+        quoteText: snapshotQuote,
+        priorExplanation: snapshotPrior,
+        imagePath: snapshotImage,
+        currentPage: snapshotPdfPage,
+        includeFullText: snapshotIncludeFull,
+        enableWebSearch: snapshotWebSearch
       })
     } catch (error) {
       if (activeReqRef.current !== requestId) return
@@ -612,7 +647,13 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 className={`icon-btn ${includeFullText ? 'active' : ''}`}
                 style={{ height: 26, fontSize: 'var(--ui-text-12)', flexShrink: 0 }}
                 onClick={() => setIncludeFullText((v) => !v)}
-                title={includeFullText ? '短文档可使用全文，长文档自动检索原文' : '使用目录、导读和相关原文片段'}
+                title={
+                  isSiteMode
+                    ? '包含当前页全文（仍检索全站）'
+                    : includeFullText
+                      ? '短文档可使用全文，长文档自动检索原文'
+                      : '使用目录、导读和相关原文片段'
+                }
               >
                 <BookOpen size={13} />
                 <span>{includeFullText ? '自动上下文' : '仅检索'}</span>
@@ -710,6 +751,17 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                     padding: '9px 11px'
                   }}
                 >
+                  {isSiteMode && msg.docTitle && msg.docId && msg.docId !== activeDoc?.id && (
+                    <button
+                      type="button"
+                      className="tutor-msg-origin"
+                      onClick={() => onOpenDocById?.(msg.docId!)}
+                      title={`打开「${msg.docTitle}」`}
+                    >
+                      问于：{msg.docTitle}
+                    </button>
+                  )}
+
                   {msg.quoteText && (
                     <div
                       style={{
@@ -812,16 +864,61 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                       {msg.evidence.length > 0 && (
                         <details className="tutor-evidence">
                           <summary>原文依据 · {msg.evidence.length} 段</summary>
-                          {msg.evidence.map((item) => (
-                            <div key={item.index}>
-                              {item.pageNumber != null && session?.documentVersion === activeDoc?.fileHash ? (
-                                <button className="btn-secondary btn-sm" onClick={() => onJumpToPage(item.pageNumber!)}>
-                                  原文 {item.index} · {item.label}
-                                </button>
-                              ) : <strong>原文 {item.index} · {item.label}</strong>}
-                              <p>{item.excerpt}</p>
-                            </div>
-                          ))}
+                          {msg.evidence.map((item) => {
+                            const fallbackKey = `${msg.id}:${item.index}`
+                            const fallbackReason = evidenceFallbackMap[fallbackKey]
+                            return (
+                              <div key={item.index}>
+                                {item.docId ? (
+                                  <>
+                                    <div className="tutor-evidence-row">
+                                      <strong>[原文 {item.index}] {item.label}</strong>
+                                      {onJumpToEvidence && (
+                                        <button
+                                          type="button"
+                                          className="btn-secondary btn-sm"
+                                          onClick={() => {
+                                            void onJumpToEvidence(item).then((res) => {
+                                              if (!mountedRef.current) return
+                                              if (!res.ok) {
+                                                setEvidenceFallbackMap((prev) => ({
+                                                  ...prev,
+                                                  [fallbackKey]: res.reason ?? 'changed'
+                                                }))
+                                              }
+                                            })
+                                          }}
+                                        >
+                                          定位
+                                        </button>
+                                      )}
+                                    </div>
+                                    {fallbackReason ? (
+                                      <div className="tutor-evidence-fallback">
+                                        <span>
+                                          {fallbackReason === 'removed'
+                                            ? '原页面已移除，显示当时摘录'
+                                            : '原页面已更新或移除，显示当时摘录'}
+                                        </span>
+                                        <p>{item.excerpt}</p>
+                                      </div>
+                                    ) : (
+                                      <p>{item.excerpt}</p>
+                                    )}
+                                  </>
+                                ) : (
+                                  <>
+                                    {item.pageNumber != null && !versionMismatch ? (
+                                      <button className="btn-secondary btn-sm" onClick={() => onJumpToPage(item.pageNumber!)}>
+                                        原文 {item.index} · {item.label}
+                                      </button>
+                                    ) : <strong>原文 {item.index} · {item.label}</strong>}
+                                    <p>{item.excerpt}</p>
+                                  </>
+                                )}
+                              </div>
+                            )
+                          })}
                         </details>
                       )}
                       {msg.usage && (
@@ -910,6 +1007,15 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               background: 'var(--bg-paper)'
             }}
           >
+            {isSiteMode && activeDoc && (
+              <div
+                className="tutor-composer-page"
+                title={activeSite ? `${activeSite.title} · ${activeDoc.title}` : activeDoc.title}
+              >
+                当前页：{activeDoc.title}
+              </div>
+            )}
+
             {attachedContext && (
               <div
                 style={{

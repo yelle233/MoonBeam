@@ -77,7 +77,8 @@ interface RawNoteRow {
 
 interface RawSessionRow {
   id: string
-  doc_id: string
+  doc_id: string | null
+  site_id: string | null
   document_version: string
   title: string
   updated_at: number
@@ -88,16 +89,32 @@ interface RawSessionRow {
 
 interface RawChatRow {
   session_id: string
+  session_site_id?: string | null
   evidence_json: string | null
   usage_json: string | null
   id: string
-  doc_id: string
+  doc_id: string | null
+  doc_title?: string | null
   role: string
   content: string
   quote_text: string | null
   image_path: string | null
   sources_json: string | null
   created_at: number
+}
+
+export function buildCjkBigrams(text: string): string {
+  if (!text) return ''
+  const segments = text.match(/[\u4e00-\u9fff]+/g)
+  if (!segments) return ''
+  const bigrams: string[] = []
+  for (const seg of segments) {
+    if (seg.length < 2) continue
+    for (let i = 0; i < seg.length - 1; i++) {
+      bigrams.push(seg.slice(i, i + 2))
+    }
+  }
+  return bigrams.join(' ')
 }
 
 function isPathInsideDir(targetPath: string, baseDir: string): boolean {
@@ -168,7 +185,8 @@ function mapNote(row: RawNoteRow): NoteRecord {
 function mapSession(row: RawSessionRow): ChatSession {
   return {
     id: row.id,
-    docId: row.doc_id,
+    docId: row.doc_id ?? null,
+    siteId: row.site_id ?? null,
     documentVersion: row.document_version,
     title: row.title,
     updatedAt: row.updated_at,
@@ -180,7 +198,8 @@ function mapSession(row: RawSessionRow): ChatSession {
 function mapChat(row: RawChatRow): ChatMessage {
   return {
     id: row.id,
-    docId: row.doc_id,
+    docId: row.doc_id ?? null,
+    ...(row.session_site_id ? { docTitle: row.doc_title ?? null } : {}),
     sessionId: row.session_id,
     evidence: safeJsonParse<DocumentEvidence[]>(row.evidence_json, []),
     usage: safeJsonParse<LlmUsage | null>(row.usage_json, null),
@@ -198,15 +217,18 @@ function mapChat(row: RawChatRow): ChatMessage {
  */
 export class LibraryDatabase {
   private db: DatabaseSync
+  private dbPath: string
   private rootDir: string
 
   constructor(dbPath: string, rootDir: string) {
+    this.dbPath = dbPath
     this.rootDir = rootDir
+    const hadExistingDb = dbPath !== ':memory:' && fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0
     this.db = new DatabaseSync(dbPath)
-    this.initSchema()
+    this.initSchema(hadExistingDb)
   }
 
-  private initSchema(): void {
+  private initSchema(hadExistingDb: boolean): void {
     this.db.exec(`
       PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
@@ -426,6 +448,120 @@ export class LibraryDatabase {
       this.db.exec('ROLLBACK')
       throw error
     }
+
+    if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version ?? 0) === 7) {
+      if (hadExistingDb && this.dbPath !== ':memory:') {
+        const parsed = path.parse(this.dbPath)
+        const backupPath = path.join(parsed.dir, `${parsed.name}.backup-v7-${Date.now()}.db`)
+        this.db.prepare('VACUUM INTO ?').run(backupPath)
+      }
+      this.db.exec('PRAGMA foreign_keys = OFF')
+      try {
+        this.db.exec('BEGIN IMMEDIATE')
+        try {
+          this.db.exec(`
+            CREATE TABLE chat_sessions_new (
+              id TEXT PRIMARY KEY,
+              doc_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+              site_id TEXT REFERENCES doc_sites(id) ON DELETE CASCADE,
+              document_version TEXT NOT NULL DEFAULT '',
+              title TEXT NOT NULL DEFAULT '',
+              updated_at INTEGER NOT NULL,
+              archived_at INTEGER,
+              summary TEXT NOT NULL DEFAULT '',
+              through_id TEXT,
+              CHECK ((doc_id IS NOT NULL) != (site_id IS NOT NULL))
+            );
+            INSERT INTO chat_sessions_new
+              (id, doc_id, site_id, document_version, title, updated_at, archived_at, summary, through_id)
+              SELECT id, doc_id, NULL, document_version, title, updated_at, archived_at, summary, through_id
+              FROM chat_sessions;
+            DROP TABLE chat_sessions;
+            ALTER TABLE chat_sessions_new RENAME TO chat_sessions;
+            CREATE INDEX idx_chat_sessions_doc ON chat_sessions(doc_id, updated_at);
+            CREATE INDEX idx_chat_sessions_site ON chat_sessions(site_id, updated_at);
+
+            CREATE TABLE chat_messages_new (
+              id TEXT PRIMARY KEY,
+              doc_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+              session_id TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE,
+              role TEXT NOT NULL,
+              content TEXT NOT NULL,
+              quote_text TEXT,
+              image_path TEXT,
+              sources_json TEXT,
+              evidence_json TEXT,
+              usage_json TEXT,
+              created_at INTEGER NOT NULL
+            );
+            INSERT INTO chat_messages_new
+              (id, doc_id, session_id, role, content, quote_text, image_path, sources_json, evidence_json, usage_json, created_at)
+              SELECT id, doc_id, session_id, role, content, quote_text, image_path, sources_json, evidence_json, usage_json, created_at
+              FROM chat_messages;
+            DROP TABLE chat_messages;
+            ALTER TABLE chat_messages_new RENAME TO chat_messages;
+            CREATE INDEX idx_chat_doc ON chat_messages(doc_id, created_at);
+            CREATE INDEX idx_chat_session ON chat_messages(session_id, created_at);
+          `)
+
+          const chunkCols = this.db.prepare('PRAGMA table_info(doc_chunks)').all() as Array<{ name: string }>
+          this.db.exec(`
+            DROP TRIGGER IF EXISTS doc_chunks_ai;
+            DROP TRIGGER IF EXISTS doc_chunks_ad;
+            DROP TRIGGER IF EXISTS doc_chunks_au;
+            DROP TABLE IF EXISTS doc_chunks_fts;
+          `)
+          if (!chunkCols.some((column) => column.name === 'cjk_bigrams')) {
+            this.db.exec("ALTER TABLE doc_chunks ADD COLUMN cjk_bigrams TEXT NOT NULL DEFAULT '';")
+          }
+          const existingChunks = this.db.prepare('SELECT id, heading_path, content FROM doc_chunks').all() as Array<{
+            id: string
+            heading_path: string | null
+            content: string
+          }>
+          const fillBigram = this.db.prepare('UPDATE doc_chunks SET cjk_bigrams = ? WHERE id = ?')
+          for (const row of existingChunks) {
+            fillBigram.run(buildCjkBigrams(`${row.heading_path ?? ''} ${row.content}`), row.id)
+          }
+          this.db.exec(`
+            CREATE VIRTUAL TABLE doc_chunks_fts USING fts5(
+              heading_path,
+              content,
+              cjk_bigrams,
+              content='doc_chunks',
+              content_rowid='rowid'
+            );
+            CREATE TRIGGER doc_chunks_ai AFTER INSERT ON doc_chunks BEGIN
+              INSERT INTO doc_chunks_fts(rowid, heading_path, content, cjk_bigrams)
+              VALUES (new.rowid, new.heading_path, new.content, new.cjk_bigrams);
+            END;
+            CREATE TRIGGER doc_chunks_ad AFTER DELETE ON doc_chunks BEGIN
+              INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, heading_path, content, cjk_bigrams)
+              VALUES ('delete', old.rowid, old.heading_path, old.content, old.cjk_bigrams);
+            END;
+            CREATE TRIGGER doc_chunks_au AFTER UPDATE ON doc_chunks BEGIN
+              INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, heading_path, content, cjk_bigrams)
+              VALUES ('delete', old.rowid, old.heading_path, old.content, old.cjk_bigrams);
+              INSERT INTO doc_chunks_fts(rowid, heading_path, content, cjk_bigrams)
+              VALUES (new.rowid, new.heading_path, new.content, new.cjk_bigrams);
+            END;
+            INSERT INTO doc_chunks_fts(doc_chunks_fts) VALUES('rebuild');
+          `)
+
+          const fkErrors = this.db.prepare('PRAGMA foreign_key_check').all()
+          if (fkErrors.length > 0) {
+            throw new Error(`Database foreign key check failed after v8 migration: ${JSON.stringify(fkErrors)}`)
+          }
+          this.db.exec('PRAGMA user_version = 8')
+          this.db.exec('COMMIT')
+        } catch (error) {
+          this.db.exec('ROLLBACK')
+          throw error
+        }
+      } finally {
+        this.db.exec('PRAGMA foreign_keys = ON')
+      }
+    }
   }
 
   close(): void {
@@ -467,6 +603,10 @@ export class LibraryDatabase {
     return rows.map(row => ({ ...row, format: 'html', isFavorite: !!row.isFavorite } as DocSite))
   }
 
+  getDocSite(siteId: string): DocSite | null {
+    return this.listDocSites(siteId)[0] ?? null
+  }
+
   listSitePages(siteId: string): SitePage[] {
     return this.db.prepare(`SELECT id, site_path AS path, title, file_path IS NOT NULL AS ready
       FROM documents WHERE site_id = ? AND NOT source_removed ORDER BY nav_order`).all(siteId).map(row => ({
@@ -492,6 +632,20 @@ export class LibraryDatabase {
       SELECT node_key,parent_key,0 FROM target UNION ALL
       SELECT n.node_key,n.parent_key,t.depth+1 FROM trail t JOIN site_nav_nodes n ON n.site_id=? AND n.node_key=t.p)
       SELECT k FROM trail ORDER BY depth DESC`).all(siteId, docId, fragment, fragment, siteId).map(r => Number(r.k))
+  }
+
+  getSiteBreadcrumb(siteId: string, docId: string): string[] {
+    const keys = this.siteNavTrail(siteId, docId, '')
+    if (!keys.length) return []
+    const stmt = this.db.prepare(`SELECT COALESCE(n.title, d.title) AS title
+      FROM site_nav_nodes n LEFT JOIN documents d ON d.id = n.doc_id
+      WHERE n.site_id = ? AND n.node_key = ?`)
+    return keys
+      .map((key) => {
+        const row = stmt.get(siteId, key) as { title: string | null } | undefined
+        return row?.title?.trim() ?? ''
+      })
+      .filter(Boolean)
   }
 
   siteNavEntries(siteId: string): NavEntry[] {
@@ -815,7 +969,8 @@ export class LibraryDatabase {
     const pages = 'SELECT id FROM documents WHERE site_id = ?'
     return this.db.prepare(`SELECT (SELECT COUNT(file_path) FROM documents WHERE site_id=?) AS pages,
       (SELECT COUNT(*) FROM notes WHERE doc_id IN (${pages})) AS notes,
-      (SELECT COUNT(*) FROM chat_sessions WHERE doc_id IN (${pages})) AS sessions`).get(id, id, id) as unknown as SiteDeleteSummary
+      (SELECT COUNT(*) FROM chat_sessions WHERE site_id = ? OR doc_id IN (${pages})) AS sessions`)
+      .get(id, id, id, id) as unknown as SiteDeleteSummary
   }
 
   deleteSite(id: string): void {
@@ -823,7 +978,8 @@ export class LibraryDatabase {
     const { pages } = this.siteSnapshot(id) // includes retired pages kept for notes
     const ids = 'SELECT id FROM documents WHERE site_id = ?'
     const captures = this.db.prepare(`SELECT image_path FROM notes WHERE doc_id IN (${ids}) AND image_path IS NOT NULL
-      UNION SELECT image_path FROM chat_messages WHERE doc_id IN (${ids}) AND image_path IS NOT NULL`).all(id, id)
+      UNION SELECT image_path FROM chat_messages WHERE doc_id IN (${ids}) AND image_path IS NOT NULL
+      UNION SELECT image_path FROM chat_messages WHERE session_id IN (SELECT id FROM chat_sessions WHERE site_id = ?) AND image_path IS NOT NULL`).all(id, id, id)
     this.db.prepare('DELETE FROM doc_sites WHERE id = ?').run(id) // cascades as a single transaction
     for (const page of pages) {
       if (!page.filePath) continue
@@ -942,8 +1098,8 @@ export class LibraryDatabase {
   private writeChunks(docId: string, chunks: DocChunkInput[]): void {
     this.db.prepare('DELETE FROM doc_chunks WHERE doc_id = ?').run(docId)
     const stmt = this.db.prepare(
-      `INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content, cjk_bigrams)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
     for (const chunk of chunks) {
       stmt.run(
@@ -952,7 +1108,8 @@ export class LibraryDatabase {
         chunk.chunkIndex,
         chunk.pageNumber ?? null,
         chunk.headingPath ?? null,
-        chunk.content
+        chunk.content,
+        buildCjkBigrams(`${chunk.headingPath ?? ''} ${chunk.content}`)
       )
     }
   }
@@ -973,8 +1130,8 @@ export class LibraryDatabase {
       if (firstPage === 1) this.db.prepare('DELETE FROM doc_chunks WHERE doc_id = ?').run(docId)
       const last = this.db.prepare('SELECT MAX(chunk_index) AS idx FROM doc_chunks WHERE doc_id = ?').get(docId)
       let chunkIndex = Number(last?.idx ?? -1) + 1
-      const insert = this.db.prepare(`INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content)
-        VALUES (?, ?, ?, ?, NULL, ?)`)
+      const insert = this.db.prepare(`INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content, cjk_bigrams)
+        VALUES (?, ?, ?, ?, NULL, ?, ?)`)
       for (const [offset, text] of pages.entries()) {
         // Keep chunks small enough for retrieval while indexing the whole page.
         for (let start = 0; start < text.length;) {
@@ -985,7 +1142,7 @@ export class LibraryDatabase {
             if (/[\uD800-\uDBFF]/.test(text[end - 1])) end++
           }
           const content = text.slice(start, end).trim()
-          if (content) insert.run(crypto.randomUUID(), docId, chunkIndex++, firstPage + offset, content)
+          if (content) insert.run(crypto.randomUUID(), docId, chunkIndex++, firstPage + offset, content, buildCjkBigrams(content))
           start = end
         }
       }
@@ -1113,6 +1270,51 @@ export class LibraryDatabase {
     return results.slice(0, limit)
   }
 
+  getChunksAround(docId: string, centerIndex: number, radius = 1): DocChunk[] {
+    if (!Number.isSafeInteger(centerIndex) || centerIndex < 0) return []
+    const safeRadius = Number.isSafeInteger(radius) ? Math.max(0, Math.min(5, radius)) : 1
+    const rows = this.db
+      .prepare(`SELECT id, doc_id, chunk_index, page_number, heading_path, substr(content, 1, 2400) AS content
+        FROM doc_chunks WHERE doc_id = ? AND chunk_index BETWEEN ? AND ? ORDER BY chunk_index ASC`)
+      .all(docId, Math.max(0, centerIndex - safeRadius), centerIndex + safeRadius) as unknown as RawChunkRow[]
+    return rows.map(mapChunk)
+  }
+
+  searchSiteChunks(siteId: string, query: string, limit = 6): Array<DocChunk & { docTitle: string }> {
+    limit = Number.isSafeInteger(limit) ? Math.max(1, Math.min(20, limit)) : 6
+    const trimmed = query.trim().slice(0, 240)
+    if (!trimmed) return []
+
+    const nonCjkTokens = (
+      trimmed
+        .replace(/[\u4e00-\u9fff]+/g, ' ')
+        .match(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*/gu) ?? []
+    ).filter((token) => token.length >= 2)
+    const cjkTokens = buildCjkBigrams(trimmed).split(/\s+/).filter(Boolean)
+    const tokens = [...new Set([...nonCjkTokens, ...cjkTokens])].slice(0, 16)
+    if (!tokens.length) return []
+
+    const ftsExpr = tokens.map((token) => `"${token.replace(/"/g, '')}"`).join(' OR ')
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT dc.id, dc.doc_id, dc.chunk_index, dc.page_number, dc.heading_path,
+                  substr(dc.content, 1, 2400) AS content, d.title AS doc_title
+           FROM doc_chunks_fts fts
+           JOIN doc_chunks dc ON dc.rowid = fts.rowid
+           JOIN documents d ON d.id = dc.doc_id
+           WHERE d.site_id = ? AND d.source_removed = 0 AND d.file_path IS NOT NULL
+             AND doc_chunks_fts MATCH ?
+           ORDER BY bm25(doc_chunks_fts, 3.0, 1.0, 1.0) ASC
+           LIMIT ?`
+        )
+        .all(siteId, ftsExpr, limit) as unknown as Array<RawChunkRow & { doc_title: string }>
+      return rows.map((row) => ({ ...mapChunk(row), docTitle: String(row.doc_title ?? '') }))
+    } catch {
+      return []
+    }
+  }
+
   listNotes(docId: string): NoteRecord[] {
     const rows = this.db
       .prepare('SELECT * FROM notes WHERE doc_id = ? ORDER BY created_at DESC')
@@ -1184,9 +1386,10 @@ export class LibraryDatabase {
     }
   }
 
-  listChatSessions(docId: string): ChatSession[] {
-    const rows = this.db.prepare(`SELECT * FROM chat_sessions WHERE doc_id = ?
-      ORDER BY archived_at IS NOT NULL, updated_at DESC, rowid DESC`).all(docId) as unknown as RawSessionRow[]
+  listChatSessions(id: string, owner: ShelfOwner = 'document'): ChatSession[] {
+    const col = owner === 'site' ? 'site_id' : 'doc_id'
+    const rows = this.db.prepare(`SELECT * FROM chat_sessions WHERE ${col} = ?
+      ORDER BY archived_at IS NOT NULL, updated_at DESC, rowid DESC`).all(id) as unknown as RawSessionRow[]
     return rows.map(mapSession)
   }
 
@@ -1196,13 +1399,20 @@ export class LibraryDatabase {
     return row ? mapSession(row) : null
   }
 
-  createChatSession(docId: string): ChatSession {
-    const doc = this.getDocument(docId)
+  createChatSession(id: string, owner: ShelfOwner = 'document'): ChatSession {
+    const sessionId = crypto.randomUUID()
+    const now = Date.now()
+    if (owner === 'site') {
+      if (!this.siteExists(id)) throw new Error('找不到会话对应的文档站。')
+      this.db.prepare('INSERT INTO chat_sessions (id, doc_id, site_id, document_version, updated_at) VALUES (?, NULL, ?, ?, ?)')
+        .run(sessionId, id, '', now)
+      return this.getChatSession(sessionId)!
+    }
+    const doc = this.getDocument(id)
     if (!doc) throw new Error('找不到会话对应的文档。')
-    const id = crypto.randomUUID()
-    this.db.prepare('INSERT INTO chat_sessions (id, doc_id, document_version, updated_at) VALUES (?, ?, ?, ?)')
-      .run(id, docId, doc.fileHash, Date.now())
-    return this.getChatSession(id)!
+    this.db.prepare('INSERT INTO chat_sessions (id, doc_id, site_id, document_version, updated_at) VALUES (?, ?, NULL, ?, ?)')
+      .run(sessionId, id, doc.fileHash, now)
+    return this.getChatSession(sessionId)!
   }
 
   setChatSessionArchived(sessionId: string, archived: boolean): void {
@@ -1219,7 +1429,11 @@ export class LibraryDatabase {
 
   listChatMessages(sessionId: string): ChatMessage[] {
     const rows = this.db
-      .prepare('SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC')
+      .prepare(`SELECT m.*, s.site_id AS session_site_id, d.title AS doc_title
+        FROM chat_messages m
+        JOIN chat_sessions s ON s.id = m.session_id
+        LEFT JOIN documents d ON d.id = m.doc_id
+        WHERE m.session_id = ? ORDER BY m.created_at ASC, m.rowid ASC`)
       .all(sessionId) as unknown as RawChatRow[]
     return rows.map(mapChat)
   }
@@ -1230,8 +1444,12 @@ export class LibraryDatabase {
   }
 
   getTutorHistory(sessionId: string): ChatMessage[] {
-    const rows = this.db.prepare(`SELECT * FROM chat_messages WHERE session_id = ?
-      ORDER BY created_at DESC, rowid DESC LIMIT 40`).all(sessionId) as unknown as RawChatRow[]
+    const rows = this.db.prepare(`SELECT m.*, s.site_id AS session_site_id, d.title AS doc_title
+      FROM chat_messages m
+      JOIN chat_sessions s ON s.id = m.session_id
+      LEFT JOIN documents d ON d.id = m.doc_id
+      WHERE m.session_id = ?
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 40`).all(sessionId) as unknown as RawChatRow[]
     return rows.reverse().map(mapChat)
   }
 
@@ -1240,13 +1458,14 @@ export class LibraryDatabase {
     if (!session || session.archivedAt != null) throw new Error('会话已归档或删除。')
     const id = crypto.randomUUID()
     const now = Date.now()
+    const targetDocId = input.docId !== undefined ? input.docId : session.docId
     const title = input.role === 'user' ? Array.from(input.content.replace(/\s+/g, ' ')).slice(0, 32).join('') : ''
     this.db.exec('BEGIN')
     try {
       this.db.prepare(`INSERT INTO chat_messages
         (id, doc_id, session_id, role, content, quote_text, image_path, sources_json, evidence_json, usage_json, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        id, session.docId, session.id, input.role, input.content, input.quoteText ?? null, input.imagePath ?? null,
+        id, targetDocId, session.id, input.role, input.content, input.quoteText ?? null, input.imagePath ?? null,
         input.sources?.length ? JSON.stringify(input.sources) : null,
         input.evidence?.length ? JSON.stringify(input.evidence) : null,
         input.usage ? JSON.stringify(input.usage) : null,
@@ -1267,7 +1486,11 @@ export class LibraryDatabase {
       this.db.exec('ROLLBACK')
       throw error
     }
-    const row = this.db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id) as unknown as RawChatRow
+    const row = this.db.prepare(`SELECT m.*, s.site_id AS session_site_id, d.title AS doc_title
+      FROM chat_messages m
+      JOIN chat_sessions s ON s.id = m.session_id
+      LEFT JOIN documents d ON d.id = m.doc_id
+      WHERE m.id = ?`).get(id) as unknown as RawChatRow
     return mapChat(row)
   }
 

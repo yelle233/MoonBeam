@@ -4552,3 +4552,465 @@ test('Docsite audit fixes: Docusaurus docsearch tag, generatedIndexPage, trailin
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Milestone 4: SQLite v7 -> v8 migration backs up DB, preserves tutor data, enforces session ownership, and backfills CJK bigrams', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-v8-mig-'))
+  const dbPath = path.join(root, 'library.db')
+  let db
+  try {
+    const legacy = new DatabaseSync(dbPath)
+    legacy.exec(`
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE documents (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, format TEXT NOT NULL, file_path TEXT, file_hash TEXT,
+        outline_md TEXT, last_scroll_pos REAL DEFAULT 0, last_pdf_page INTEGER NOT NULL DEFAULT 1,
+        reading_percent INTEGER, is_favorite INTEGER NOT NULL DEFAULT 0, last_opened_at INTEGER,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        site_id TEXT REFERENCES doc_sites(id) ON DELETE CASCADE, site_path TEXT, nav_order INTEGER,
+        site_inputs TEXT, source_removed INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE doc_sites (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, profile_id TEXT NOT NULL, source_root TEXT NOT NULL UNIQUE,
+        revision INTEGER NOT NULL DEFAULT 0, display_title TEXT, is_favorite INTEGER NOT NULL DEFAULT 0,
+        scope_key TEXT, lazy_assets INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE doc_chunks (
+        id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        chunk_index INTEGER NOT NULL, page_number INTEGER, heading_path TEXT, content TEXT NOT NULL
+      );
+      CREATE VIRTUAL TABLE doc_chunks_fts USING fts5(content, content='doc_chunks', content_rowid='rowid');
+      CREATE TRIGGER doc_chunks_ai AFTER INSERT ON doc_chunks BEGIN
+        INSERT INTO doc_chunks_fts(rowid, content) VALUES (new.rowid, new.content);
+      END;
+      CREATE TRIGGER doc_chunks_ad AFTER DELETE ON doc_chunks BEGIN
+        INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+      END;
+      CREATE TRIGGER doc_chunks_au AFTER UPDATE ON doc_chunks BEGIN
+        INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
+        INSERT INTO doc_chunks_fts(rowid, content) VALUES (new.rowid, new.content);
+      END;
+      CREATE TABLE chat_sessions (
+        id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        document_version TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL,
+        archived_at INTEGER, summary TEXT NOT NULL DEFAULT '', through_id TEXT
+      );
+      CREATE TABLE tutor_replays (session_id TEXT PRIMARY KEY REFERENCES chat_sessions(id) ON DELETE CASCADE, payload TEXT NOT NULL);
+      CREATE TABLE chat_messages (
+        id TEXT PRIMARY KEY, doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        role TEXT NOT NULL, content TEXT NOT NULL, quote_text TEXT, image_path TEXT,
+        sources_json TEXT, created_at INTEGER NOT NULL, session_id TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE,
+        evidence_json TEXT, usage_json TEXT
+      );
+      INSERT INTO documents VALUES ('doc-1', '单文档', 'md', 'files/doc-1.md', 'h1', NULL, 0, 1, NULL, 0, NULL, 1, 1, NULL, NULL, NULL, NULL, 0);
+      INSERT INTO doc_sites VALUES ('site-1', '旧站点', 'sphinx', 'https://old.example/', 0, NULL, 0, NULL, 0);
+      INSERT INTO documents VALUES ('page-1', '检索设置', 'html', 'files/page-1.html', 'hp1', NULL, 0, 1, NULL, 0, NULL, 1, 1, 'site-1', 'search.html', 0, NULL, 0);
+      INSERT INTO doc_chunks VALUES ('c-doc', 'doc-1', 0, NULL, '概述', '单文档中文语义检索内容');
+      INSERT INTO doc_chunks VALUES ('c-page', 'page-1', 0, NULL, '快速开始 > 检索设置', '文档站检索支持中文二元切分索引');
+      INSERT INTO chat_sessions VALUES ('s-1', 'doc-1', 'h1', '历史会话', 100, NULL, '历史摘要', 'm-2');
+      INSERT INTO tutor_replays VALUES ('s-1', '{"key":"k1","messages":[],"evidence":[],"throughId":"m-2","mode":"retrieval","generation":1}');
+      INSERT INTO chat_messages VALUES ('m-1', 'doc-1', 'user', '什么是切分', NULL, NULL, NULL, 10, 's-1', NULL, NULL);
+      INSERT INTO chat_messages VALUES ('m-2', 'doc-1', 'assistant', '基于原文回答', NULL, NULL, NULL, 20, 's-1', '[]', NULL);
+      PRAGMA user_version = 7;
+    `)
+    legacy.close()
+
+    db = new LibraryDatabase(dbPath, root)
+    const backups = fs.readdirSync(root).filter((f) => /^library\.backup-v7-\d+\.db$/.test(f))
+    assert.equal(backups.length, 1, 'Expected atomic v7 backup before migrating to v8')
+    const backupCheck = new DatabaseSync(path.join(root, backups[0]))
+    assert.equal(backupCheck.prepare('PRAGMA user_version').get().user_version, 7)
+    backupCheck.close()
+
+    const verifyRaw = new DatabaseSync(dbPath)
+    assert.equal(verifyRaw.prepare('PRAGMA user_version').get().user_version, 8)
+    assert.equal(verifyRaw.prepare('PRAGMA foreign_key_check').all().length, 0)
+    const bothHits = verifyRaw.prepare('SELECT dc.id FROM doc_chunks_fts f JOIN doc_chunks dc ON dc.rowid = f.rowid WHERE doc_chunks_fts MATCH ? ORDER BY dc.id').all('"文档" AND "检索"')
+    assert.deepEqual(bothHits.map((r) => r.id), ['c-doc', 'c-page'])
+    const pageHits = verifyRaw.prepare('SELECT dc.id FROM doc_chunks_fts f JOIN doc_chunks dc ON dc.rowid = f.rowid WHERE doc_chunks_fts MATCH ?').all('"二元" AND "切分"')
+    assert.deepEqual(pageHits.map((r) => r.id), ['c-page'])
+    assert.throws(() => verifyRaw.prepare('INSERT INTO chat_sessions (id, doc_id, site_id, document_version, updated_at) VALUES (?, NULL, NULL, ?, ?)').run('bad-1', '', 1))
+    assert.throws(() => verifyRaw.prepare('INSERT INTO chat_sessions (id, doc_id, site_id, document_version, updated_at) VALUES (?, ?, ?, ?, ?)').run('bad-2', 'doc-1', 'site-1', '', 1))
+    verifyRaw.close()
+
+    const sessions = db.listChatSessions('doc-1')
+    assert.equal(sessions.length, 1)
+    assert.equal(sessions[0].siteId, null)
+    assert.equal(sessions[0].checkpoint.summary, '历史摘要')
+    assert.equal(sessions[0].checkpoint.throughId, 'm-2')
+    assert.equal(db.listChatMessages('s-1').length, 2)
+    assert.equal(db.getTutorReplay('s-1').key, 'k1')
+    assert.ok(db.searchSiteChunks('site-1', '二元切分索引', 5).some((c) => c.docId === 'page-1'))
+  } finally {
+    db?.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Milestone 4: searchSiteChunks strictly isolates versions, languages, removed pages, and pending placeholders', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-site-iso-'))
+  const dbPath = path.join(root, 'library.db')
+  const db = new LibraryDatabase(dbPath, root)
+  try {
+    const setupSite = (rootUrl, title, docPrefix) => {
+      const pages = [
+        { path: 'guide.html', title: `${title} Config` },
+        { path: 'removed.html', title: `${title} Retired` },
+        { path: 'pending.html', title: `${title} Pending` }
+      ]
+      const siteId = db.beginSite(rootUrl, title, 'docusaurus', pages, [], title, (_s, p) => `${docPrefix}:${p}`)
+      const allPages = db.listSitePages(siteId)
+      const byPath = new Map(allPages.map((p) => [p.path, p.id]))
+      db.publishInitialPage(byPath.get('guide.html'), `files/${docPrefix}-g.html`, 'hg', [
+        { chunkIndex: 0, pageNumber: null, headingPath: 'Configuration > Tokens', content: 'Use deployTokenStrategy for 多版本配置指南 isolation.' }
+      ], `${title} Config`, { pageHash: '1', assets: {} })
+      db.publishInitialPage(byPath.get('removed.html'), `files/${docPrefix}-r.html`, 'hr', [
+        { chunkIndex: 0, pageNumber: null, headingPath: 'Legacy', content: 'Old deployTokenStrategy 多版本配置指南 removed page.' }
+      ], `${title} Retired`, { pageHash: '2', assets: {} })
+      // Leave pending.html with file_path = NULL and mark removed.html as source_removed = 1 via delta
+      db.publishSiteDelta(siteId, 0, title, [], [byPath.get('removed.html')], () => [], () => {}, [], [])
+      // Attach a note so removed.html stays as source_removed = 1 instead of being hard deleted
+      const retiredSiteRoot = `${rootUrl}/retired-keep`
+      return { siteId, byPath, retiredSiteRoot }
+    }
+
+    const v1 = setupSite('https://docs.example/v1/', 'v1', 'v1')
+    const v2 = setupSite('https://docs.example/v2/', 'v2', 'v2')
+    // Also explicitly test source_removed = 1 retention with note + unremoved active page on v1
+    const v1ExtraSite = db.beginSite('https://docs.example/v1-zh/', 'v1-zh', 'docusaurus', [
+      { path: 'active.html', title: '中文有效页' },
+      { path: 'retired.html', title: '中文已删页' }
+    ], [], 'zh', (_s, p) => `zh:${p}`)
+    db.publishInitialPage('zh:active.html', 'files/zh-a.html', 'hza', [
+      { chunkIndex: 0, pageNumber: null, headingPath: '权限', content: '中文文档站检索令牌 deployTokenStrategy 隔离测试。' }
+    ], '中文有效页', { pageHash: '3', assets: {} })
+    db.publishInitialPage('zh:retired.html', 'files/zh-r.html', 'hzr', [
+      { chunkIndex: 0, pageNumber: null, headingPath: '旧权限', content: '已移除页面的 deployTokenStrategy 不得被检索返回。' }
+    ], '中文已删页', { pageHash: '4', assets: {} })
+    db.createNote({ docId: 'zh:retired.html', contentMd: 'keep retired page row' })
+    db.publishSiteDelta(v1ExtraSite, 0, 'v1-zh', [], ['zh:retired.html'], () => [], () => {}, [], [])
+
+    const v1Hits = db.searchSiteChunks(v1.siteId, 'deployTokenStrategy 多版本配置指南', 10)
+    assert.deepEqual(v1Hits.map((h) => h.docId), ['v1:guide.html'])
+    assert.equal(v1Hits[0].docTitle, 'v1 Config')
+
+    const v2Hits = db.searchSiteChunks(v2.siteId, 'deployTokenStrategy 多版本配置指南', 10)
+    assert.deepEqual(v2Hits.map((h) => h.docId), ['v2:guide.html'])
+
+    const zhHits = db.searchSiteChunks(v1ExtraSite, '检索令牌 deployTokenStrategy 已移除页面', 10)
+    assert.deepEqual(zhHits.map((h) => h.docId), ['zh:active.html'])
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Milestone 4: Site TutorChat continues across pages, avoids cross-page chunk collision, skips TutorReplay, survives sync & deletion, and cleans captures on site delete', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-site-tutor-'))
+  fs.mkdirSync(path.join(root, 'files'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'captures'), { recursive: true })
+  const originalFetch = globalThis.fetch
+  let db
+  try {
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const { buildTutorContext } = await server.ssrLoadModule('/src/main/tutorContext.ts')
+    const { DEFAULT_PROMPTS } = await server.ssrLoadModule('/src/shared/defaultPrompts.ts')
+
+    db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const navEntries = [
+      { key: 1, parent: null, title: '指南', path: null, fragment: '' },
+      { key: 2, parent: 1, title: null, path: 'a.html', fragment: '' },
+      { key: 3, parent: 1, title: null, path: 'b.html', fragment: '' },
+      { key: 4, parent: 1, title: '深入机制', path: 'c.html', fragment: '' }
+    ]
+    const pages = [
+      { path: 'a.html', title: '页面 A · 快速上手' },
+      { path: 'b.html', title: '页面 B · 运行机制' },
+      { path: 'c.html', title: '页面 C · 权限沙箱' }
+    ]
+    const siteId = db.beginSite('https://site-tutor.example/', 'MoonBeam Docs', 'sphinx', pages, navEntries, null, (_s, p) => `doc-${p}`)
+    db.publishInitialPage('doc-a.html', 'files/a.html', 'ha', [
+      { chunkIndex: 0, pageNumber: null, headingPath: '入门 > 安装', content: '页面 A 第零段：安装主程序并配置本地仓库。' }
+    ], '页面 A · 快速上手', { pageHash: 'ha', assets: {} })
+    db.publishInitialPage('doc-b.html', 'files/b.html', 'hb', [
+      { chunkIndex: 0, pageNumber: null, headingPath: '机制 > 状态流', content: '页面 B 第零段：主进程调度工作线程。' }
+    ], '页面 B · 运行机制', { pageHash: 'hb', assets: {} })
+    db.publishInitialPage('doc-c.html', 'files/c.html', 'hc', [
+      { chunkIndex: 0, pageNumber: null, headingPath: '安全 > 沙箱策略', content: '页面 C 第零段：沙箱拦截私网与跨域越权访问 secretIsolationToken。' },
+      { chunkIndex: 1, pageNumber: null, headingPath: '安全 > 审计补充', content: '页面 C 第一段：邻近补充说明审计日志格式与重试策略。' }
+    ], '页面 C · 权限沙箱', { pageHash: 'hc', assets: {} })
+
+    // Verify site deletion stats & capture cleanup won't disturb another doc
+    const otherDoc = db.insertDocument({ id: 'keep-doc', title: '外部文档', format: 'md', filePath: 'files/keep.md', fileHash: 'hk' })
+    fs.writeFileSync(path.join(root, 'captures', 'site-only.png'), 'site')
+    fs.writeFileSync(path.join(root, 'captures', 'shared.png'), 'shared')
+    db.createNote({ docId: otherDoc.id, imagePath: 'captures/shared.png', contentMd: 'external note' })
+
+    const outbound = []
+    let releaseDeferred
+    let deferNext = false
+    let nextReply = '根据页面 A 的说明 [原文 1]，先完成安装。'
+
+    globalThis.fetch = async (_url, init) => {
+      outbound.push(JSON.parse(init.body))
+      if (deferNext) {
+        await new Promise((resolve) => { releaseDeferred = resolve })
+      }
+      return new Response(
+        'data: ' + JSON.stringify({ choices: [{ delta: { content: nextReply }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n'
+      )
+    }
+
+    const settings = {
+      getRuntimeConfig: () => ({ baseUrl: 'http://localhost:4010/v1', model: 'fixture', apiKey: '', maxTokens: null }),
+      getPublicSettings: () => ({ customPrompts: DEFAULT_PROMPTS })
+    }
+    const tutor = new TutorChat(db, new LlmGateway(settings, root), settings)
+    const session = db.createChatSession(siteId, 'site')
+    assert.equal(session.docId, null)
+    assert.equal(session.siteId, siteId)
+
+    // Turn 1 on Page A with quote + screenshot
+    const t1Events = []
+    await tutor.start({
+      requestId: 'r1',
+      sessionId: session.id,
+      question: '安装步骤是什么？',
+      activeDocId: 'doc-a.html',
+      currentChunkIndex: 0,
+      quoteText: '安装主程序并配置',
+      imagePath: 'captures/site-only.png',
+      includeFullText: true,
+      enableWebSearch: false
+    }, (ev) => t1Events.push(ev))
+    assert.equal(t1Events.at(-1).type, 'done')
+    assert.ok(outbound[0].messages[0].content.includes('目录路径：指南 > 页面 A · 快速上手'))
+    const turn1UserText = Array.isArray(outbound[0].messages.at(-1).content)
+      ? outbound[0].messages.at(-1).content.filter((p) => p.type === 'text').map((p) => p.text).join('\n')
+      : outbound[0].messages.at(-1).content
+    assert.ok(turn1UserText.includes('本轮选区：\n安装主程序并配置'))
+
+    // Turn 2 on Page B referencing Page C (both chunkIndex === 0 must not collide!)
+    nextReply = '结合页面 B [原文 1] 与页面 C [原文 2]（及 [原文 3]），权限由沙箱隔离策略强制执行。'
+    const t2Events = []
+    await tutor.start({
+      requestId: 'r2',
+      sessionId: session.id,
+      question: '它与 secretIsolationToken 沙箱策略怎么配合？',
+      activeDocId: 'doc-b.html',
+      currentChunkIndex: 0,
+      includeFullText: true,
+      enableWebSearch: false
+    }, (ev) => t2Events.push(ev))
+    assert.equal(t2Events.at(-1).type, 'done')
+    assert.equal(db.getTutorReplay(session.id), null, 'Site chat must never write tutor_replays')
+
+    const turn2UserContent = outbound[1].messages.at(-1).content
+    assert.ok(turn2UserContent.includes('[原文 1] 页面 B · 运行机制'))
+    assert.match(turn2UserContent, /\[原文 \d+\] 页面 C · 权限沙箱 · 安全 > 沙箱策略/)
+    assert.match(turn2UserContent, /\[原文 \d+\] 页面 C · 权限沙箱 · 安全 > 审计补充/)
+
+    const msgsAfter2 = db.listChatMessages(session.id)
+    assert.equal(msgsAfter2.length, 4)
+    assert.equal(msgsAfter2[0].docId, 'doc-a.html')
+    assert.equal(msgsAfter2[0].docTitle, '页面 A · 快速上手')
+    assert.equal(msgsAfter2[2].docId, 'doc-b.html')
+    assert.equal(msgsAfter2[2].docTitle, '页面 B · 运行机制')
+    const t2Evidence = msgsAfter2[3].evidence
+    assert.equal(new Set(t2Evidence.map((e) => e.index)).size, t2Evidence.length)
+    assert.ok(t2Evidence.some((e) => e.index === 1 && e.docId === 'doc-b.html' && e.chunkIndex === 0))
+    const c0 = t2Evidence.find((e) => e.docId === 'doc-c.html' && e.chunkIndex === 0)
+    const c1 = t2Evidence.find((e) => e.docId === 'doc-c.html' && e.chunkIndex === 1)
+    assert.ok(c0 && c0.index > 1 && c0.docTitle === '页面 C · 权限沙箱' && c0.excerpt.includes('secretIsolationToken') && c0.siteRevision === 0)
+    assert.ok(c1 && c1.index > 1 && c1.index !== c0.index)
+
+    // Reject mismatched activeDocId belonging to another document
+    const mismatchEvents = []
+    await tutor.start({
+      requestId: 'r-bad',
+      sessionId: session.id,
+      question: '越界页',
+      activeDocId: otherDoc.id,
+      includeFullText: true,
+      enableWebSearch: false
+    }, (ev) => mismatchEvents.push(ev))
+    assert.equal(mismatchEvents.at(-1).type, 'error')
+
+    // Turn 3 starts on A, while in-flight run incremental sync removing C & updating revision -> no transaction held, snapshot stays at revision 0
+    deferNext = true
+    nextReply = '流式期间即使页面 C 被同步移除，本轮仍完成于 [原文 1]。'
+    const t3Events = []
+    const t3Promise = tutor.start({
+      requestId: 'r3',
+      sessionId: session.id,
+      question: '总结 secretIsolationToken 并看 A 页',
+      activeDocId: 'doc-a.html',
+      currentChunkIndex: 0,
+      includeFullText: true,
+      enableWebSearch: false
+    }, (ev) => t3Events.push(ev))
+
+    // Wait until fetch is reached, then mutate DB cleanly outside lock (proves TutorChat isn't holding a SQLite transaction)
+    while (!releaseDeferred) await new Promise((r) => setTimeout(r, 10))
+    db.publishSiteDelta(siteId, 0, 'MoonBeam Docs v2', [
+      { id: 'doc-b.html', path: 'b.html', order: 1, title: '页面 B（新版）', inputs: { pageHash: 'hb2', assets: {} }, content: { filePath: 'files/b.html', hash: 'hb2' } }
+    ], ['doc-c.html'], () => [{ chunkIndex: 0, pageNumber: null, headingPath: '机制', content: '页面 B 新版说明。' }], () => {}, [], navEntries.slice(0, 3))
+    deferNext = false
+    releaseDeferred()
+    await t3Promise
+    assert.equal(t3Events.at(-1).type, 'done')
+
+    // Turn 2's history and evidence excerpts remain readable even though doc-c.html was deleted from documents
+    const t2MsgAfterDelete = db.listChatMessages(session.id).find((m) => m.role === 'assistant' && m.evidence.some((e) => e.docTitle === '页面 C · 权限沙箱'))
+    assert.ok(t2MsgAfterDelete.evidence.some((e) => e.excerpt.includes('secretIsolationToken') && e.siteRevision === 0))
+
+    // Asking after sync on remaining page keeps session writable (never becomes read-only)
+    nextReply = '同步后可继续追问 [原文 1]。'
+    const t4Events = []
+    await tutor.start({
+      requestId: 'r4',
+      sessionId: session.id,
+      question: '新版页面 B 说了什么？',
+      activeDocId: 'doc-b.html',
+      includeFullText: true,
+      enableWebSearch: false
+    }, (ev) => t4Events.push(ev))
+    assert.equal(t4Events.at(-1).type, 'done')
+    assert.equal(db.getChatSession(session.id).archivedAt, null)
+
+    // Verify centered truncation around currentChunkIndex preserves viewport center + site retrieval
+    const longChunks = Array.from({ length: 30 }, (_, idx) => ({
+      id: `lc-${idx}`,
+      docId: 'doc-long',
+      chunkIndex: idx,
+      pageNumber: null,
+      headingPath: `Section ${idx}`,
+      content: `block${idx}_token ` + 'detail '.repeat(60)
+    }))
+    const windowed = buildTutorContext({
+      title: 'Long',
+      instruction: 'Ask concisely.',
+      chunks: [],
+      history: [],
+      includeFullText: true,
+      inputBudget: 2400,
+      checkpoint: { summary: '', throughId: null },
+      question: 'Explain block 22 and cross-page C',
+      currentChunkIndex: 22,
+      retrieve: () => [],
+      site: {
+        title: 'Site',
+        revision: 0,
+        activeDocId: 'doc-long',
+        activeDocTitle: 'Long Page',
+        breadcrumb: ['Guide', 'Long Page'],
+        neighbors: { previous: null, next: null },
+        currentPageChunks: longChunks,
+        allowCurrentPageFullText: true,
+        siteRetrieve: () => [{
+          id: 'c-cross', docId: 'doc-cross', chunkIndex: 0, pageNumber: null,
+          headingPath: 'Cross', content: 'cross_page_hit content', docTitle: 'Cross Page'
+        }],
+        docNeighbors: () => []
+      }
+    })
+    assert.ok(windowed.evidence.some((e) => e.docId === 'doc-long' && e.chunkIndex === 22))
+    assert.ok(!windowed.evidence.some((e) => e.docId === 'doc-long' && e.chunkIndex === 0))
+    assert.ok(windowed.evidence.some((e) => e.docId === 'doc-cross' && e.chunkIndex === 0))
+
+    // Delete site -> counts site session accurately & removes unreferenced site-only screenshot while keeping shared.png
+    const delSummary = db.getSiteDeleteSummary(siteId)
+    assert.equal(delSummary.sessions, 1)
+    db.deleteSite(siteId)
+    assert.equal(db.getChatSession(session.id), null)
+    assert.equal(fs.existsSync(path.join(root, 'captures', 'site-only.png')), false)
+    assert.equal(fs.existsSync(path.join(root, 'captures', 'shared.png')), true)
+  } finally {
+    globalThis.fetch = originalFetch
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Milestone 4: Evidence locator resolves heading-scoped and cross-block excerpts, rejects ambiguity, and UI wiring preserves site sessions', async () => {
+  const linkedom = await import('linkedom')
+  const originalDomParser = globalThis.DOMParser
+  globalThis.DOMParser = linkedom.DOMParser
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { locateEvidenceInSections } = await server.ssrLoadModule('/src/renderer/src/engine/evidenceLocator.ts')
+    const repeated = 'Configuration defaults depend on the active profile settings and runtime policy.'
+    const sections = [
+      {
+        index: 0,
+        html: `<h1 data-block-index="0">Guide</h1><h2 data-block-index="1">Auth</h2><p data-block-index="2">${repeated}</p>`,
+        minBlockIndex: 0, maxBlockIndex: 2, headingIds: [], charCount: 100, elementCount: 3, hasHeavyBlock: false
+      },
+      {
+        index: 1,
+        html: `<h2 data-block-index="3">Storage</h2><p data-block-index="4">${repeated}</p><p data-block-index="5">Config:</p><p data-block-index="6">Set mode to strict inside settings.json to harden sandbox validation.</p>`,
+        minBlockIndex: 3, maxBlockIndex: 6, headingIds: [], charCount: 150, elementCount: 4, hasHeavyBlock: false
+      },
+      {
+        index: 2,
+        html: `<h2 data-block-index="7">Dup</h2><p data-block-index="8">Identical ambiguous warning text displayed twice in same section.</p><p data-block-index="9">Identical ambiguous warning text displayed twice in same section.</p>`,
+        minBlockIndex: 7, maxBlockIndex: 9, headingIds: [], charCount: 140, elementCount: 3, hasHeavyBlock: false
+      }
+    ]
+
+    // Heading-scoped disambiguation works across sections
+    assert.deepEqual(locateEvidenceInSections(sections, {
+      index: 1, chunkIndex: 0, pageNumber: null, label: 'Doc · Guide > Auth',
+      headingPath: 'Guide > Auth', excerpt: repeated
+    }), { secIdx: 0, blockIndex: 2 })
+    assert.deepEqual(locateEvidenceInSections(sections, {
+      index: 2, chunkIndex: 0, pageNumber: null, label: 'Doc · Guide > Storage',
+      headingPath: 'Guide > Storage', excerpt: repeated
+    }), { secIdx: 1, blockIndex: 4 })
+
+    // Cross-block excerpt spanning `<p>Config:</p>\n\n<p>Set mode...</p>`
+    assert.deepEqual(locateEvidenceInSections(sections, {
+      index: 3, chunkIndex: 1, pageNumber: null, label: 'Doc · Guide > Storage',
+      headingPath: 'Guide > Storage', excerpt: 'Config:\n\nSet mode to strict inside settings.json to harden sandbox validation.'
+    }), { secIdx: 1, blockIndex: 5 })
+
+    // Ambiguous duplicates under same heading return null instead of picking wrong block
+    assert.equal(locateEvidenceInSections(sections, {
+      index: 4, chunkIndex: 2, pageNumber: null, label: 'Doc · Guide > Dup',
+      headingPath: 'Guide > Dup', excerpt: 'Identical ambiguous warning text displayed twice in same section.'
+    }), null)
+
+    // Non-matching updated excerpt returns null
+    assert.equal(locateEvidenceInSections(sections, {
+      index: 5, chunkIndex: 0, pageNumber: null, label: 'Doc · Guide > Auth',
+      headingPath: 'Guide > Auth', excerpt: 'Completely rewritten paragraph absent from page.'
+    }), null)
+
+    const appSrc = fs.readFileSync(path.resolve('src/renderer/src/App.tsx'), 'utf8')
+    const drawerSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
+    const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+    assert.ok(appSrc.includes('key={activeDoc.siteId ? `site:${activeDoc.siteId}` : activeDoc.id}'))
+    assert.ok(appSrc.includes('onJumpToEvidence={handleJumpToEvidence}'))
+    assert.ok(drawerSrc.includes("const scopeOwner: ShelfOwner = isSiteMode ? 'site' : 'document'"))
+    assert.ok(drawerSrc.includes('activeDocId: snapshotDocId') && drawerSrc.includes('currentChunkIndex: snapshotChunkIndex'))
+    assert.ok(flowSrc.includes('computeViewportChunkIndex') && flowSrc.includes('locateEvidenceInSections'))
+  } finally {
+    if (originalDomParser === undefined) delete globalThis.DOMParser
+    else globalThis.DOMParser = originalDomParser
+    await server.close()
+  }
+})
+

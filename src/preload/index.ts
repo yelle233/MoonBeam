@@ -11,6 +11,7 @@ import type {
   LlmStreamRequest,
   MarketplacePluginEntry,
   PageRegionRect,
+  ShelfOwner,
   TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
@@ -30,6 +31,7 @@ const api: BanduApi = {
   listSiteNavTrail: (id, docId, fragment) => ipcRenderer.invoke('site:nav-trail', id, docId, fragment),
   listSiteNavChildren: (id, parent) => ipcRenderer.invoke('site:nav-children', id, parent),
   getSiteNeighbors: id => ipcRenderer.invoke('site:neighbors', id),
+  searchSiteChunks: (siteId, query, limit) => ipcRenderer.invoke('site:search', siteId, query, limit),
   cancelSiteImport: id => ipcRenderer.invoke('site:cancel-import', id),
   cacheSiteAssets: id => ipcRenderer.invoke('site:cache-assets', id),
   cancelSiteAssetCache: id => ipcRenderer.invoke('site:cancel-cache', id),
@@ -85,8 +87,8 @@ const api: BanduApi = {
   exportNotes: (docId: string) => ipcRenderer.invoke('note:export', docId),
 
   // Chat
-  listChatSessions: (docId: string) => ipcRenderer.invoke('chat:sessions', docId),
-  createChatSession: (docId: string) => ipcRenderer.invoke('chat:create', docId),
+  listChatSessions: (id, owner) => ipcRenderer.invoke('chat:sessions', id, owner),
+  createChatSession: (id, owner) => ipcRenderer.invoke('chat:create', id, owner),
   setChatSessionArchived: (sessionId, archived) => ipcRenderer.invoke('chat:archive', sessionId, archived),
   deleteChatSession: (sessionId) => ipcRenderer.invoke('chat:delete', sessionId),
   listChatMessages: (sessionId) => ipcRenderer.invoke('chat:list', sessionId),

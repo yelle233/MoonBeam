@@ -407,6 +407,57 @@
   white-space: pre-wrap;
 }
 
+.tutor-evidence-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tutor-evidence-fallback {
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  border: 1px dashed var(--border-subtle);
+}
+
+.tutor-evidence-fallback > span {
+  display: block;
+  color: var(--accent);
+  font-size: var(--ui-text-11);
+  margin-bottom: 4px;
+}
+
+.tutor-msg-origin {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  margin-bottom: 6px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--accent);
+  font-size: var(--ui-text-11);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tutor-msg-origin:hover {
+  border-color: var(--accent);
+}
+
+.tutor-composer-page {
+  font-size: var(--ui-text-11);
+  color: var(--text-muted);
+  margin-bottom: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tutor-toolbar {
   display: grid;
   gap: 6px;

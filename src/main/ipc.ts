@@ -307,6 +307,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('site:nav-trail', (_e, siteId: string, docId: string, fragment: string) => db.siteNavTrail(siteId, docId, fragment))
   ipcMain.handle('site:nav-children', (_e, siteId: string, parent: number | null) => db.siteNavChildren(siteId, parent))
   ipcMain.handle('site:neighbors', (_e, id: string) => db.siteNeighbors(id))
+  ipcMain.handle('site:search', (_e, siteId: string, query: string, limit?: number) =>
+    db.searchSiteChunks(siteId, query, limit)
+  )
   const urlImports = new Map<string, AbortController>()
   ipcMain.handle('site:cancel-import', ({ sender }, requestId: string) => {
     urlImports.get(`${sender.id}:${requestId}`)?.abort(new Error('已取消添加'))
@@ -555,8 +558,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   const tutor = new TutorChat(db, llm, settingsStore)
-  ipcMain.handle('chat:sessions', (_e, docId: string) => db.listChatSessions(docId))
-  ipcMain.handle('chat:create', (_e, docId: string) => db.createChatSession(docId))
+  ipcMain.handle('chat:sessions', (_e, id: string, owner?: ShelfOwner) => db.listChatSessions(id, owner))
+  ipcMain.handle('chat:create', (_e, id: string, owner?: ShelfOwner) => db.createChatSession(id, owner))
   ipcMain.handle('chat:archive', (_e, sessionId: string, archived: boolean) => {
     tutor.abortSession(sessionId)
     db.setChatSessionArchived(sessionId, archived)

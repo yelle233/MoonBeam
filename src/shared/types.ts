@@ -258,7 +258,8 @@ export interface ChatCheckpoint {
 
 export interface ChatSession {
   id: string
-  docId: string
+  docId: string | null
+  siteId: string | null
   documentVersion: string
   title: string
   updatedAt: number
@@ -272,6 +273,10 @@ export interface DocumentEvidence {
   pageNumber: number | null
   label: string
   excerpt: string
+  docId?: string
+  docTitle?: string
+  headingPath?: string | null
+  siteRevision?: number
 }
 
 export interface LlmUsage {
@@ -285,6 +290,8 @@ export interface TutorRequest {
   requestId: string
   sessionId: string
   question: string
+  activeDocId?: string
+  currentChunkIndex?: number
   quoteText?: string | null
   priorExplanation?: string
   imagePath?: string | null
@@ -296,7 +303,8 @@ export interface TutorRequest {
 export interface ChatMessage {
   sessionId: string
   id: string
-  docId: string
+  docId: string | null
+  docTitle?: string | null
   role: 'user' | 'assistant'
   content: string
   quoteText: string | null
@@ -309,6 +317,7 @@ export interface ChatMessage {
 
 export interface AddChatMessageInput {
   sessionId: string
+  docId?: string | null
   role: 'user' | 'assistant'
   content: string
   quoteText?: string | null
@@ -516,6 +525,7 @@ export interface BanduApi {
   listSiteNavTrail: (siteId: string, docId: string, fragment: string) => Promise<number[]>
   listSiteNavChildren: (siteId: string, parent: number | null) => Promise<SiteNavNode[]>
   getSiteNeighbors: (id: string) => Promise<SiteNeighbors>
+  searchSiteChunks: (siteId: string, query: string, limit?: number) => Promise<Array<DocChunk & { docTitle: string }>>
   importSiteUrl: (url: string, requestId: string, onActivity: (activity: SiteImportActivity) => void) => Promise<DocSite | null>
   cancelSiteImport: (requestId: string) => Promise<void>
   cacheSiteAssets: (siteId: string) => Promise<SiteCacheResult>
@@ -557,8 +567,8 @@ export interface BanduApi {
   exportNotes: (docId: string) => Promise<ExportNotesResult>
 
   // Chat
-  listChatSessions: (docId: string) => Promise<ChatSession[]>
-  createChatSession: (docId: string) => Promise<ChatSession>
+  listChatSessions: (id: string, owner?: ShelfOwner) => Promise<ChatSession[]>
+  createChatSession: (id: string, owner?: ShelfOwner) => Promise<ChatSession>
   setChatSessionArchived: (sessionId: string, archived: boolean) => Promise<void>
   deleteChatSession: (sessionId: string) => Promise<void>
   listChatMessages: (sessionId: string) => Promise<ChatMessage[]>

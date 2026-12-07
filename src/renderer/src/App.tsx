@@ -15,6 +15,7 @@ import type {
   DocChunkInput,
   DocSite,
   DocumentAnchor,
+  DocumentEvidence,
   DocumentRecord,
   HighlightColor,
   ImportResult,
@@ -209,6 +210,23 @@ export const App: React.FC = () => {
   const [tocJumpTarget, setTocJumpTarget] = useState<{ headingId: string; nonce: number } | null>(
     null
   )
+  const [activeChunkIndex, setActiveChunkIndex] = useState<number | undefined>(undefined)
+  const [evidenceJumpTarget, setEvidenceJumpTarget] = useState<{
+    docId: string
+    evidence: DocumentEvidence
+    nonce: number
+  } | null>(null)
+  const evidenceNonceRef = useRef(0)
+  const pendingEvidenceJumpRef = useRef<{
+    docId: string
+    evidence: DocumentEvidence
+    nonce: number
+    resolve: (result: { ok: boolean; reason?: 'removed' | 'changed' }) => void
+  } | null>(null)
+  const activeEvidenceResolveRef = useRef<{
+    nonce: number
+    resolve: (result: { ok: boolean; reason?: 'removed' | 'changed' }) => void
+  } | null>(null)
   const [focusedNoteId, setFocusedNoteId] = useState<string | null>(null)
   const [hoveredNote, setHoveredNote] = useState<{
     noteId: string
@@ -464,6 +482,12 @@ export const App: React.FC = () => {
     setPdfPageJump(null)
     setJumpTarget(null)
     setTocJumpTarget(null)
+    setActiveChunkIndex(undefined)
+    setEvidenceJumpTarget(null)
+    if (activeEvidenceResolveRef.current) {
+      activeEvidenceResolveRef.current.resolve({ ok: false, reason: 'changed' })
+      activeEvidenceResolveRef.current = null
+    }
     setCaptureMode(false)
     setFindOpen(false)
     setFindActiveIndex(0)
@@ -474,6 +498,10 @@ export const App: React.FC = () => {
   const openDoc = useCallback(
     async (doc: DocumentRecord) => {
       if (activeDocIdRef.current === doc.id) return
+      if (pendingEvidenceJumpRef.current && pendingEvidenceJumpRef.current.docId !== doc.id) {
+        pendingEvidenceJumpRef.current.resolve({ ok: false, reason: 'changed' })
+        pendingEvidenceJumpRef.current = null
+      }
       const navigation = ++navigationRef.current
       activeDocIdRef.current = doc.id
       resetReader()
@@ -511,6 +539,10 @@ export const App: React.FC = () => {
   const returnToBookshelf = useCallback(() => {
     navigationRef.current += 1
     activeDocIdRef.current = null
+    if (pendingEvidenceJumpRef.current) {
+      pendingEvidenceJumpRef.current.resolve({ ok: false, reason: 'changed' })
+      pendingEvidenceJumpRef.current = null
+    }
     resetReader()
     setTopbarRevealed(false)
     setActiveDoc(null)
@@ -809,6 +841,12 @@ export const App: React.FC = () => {
           setTocJumpTarget({ headingId: hit?.id ?? pendingLink.headingTarget, nonce: Date.now() })
         }
       }
+      const pendingEv = pendingEvidenceJumpRef.current
+      if (pendingEv && pendingEv.docId === docId) {
+        pendingEvidenceJumpRef.current = null
+        activeEvidenceResolveRef.current = { nonce: pendingEv.nonce, resolve: pendingEv.resolve }
+        setEvidenceJumpTarget({ docId: pendingEv.docId, evidence: pendingEv.evidence, nonce: pendingEv.nonce })
+      }
       if (parsedChunks === null) return
       const materialized: DocChunk[] = parsedChunks.map((c, idx) => ({
         id: `${docId}-${idx}`,
@@ -922,6 +960,75 @@ export const App: React.FC = () => {
       showToast('已保存到笔记')
     },
     [activeDoc, effectiveSettings.defaultMarkStyle, showToast]
+  )
+
+  const handleEvidenceJumpResult = useCallback(
+    (nonce: number, result: { ok: boolean; reason?: 'removed' | 'changed' }) => {
+      if (activeEvidenceResolveRef.current?.nonce === nonce) {
+        activeEvidenceResolveRef.current.resolve(result)
+        activeEvidenceResolveRef.current = null
+      }
+    },
+    []
+  )
+
+  const handleJumpToEvidence = useCallback(
+    async (ev: DocumentEvidence): Promise<{ ok: boolean; reason?: 'removed' | 'changed' }> => {
+      if (ev.pageNumber != null && !ev.docId) {
+        setPdfPageJump({ page: ev.pageNumber, nonce: Date.now() })
+        return { ok: true }
+      }
+      if (!ev.docId) return { ok: false, reason: 'removed' }
+
+      if (pendingEvidenceJumpRef.current) {
+        pendingEvidenceJumpRef.current.resolve({ ok: false, reason: 'changed' })
+        pendingEvidenceJumpRef.current = null
+      }
+      if (activeEvidenceResolveRef.current) {
+        activeEvidenceResolveRef.current.resolve({ ok: false, reason: 'changed' })
+        activeEvidenceResolveRef.current = null
+      }
+
+      const targetDoc =
+        (await window.api.getDocument(ev.docId)) ??
+        (activeDocIdRef.current === ev.docId ? activeDoc : null)
+      if (!targetDoc || targetDoc.sourceRemoved || !targetDoc.filePath) {
+        return { ok: false, reason: 'removed' }
+      }
+
+      if (targetDoc.format === 'pdf') {
+        if (targetDoc.id !== activeDocIdRef.current) await openDoc(targetDoc)
+        if (ev.pageNumber != null) setPdfPageJump({ page: ev.pageNumber, nonce: Date.now() })
+        return { ok: true }
+      }
+
+      const nonce = ++evidenceNonceRef.current
+      return new Promise((resolve) => {
+        if (targetDoc.id === activeDocIdRef.current) {
+          activeEvidenceResolveRef.current = { nonce, resolve }
+          setEvidenceJumpTarget({ docId: targetDoc.id, evidence: ev, nonce })
+          return
+        }
+        pendingEvidenceJumpRef.current = { docId: targetDoc.id, evidence: ev, nonce, resolve }
+        void openDoc(targetDoc)
+          .then(() => {
+            if (
+              pendingEvidenceJumpRef.current?.nonce === nonce &&
+              activeDocIdRef.current !== targetDoc.id
+            ) {
+              pendingEvidenceJumpRef.current = null
+              resolve({ ok: false, reason: 'changed' })
+            }
+          })
+          .catch(() => {
+            if (pendingEvidenceJumpRef.current?.nonce === nonce) {
+              pendingEvidenceJumpRef.current = null
+              resolve({ ok: false, reason: 'changed' })
+            }
+          })
+      })
+    },
+    [activeDoc, openDoc]
   )
 
   const handleUpdateNote = useCallback(
@@ -1454,6 +1561,9 @@ export const App: React.FC = () => {
                 notes={notes}
                 jumpTarget={jumpTarget}
                 tocJumpTarget={tocJumpTarget}
+                evidenceJumpTarget={evidenceJumpTarget}
+                onEvidenceJumpResult={handleEvidenceJumpResult}
+                onCurrentChunkChange={setActiveChunkIndex}
                 findState={findState}
                 onFindMatchCount={(count) => {
                   setFindTotalMatches(count)
@@ -1496,13 +1606,17 @@ export const App: React.FC = () => {
           )}
 
           <RightDrawer
-            key={activeDoc.id}
+            key={activeDoc.siteId ? `site:${activeDoc.siteId}` : activeDoc.id}
             open={rightOpen}
             activeTab={rightTab}
             onTabChange={setRightTab}
             activeDoc={activeDoc}
+            activeSite={activeSite}
             currentPdfPage={activeDoc.format === 'pdf' ? pdfPage : undefined}
+            currentChunkIndex={activeDoc.format !== 'pdf' ? activeChunkIndex : undefined}
             onJumpToPage={(page) => setPdfPageJump({ page, nonce: Date.now() })}
+            onJumpToEvidence={handleJumpToEvidence}
+            onOpenDocById={(docId) => void openReadingHistoryDocument(docId)}
             activeProviderId={settings.activeProviderId}
             modelProviders={settings.modelProviders}
             onSwitchProvider={(providerId) => void handleSwitchProvider(providerId)}
