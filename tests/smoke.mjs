@@ -4700,6 +4700,11 @@ test('Milestone 4: searchSiteChunks strictly isolates versions, languages, remov
 
     const zhHits = db.searchSiteChunks(v1ExtraSite, '检索令牌 deployTokenStrategy 已移除页面', 10)
     assert.deepEqual(zhHits.map((h) => h.docId), ['zh:active.html'])
+
+    // Mixed query with 18+ English identifiers must not starve Chinese bigrams
+    const mixedQuery = 'const alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma 检索令牌'
+    const mixedHits = db.searchSiteChunks(v1ExtraSite, mixedQuery, 5)
+    assert.ok(mixedHits.some((h) => h.docId === 'zh:active.html'), 'Chinese bigrams must survive when preceded by many English tokens')
   } finally {
     db.close()
     fs.rmSync(root, { recursive: true, force: true })

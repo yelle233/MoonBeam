@@ -1293,7 +1293,13 @@ export class LibraryDatabase {
         .match(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*/gu) ?? []
     ).filter((token) => token.length >= 2)
     const cjkTokens = buildCjkBigrams(trimmed).split(/\s+/).filter(Boolean)
-    const tokens = [...new Set([...nonCjkTokens, ...cjkTokens])].slice(0, 16)
+    const uniqueNonCjk = [...new Set(nonCjkTokens)]
+    const uniqueCjk = [...new Set(cjkTokens)]
+    const maxTokens = 16
+    const cjkReserve = Math.min(uniqueCjk.length, 8)
+    const nonCjkTake = Math.min(uniqueNonCjk.length, maxTokens - cjkReserve)
+    const cjkTake = Math.min(uniqueCjk.length, maxTokens - nonCjkTake)
+    const tokens = [...uniqueNonCjk.slice(0, nonCjkTake), ...uniqueCjk.slice(0, cjkTake)]
     if (!tokens.length) return []
 
     const ftsExpr = tokens.map((token) => `"${token.replace(/"/g, '')}"`).join(' OR ')
