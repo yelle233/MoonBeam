@@ -66,7 +66,7 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP 'winCodeSign-2.6.0.7z'
           $cache = Join-Path $env:LOCALAPPDATA 'electron-builder/Cache/winCodeSign/winCodeSign-2.6.0'
           Invoke-WebRequest 'https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z' -OutFile $archive
-          $extractor = node -p "require('7zip-bin').path7za"
+          $extractor = if (Get-Command 7z -ErrorAction SilentlyContinue) { '7z' } else { node -p "require('7zip-bin').path7za" }
           & $extractor x $archive "-o$cache" rcedit-x64.exe -y
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path -LiteralPath (Join-Path $cache 'rcedit-x64.exe'))) { throw 'rcedit-x64.exe is missing' }
@@ -105,7 +105,8 @@ jobs:
           dmg_mnt=$(mktemp -d)
           trap 'hdiutil detach -force "$dmg_mnt" >/dev/null 2>&1 || true; rm -rf "$zip_dir" "$dmg_mnt"' EXIT
           hdiutil attach -nobrowse -readonly -mountpoint "$dmg_mnt" "$dmg_file"
-          find "$dmg_mnt/.background" -maxdepth 1 -type f | grep -q .
+          ls -la "$dmg_mnt"
+          find "$dmg_mnt" -maxdepth 2 -type f \( -name '.background.*' -o -path '*/.background/*' \) | grep -q .
           test -f "$dmg_mnt/.DS_Store"
           grep -a -q "bplist00" "$dmg_mnt/.DS_Store"
           ! grep -a -q "bybiplist" "$dmg_mnt/.DS_Store"

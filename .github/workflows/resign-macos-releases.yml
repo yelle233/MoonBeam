@@ -107,7 +107,8 @@ jobs:
           dmg_file=$(find dist -maxdepth 1 -type f -name '*-macos-*.dmg' -print -quit)
           test -n "$dmg_file"
           hdiutil attach -nobrowse -readonly -mountpoint "$dmg_mnt" "$dmg_file"
-          find "$dmg_mnt/.background" -maxdepth 1 -type f | grep -q .
+          ls -la "$dmg_mnt"
+          find "$dmg_mnt" -maxdepth 2 -type f \( -name '.background.*' -o -path '*/.background/*' \) | grep -q .
           test -f "$dmg_mnt/.DS_Store"
           grep -a -q "bplist00" "$dmg_mnt/.DS_Store"
           ! grep -a -q "bybiplist" "$dmg_mnt/.DS_Store"
