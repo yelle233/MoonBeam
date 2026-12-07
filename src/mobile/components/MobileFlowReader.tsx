@@ -11,6 +11,7 @@ import { applyFlowHighlights, buildFlowAnchor, jumpToFlowAnchor } from '../../re
 import { extractSurroundingContext, parseFlowDocument, type MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
 import {
   applyFindHighlights,
+  clearFindHighlights,
   searchFlowSections,
   type FlowFindMatch
 } from '../../renderer/src/engine/findInDocument'
@@ -106,6 +107,7 @@ const MobileVirtualSection: React.FC<{
       rewriteAssetImgs(el)
       writtenHtmlRef.current = section.html
     }
+    clearFindHighlights(el)
     applyFlowHighlights(el, notes)
     applyFindHighlights(el, findMatches, findActiveIndex)
   }, [section.html, notes, findMatches, findActiveIndex])
@@ -502,6 +504,14 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     window.setTimeout(() => target.classList.remove('bandu-flash'), 1600)
   }
 
+  const persistInitialReadingPercent = useCallback((stage: HTMLElement): void => {
+    if (initialReadingPercentRef.current !== null) return
+    saveScrollRef.current(
+      { scrollPos: stage.scrollTop, readingPercent: getScrollReadingPercent(stage) },
+      true
+    )
+  }, [])
+
   // Non-virtualized render
   useLayoutEffect(() => {
     const el = proseRef.current
@@ -509,18 +519,21 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     if (!el || !stage || loading || loadError || !html || isVirtualized) return
     el.innerHTML = html
     rewriteAssetImgs(el)
+    clearFindHighlights(el)
     applyFlowHighlights(el, notesRef.current)
     applyFindHighlights(el, findMatchesRef.current, findActiveIndexRef.current)
     const top = getRestoredScrollTop(stage, initialScrollPosRef.current, initialReadingPercentRef.current)
     stage.scrollTo({ top, behavior: 'instant' })
     hasRestoredInitialScrollRef.current = true
+    persistInitialReadingPercent(stage)
     const maxScroll = stage.scrollHeight - stage.clientHeight
     scrollRatioRef.current = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
-  }, [html, loading, loadError, isVirtualized])
+  }, [html, loading, loadError, isVirtualized, persistInitialReadingPercent])
 
   useLayoutEffect(() => {
     const el = proseRef.current
     if (!el || loading || loadError || !html || isVirtualized) return
+    clearFindHighlights(el)
     applyFlowHighlights(el, notes)
     applyFindHighlights(el, findMatches, findState?.activeIndex ?? -1)
   }, [html, notes, loading, loadError, isVirtualized, findMatches, findState?.activeIndex])
@@ -596,8 +609,9 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     scrollRatioRef.current = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
     if (pending.isInitial) {
       hasRestoredInitialScrollRef.current = true
+      persistInitialReadingPercent(stage)
     }
-  }, [isVirtualized, loading, loadError, visibleRange, metrics])
+  }, [isVirtualized, loading, loadError, visibleRange, metrics, persistInitialReadingPercent])
 
   const clearZoomLock = useCallback((): void => {
     if (zoomLockRef.current?.timerId !== null && zoomLockRef.current?.timerId !== undefined) {
@@ -889,21 +903,20 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
         jumpToHeadingId(tocId)
         return
       }
-      const rawHref = link.getAttribute('href') ?? ''
+      const rawHref = (link.getAttribute('href') ?? '').trim()
       if (rawHref.startsWith('#')) {
         e.preventDefault()
         const fragment = rawHref.slice(1)
-        if (fragment) {
-          const direct = proseRef.current?.querySelector(`#${CSS.escape(fragment)}`)
-          if (direct) scrollToHeadingEl(direct, stageRef.current)
-        }
+        if (fragment) jumpToHeadingId(fragment)
         return
       }
-      if (link.href && /^https?:\/\//i.test(link.href)) {
+      if (/^https?:\/\//i.test(rawHref) || /^mailto:/i.test(rawHref)) {
         e.preventDefault()
-        void window.api.openExternal(link.href)
+        void window.api.openExternal(rawHref)
         return
       }
+      e.preventDefault()
+      return
     }
 
     if (target.closest('summary, details, button, input, pre, code')) return

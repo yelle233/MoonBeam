@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import {
+  ArrowRight,
   BookOpen,
   Check,
   FilePlus,
+  FileText,
   Heart,
   ImagePlus,
   Moon,
@@ -32,6 +34,20 @@ const FORMAT_CHOICES: Array<{ value: FormatFilter; label: string }> = [
   { value: 'epub', label: 'EPUB' },
   { value: 'txt', label: 'TXT' }
 ]
+
+const FORMAT_LABELS: Record<DocFormat, string> = {
+  pdf: 'PDF',
+  md: 'Markdown',
+  docx: 'Word',
+  txt: 'TXT',
+  epub: 'EPUB'
+}
+
+const titleCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
+
+function hasBeenOpened(d: DocumentRecord): boolean {
+  return d.lastOpenedAt !== null || d.lastScrollPos > 0 || d.lastPdfPage > 1
+}
 
 const SORT_CHOICES: Array<{ value: SortOption; label: string }> = [
   { value: 'recent', label: '最近阅读' },
@@ -108,9 +124,12 @@ const MobileBookCard: React.FC<{
       >
         <div className="m-book-cover-spine" />
         {coverUrl && <img src={coverUrl} alt="" loading="lazy" />}
-        <span className="m-book-format-badge">{doc.format.toUpperCase()}</span>
+        <span className="m-book-format-badge">{FORMAT_LABELS[doc.format]}</span>
         {!coverUrl && doc.format === 'epub' && (
           <BookOpen className="m-book-cover-mark" size={26} strokeWidth={1.35} />
+        )}
+        {!coverUrl && (doc.format === 'docx' || doc.format === 'pdf') && (
+          <FileText className="m-book-cover-mark" size={26} strokeWidth={1.35} />
         )}
         {!coverUrl && <div className="m-book-cover-title">{doc.title}</div>}
         {doc.isFavorite && (
@@ -152,6 +171,50 @@ const MobileBookCard: React.FC<{
 })
 
 MobileBookCard.displayName = 'MobileBookCard'
+
+const MobileContinueCard: React.FC<{ doc: DocumentRecord; onOpen: () => void }> = ({ doc, onOpen }) => {
+  const [coverUrl, setCoverUrl] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    const controller = new AbortController()
+    setCoverUrl(null)
+    if (doc.coverId) {
+      void window.api.readDocumentCover(doc.id, doc.coverId).then((url) => {
+        if (active && url) setCoverUrl(url)
+      }).catch(() => undefined)
+    } else if (doc.format === 'pdf') {
+      void getPdfCover(doc.id, controller.signal).then((url) => {
+        if (active && url) setCoverUrl(url)
+      }).catch(() => undefined)
+    }
+    return () => {
+      active = false
+      controller.abort()
+    }
+  }, [doc.id, doc.coverId, doc.format])
+
+  const pct = doc.readingPercent ?? 0
+  return (
+    <button type="button" className="m-continue-card" onClick={onOpen}>
+      <div className="m-continue-cover" data-format={doc.format} style={{ background: COVER_TINTS[doc.format] ?? COVER_TINTS.md }}>
+        {coverUrl ? <img src={coverUrl} alt="" loading="lazy" /> : doc.format === 'epub' ? <BookOpen size={24} strokeWidth={1.4} /> : <FileText size={24} strokeWidth={1.4} />}
+      </div>
+      <div className="m-continue-main">
+        <div className="m-continue-label">继续阅读</div>
+        <div className="m-continue-title">{doc.title}</div>
+        <div className="m-continue-meta">
+          <span>{FORMAT_LABELS[doc.format]}</span>
+          <span>{pct}%</span>
+        </div>
+        <div className="m-book-progress-track">
+          <div className="m-book-progress-fill" style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
+        </div>
+      </div>
+      <ArrowRight size={18} className="m-continue-arrow" />
+    </button>
+  )
+}
 
 export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   docs,
@@ -214,7 +277,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     if (scope === 'favorites') {
       list = list.filter((d) => d.isFavorite)
     } else if (scope === 'recent') {
-      list = list.filter((d) => d.lastOpenedAt !== null)
+      list = list.filter(hasBeenOpened)
     }
     if (formatFilter !== 'all') {
       list = list.filter((d) => d.format === formatFilter)
@@ -225,7 +288,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
       )
     }
     if (sortBy === 'title') {
-      list.sort((a, b) => a.title.localeCompare(b.title, 'zh-Hans-CN'))
+      list.sort((a, b) => titleCollator.compare(a.title, b.title))
     } else if (sortBy === 'added') {
       list.sort((a, b) => b.createdAt - a.createdAt)
     } else {
@@ -233,6 +296,11 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     }
     return list
   }, [docs, scope, formatFilter, sortBy, query])
+
+  const continueDoc = useMemo(() => {
+    if (scope !== 'all' || query.trim() || formatFilter !== 'all') return null
+    return docs.filter(hasBeenOpened).sort((a, b) => (b.lastOpenedAt ?? b.updatedAt) - (a.lastOpenedAt ?? a.updatedAt))[0] ?? null
+  }, [docs, scope, query, formatFilter])
 
   return (
     <div>
@@ -312,6 +380,10 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
         </div>
       </header>
 
+      {continueDoc && !loading && (
+        <MobileContinueCard doc={continueDoc} onOpen={() => onOpenDoc(continueDoc)} />
+      )}
+
       {loading ? (
         <div className="m-empty">
           <p>正在加载书架…</p>
@@ -322,7 +394,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
           <h2>{docs.length === 0 ? '书架还是空的' : '没有匹配的文档'}</h2>
           <p>
             {docs.length === 0
-              ? '点击右上角导入本地文档，开始专注精读。'
+              ? '点击下方按钮导入本地文档，开始专注精读。'
               : '换个关键词或切换上方分组试试。'}
           </p>
           {docs.length === 0 && (
@@ -483,7 +555,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
                 className="m-input"
                 autoFocus
                 value={renameInput}
-                maxLength={200}
+                maxLength={160}
                 onChange={(e) => {
                   setRenameInput(e.target.value)
                   setRenameError(null)

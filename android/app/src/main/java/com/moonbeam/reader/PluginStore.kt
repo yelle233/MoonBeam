@@ -8,6 +8,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
 /**
@@ -73,15 +75,15 @@ class PluginStore(
             throw IllegalArgumentException("插件 version 必须符合语义化版本格式（如 1.0.0）")
         }
         val main = raw.optStr("main", "main.js").ifBlank { "main.js" }
-            .replace('\\', '/').removePrefix("./").removePrefix("./")
+            .replace('\\', '/').replace(Regex("^(?:\\./)+"), "")
         if (!isSafeRelativeAsset(main)) throw IllegalArgumentException("manifest.main 必须是安全的相对路径")
         val styles = raw.optStr("styles", "").trim()
-            .replace('\\', '/').removePrefix("./").removePrefix("./")
+            .replace('\\', '/').replace(Regex("^(?:\\./)+"), "")
         if (styles.isNotEmpty() && !isSafeRelativeAsset(styles)) {
             throw IllegalArgumentException("manifest.styles 必须是安全的相对路径")
         }
         val cover = raw.optStr("cover", "").trim()
-            .replace('\\', '/').removePrefix("./").removePrefix("./")
+            .replace('\\', '/').replace(Regex("^(?:\\./)+"), "")
         if (cover.isNotEmpty() && !isSafeRelativeAsset(cover)) {
             throw IllegalArgumentException("manifest.cover 必须是安全的相对路径")
         }
@@ -357,7 +359,7 @@ class PluginStore(
         throw IllegalStateException("插件安装后未能读取 manifest")
     }
 
-    fun installFromZipBytes(zipBytes: ByteArray, installSource: String, repo: String?, homepage: String?): JSONObject {
+    fun installFromZipBytes(zipBytes: ByteArray, installSource: String, repo: String?, homepage: String?, coverUrl: String? = null): JSONObject {
         if (zipBytes.size > MAX_PLUGIN_ZIP_BYTES) throw IllegalArgumentException("插件压缩包超过 2MB 安全限制")
         val rawEntries = mutableMapOf<String, ByteArray>()
         var totalUncompressed = 0
@@ -413,7 +415,7 @@ class PluginStore(
 
         val manifestBytes = entries["manifest.json"] ?: throw IllegalArgumentException("插件压缩包缺少 manifest.json")
         val manifest = validateManifest(JSONObject(String(manifestBytes, Charsets.UTF_8).removePrefix("﻿")))
-        return writePluginFiles(manifest, entries, installSource, repo, homepage)
+        return writePluginFiles(manifest, entries, installSource, repo, homepage, coverUrl)
     }
 
     fun installFromAssetsExample(exampleId: String, repo: String?, homepage: String?): JSONObject {
@@ -494,11 +496,14 @@ class PluginStore(
     // Mirrors desktop pluginManager.ts enrichMarketplaceEntries: best-effort fill of
     // missing categories/platforms/coverUrl from each entry's public manifestUrl.
     private fun enrichMarketplaceEntries(rawList: JSONArray): JSONArray {
-        val out = JSONArray()
+        data class PendingEnrichment(val index: Int, val entry: JSONObject, val manifestUrl: String)
+
+        val out = arrayOfNulls<Any>(rawList.length())
+        val pending = mutableListOf<PendingEnrichment>()
         for (i in 0 until rawList.length()) {
             val entry = try { rawList.getJSONObject(i) } catch (_: Exception) { null }
             if (entry == null) {
-                out.put(rawList.opt(i))
+                out[i] = rawList.opt(i)
                 continue
             }
             val hasCategories = entry.optJSONArray("categories") != null
@@ -506,13 +511,7 @@ class PluginStore(
             val hasCover = entry.optStr("coverUrl").isNotBlank()
             val manifestUrl = entry.optStr("manifestUrl")
             val bundledId = entry.optStr("bundledExampleId")
-            if (hasCategories && hasPlatforms && hasCover) {
-                out.put(entry)
-                continue
-            }
-            var enriched = entry
-            // Bundled example plugins ship their manifest inside assets — enrich locally
-            // without any network access so they always show categories/platforms offline.
+            val enriched = entry
             if (bundledId.isNotBlank() && (!hasCategories || !hasPlatforms)) {
                 try {
                     val safeId = bundledId.replace(Regex("[^a-zA-Z0-9._-]"), "")
@@ -524,45 +523,61 @@ class PluginStore(
                         if (!hasPlatforms) {
                             manifest.optJSONArray("platforms")?.let { enriched.put("platforms", it) }
                         }
-                        // coverUrl intentionally left blank: readPluginCover resolves the
-                        // bundled cover straight from local assets before any network fetch.
                     }
                 } catch (_: Exception) {}
             }
-            if (!isPublicPluginAssetHost(manifestUrl)) {
-                out.put(enriched)
-                continue
-            }
-            val stillNeedsNetwork = (!hasCategories && enriched.optJSONArray("categories") == null) ||
-                (!hasPlatforms && enriched.optJSONArray("platforms") == null) ||
-                !hasCover
-            if (!stillNeedsNetwork) {
-                out.put(enriched)
-                continue
-            }
+            val needsNetwork = bundledId.isBlank() &&
+                (((!hasCategories && enriched.optJSONArray("categories") == null) ||
+                    (!hasPlatforms && enriched.optJSONArray("platforms") == null) ||
+                    !hasCover) && isPublicPluginAssetHost(manifestUrl))
+            if (needsNetwork) pending.add(PendingEnrichment(i, enriched, manifestUrl)) else out[i] = enriched
+        }
+
+        if (pending.isNotEmpty()) {
+            val pool = Executors.newFixedThreadPool(minOf(6, pending.size))
             try {
-                val (code, bytes) = httpGet(manifestUrl, 3000)
-                if (code in 200..299) {
-                    val manifest = JSONObject(String(bytes, Charsets.UTF_8).removePrefix("﻿"))
-                    if (manifest.optStr("id") == entry.optStr("id")) {
-                        if (!hasCategories) {
-                            manifest.optJSONArray("categories")?.let { enriched.put("categories", it) }
+                val futures = pending.map { item ->
+                    pool.submit<Pair<Int, JSONObject>> {
+                        try {
+                            val (code, bytes) = httpGet(item.manifestUrl, 3000)
+                            if (code in 200..299) {
+                                val manifest = JSONObject(String(bytes, Charsets.UTF_8).removePrefix("﻿"))
+                                if (manifest.optStr("id") == item.entry.optStr("id")) {
+                                    if (item.entry.optJSONArray("categories") == null) {
+                                        manifest.optJSONArray("categories")?.let { item.entry.put("categories", it) }
+                                    }
+                                    if (item.entry.optJSONArray("platforms") == null) {
+                                        manifest.optJSONArray("platforms")?.let { item.entry.put("platforms", it) }
+                                    }
+                                    if (item.entry.optStr("coverUrl").isBlank()) {
+                                        val coverUrl = manifestCoverUrl(manifest.optStr("cover"), item.manifestUrl)
+                                        if (!coverUrl.isNullOrBlank()) item.entry.put("coverUrl", coverUrl)
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            // entry stays available even when optional metadata cannot be loaded
                         }
-                        if (!hasPlatforms) {
-                            manifest.optJSONArray("platforms")?.let { enriched.put("platforms", it) }
-                        }
-                        if (!hasCover) {
-                            val coverUrl = manifestCoverUrl(manifest.optStr("cover"), manifestUrl)
-                            if (!coverUrl.isNullOrBlank()) enriched.put("coverUrl", coverUrl)
-                        }
+                        item.index to item.entry
                     }
                 }
-            } catch (_: Exception) {
-                // entry stays available even when optional metadata cannot be loaded
+                for (future in futures) {
+                    val (index, entry) = future.get()
+                    out[index] = entry
+                }
+            } finally {
+                pool.shutdown()
+                try {
+                    pool.awaitTermination(2, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
             }
-            out.put(enriched)
         }
-        return out
+
+        val result = JSONArray()
+        for (item in out) result.put(item ?: JSONObject.NULL)
+        return result
     }
 
     private fun cacheMarketEntries(list: JSONArray) {
@@ -651,7 +666,8 @@ class PluginStore(
                     bytes,
                     installSourceOverride ?: "marketplace",
                     resolvedRepo,
-                    resolvedHomepage
+                    resolvedHomepage,
+                    entry.optStr("coverUrl").ifBlank { null }
                 )
             } catch (e: Exception) {
                 if (entry.optStr("manifestUrl", "").isBlank() || entry.optStr("mainUrl", "").isBlank()) throw e
@@ -1012,7 +1028,7 @@ class PluginStore(
         return "data:$mime;base64,$b64"
     }
 
-    private val remoteCoverCache = HashMap<String, String?>()
+    private val remoteCoverCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun fetchRemoteCover(url: String): String? {
         if (!url.startsWith("https://raw.githubusercontent.com") && !url.startsWith("https://cdn.jsdelivr.net")) {
@@ -1053,92 +1069,96 @@ class PluginStore(
             null
         }
         // Cache only successes — transient failures must be retried on the next read.
-        if (result != null) remoteCoverCache[url] = result
+        if (result != null) {
+            if (remoteCoverCache.size >= 64) {
+                remoteCoverCache.keys.firstOrNull()?.let { remoteCoverCache.remove(it) }
+            }
+            remoteCoverCache[url] = result
+        }
         return result
     }
 
+    private fun readBundledExampleCover(entry: JSONObject): String? {
+        val bundledId = entry.optStr("bundledExampleId", "")
+        if (bundledId.isBlank()) return null
+        val safeId = bundledId.replace(Regex("[^a-zA-Z0-9._-]"), "")
+        var coverRel = entry.optStr("cover", "")
+        try {
+            context.assets.open("examples/$safeId/manifest.json").use { stream ->
+                val manifest = JSONObject(String(stream.readBytes(), Charsets.UTF_8).removePrefix("﻿"))
+                val declared = manifest.optStr("cover", "")
+                if (declared.isNotBlank()) coverRel = declared
+            }
+        } catch (_: Exception) {}
+        coverRel = coverRel.replace('\\', '/').replace(Regex("^(?:\\./)+"), "").ifBlank { "cover.webp" }
+        val safeRel = coverRel.split('/')
+            .filter { it.matches(Regex("[a-zA-Z0-9._-]+")) && it != ".." }
+            .joinToString("/")
+        if (safeRel.isBlank()) return null
+        return try {
+            context.assets.open("examples/$safeId/$safeRel").use { stream ->
+                coverDataUrl(stream.readBytes())
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun findMarketEntry(pluginId: String): JSONObject? {
+        lastMarketEntries[pluginId]?.let { return it }
+        val fallback = builtinFallbackEntries()
+        for (i in 0 until fallback.length()) {
+            val entry = fallback.optJSONObject(i) ?: continue
+            if (entry.optStr("id") == pluginId) return entry
+        }
+        return try {
+            val entries = fetchMarketplaceIndex().optJSONArray("entries") ?: return null
+            for (i in 0 until entries.length()) {
+                val entry = entries.optJSONObject(i) ?: continue
+                if (entry.optStr("id") == pluginId) return entry
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun readPluginCover(pluginId: String, marketplace: Boolean): String? {
+        var installed: JSONObject? = null
         if (!marketplace) {
             val arr = listInstalled()
-            var rec: JSONObject? = null
             for (i in 0 until arr.length()) {
                 val candidate = arr.getJSONObject(i)
                 if (candidate.getJSONObject("manifest").optStr("id") == pluginId) {
-                    rec = candidate
+                    installed = candidate
                     break
                 }
             }
-            if (rec != null) {
-                val manifest = rec.getJSONObject("manifest")
+            if (installed != null) {
+                val manifest = installed.getJSONObject("manifest")
                 val coverRel = manifest.optStr("cover", "").replace('\\', '/')
                 if (coverRel.isNotEmpty() && isSafeRelativeAsset(coverRel)) {
-                    val coverFile = File(File(pluginsDir, rec.optStr("dirName")), coverRel).canonicalFile
-                    val pluginRoot = File(pluginsDir, rec.optStr("dirName")).canonicalFile
+                    val coverFile = File(File(pluginsDir, installed.optStr("dirName")), coverRel).canonicalFile
+                    val pluginRoot = File(pluginsDir, installed.optStr("dirName")).canonicalFile
                     if (isInsideDir(coverFile, pluginRoot) && coverFile.exists() && coverFile.length() <= MAX_PLUGIN_ASSET_BYTES) {
                         coverDataUrl(coverFile.readBytes())?.let { return it }
                     }
                 }
-                val coverUrl = rec.optStr("coverUrl", "")
-                if (coverUrl.isNotBlank()) return fetchRemoteCover(coverUrl)
+                val installedCoverUrl = installed.optStr("coverUrl", "")
+                if (installedCoverUrl.isNotBlank()) {
+                    fetchRemoteCover(installedCoverUrl)?.let { return it }
+                }
             }
-            return null
         }
 
-        // Marketplace entries: remote coverUrl first, bundled example assets as fallback.
-        // Prefer the cached (enriched) index so we do not re-fetch the registry per cover.
-        try {
-            var entryObj = lastMarketEntries[pluginId]
-            if (entryObj == null) {
-                val index = fetchMarketplaceIndex()
-                val entries = index.optJSONArray("entries")
-                if (entries != null) {
-                    for (i in 0 until entries.length()) {
-                        val candidate = entries.optJSONObject(i) ?: continue
-                        if (candidate.optStr("id") == pluginId) {
-                            entryObj = candidate
-                            break
-                        }
-                    }
-                }
-            }
-            if (entryObj != null) {
-                val entries = JSONArray().put(entryObj)
-                for (i in 0 until entries.length()) {
-                    val entry = entries.optJSONObject(i) ?: continue
-                    if (entry.optStr("id") != pluginId) continue
-                    val coverUrl = entry.optStr("coverUrl", "")
-                    val bundledId = entry.optStr("bundledExampleId", "")
-                    if (bundledId.isNotBlank()) {
-                        val safeId = bundledId.replace(Regex("[^a-zA-Z0-9._-]"), "")
-                        var coverRel = entry.optStr("cover", "")
-                        // Prefer the cover declared by the bundled plugin's own manifest.
-                        try {
-                            context.assets.open("examples/$safeId/manifest.json").use { stream ->
-                                val manifest = JSONObject(String(stream.readBytes(), Charsets.UTF_8).removePrefix("﻿"))
-                                val declared = manifest.optStr("cover", "")
-                                if (declared.isNotBlank()) coverRel = declared
-                            }
-                        } catch (_: Exception) {}
-                        coverRel = coverRel.replace('\\', '/').replace(Regex("^(?:\\./)+"), "").ifBlank { "cover.webp" }
-                        val segs = coverRel.split('/')
-                        val safeRel = segs.filter { it.matches(Regex("[a-zA-Z0-9._-]+")) && it != ".." }.joinToString("/")
-                        if (safeRel.isNotBlank()) {
-                            try {
-                                context.assets.open("examples/$safeId/$safeRel").use { stream ->
-                                    coverDataUrl(stream.readBytes())?.let { return it }
-                                }
-                            } catch (_: Exception) {}
-                        }
-                    }
-                    // Remote coverUrl is only a fallback after local bundled assets.
-                    if (coverUrl.isNotBlank()) {
-                        fetchRemoteCover(coverUrl)?.let { return it }
-                    }
-                    return null
-                }
-            }
-        } catch (_: Exception) {}
-        // Installed plugin may carry the cover even when marketplace lookup fails
+        val entry = findMarketEntry(pluginId)
+        if (entry != null) {
+            readBundledExampleCover(entry)?.let { return it }
+        }
+        val entryCoverUrl = entry?.optStr("coverUrl", "").orEmpty()
+        if (entryCoverUrl.isNotBlank()) {
+            fetchRemoteCover(entryCoverUrl)?.let { return it }
+        }
         return null
     }
 
@@ -1217,9 +1237,6 @@ class PluginStore(
     }
 
     private fun assertPluginPermission(pluginId: String, permission: String): String? {
-        if (settingsStore.getPublicSettings().optBoolean("pluginSafeMode", false)) {
-            return "当前处于插件安全模式，已禁止第三方扩展能力调用。"
-        }
         val arr = listInstalled()
         for (i in 0 until arr.length()) {
             val rec = arr.getJSONObject(i)

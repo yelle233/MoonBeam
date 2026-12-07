@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   BookOpen,
+  BookmarkPlus,
   ChevronDown,
   ChevronRight,
   Download,
@@ -33,6 +34,7 @@ import {
 } from 'lucide-react'
 import {
   ACCENT_PRESETS,
+  clampUiFontScale,
   DEFAULT_APPEARANCE,
   PAPER_BG_PRESETS
 } from '../../shared/appearance'
@@ -57,7 +59,8 @@ import type {
 } from '../../shared/types'
 import { TEXT_ENCODING_OPTIONS, type TextEncodingOption } from '../../shared/textEncoding'
 import { MarkdownView } from '../../renderer/src/components/MarkdownView'
-import type { MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
+import { extractSurroundingContext, type MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
+import { PluginPanel } from '../../renderer/src/components/PluginPanel'
 import type {
   RegisteredNoteExporter,
   RegisteredPluginCommand,
@@ -93,7 +96,7 @@ interface MobileReaderProps {
   activeSessionId: string | null
   chatMessages: ChatMessage[]
   onSelectSession: (sessionId: string) => void
-  onCreateSession: () => void
+  onCreateSession: () => Promise<ChatSession | null>
   onArchiveSession: (sessionId: string, archived: boolean) => void
   onDeleteSession: (sessionId: string) => void
   onAppendChatMessage: (msg: ChatMessage) => void
@@ -169,40 +172,6 @@ function runLlmOnce(
   })
 }
 
-const PluginPanelMount: React.FC<{
-  panel: RegisteredPluginPanel
-  host: { getActiveDoc: () => DocumentRecord | null; getNotes: () => NoteRecord[]; showToast: (msg: string) => void }
-}> = ({ panel, host }) => {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const hostRef = useRef(host)
-  hostRef.current = host
-
-  useEffect(() => {
-    const el = containerRef.current
-    if (!el) return
-    let cleanup: void | (() => void)
-    try {
-      cleanup = panel.render(el, {
-        getActiveDoc: () => hostRef.current.getActiveDoc(),
-        getNotes: () => hostRef.current.getNotes(),
-        showToast: (msg) => hostRef.current.showToast(msg)
-      })
-    } catch {
-      // plugin panel render errors must not crash the reader
-    }
-    return () => {
-      try {
-        if (typeof cleanup === 'function') cleanup()
-      } catch {
-        // ignore
-      }
-      el.innerHTML = ''
-    }
-  }, [panel])
-
-  return <div ref={containerRef} className="m-plugin-panel-mount" />
-}
-
 export const MobileReader: React.FC<MobileReaderProps> = ({
   doc,
   docs,
@@ -241,13 +210,20 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
 }) => {
   useReadingHistory(doc.id)
 
+  const activeSession = chatSessions.find((sess) => sess.id === activeSessionId) ?? null
+  const sessionReadOnly = Boolean(
+    activeSession &&
+      (activeSession.archivedAt != null ||
+        (activeSession.documentVersion && activeSession.documentVersion !== doc.fileHash))
+  )
+
   const handleCreateSession = (): void => {
     const active = chatSessions.find((sess) => sess.id === activeSessionId)
     if (active && !active.archivedAt && chatMessages.length === 0) {
       onNotice('当前已是空白会话')
       return
     }
-    onCreateSession()
+    void onCreateSession()
   }
 
   const [chromeVisible, setChromeVisible] = useState(true)
@@ -317,7 +293,14 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   const [findJumpNonce, setFindJumpNonce] = useState(0)
 
   // TXT/MD encoding override (#41)
-  const [encodingOverride, setEncodingOverride] = useState<TextEncodingOption>('auto')
+  const [encodingOverride, setEncodingOverride] = useState<TextEncodingOption>(() => {
+    try {
+      const stored = localStorage.getItem(`moonbeam:doc-encoding:${doc.id}`) ?? 'auto'
+      return TEXT_ENCODING_OPTIONS.some((o) => o.value === stored) ? (stored as TextEncodingOption) : 'auto'
+    } catch {
+      return 'auto'
+    }
+  })
   const [detectedEncoding, setDetectedEncoding] = useState<string>('')
 
   const activeReqRef = useRef<string | null>(null)
@@ -330,46 +313,37 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   docIdRef.current = doc.id
 
   // Hardware/Gesture back stack inside Reader
-  useEffect(() => {
-    return registerMobileBackHandler(() => {
-      if (captureMode) {
-        if (capturingShot) return true
-        if (captureStage === 'adjust') {
-          setCaptureStage('draw')
-          setCaptureMarquee(null)
-          captureDragRef.current = null
-          return true
-        }
-        setCaptureMode(false)
+  const readerBackActionRef = useRef<() => boolean>(() => false)
+  readerBackActionRef.current = () => {
+    if (captureMode) {
+      if (capturingShot) return true
+      if (captureStage === 'adjust') {
+        setCaptureStage('draw')
         setCaptureMarquee(null)
-        captureStartRef.current = null
+        captureDragRef.current = null
         return true
       }
-      if (findOpen) {
-        setFindOpen(false)
-        return true
-      }
-      if (pageJumpOpen) {
-        setPageJumpOpen(false)
-        return true
-      }
-      if (inspectNoteId) {
-        setInspectNoteId(null)
-        return true
-      }
-      if (activeSheet) {
-        setActiveSheet(null)
-        return true
-      }
-      if (selection) {
-        window.getSelection()?.removeAllRanges()
-        setSelection(null)
-        return true
-      }
-      onBack()
+      setCaptureMode(false)
+      setCaptureMarquee(null)
+      captureStartRef.current = null
       return true
-    })
-  }, [captureMode, captureStage, capturingShot, findOpen, pageJumpOpen, inspectNoteId, activeSheet, selection, onBack])
+    }
+    if (findOpen) {
+      setFindOpen(false)
+      return true
+    }
+    if (selection) {
+      window.getSelection()?.removeAllRanges()
+      setSelection(null)
+      return true
+    }
+    onBack()
+    return true
+  }
+
+  useEffect(() => {
+    return registerMobileBackHandler(() => readerBackActionRef.current(), 10)
+  }, [])
 
   // Edge-swipe gesture exclusion while capture mode is active
   useEffect(() => {
@@ -417,6 +391,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         void window.api.abortLlmStream(activeReqRef.current)
         activeReqRef.current = null
       }
+      sendingRef.current = false
+      setIsStreaming(false)
     }
   }, [doc.id])
 
@@ -425,6 +401,12 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       if (ev.requestId !== activeReqRef.current) return
       if (ev.type === 'chat-message') {
         onAppendChatMessage(ev.message)
+        if (ev.message.role === 'user') {
+          setChatInput('')
+          setAttachedQuote(null)
+          setAttachedImage(null)
+          setAttachedExplanation(undefined)
+        }
       } else if (ev.type === 'status') {
         setStreamingStatus(ev.status)
       } else if (ev.type === 'sources') {
@@ -503,11 +485,17 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   const handleSendTutor = async (): Promise<void> => {
     const question = chatInput.trim()
     if (!question || isStreaming || sendingRef.current) return
-    if (!activeSessionId) {
-      setChatError('暂无可用会话，请先新建对话。')
+    if (sessionReadOnly) {
+      setChatError(activeSession?.archivedAt != null ? '会话已归档，恢复后可继续' : '文档版本已变化，请开启新会话')
       return
     }
     sendingRef.current = true
+    const targetSessionId = activeSessionId ?? (await onCreateSession())?.id
+    if (!targetSessionId) {
+      sendingRef.current = false
+      setChatError('暂无可用会话，请先新建对话。')
+      return
+    }
     const epoch = ++sendEpochRef.current
     setChatError(null)
 
@@ -524,14 +512,9 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       setStreamingText('')
       setStreamingSources([])
       setStreamingStatus(enableWebSearch ? '正在准备联网检索…' : '正在思考…')
-      setChatInput('')
-      setAttachedQuote(null)
-      setAttachedImage(null)
-      setAttachedExplanation(undefined)
-
       await window.api.startTutorChat({
         requestId,
-        sessionId: activeSessionId,
+        sessionId: targetSessionId,
         question,
         quoteText: quote,
         priorExplanation: prior,
@@ -702,30 +685,75 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         width: box.w,
         height: box.h
       })
-      const anchor: DocumentAnchor =
-        doc.format === 'pdf'
-          ? {
-              kind: 'pdf',
-              pageNumber: pdfPage,
-              rects: [{ x: 0.05, y: 0.05, w: 0.9, h: 0.2 }],
-              imagePath: captured.imagePath
-            }
-          : {
-              kind: 'flow',
-              blockIndex: 0,
-              startOffset: 0,
-              endOffset: 0,
-              quote: '',
-              imagePath: captured.imagePath
-            }
+      const centerX = box.x + box.w / 2
+      const centerY = box.y + box.h / 2
+      let anchor: DocumentAnchor
+      let surroundingTranslate = ''
+      let surroundingExplain = ''
+      if (doc.format === 'pdf') {
+        const shells = Array.from(document.querySelectorAll<HTMLElement>('.m-pdf-stage .pdf-page-shell'))
+        let best: HTMLElement | null = null
+        let bestDist = Number.POSITIVE_INFINITY
+        for (const shell of shells) {
+          const rect = shell.getBoundingClientRect()
+          const inside = centerX >= rect.left && centerX <= rect.right && centerY >= rect.top && centerY <= rect.bottom
+          const dx = centerX < rect.left ? rect.left - centerX : centerX > rect.right ? centerX - rect.right : 0
+          const dy = centerY < rect.top ? rect.top - centerY : centerY > rect.bottom ? centerY - rect.bottom : 0
+          const dist = inside ? 0 : Math.hypot(dx, dy)
+          if (dist < bestDist) {
+            bestDist = dist
+            best = shell
+          }
+        }
+        const shellRect = best?.getBoundingClientRect()
+        const pageNumber = Number(best?.getAttribute('data-page-number') ?? pdfPage) || pdfPage
+        const nx = shellRect ? Math.min(1, Math.max(0, (box.x - shellRect.left) / shellRect.width)) : 0.05
+        const ny = shellRect ? Math.min(1, Math.max(0, (box.y - shellRect.top) / shellRect.height)) : 0.05
+        const nw = shellRect ? Math.min(1 - nx, Math.max(0.01, box.w / shellRect.width)) : 0.9
+        const nh = shellRect ? Math.min(1 - ny, Math.max(0.01, box.h / shellRect.height)) : 0.2
+        anchor = {
+          kind: 'pdf',
+          pageNumber,
+          rects: [{ x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)), w: Number(nw.toFixed(4)), h: Number(nh.toFixed(4)) }],
+          imagePath: captured.imagePath
+        }
+      } else {
+        const blocks = Array.from(document.querySelectorAll<HTMLElement>('.m-flow-stage .prose-paper [data-block-index]'))
+        let best: HTMLElement | null = null
+        let bestDist = Number.POSITIVE_INFINITY
+        for (const block of blocks) {
+          const rect = block.getBoundingClientRect()
+          const inside = centerX >= rect.left && centerX <= rect.right && centerY >= rect.top && centerY <= rect.bottom
+          const dx = centerX < rect.left ? rect.left - centerX : centerX > rect.right ? centerX - rect.right : 0
+          const dy = centerY < rect.top ? rect.top - centerY : centerY > rect.bottom ? centerY - rect.bottom : 0
+          const dist = inside ? 0 : Math.hypot(dx, dy)
+          if (dist < bestDist) {
+            bestDist = dist
+            best = block
+          }
+        }
+        const blockIndex = Number(best?.getAttribute('data-block-index') ?? '0') || 0
+        const blockText = best?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+        const surrounding = blockText ? extractSurroundingContext(chunks, blockText, 'explain') : ''
+        surroundingTranslate = surrounding
+        surroundingExplain = surrounding
+        anchor = {
+          kind: 'flow',
+          blockIndex,
+          startOffset: 0,
+          endOffset: 0,
+          quote: '',
+          imagePath: captured.imagePath
+        }
+      }
       setSelection({
         kind: 'capture',
         quote: '',
         imagePath: captured.imagePath,
         imageDataUrl: captured.dataUrl,
         anchor,
-        surroundingTranslate: '',
-        surroundingExplain: ''
+        surroundingTranslate,
+        surroundingExplain
       })
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '截取画面失败')
@@ -801,6 +829,12 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       }
     }
   }
+
+  useEffect(() => {
+    if (outlineTab === 'plugins' && (pluginPanels ?? []).length === 0 && (pluginCommands ?? []).length === 0) {
+      setOutlineTab('toc')
+    }
+  }, [outlineTab, pluginPanels, pluginCommands])
 
   const outlineTree = useMemo(() => buildOutlineTree(toc), [toc])
 
@@ -1319,7 +1353,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 {(pluginPanels ?? []).map((panel) => (
                   <div key={panel.id} className="m-card-elevated" style={{ marginBottom: 12 }}>
                     <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 8 }}>{panel.title}</div>
-                    <PluginPanelMount panel={panel} host={{ getActiveDoc: () => doc, getNotes: () => notes, showToast: onNotice }} />
+                    <PluginPanel panel={panel} activeDoc={doc} notes={notes} onShowToast={onNotice} />
                   </div>
                 ))}
               </>
@@ -1411,6 +1445,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                       onClick={() => {
                         setSessionMenuId(null)
                         setConfirmDeleteSessionId(null)
+                        handleStopTutor()
                         onSelectSession(s.id)
                       }}
                     >
@@ -1439,6 +1474,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 onClick={() => {
                   setSessionMenuId(null)
                   setConfirmDeleteSessionId(null)
+                  handleStopTutor()
                   handleCreateSession()
                 }}
               >
@@ -1457,6 +1493,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                         type="button"
                         className="m-session-menu-item"
                         onClick={() => {
+                          handleStopTutor()
                           onArchiveSession(target.id, !target.archivedAt)
                           setSessionMenuId(null)
                         }}
@@ -1469,6 +1506,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                           type="button"
                           className="m-session-menu-item is-danger"
                           onClick={() => {
+                            handleStopTutor()
                             onDeleteSession(target.id)
                             setSessionMenuId(null)
                             setConfirmDeleteSessionId(null)
@@ -1500,7 +1538,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
               onClick={() => setIncludeFullText((v) => !v)}
             >
               <BookOpen size={13} />
-              {includeFullText ? '全文' : '仅检索'}
+              {includeFullText ? '自动上下文' : '仅检索'}
             </button>
             <button
               type="button"
@@ -1559,8 +1597,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
 
             {chatMessages.map((msg) => (
               <div key={msg.id} className={`m-chat-bubble ${msg.role}`}>
-                {msg.quoteText && <div className="m-chat-quote">{msg.quoteText}</div>}
-                {msg.imagePath && (
+                {msg.role === 'user' && msg.quoteText && <div className="m-chat-quote">{msg.quoteText}</div>}
+                {msg.role === 'user' && msg.imagePath && (
                   <img
                     src={resolveMobileAssetUrl(msg.imagePath)}
                     alt="截图上下文"
@@ -1605,6 +1643,61 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                       </div>
                     )}
                     <MarkdownView content={msg.content} />
+                    {msg.evidence && msg.evidence.length > 0 && (
+                      <details className="m-tutor-evidence">
+                        <summary>原文依据 · {msg.evidence.length} 段</summary>
+                        {msg.evidence.map((item) => (
+                          <div key={`${msg.id}-ev-${item.index}`} className="m-tutor-evidence-item">
+                            <div className="m-tutor-evidence-head">
+                              <span>{item.label || `原文 ${item.index}`}</span>
+                              {item.pageNumber != null && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveSheet(null)
+                                    setPdfPageJump({ page: item.pageNumber!, nonce: Date.now() })
+                                  }}
+                                >
+                                  跳转
+                                </button>
+                              )}
+                            </div>
+                            <p>{item.excerpt}</p>
+                          </div>
+                        ))}
+                      </details>
+                    )}
+                    {msg.usage && (
+                      <div className="m-tutor-usage">
+                        输入 {msg.usage.inputTokens.toLocaleString()} token · 缓存{' '}
+                        {msg.usage.cachedInputTokens?.toLocaleString() ?? '服务商未报告'}
+                        {msg.usage.outputTokens != null ? ` · 输出 ${msg.usage.outputTokens.toLocaleString()}` : ''}
+                      </div>
+                    )}
+                    <div className="m-tutor-msg-actions">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void (async () => {
+                            try {
+                              await onSaveNote({
+                                anchor: null,
+                                quoteText: msg.quoteText,
+                                imagePath: msg.imagePath,
+                                highlightColor: 'green',
+                                markStyle: settings.defaultMarkStyle,
+                                contentMd: msg.content
+                              })
+                            } catch (err) {
+                              onNotice(err instanceof Error ? err.message : '保存笔记失败')
+                            }
+                          })()
+                        }}
+                      >
+                        <BookmarkPlus size={13} />
+                        收进笔记
+                      </button>
+                    </div>
                   </>
                 ) : (
                   <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
@@ -1674,8 +1767,9 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             <textarea
               rows={1}
               value={chatInput}
+              disabled={sessionReadOnly}
               onChange={(e) => setChatInput(e.target.value)}
-              placeholder="输入关于本文的问题…"
+              placeholder={sessionReadOnly ? (activeSession?.archivedAt != null ? '会话已归档，恢复后可继续' : '文档版本已变化，请开启新会话') : '输入关于本文的问题…'}
             />
             {isStreaming ? (
               <button type="button" className="m-chat-send is-stop" onClick={handleStopTutor} aria-label="停止">
@@ -1685,6 +1779,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
               <button
                 type="button"
                 className="m-chat-send"
+                disabled={sessionReadOnly}
                 onClick={() => void handleSendTutor()}
                 aria-label="发送"
               >
@@ -1810,6 +1905,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 fontSize: DEFAULT_APPEARANCE.fontSize,
                 readerFontFamily: DEFAULT_APPEARANCE.readerFontFamily,
                 uiFontFamily: DEFAULT_APPEARANCE.uiFontFamily,
+                uiFontScale: DEFAULT_APPEARANCE.uiFontScale,
                 pdfFitWidth: true
               })
             }
@@ -1959,7 +2055,15 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                   title="文本编码"
                   value={encodingOverride}
                   options={TEXT_ENCODING_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
-                  onChange={(val) => setEncodingOverride(val as TextEncodingOption)}
+                  onChange={(val) => {
+                    const next = val as TextEncodingOption
+                    setEncodingOverride(next)
+                    try {
+                      localStorage.setItem(`moonbeam:doc-encoding:${doc.id}`, next)
+                    } catch {
+                      // ignore storage failures
+                    }
+                  }}
                 />
               </div>
             )}
@@ -2012,6 +2116,18 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             </div>
           </>
         )}
+
+        <div className="m-field">
+          <label className="m-label">界面字号缩放：{clampUiFontScale(settings.uiFontScale)}%</label>
+          <input
+            type="range"
+            min={80}
+            max={130}
+            step={5}
+            value={clampUiFontScale(settings.uiFontScale)}
+            onChange={(e) => onQuickAppearance({ uiFontScale: Number(e.target.value) })}
+          />
+        </div>
 
         <div className="m-field" style={{ marginBottom: 0 }}>
           <label className="m-label">强调色</label>
@@ -2077,6 +2193,14 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       >
         {inspectedNote && (
           <div>
+            {inspectedNote.imagePath && (
+              <img
+                src={resolveMobileAssetUrl(inspectedNote.imagePath)}
+                alt="笔记截图"
+                style={{ maxWidth: '100%', maxHeight: 180, borderRadius: 8, marginBottom: 12, display: 'block' }}
+              />
+            )}
+
             {inspectedNote.quoteText && (
               <div className="m-chat-quote" style={{ marginBottom: 12 }}>
                 {inspectedNote.quoteText}
@@ -2089,7 +2213,11 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                   type="button"
                   className={`m-btn m-btn-sm ${inspectedNote.markStyle === 'highlight' ? 'm-btn-primary' : 'm-btn-secondary'}`}
                   style={{ flex: 1 }}
-                  onClick={() => void onUpdateNote(inspectedNote.id, { markStyle: 'highlight' })}
+                  onClick={() => {
+                    void onUpdateNote(inspectedNote.id, { markStyle: 'highlight' }).catch((err) =>
+                      onNotice(err instanceof Error ? err.message : '更新笔记失败')
+                    )
+                  }}
                 >
                   <Highlighter size={15} />
                   高亮
@@ -2098,7 +2226,11 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                   type="button"
                   className={`m-btn m-btn-sm ${inspectedNote.markStyle === 'underline' ? 'm-btn-primary' : 'm-btn-secondary'}`}
                   style={{ flex: 1 }}
-                  onClick={() => void onUpdateNote(inspectedNote.id, { markStyle: 'underline' })}
+                  onClick={() => {
+                    void onUpdateNote(inspectedNote.id, { markStyle: 'underline' }).catch((err) =>
+                      onNotice(err instanceof Error ? err.message : '更新笔记失败')
+                    )
+                  }}
                 >
                   <Underline size={15} />
                   下划线
@@ -2112,7 +2244,11 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                     className={`m-color-dot ${inspectedNote.highlightColor === c.id ? 'active' : ''}`}
                     style={{ background: c.swatch }}
                     aria-label={c.label}
-                    onClick={() => void onUpdateNote(inspectedNote.id, { highlightColor: c.id })}
+                    onClick={() => {
+                      void onUpdateNote(inspectedNote.id, { highlightColor: c.id }).catch((err) =>
+                        onNotice(err instanceof Error ? err.message : '更新笔记失败')
+                      )
+                    }}
                   />
                 ))}
               </div>
@@ -2134,8 +2270,12 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 onClick={async () => {
                   const id = inspectedNote.id
                   setInspectNoteId(null)
-                  await onDeleteNote(id)
-                  onNotice('已删除笔记')
+                  try {
+                    await onDeleteNote(id)
+                    onNotice('已删除笔记')
+                  } catch (err) {
+                    onNotice(err instanceof Error ? err.message : '删除笔记失败')
+                  }
                 }}
               >
                 <Trash2 size={16} />
@@ -2146,9 +2286,13 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 className="m-btn m-btn-primary"
                 style={{ flex: 1 }}
                 onClick={async () => {
-                  await onUpdateNote(inspectedNote.id, { contentMd: editingNoteText.trim() })
-                  setInspectNoteId(null)
-                  onNotice('笔记已更新')
+                  try {
+                    await onUpdateNote(inspectedNote.id, { contentMd: editingNoteText.trim() })
+                    setInspectNoteId(null)
+                    onNotice('笔记已更新')
+                  } catch (err) {
+                    onNotice(err instanceof Error ? err.message : '更新笔记失败')
+                  }
                 }}
               >
                 保存修改

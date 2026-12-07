@@ -73,6 +73,7 @@ interface MobilePluginsSheetProps {
   onPluginsChanged: () => void
   appVersion: string
   pluginSettingsPanels?: RegisteredPluginPanel[]
+  pluginErrors?: Record<string, string>
   activeDoc?: DocumentRecord | null
   notes?: NoteRecord[]
 }
@@ -84,6 +85,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
   onPluginsChanged,
   appVersion,
   pluginSettingsPanels = [],
+  pluginErrors = {},
   activeDoc = null,
   notes = []
 }) => {
@@ -124,17 +126,24 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
     }
   }, [])
 
+  const pluginsBackActionRef = useRef<() => boolean>(() => false)
+  pluginsBackActionRef.current = () => {
+    if (settingsPanelPluginId) {
+      setSettingsPanelPluginId(null)
+      return true
+    }
+    if (detailEntry) {
+      setDetailEntry(null)
+      return true
+    }
+    onClose()
+    return true
+  }
+
   useEffect(() => {
     if (!open) return
-    return registerMobileBackHandler(() => {
-      if (detailEntry) {
-        setDetailEntry(null)
-        return true
-      }
-      onClose()
-      return true
-    })
-  }, [open, detailEntry, onClose])
+    return registerMobileBackHandler(() => pluginsBackActionRef.current(), 20)
+  }, [open])
 
   const reloadInstalled = useCallback(async () => {
     const list = await window.api.listPlugins().catch(() => [])
@@ -568,13 +577,20 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
     const item = updateMap[rec.manifest.id]
     const homepage = homepageFor(rec)
     const busy = busyId === rec.manifest.id || updatingIds.has(rec.manifest.id)
+    const marketMatch = marketEntries.find((entry) => entry.id === rec.manifest.id)
+    const manifestCls = getPluginClassification(rec.manifest)
+    const marketCls = marketMatch ? getPluginClassification(marketMatch) : null
+    const cls = {
+      categories: manifestCls.categories.length > 0 ? manifestCls.categories : (marketCls?.categories ?? []),
+      platforms: manifestCls.platforms.length > 0 ? manifestCls.platforms : (marketCls?.platforms ?? [])
+    }
     return (
       <div key={rec.manifest.id} className="m-plugin-card">
         <div className="m-plugin-card-head">
           <PluginCover
             pluginId={rec.manifest.id}
-            version={rec.manifest.version}
-            category={getPluginClassification(rec.manifest).categories[0]}
+            version={rec.updatedAt}
+            category={cls.categories[0]}
             marketplace={false}
           />
           <div style={{ flex: 1, minWidth: 0 }}>
@@ -587,13 +603,13 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               {rec.manifest.author || 'Community'}
               {rec.manifest.isDesktopOnly ? ' · 仅桌面端' : ''}
             </div>
-            <PluginClassification
-              categories={getPluginClassification(rec.manifest).categories}
-              platforms={getPluginClassification(rec.manifest).platforms}
-            />
+            <PluginClassification categories={cls.categories} platforms={cls.platforms} />
           </div>
         </div>
         {rec.manifest.description && <div className="m-plugin-desc">{rec.manifest.description}</div>}
+        {pluginErrors[rec.manifest.id] && (
+          <div className="m-plugin-error" role="alert">加载失败：{pluginErrors[rec.manifest.id]}</div>
+        )}
         {rec.manifest.permissions.length > 0 && (
           <div className="m-plugin-perms">
             {rec.manifest.permissions.map((perm) => (
@@ -705,6 +721,8 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
       rec && (updateInfo?.status === 'update-available' || comparePluginSemver(latestVer, rec.manifest.version) > 0)
     )
     const busy = busyId === entry.id
+    const cls = getPluginClassification(entry)
+    const desktopOnly = Boolean(entry.isDesktopOnly || (cls.platforms.length > 0 && !cls.platforms.includes('android')))
     return (
       <div className="m-plugin-detail">
         <div className="m-plugin-detail-head">
@@ -715,7 +733,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
             <div style={{ fontSize: 16, fontWeight: 700 }}>{entry.name}</div>
             <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
               {entry.author || 'Community'} · v{entry.version}
-              {entry.isDesktopOnly ? ' · 仅桌面端' : ''}
+              {desktopOnly ? ' · 仅桌面端' : ''}
             </div>
           </div>
         </div>
@@ -723,7 +741,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
           <PluginCover
             pluginId={entry.id}
             version={`${entry.version}:${marketRefreshNonce}`}
-            category={getPluginClassification(entry).categories[0]}
+            category={cls.categories[0]}
             marketplace
           />
         </div>
@@ -732,10 +750,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
           {entry.updatedAt && <span>更新于 {entry.updatedAt}</span>}
         </div>
         <div style={{ margin: '6px 0 10px' }}>
-          <PluginClassification
-            categories={getPluginClassification(entry).categories}
-            platforms={getPluginClassification(entry).platforms}
-          />
+          <PluginClassification categories={cls.categories} platforms={cls.platforms} />
         </div>
         {rec && (
           <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: '8px 0' }}>
@@ -743,7 +758,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
             {comparePluginSemver(latestVer, rec.manifest.version) > 0 ? ` · 最新 v${latestVer}` : ' · 已是最新'}
           </div>
         )}
-        {entry.description && <div className="m-plugin-desc" style={{ margin: '10px 0' }}>{entry.description}</div>}
+        {entry.description && <div className="m-plugin-detail-desc" style={{ margin: '10px 0' }}>{entry.description}</div>}
         {entry.minAppVersion && (
           <div style={{ fontSize: 12, color: incompatible ? 'var(--danger)' : 'var(--text-muted)', marginBottom: 8 }}>
             需要 MoonBeam v{entry.minAppVersion} 或更高版本
@@ -795,7 +810,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               {checkingId === entry.id ? '检查中…' : '检查更新'}
             </button>
           )}
-          {entry.isDesktopOnly ? (
+          {desktopOnly ? (
             <button type="button" className="m-btn m-btn-secondary" disabled>
               仅支持桌面端
             </button>
@@ -860,6 +875,8 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
     const hasUpdate =
       updateInfo?.status === 'update-available' ||
       (rec ? comparePluginSemver(entry.version, rec.manifest.version) > 0 : false)
+    const cls = getPluginClassification(entry)
+    const desktopOnly = Boolean(entry.isDesktopOnly || (cls.platforms.length > 0 && !cls.platforms.includes('android')))
     return (
       <button
         key={entry.id}
@@ -874,14 +891,14 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
           <PluginCover
             pluginId={entry.id}
             version={`${entry.version}:${marketRefreshNonce}`}
-            category={getPluginClassification(entry).categories[0]}
+            category={cls.categories[0]}
             marketplace
           />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="m-plugin-card-title-row">
               <span className="m-plugin-name">{entry.name}</span>
               <span className="m-plugin-version">v{entry.version}</span>
-              {entry.isDesktopOnly && <span className="m-plugin-badge">仅桌面端</span>}
+              {desktopOnly && <span className="m-plugin-badge">仅桌面端</span>}
               {isInstalled && <span className="m-plugin-badge is-latest">已安装</span>}
               {isInstalled && hasUpdate && <span className="m-plugin-badge is-updatable">可更新</span>}
             </div>
@@ -889,10 +906,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               {entry.author || 'Community'}
               {typeof entry.stars === 'number' && entry.stars > 0 ? ` · ★ ${entry.stars}` : ''}
             </div>
-            <PluginClassification
-              categories={getPluginClassification(entry).categories}
-              platforms={getPluginClassification(entry).platforms}
-            />
+            <PluginClassification categories={cls.categories} platforms={cls.platforms} />
           </div>
         </div>
         {entry.description && <div className="m-plugin-desc">{entry.description}</div>}

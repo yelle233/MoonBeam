@@ -320,6 +320,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
   const stageRef = useRef<HTMLDivElement>(null)
   const pageShellsRef = useRef<Map<number, HTMLDivElement>>(new Map())
   const chunksRef = useRef<DocChunkInput[]>([])
+  const tocRef = useRef<TocItem[]>([])
   const pageTextsRef = useRef<string[]>([])
   const [findMatches, setFindMatches] = useState<PdfFindMatch[]>([])
   const saveScroll = useScrollSave(onScrollSave)
@@ -598,7 +599,14 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
           range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
             ? (range.commonAncestorContainer as HTMLElement)
             : range.commonAncestorContainer.parentElement
-        const shell = el?.closest('.pdf-page-shell') as HTMLElement | null
+        let shell = el?.closest('.pdf-page-shell') as HTMLElement | null
+        if (!shell) {
+          const startEl =
+            range.startContainer.nodeType === Node.ELEMENT_NODE
+              ? (range.startContainer as HTMLElement)
+              : range.startContainer.parentElement
+          shell = startEl?.closest('.pdf-page-shell') as HTMLElement | null
+        }
         if (!shell) {
           onSelectTextRef.current(null)
           return
@@ -611,12 +619,19 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
         }
         const shellRect = shell.getBoundingClientRect()
         const normRects = Array.from(range.getClientRects())
+          .map((r) => {
+            const left = Math.max(r.left, shellRect.left)
+            const top = Math.max(r.top, shellRect.top)
+            const right = Math.min(r.right, shellRect.right)
+            const bottom = Math.min(r.bottom, shellRect.bottom)
+            return { left, top, width: right - left, height: bottom - top }
+          })
           .filter((r) => r.width > 1 && r.height > 1)
           .map((r) => ({
-            x: Number(((r.left - shellRect.left) / shellRect.width).toFixed(4)),
-            y: Number(((r.top - shellRect.top) / shellRect.height).toFixed(4)),
-            w: Number((r.width / shellRect.width).toFixed(4)),
-            h: Number((r.height / shellRect.height).toFixed(4))
+            x: Number(Math.min(1, Math.max(0, (r.left - shellRect.left) / shellRect.width)).toFixed(4)),
+            y: Number(Math.min(1, Math.max(0, (r.top - shellRect.top) / shellRect.height)).toFixed(4)),
+            w: Number(Math.min(1, Math.max(0, r.width / shellRect.width)).toFixed(4)),
+            h: Number(Math.min(1, Math.max(0, r.height / shellRect.height)).toFixed(4))
           }))
         const chunks = chunksRef.current
         onSelectTextRef.current({
@@ -708,6 +723,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
         setPdfDoc(loadedPdf)
         setPagesMeta(metas)
         setLoading(false)
+        tocRef.current = toc
         onParsed(toc, null, total)
 
         const cached = await window.api.getDocChunks(docId).catch(() => [])
@@ -730,36 +746,6 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
           }
           pageTextsRef.current = texts
           onParsed(toc, mapped, total, false)
-          return
-        }
-
-        const extracted: DocChunkInput[] = []
-        for (let p = 1; p <= total; p++) {
-          if (cancelled) return
-          try {
-            const page = await loadedPdf.getPage(p)
-            const tc = await page.getTextContent()
-            const text = tc.items
-              .map((it) => ('str' in it ? it.str : ''))
-              .join(' ')
-              .replace(/\s+/g, ' ')
-              .trim()
-            pageTextsRef.current[p - 1] = text
-            if (text) {
-              extracted.push({
-                chunkIndex: extracted.length,
-                pageNumber: p,
-                headingPath: `第 ${p} 页`,
-                content: text
-              })
-            }
-          } catch {
-            // continue
-          }
-        }
-        if (!cancelled) {
-          chunksRef.current = extracted
-          onParsed(toc, extracted, total, true)
         }
       } catch (err) {
         if (!cancelled) {
@@ -774,6 +760,64 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
       void task?.destroy().catch(() => undefined)
     }
   }, [docId])
+
+  // Incrementally persist PDF text into the native FTS index in small batches.
+  useEffect(() => {
+    if (!pdfDoc) return
+    let cancelled = false
+    void (async () => {
+      try {
+        let first = await window.api.getPdfIndexNextPage(docId)
+        let indexedAny = false
+        while (!cancelled && first <= pdfDoc.numPages) {
+          const batchPages: string[] = []
+          for (let pageNo = first; pageNo < first + 8 && pageNo <= pdfDoc.numPages; pageNo++) {
+            if (cancelled) return
+            try {
+              const page = await pdfDoc.getPage(pageNo)
+              const textContent = await page.getTextContent()
+              const text = textContent.items
+                .map((item) => ('str' in item ? item.str : ''))
+                .join(' ')
+                .replace(/\s+/g, ' ')
+                .trim()
+              batchPages.push(text)
+              pageTextsRef.current[pageNo - 1] = text
+            } catch {
+              batchPages.push('')
+            }
+          }
+          if (cancelled) return
+          if (await window.api.appendPdfIndexBatch(docId, first, batchPages, pdfDoc.numPages)) {
+            indexedAny = indexedAny || batchPages.some((text) => text.trim().length > 0)
+            first += batchPages.length
+          } else {
+            const next = await window.api.getPdfIndexNextPage(docId)
+            if (next <= first) break
+            first = next
+          }
+        }
+        if (!cancelled && indexedAny) {
+          const cached = await window.api.getDocChunks(docId).catch(() => [])
+          if (cancelled || cached.length === 0) return
+          const mapped = cached.map((c) => ({
+            chunkIndex: c.chunkIndex,
+            pageNumber: c.pageNumber,
+            headingPath: c.headingPath,
+            content: c.content
+          }))
+          chunksRef.current = mapped
+          onParsed(tocRef.current, mapped, pdfDoc.numPages, false)
+        }
+      } catch {
+        // Search remains available for pages already cached in memory.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docId, pdfDoc])
 
   useLayoutEffect(() => {
     const stage = stageRef.current
@@ -883,6 +927,26 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
     const match = findMatches[findState.activeIndex]
     if (!match) return
     goToPage(match.pageNumber)
+    let attempts = 0
+    let timer = 0
+    const tryScrollToMatch = () => {
+      attempts += 1
+      const shell = pageShellsRef.current.get(match.pageNumber)
+      const stage = stageRef.current
+      const currentBox = shell?.querySelector('.mb-pdf-find-rect.is-current') as HTMLElement | null
+      if (stage && currentBox) {
+        const stageRect = stage.getBoundingClientRect()
+        const boxRect = currentBox.getBoundingClientRect()
+        stage.scrollTo({
+          top: Math.max(0, boxRect.top - stageRect.top + stage.scrollTop - stage.clientHeight * 0.42),
+          behavior: 'smooth'
+        })
+        return
+      }
+      if (attempts < 10) timer = window.setTimeout(tryScrollToMatch, 80)
+    }
+    timer = window.setTimeout(tryScrollToMatch, 80)
+    return () => window.clearTimeout(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [findState?.activeIndex, findState?.jumpNonce, findMatches, findQuery, goToPage])
 
@@ -890,14 +954,25 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
 
   useEffect(() => {
     if (!pagesMeta.length || !jumpTarget || jumpTarget.anchor.kind !== 'pdf') return
-    goToPage(jumpTarget.anchor.pageNumber)
+    const pdfAnchor = jumpTarget.anchor
+    const firstRect = pdfAnchor.rects[0]
+    const stage = stageRef.current
+    const shell = pageShellsRef.current.get(pdfAnchor.pageNumber)
+    if (layoutMode === 'scroll' && stage && shell && firstRect) {
+      const stageRect = stage.getBoundingClientRect()
+      const shellRect = shell.getBoundingClientRect()
+      const boxCenterY = shellRect.top - stageRect.top + stage.scrollTop + (firstRect.y + firstRect.h / 2) * shellRect.height
+      stage.scrollTo({ top: Math.max(0, boxCenterY - stage.clientHeight * 0.45), behavior: 'smooth' })
+    } else {
+      goToPage(pdfAnchor.pageNumber)
+    }
     if (jumpTarget.noteId) {
       setFlashNoteId(jumpTarget.noteId)
       const t = window.setTimeout(() => setFlashNoteId(null), 1800)
       return () => window.clearTimeout(t)
     }
     return undefined
-  }, [jumpTarget, pagesMeta.length, goToPage])
+  }, [jumpTarget, layoutMode, pagesMeta.length, goToPage])
 
   const findVisiblePage = (stage: HTMLDivElement): number => {
     if (stage.scrollTop <= 0) return 1

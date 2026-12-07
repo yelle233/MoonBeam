@@ -3,6 +3,8 @@
 :root {
   --safe-top: max(env(safe-area-inset-top, 0px), var(--android-safe-top, 0px));
   --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-safe-bottom, 0px));
+  --safe-left: max(env(safe-area-inset-left, 0px), var(--android-safe-left, 0px));
+  --safe-right: max(env(safe-area-inset-right, 0px), var(--android-safe-right, 0px));
   --mobile-topbar-h: 52px;
   --mobile-tabbar-h: 58px;
 }
@@ -160,7 +162,8 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 40px;
+  min-height: 40px;
+  height: auto;
   padding: 0 12px;
   border-radius: 11px;
   background: var(--bg-paper);
@@ -195,8 +198,9 @@ button {
 
 .m-pill {
   flex-shrink: 0;
-  height: 32px;
-  padding: 0 14px;
+  min-height: 32px;
+  height: auto;
+  padding: 4px 14px;
   border-radius: 999px;
   font-size: 13px;
   font-weight: 500;
@@ -678,9 +682,11 @@ button {
   z-index: 48;
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 4px;
   padding: 6px 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
   border-radius: 16px;
   background: var(--bg-paper);
   border: 1px solid var(--border-strong);
@@ -689,7 +695,9 @@ button {
 }
 
 .m-sel-action {
-  flex: 1;
+  flex: 1 0 50px;
+  min-width: 50px;
+  white-space: nowrap;
   height: 42px;
   border-radius: 10px;
   display: flex;
@@ -1206,12 +1214,12 @@ button {
 
 .m-paper-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .m-paper-btn {
-  padding: 10px 6px;
+  padding: 8px 3px;
   border-radius: 10px;
   border: 1.5px solid var(--border-subtle);
   font-size: 12.5px;
@@ -1280,7 +1288,7 @@ button {
   left: 50%;
   bottom: calc(var(--mobile-tabbar-h) + var(--safe-bottom) + 22px);
   transform: translateX(-50%);
-  z-index: 80;
+  z-index: 150;
   max-width: calc(100vw - 32px);
   padding: 9px 16px;
   border-radius: 999px;
@@ -1325,7 +1333,7 @@ button {
 /* In-document find bar (#42) */
 .m-find-bar {
   position: fixed;
-  top: calc(var(--android-safe-top, 0px) + 56px);
+  top: calc(var(--safe-top) + 56px);
   left: 10px;
   right: 10px;
   z-index: 60;
@@ -1553,8 +1561,8 @@ mark.mb-find-hit.is-current {
   display: flex;
   flex-direction: column;
   background: var(--bg-app);
-  padding-top: var(--android-safe-top, 0px);
-  padding-bottom: var(--android-safe-bottom, 0px);
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
 }
 
 .m-plugins-topbar {
@@ -2075,7 +2083,7 @@ mark.mb-find-hit.is-current {
   height: 7px;
   border-radius: 50%;
   background: var(--accent);
-  box-shadow: 0 0 0 2px var(--bg-base, transparent);
+  box-shadow: 0 0 0 2px var(--bg-paper);
 }
 
 /* ---- #70 about release notes ---- */
@@ -2112,7 +2120,7 @@ mark.mb-find-hit.is-current {
   font-size: 0.9em;
   padding: 1px 5px;
   border-radius: 4px;
-  background: var(--bg-base);
+  background: var(--bg-muted);
 }
 
 /* ---- #60 plugin covers & platform badges ---- */
@@ -2426,3 +2434,457 @@ body,
   width: 100%;
   max-width: none;
 }
+
+
+/* ---- Android horizontal safe areas ---- */
+.m-app,
+.m-plugins-page {
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+.m-tabbar {
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+.m-reader-topbar,
+.m-reader-dock {
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+/* ---- Bottom navigation update indicator ---- */
+.m-tab-btn {
+  position: relative;
+}
+
+.m-tab-update-dot {
+  position: absolute;
+  top: 9px;
+  right: calc(50% - 19px);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--bg-paper);
+}
+
+/* ---- Bookshelf continue-reading hero ---- */
+.m-continue-card {
+  width: calc(100% - 32px);
+  margin: 12px 16px 14px;
+  padding: 12px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border-subtle));
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent) 10%, var(--bg-paper)), var(--bg-paper));
+  box-shadow: var(--shadow-paper);
+  color: var(--text-primary);
+}
+
+.m-continue-cover {
+  position: relative;
+  width: 54px;
+  height: 72px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 8px;
+  color: var(--accent);
+  box-shadow: 2px 3px 10px rgba(0, 0, 0, 0.12);
+}
+
+.m-continue-cover img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.m-continue-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.m-continue-label {
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 700;
+  color: var(--accent);
+  letter-spacing: 0.04em;
+}
+
+.m-continue-title {
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(15px * var(--ui-font-scale, 1));
+  font-weight: 700;
+}
+
+.m-continue-meta {
+  display: flex;
+  justify-content: space-between;
+  margin: 6px 0 5px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  color: var(--text-muted);
+}
+
+.m-continue-arrow {
+  flex: none;
+  color: var(--accent);
+}
+
+/* ---- Reading calendar typography and state ---- */
+.m-cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.m-cal-title,
+.m-settings-title {
+  margin: 0;
+  font-size: calc(22px * var(--ui-font-scale, 1));
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.m-cal-month-label {
+  min-width: 84px;
+  text-align: center;
+  font-size: calc(15px * var(--ui-font-scale, 1));
+  font-weight: 650;
+}
+
+.m-cal-today-btn {
+  min-height: 30px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  font-weight: 650;
+}
+
+.m-cal-stat-label {
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--text-muted);
+}
+
+.m-cal-stat-val {
+  margin-top: 2px;
+  font-size: calc(20px * var(--ui-font-scale, 1));
+  font-weight: 700;
+}
+
+.m-cal-stat-val.is-accent {
+  color: var(--accent);
+}
+
+.m-cal-weekdays {
+  margin-bottom: 8px;
+  text-align: center;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  color: var(--text-muted);
+}
+
+.m-cal-cell.is-today {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.m-cal-day-mins {
+  font-size: calc(9.5px * var(--ui-font-scale, 1));
+  opacity: 0.85;
+}
+
+.m-cal-day-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.m-cal-day-total {
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.m-cal-empty {
+  padding: 6px 0;
+  font-size: calc(13.5px * var(--ui-font-scale, 1));
+  color: var(--text-muted);
+}
+
+.m-cal-doc-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(14px * var(--ui-font-scale, 1));
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.m-cal-doc-dur {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 4px;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  color: var(--accent);
+}
+
+/* ---- Tutor evidence, usage and save action ---- */
+.m-tutor-evidence {
+  margin-top: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-muted) 58%, transparent);
+  overflow: hidden;
+}
+
+.m-tutor-evidence summary {
+  cursor: pointer;
+  padding: 7px 10px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 650;
+  color: var(--accent);
+}
+
+.m-tutor-evidence-item {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.m-tutor-evidence-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  color: var(--text-muted);
+}
+
+.m-tutor-evidence-head button {
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+}
+
+.m-tutor-evidence-item p {
+  margin: 5px 0 0;
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.m-tutor-usage {
+  margin-top: 6px;
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  color: var(--text-muted);
+}
+
+.m-tutor-msg-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.m-tutor-msg-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 650;
+}
+
+/* ---- Plugin details/errors ---- */
+.m-plugin-detail-desc {
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  line-height: 1.65;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+
+.m-plugin-error {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, transparent);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  color: var(--danger);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.45;
+}
+
+/* ---- Custom accent picker and about links ---- */
+.m-color-picker-pill {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-subtle);
+  color: var(--text-secondary);
+  background: var(--bg-paper);
+  cursor: pointer;
+}
+
+.m-color-picker-pill.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.m-color-picker-pill input[type='color'] {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.m-about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin: 8px 0 10px;
+}
+
+.m-about-links button,
+.m-about-inline-link {
+  padding: 5px 9px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  font-weight: 600;
+}
+
+.m-about-inline-link {
+  padding: 3px 8px;
+}
+
+/* ---- Settings typography scaling helpers ---- */
+.m-settings-sub {
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.m-settings-row-toggle {
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  color: var(--text-primary);
+}
+
+/* ---- Desktop plugin SDK compatibility inside mobile surfaces ---- */
+.plugin-panel .btn-primary,
+.m-sheet-body .btn-primary,
+.m-plugins-page .btn-primary,
+.plugin-panel .btn-secondary,
+.m-sheet-body .btn-secondary,
+.m-plugins-page .btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: calc(12.5px * var(--ui-font-scale, 1));
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.plugin-panel .btn-primary,
+.m-sheet-body .btn-primary,
+.m-plugins-page .btn-primary {
+  color: var(--accent-text);
+  background: var(--accent);
+}
+
+.plugin-panel .btn-secondary,
+.m-sheet-body .btn-secondary,
+.m-plugins-page .btn-secondary {
+  color: var(--text-primary);
+  background: var(--bg-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.plugin-panel .btn-sm,
+.m-sheet-body .btn-sm,
+.m-plugins-page .btn-sm {
+  min-height: 26px;
+  padding: 4px 9px;
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+}
+
+.plugin-panel .form-input,
+.m-sheet-body .form-input,
+.m-plugins-page .form-input,
+.plugin-panel .form-textarea,
+.m-sheet-body .form-textarea,
+.m-plugins-page .form-textarea {
+  width: 100%;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--text-primary);
+  background: var(--bg-paper);
+  font-size: calc(13px * var(--ui-font-scale, 1));
+}
+
+.plugin-panel .form-textarea,
+.m-sheet-body .form-textarea,
+.m-plugins-page .form-textarea {
+  min-height: 84px;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.plugin-panel .plugin-badge,
+.m-sheet-body .plugin-badge,
+.m-plugins-page .plugin-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  font-weight: 650;
+}
+
+.m-settings-strong {
+  font-size: calc(14px * var(--ui-font-scale, 1));
+  font-weight: 650;
+}
+
+.m-settings-about-title {
+  font-size: calc(16px * var(--ui-font-scale, 1));
+  font-weight: 700;
+}
+
+.m-fs-11-5 { font-size: calc(11.5px * var(--ui-font-scale, 1)); }
+.m-fs-12 { font-size: calc(12px * var(--ui-font-scale, 1)); }
+.m-fs-12-5 { font-size: calc(12.5px * var(--ui-font-scale, 1)); }
+.m-fs-13 { font-size: calc(13px * var(--ui-font-scale, 1)); }
+.m-fs-13-5 { font-size: calc(13.5px * var(--ui-font-scale, 1)); }

@@ -19,7 +19,7 @@ declare global {
     __MOONBEAM_ANDROID__?: AndroidNativeBridge
     __onMoonbeamNativeResponse?: (callId: string, ok: boolean, payloadJson: string) => void
     __onMoonbeamNativeEvent?: (channel: string, payloadJson: string) => void
-    __onMoonbeamInsets?: (topPx: number, bottomPx: number) => void
+    __onMoonbeamInsets?: (topPx: number, bottomPx: number, leftPx?: number, rightPx?: number) => void
     __MOONBEAM_HANDLE_BACK__?: () => boolean
   }
 }
@@ -34,12 +34,21 @@ let callSeq = 0
 
 const llmListeners = new Set<(ev: LlmStreamEvent) => void>()
 const openDocListeners = new Set<(doc: DocumentRecord) => void>()
-const backHandlers: Array<() => boolean> = []
 
-export function registerMobileBackHandler(handler: () => boolean): () => void {
-  backHandlers.push(handler)
+interface MobileBackEntry {
+  handler: () => boolean
+  priority: number
+  seq: number
+}
+
+const backHandlers: MobileBackEntry[] = []
+let backHandlerSeq = 0
+
+export function registerMobileBackHandler(handler: () => boolean, priority = 0): () => void {
+  const entry: MobileBackEntry = { handler, priority, seq: ++backHandlerSeq }
+  backHandlers.push(entry)
   return () => {
-    const idx = backHandlers.lastIndexOf(handler)
+    const idx = backHandlers.lastIndexOf(entry)
     if (idx >= 0) backHandlers.splice(idx, 1)
   }
 }
@@ -228,15 +237,18 @@ export function installMobileApi(): void {
     }
   }
 
-  window.__onMoonbeamInsets = (topPx, bottomPx) => {
+  window.__onMoonbeamInsets = (topPx, bottomPx, leftPx = 0, rightPx = 0) => {
     const root = document.documentElement
     root.style.setProperty('--android-safe-top', `${Math.max(0, Math.round(topPx))}px`)
     root.style.setProperty('--android-safe-bottom', `${Math.max(0, Math.round(bottomPx))}px`)
+    root.style.setProperty('--android-safe-left', `${Math.max(0, Math.round(leftPx))}px`)
+    root.style.setProperty('--android-safe-right', `${Math.max(0, Math.round(rightPx))}px`)
   }
 
   window.__MOONBEAM_HANDLE_BACK__ = () => {
-    for (let i = backHandlers.length - 1; i >= 0; i--) {
-      if (backHandlers[i]()) return true
+    const ordered = [...backHandlers].sort((a, b) => (b.priority - a.priority) || (b.seq - a.seq))
+    for (const entry of ordered) {
+      if (entry.handler()) return true
     }
     return false
   }
@@ -368,10 +380,17 @@ export function installMobileApi(): void {
         : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.6', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
     getContributors: () =>
       nativeAvailable ? invokeNative('app:get-contributors') : Promise.resolve([]),
-    openExternal: (url) =>
-      nativeAvailable
-        ? invokeNative('shell:open-external', [url])
-        : Promise.resolve(),
+    openExternal: (url) => {
+      if (!nativeAvailable) return Promise.resolve()
+      try {
+        const parsed = new URL(url, window.location.href)
+        if (parsed.hostname.toLowerCase() === 'appassets.androidplatform.net') return Promise.resolve()
+        if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) return Promise.resolve()
+        return invokeNative('shell:open-external', [url])
+      } catch {
+        return Promise.resolve()
+      }
+    },
     toggleFullscreen: () => Promise.resolve(false),
     minimizeWindow: () => Promise.resolve(),
     toggleMaximizeWindow: () => Promise.resolve(false),

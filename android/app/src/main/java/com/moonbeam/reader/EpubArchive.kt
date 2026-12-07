@@ -83,10 +83,20 @@ object EpubArchive {
     private fun decodeXmlEntities(text: String): String {
         var out = text
         out = Regex("&#x([0-9a-fA-F]+);").replace(out) { m ->
-            String(Character.toChars(m.groupValues[1].toInt(16)))
+            try {
+                val cp = m.groupValues[1].toInt(16)
+                if (Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+            } catch (_: Exception) {
+                m.value
+            }
         }
         out = Regex("&#(\\d+);").replace(out) { m ->
-            String(Character.toChars(m.groupValues[1].toInt(10)))
+            try {
+                val cp = m.groupValues[1].toInt(10)
+                if (Character.isValidCodePoint(cp)) String(Character.toChars(cp)) else m.value
+            } catch (_: Exception) {
+                m.value
+            }
         }
         return out.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
             .replace("&quot;", "\"").replace("&apos;", "'")
@@ -147,10 +157,12 @@ object EpubArchive {
     }
 
     fun convertCoverToPng(coverBytes: ByteArray, maxWidth: Int = 540, maxHeight: Int = 800): ByteArray? {
+        var bitmap: Bitmap? = null
+        var scaled: Bitmap? = null
         return try {
-            val bitmap = BitmapFactory.decodeByteArray(coverBytes, 0, coverBytes.size) ?: return null
+            bitmap = BitmapFactory.decodeByteArray(coverBytes, 0, coverBytes.size) ?: return null
             val scale = minOf(1f, maxWidth.toFloat() / bitmap.width, maxHeight.toFloat() / bitmap.height)
-            val scaled = if (scale >= 1f) bitmap else Bitmap.createScaledBitmap(
+            scaled = if (scale >= 1f) bitmap else Bitmap.createScaledBitmap(
                 bitmap,
                 maxOf(1, Math.round(bitmap.width * scale)),
                 maxOf(1, Math.round(bitmap.height * scale)),
@@ -161,6 +173,11 @@ object EpubArchive {
             out.toByteArray()
         } catch (_: Exception) {
             null
+        } finally {
+            try {
+                if (scaled != null && scaled !== bitmap) scaled.recycle()
+                bitmap?.recycle()
+            } catch (_: Exception) {}
         }
     }
 

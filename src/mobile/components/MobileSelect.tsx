@@ -1,6 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useMemo, useState } from 'react'
 import { Check, ChevronDown, Search, X } from 'lucide-react'
-import { registerMobileBackHandler } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
 export interface MobileSelectOption {
@@ -77,15 +76,6 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
       }))
       .filter((g) => g.options.length > 0)
   }, [normalizedGroups, query])
-
-  useEffect(() => {
-    if (!open) return
-    return registerMobileBackHandler(() => {
-      setOpen(false)
-      setQuery('')
-      return true
-    })
-  }, [open])
 
   const handleClose = (): void => {
     setOpen(false)

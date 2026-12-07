@@ -39,6 +39,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
+import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -258,6 +259,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         llmClient.abortAll()
+        llmClient.shutdown()
+        ioExecutor.shutdownNow()
         db.close()
         webView.destroy()
         super.onDestroy()
@@ -277,18 +280,20 @@ class MainActivity : AppCompatActivity() {
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density
-            val topDp = (sysBars.top / density).toInt()
-            val bottomDp = (sysBars.bottom / density).toInt()
+            val topDp = ceil(sysBars.top / density).toInt()
+            val bottomDp = ceil(sysBars.bottom / density).toInt()
+            val leftDp = ceil(sysBars.left / density).toInt()
+            val rightDp = ceil(sysBars.right / density).toInt()
             // Apply IME bottom padding directly on WebView so chat composer lifts smoothly above soft keyboard
             v.setPadding(0, 0, 0, ime.bottom)
-            injectInsets(topDp, if (ime.bottom > 0) 0 else bottomDp)
+            injectInsets(topDp, if (ime.bottom > 0) 0 else bottomDp, leftDp, rightDp)
             insets
         }
     }
 
-    private fun injectInsets(topDp: Int, bottomDp: Int) {
+    private fun injectInsets(topDp: Int, bottomDp: Int, leftDp: Int, rightDp: Int) {
         webView.post {
-            webView.evaluateJavascript("window.__onMoonbeamInsets && window.__onMoonbeamInsets($topDp, $bottomDp);", null)
+            webView.evaluateJavascript("window.__onMoonbeamInsets && window.__onMoonbeamInsets($topDp, $bottomDp, $leftDp, $rightDp);", null)
         }
     }
 
@@ -363,6 +368,18 @@ class MainActivity : AppCompatActivity() {
                     return serveUserAsset(Uri.decode(rel))
                 }
                 return assetLoader.shouldInterceptRequest(uri)
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                if (uri.host.equals("appassets.androidplatform.net", ignoreCase = true)) return true
+                if (uri.scheme in setOf("http", "https", "mailto")) {
+                    try {
+                        view.context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: Exception) {}
+                    return true
+                }
+                return true
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -627,11 +644,16 @@ class MainActivity : AppCompatActivity() {
     private fun extToFormat(fileName: String, mimeType: String?): Pair<String, String>? {
         val lower = fileName.lowercase(Locale.ROOT)
         return when {
-            lower.endsWith(".pdf") || mimeType == "application/pdf" -> "pdf" to ".pdf"
-            lower.endsWith(".md") || lower.endsWith(".markdown") || mimeType == "text/markdown" -> "md" to ".md"
-            lower.endsWith(".docx") || mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx" to ".docx"
-            lower.endsWith(".txt") || mimeType == "text/plain" -> "txt" to ".txt"
-            lower.endsWith(".epub") || mimeType == "application/epub+zip" -> "epub" to ".epub"
+            lower.endsWith(".pdf") -> "pdf" to ".pdf"
+            lower.endsWith(".md") || lower.endsWith(".markdown") -> "md" to ".md"
+            lower.endsWith(".docx") -> "docx" to ".docx"
+            lower.endsWith(".txt") -> "txt" to ".txt"
+            lower.endsWith(".epub") -> "epub" to ".epub"
+            mimeType == "application/pdf" -> "pdf" to ".pdf"
+            mimeType == "text/markdown" -> "md" to ".md"
+            mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx" to ".docx"
+            mimeType == "application/epub+zip" -> "epub" to ".epub"
+            mimeType == "text/plain" -> "txt" to ".txt"
             else -> null
         }
     }
@@ -686,10 +708,16 @@ class MainActivity : AppCompatActivity() {
                     if (coverPng != null) {
                         try {
                             db.setDocumentCover(docId, coverPng)
-                        } catch (_: Exception) {}
+                            imported.put(db.getDocument(docId) ?: record)
+                        } catch (_: Exception) {
+                            imported.put(record)
+                        }
+                    } else {
+                        imported.put(record)
                     }
+                } else {
+                    imported.put(record)
                 }
-                imported.put(record)
             } catch (e: Exception) {
                 skipped.put(JSONObject().apply {
                     put("filePath", uri.toString())
@@ -768,6 +796,19 @@ class MainActivity : AppCompatActivity() {
                     lines.add(q.split(Regex("\\r?\\n")).joinToString("\n") { "> $it" })
                     lines.add("")
                 }
+            }
+            if (!note.isNull("imagePath")) {
+                val imgPath = note.optString("imagePath", "")
+                val imgFile = File(dataRootDir, imgPath).canonicalFile
+                val capturesRoot = db.capturesDir.canonicalFile
+                val insideCaptures = imgFile.toPath() != capturesRoot.toPath() && imgFile.toPath().startsWith(capturesRoot.toPath())
+                if (insideCaptures && imgFile.exists() && imgFile.isFile && imgFile.length() <= 2 * 1024 * 1024) {
+                    val encoded = Base64.encodeToString(imgFile.readBytes(), Base64.NO_WRAP)
+                    lines.add("![公式/图表截图](data:image/png;base64,$encoded)")
+                } else {
+                    lines.add("> _[附带公式/图表截图]_")
+                }
+                lines.add("")
             }
             val content = note.optString("contentMd", "").trim()
             if (content.isNotEmpty()) {
@@ -1005,15 +1046,24 @@ class MainActivity : AppCompatActivity() {
                         "note:create" -> db.createNote(args.getJSONObject(0))
                         "note:update" -> db.updateNote(args.getJSONObject(0))
                         "note:delete" -> { db.deleteNote(args.getString(0)); null }
-                        "note:export" -> JSONObject().apply { put("canceled", true) }
                         "doc:rename" -> db.renameDocument(args.getString(0), args.getString(1))
                         "doc:pdf-index-next-page" -> db.getPdfIndexNextPage(args.getString(0))
                         "doc:pdf-index-append" -> db.appendPdfIndexBatch(args.getString(0), args.getInt(1), args.getJSONArray(2), args.getInt(3))
                         "doc:pdf-outline-context" -> db.getPdfOutlineContext(args.getString(0))
                         "chat:sessions" -> db.listChatSessions(args.getString(0))
                         "chat:create" -> db.createChatSession(args.getString(0))
-                        "chat:archive" -> { db.setChatSessionArchived(args.getString(0), args.getBoolean(1)); null }
-                        "chat:delete" -> { db.deleteChatSession(args.getString(0)); null }
+                        "chat:archive" -> {
+                            val sessionId = args.getString(0)
+                            llmClient.abortSession(sessionId)
+                            db.setChatSessionArchived(sessionId, args.getBoolean(1))
+                            null
+                        }
+                        "chat:delete" -> {
+                            val sessionId = args.getString(0)
+                            llmClient.abortSession(sessionId)
+                            db.deleteChatSession(sessionId)
+                            null
+                        }
                         "chat:list" -> db.listChatMessages(args.getString(0))
                         "chat:add" -> db.addChatMessage(args.getJSONObject(0))
                         "chat:clear" -> { db.clearChatMessages(args.getString(0)); null }
@@ -1066,10 +1116,12 @@ class MainActivity : AppCompatActivity() {
                         "plugin:update" -> pluginStore.updateInstalledPlugin(args.getString(0))
                         "shell:open-external" -> {
                             val rawUrl = args.getString(0)
-                            if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
+                            val parsed = Uri.parse(rawUrl)
+                            val internal = parsed.host.equals("appassets.androidplatform.net", ignoreCase = true)
+                            if (!internal && parsed.scheme in setOf("http", "https", "mailto")) {
                                 runOnUiThread {
                                     try {
-                                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(rawUrl)))
+                                        startActivity(Intent(Intent.ACTION_VIEW, parsed))
                                     } catch (_: Exception) {}
                                 }
                             }

@@ -1,4 +1,5 @@
-import React from 'react'
+import React, { useEffect, useRef } from 'react'
+import { registerMobileBackHandler } from '../nativeBridge'
 import { X } from 'lucide-react'
 
 interface MobileBottomSheetProps {
@@ -20,6 +21,17 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
   onClose,
   children
 }) => {
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+
+  useEffect(() => {
+    if (!open) return
+    return registerMobileBackHandler(() => {
+      onCloseRef.current()
+      return true
+    }, 30)
+  }, [open])
+
   if (!open) return null
 
   return (

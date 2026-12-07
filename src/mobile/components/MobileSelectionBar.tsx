@@ -28,7 +28,7 @@ import {
   buildVisionFormulaMessages,
   buildVisionTranslateMessages
 } from '../../renderer/src/engine/prompts'
-import { registerMobileBackHandler, resolveMobileAssetUrl } from '../nativeBridge'
+import { resolveMobileAssetUrl } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import type { MobileTextSelection } from './MobileFlowReader'
 
@@ -80,6 +80,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
   const [mode, setMode] = useState<SheetMode>('closed')
   const [aiText, setAiText] = useState('')
   const [aiError, setAiError] = useState<string | null>(null)
+  const [statusText, setStatusText] = useState('')
   const [streaming, setStreaming] = useState(false)
   const [turns, setTurns] = useState<Array<{ role: 'user' | 'assistant'; content: string }>>([])
   const [followup, setFollowup] = useState('')
@@ -109,25 +110,8 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
 
   useEffect(() => {
     onSheetOpenChange?.(sheetOpen)
-    if (!sheetOpen) return
-    return registerMobileBackHandler(() => {
-      if (reqRef.current) {
-        void window.api.abortLlmStream(reqRef.current)
-        reqRef.current = null
-      }
-      setStreaming(false)
-      if (mode !== 'closed') {
-        setMode('closed')
-        return true
-      }
-      if (pluginResult) {
-        setPluginResult(null)
-        return true
-      }
-      return false
-    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sheetOpen, mode, Boolean(pluginResult)])
+  }, [sheetOpen])
 
   useEffect(() => {
     return () => onSheetOpenChange?.(false)
@@ -158,20 +142,45 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
   const aiTextRef = useRef('')
 
   useEffect(() => {
+    if (reqRef.current) {
+      void window.api.abortLlmStream(reqRef.current)
+      reqRef.current = null
+    }
+    setMode('closed')
+    setTurns([])
+    setAiText('')
+    aiTextRef.current = ''
+    setAiError(null)
+    setStatusText('')
+    setStreaming(false)
+    setFollowup('')
+    setNoteText('')
+    setMarkStyle(defaultMarkStyle)
+    setPluginResult(null)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selection])
+
+  useEffect(() => {
     const unsub = window.api.onLlmEvent((ev) => {
       if (ev.requestId !== reqRef.current) return
-      if (ev.type === 'delta') {
+      if (ev.type === 'status') {
+        setStatusText(ev.status)
+      } else if (ev.type === 'delta') {
+        setStatusText('')
         aiTextRef.current += ev.delta
         setAiText(aiTextRef.current)
       } else if (ev.type === 'done') {
         const finalText = ev.fullText || aiTextRef.current
         reqRef.current = null
         setStreaming(false)
-        setAiText(finalText)
-        setTurns((prev) => [...prev, { role: 'assistant', content: finalText }])
+        setStatusText('')
+        if (finalText.trim()) setTurns((prev) => [...prev, { role: 'assistant', content: finalText }])
+        aiTextRef.current = ''
+        setAiText('')
       } else if (ev.type === 'error') {
         reqRef.current = null
         setStreaming(false)
+        setStatusText('')
         setAiError(ev.error)
       }
     })
@@ -189,6 +198,13 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
       void window.api.abortLlmStream(reqRef.current)
       reqRef.current = null
     }
+    if (aiTextRef.current.trim()) {
+      const partial = aiTextRef.current
+      setTurns((prev) => [...prev, { role: 'assistant', content: partial }])
+    }
+    aiTextRef.current = ''
+    setAiText('')
+    setStatusText('')
     setStreaming(false)
   }
 
@@ -196,6 +212,16 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     stopStream()
     onSheetOpenChange?.(true)
     setMode(kind)
+    window.dispatchEvent(
+      new CustomEvent('moonbeam:popover-action', {
+        detail: {
+          mode: isCapture ? (kind === 'translate' ? 'vision-translate' : 'vision') : kind,
+          quote: selection.quote,
+          docId,
+          docTitle
+        }
+      })
+    )
     setAiText('')
     aiTextRef.current = ''
     setAiError(null)
@@ -224,7 +250,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     })
   }
 
-  const sendFollowup = (): void => {
+  const sendFollowup = async (): Promise<void> => {
     const q = followup.trim()
     if (!q || streaming) return
     setFollowup('')
@@ -236,13 +262,17 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     const reqId = `msel-f-${crypto.randomUUID()}`
     reqRef.current = reqId
     setStreaming(true)
+    const retrievedChunks = await window.api
+      .searchDocChunks(docId, `${q} ${selection.quote}`.trim(), 3)
+      .catch(() => [])
+    if (reqRef.current !== reqId) return
     const messages = buildPopoverFollowupMessages({
       docTitle,
       outlineMd,
       quote: selection.quote,
       surroundingText: selection.surroundingExplain,
       hasImage: isCapture,
-      retrievedChunks: [],
+      retrievedChunks,
       turns,
       userQuestion: q,
       customPrompts
@@ -267,30 +297,44 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     onClose()
   }
 
+  const buildNoteDigest = (): string => {
+    if (turns.length === 0) return aiText.trim() || '（高亮摘录）'
+    if (turns.length === 1 && turns[0].role === 'assistant') return turns[0].content.trim()
+    return turns.map((t) => (t.role === 'user' ? `**追问**：${t.content}` : t.content)).join('\n\n')
+  }
+
   const handleQuickHighlight = async (): Promise<void> => {
-    await onSaveNote({
-      anchor: selection.anchor,
-      quoteText: selection.quote || null,
-      imagePath: selection.imagePath ?? null,
-      highlightColor: color,
-      markStyle: defaultMarkStyle,
-      contentMd: isCapture ? '（截图摘录）' : '（高亮摘录）'
-    })
-    window.getSelection()?.removeAllRanges()
-    onClose()
+    try {
+      await onSaveNote({
+        anchor: selection.anchor,
+        quoteText: selection.quote || null,
+        imagePath: selection.imagePath ?? null,
+        highlightColor: color,
+        markStyle: defaultMarkStyle,
+        contentMd: isCapture ? '（截图摘录）' : '（高亮摘录）'
+      })
+      window.getSelection()?.removeAllRanges()
+      onClose()
+    } catch (err) {
+      onNotice?.(err instanceof Error ? err.message : '保存笔记失败')
+    }
   }
 
   const handleSaveNoteSubmit = async (): Promise<void> => {
-    await onSaveNote({
-      anchor: selection.anchor,
-      quoteText: selection.quote || null,
-      imagePath: selection.imagePath ?? null,
-      highlightColor: color,
-      markStyle,
-      contentMd: noteText.trim() || (isCapture ? '（截图摘录）' : '（高亮摘录）')
-    })
-    window.getSelection()?.removeAllRanges()
-    onClose()
+    try {
+      await onSaveNote({
+        anchor: selection.anchor,
+        quoteText: selection.quote || null,
+        imagePath: selection.imagePath ?? null,
+        highlightColor: color,
+        markStyle,
+        contentMd: noteText.trim() || (isCapture ? '（截图摘录）' : '（高亮摘录）')
+      })
+      window.getSelection()?.removeAllRanges()
+      onClose()
+    } catch (err) {
+      onNotice?.(err instanceof Error ? err.message : '保存笔记失败')
+    }
   }
 
   const capturePreviewUrl =
@@ -512,7 +556,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
             type="button"
             className="m-btn m-btn-secondary m-btn-sm"
             onClick={() => {
-              setNoteText(latestAssistant)
+              setNoteText(buildNoteDigest())
               setMode('note')
             }}
           >
@@ -547,7 +591,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
               {aiText ? (
                 <MarkdownView content={aiText} />
               ) : (
-                <span style={{ color: 'var(--text-muted)' }}>正在生成…</span>
+                <span style={{ color: 'var(--text-muted)' }}>{statusText || '正在生成…'}</span>
               )}
             </div>
           )}
@@ -591,7 +635,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
               <Square size={16} />
             </button>
           ) : (
-            <button type="button" className="m-chat-send" onClick={sendFollowup} aria-label="发送">
+            <button type="button" className="m-chat-send" onClick={() => void sendFollowup()} aria-label="发送">
               <Send size={17} />
             </button>
           )}

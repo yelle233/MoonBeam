@@ -96,6 +96,11 @@ export const MobileApp: React.FC = () => {
   const [notes, setNotes] = useState<NoteRecord[]>([])
   const [chatSessions, setChatSessions] = useState<ChatSession[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const activeSessionIdRef = useRef<string | null>(null)
+  const setActiveSessionIdSynced = useCallback((id: string | null) => {
+    activeSessionIdRef.current = id
+    setActiveSessionId(id)
+  }, [])
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([])
   const [pluginSnapshot, setPluginSnapshot] = useState(() => pluginRuntimeRefInit().getSnapshot())
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
@@ -110,6 +115,11 @@ export const MobileApp: React.FC = () => {
 
   const toastTimerRef = useRef<number | null>(null)
   const navEpochRef = useRef(0)
+  const sessionEpochRef = useRef(0)
+  const appearanceQueueRef = useRef<{
+    pending: Partial<AppSettingsUpdate> | null
+    saving: Promise<void> | null
+  }>({ pending: null, saving: null })
   const pluginRuntimeRef = useRef<PluginRuntimeManager | null>(null)
   if (!pluginRuntimeRef.current) {
     pluginRuntimeRef.current = pluginRuntimeRefInit()
@@ -281,15 +291,18 @@ export const MobileApp: React.FC = () => {
   }, [])
 
   // Home tab back button handler
+  const homeBackStateRef = useRef({ activeDoc, homeTab })
+  homeBackStateRef.current = { activeDoc, homeTab }
   useEffect(() => {
     return registerMobileBackHandler(() => {
-      if (!activeDoc && homeTab !== 'shelf') {
+      const { activeDoc: curDoc, homeTab: curTab } = homeBackStateRef.current
+      if (!curDoc && curTab !== 'shelf') {
         setHomeTab('shelf')
         return true
       }
       return false
-    })
-  }, [activeDoc, homeTab])
+    }, 0)
+  }, [])
 
   const refreshLibrary = useCallback(async () => {
     const list = await window.api.listDocuments()
@@ -297,12 +310,23 @@ export const MobileApp: React.FC = () => {
     return list
   }, [])
 
+  const handleCloseReader = useCallback(() => {
+    navEpochRef.current += 1
+    sessionEpochRef.current += 1
+    setActiveDoc(null)
+    setNotes([])
+    setChatSessions([])
+    setActiveSessionIdSynced(null)
+    setChatMessages([])
+    void refreshLibrary()
+  }, [refreshLibrary, setActiveSessionIdSynced])
+
   const openDoc = useCallback(
     async (doc: DocumentRecord) => {
       const epoch = ++navEpochRef.current
       setNotes([])
       setChatSessions([])
-      setActiveSessionId(null)
+      setActiveSessionIdSynced(null)
       setChatMessages([])
       const openedAt = Date.now()
       const nextDoc = { ...doc, lastOpenedAt: openedAt }
@@ -318,18 +342,16 @@ export const MobileApp: React.FC = () => {
         if (epoch !== navEpochRef.current) return
         setNotes(noteList)
 
-        let sessions = sessionList
-        if (sessions.length === 0) {
-          const created = await window.api.createChatSession(doc.id)
+        setChatSessions(sessionList)
+        const firstWritable = sessionList.find((s) => !s.archivedAt) ?? null
+        setActiveSessionIdSynced(firstWritable?.id ?? null)
+        if (firstWritable) {
+          const msgs = await window.api.listChatMessages(firstWritable.id)
           if (epoch !== navEpochRef.current) return
-          sessions = [created]
+          setChatMessages(msgs)
+        } else {
+          setChatMessages([])
         }
-        setChatSessions(sessions)
-        const firstActive = sessions.find((s) => !s.archivedAt) ?? sessions[0]
-        setActiveSessionId(firstActive.id)
-        const msgs = await window.api.listChatMessages(firstActive.id)
-        if (epoch !== navEpochRef.current) return
-        setChatMessages(msgs)
       } catch {
         if (epoch === navEpochRef.current) showToast('无法加载笔记与对话')
       }
@@ -479,55 +501,48 @@ export const MobileApp: React.FC = () => {
   const handleSelectSession = useCallback(
     async (sessionId: string) => {
       if (sessionId === activeSessionId) return
-      setActiveSessionId(sessionId)
+      const epoch = ++sessionEpochRef.current
+      setActiveSessionIdSynced(sessionId)
       setChatMessages([])
       try {
         const msgs = await window.api.listChatMessages(sessionId)
+        if (epoch !== sessionEpochRef.current) return
         setChatMessages(msgs)
       } catch {
-        showToast('无法加载会话消息')
+        if (epoch === sessionEpochRef.current) showToast('无法加载会话消息')
       }
     },
-    [activeSessionId, showToast]
+    [activeSessionId, setActiveSessionIdSynced, showToast]
   )
 
-  const handleCreateSession = useCallback(async () => {
-    if (!activeDoc) return
+  const handleCreateSession = useCallback(async (): Promise<ChatSession | null> => {
+    if (!activeDoc) return null
     try {
       const created = await window.api.createChatSession(activeDoc.id)
       await refreshChatSessions(activeDoc.id)
-      setActiveSessionId(created.id)
+      sessionEpochRef.current += 1
+      setActiveSessionIdSynced(created.id)
       setChatMessages([])
+      return created
     } catch {
       showToast('无法创建新会话')
+      return null
     }
-  }, [activeDoc, refreshChatSessions, showToast])
+  }, [activeDoc, refreshChatSessions, setActiveSessionIdSynced, showToast])
 
   const handleArchiveSession = useCallback(
     async (sessionId: string, archived: boolean) => {
       if (!activeDoc) return
       try {
         await window.api.setChatSessionArchived(sessionId, archived)
-        const list = await refreshChatSessions(activeDoc.id)
-        if (archived && sessionId === activeSessionId) {
-          const next = list?.find((s) => !s.archivedAt && s.id !== sessionId)
-          if (next) {
-            setActiveSessionId(next.id)
-            const msgs = await window.api.listChatMessages(next.id).catch(() => [])
-            setChatMessages(msgs)
-          } else {
-            const created = await window.api.createChatSession(activeDoc.id)
-            await refreshChatSessions(activeDoc.id)
-            setActiveSessionId(created.id)
-            setChatMessages([])
-          }
-        }
+        await refreshChatSessions(activeDoc.id)
+
         showToast(archived ? '已归档会话' : '已恢复会话')
       } catch {
         showToast('归档操作失败')
       }
     },
-    [activeDoc, activeSessionId, refreshChatSessions, showToast]
+    [activeDoc, refreshChatSessions, showToast]
   )
 
   const handleDeleteSession = useCallback(
@@ -537,15 +552,15 @@ export const MobileApp: React.FC = () => {
         await window.api.deleteChatSession(sessionId)
         const list = await refreshChatSessions(activeDoc.id)
         if (sessionId === activeSessionId) {
-          const next = list?.find((s) => !s.archivedAt) ?? list?.[0]
+          const next = list?.find((s) => !s.archivedAt)
           if (next) {
-            setActiveSessionId(next.id)
+            const epoch = ++sessionEpochRef.current
+            setActiveSessionIdSynced(next.id)
             const msgs = await window.api.listChatMessages(next.id).catch(() => [])
-            setChatMessages(msgs)
+            if (epoch === sessionEpochRef.current) setChatMessages(msgs)
           } else {
-            const created = await window.api.createChatSession(activeDoc.id)
-            await refreshChatSessions(activeDoc.id)
-            setActiveSessionId(created.id)
+            sessionEpochRef.current += 1
+            setActiveSessionIdSynced(null)
             setChatMessages([])
           }
         }
@@ -554,17 +569,17 @@ export const MobileApp: React.FC = () => {
         showToast('删除会话失败')
       }
     },
-    [activeDoc, activeSessionId, refreshChatSessions, showToast]
+    [activeDoc, activeSessionId, refreshChatSessions, setActiveSessionIdSynced, showToast]
   )
 
   const handleAppendChatMessage = useCallback(
     (msg: ChatMessage) => {
-      if (msg.sessionId === activeSessionId) {
+      if (msg.sessionId === activeSessionIdRef.current) {
         setChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
       }
       if (activeDoc) void refreshChatSessions(activeDoc.id)
     },
-    [activeDoc, activeSessionId, refreshChatSessions]
+    [activeDoc, refreshChatSessions, setActiveSessionIdSynced]
   )
 
   const handleExportNotes = useCallback(async () => {
@@ -603,6 +618,7 @@ export const MobileApp: React.FC = () => {
 
   const handleSaveSettings = useCallback(
     async (patch: AppSettingsUpdate) => {
+      await appearanceQueueRef.current.saving
       const updated = await window.api.saveSettings(patch)
       setSettings(updated)
       showToast('设置已保存')
@@ -611,9 +627,25 @@ export const MobileApp: React.FC = () => {
   )
 
   const handleQuickAppearance = useCallback((patch: Partial<AppSettingsUpdate>) => {
+    const queue = appearanceQueueRef.current
+    queue.pending = { ...queue.pending, ...patch }
     setSettings((prev) => ({ ...prev, ...patch }) as AppSettings)
-    void window.api.saveSettings(patch).then(setSettings).catch(() => undefined)
-  }, [])
+    if (queue.saving) return
+    queue.saving = (async () => {
+      while (queue.pending) {
+        const pending = queue.pending
+        queue.pending = null
+        try {
+          setSettings(await window.api.saveSettings(pending))
+        } catch {
+          showToast('无法保存外观设置')
+        }
+        if (queue.pending) setSettings((prev) => ({ ...prev, ...queue.pending }) as AppSettings)
+      }
+    })().finally(() => {
+      queue.saving = null
+    })
+  }, [showToast])
 
   const handleSwitchProvider = useCallback(
     async (providerId: string) => {
@@ -674,6 +706,7 @@ export const MobileApp: React.FC = () => {
     <div className="m-app">
       {activeDoc ? (
         <MobileReader
+          key={activeDoc.id}
           doc={activeDoc}
           docs={docs}
           settings={settings}
@@ -685,7 +718,7 @@ export const MobileApp: React.FC = () => {
           activeSessionId={activeSessionId}
           chatMessages={chatMessages}
           onSelectSession={(id) => void handleSelectSession(id)}
-          onCreateSession={() => void handleCreateSession()}
+          onCreateSession={handleCreateSession}
           onArchiveSession={(id, archived) => void handleArchiveSession(id, archived)}
           onDeleteSession={(id) => void handleDeleteSession(id)}
           onAppendChatMessage={handleAppendChatMessage}
@@ -694,11 +727,7 @@ export const MobileApp: React.FC = () => {
           pluginNoteExporters={pluginSnapshot.noteExporters}
           pluginActions={pluginSnapshot.popoverActions}
           markdownHooks={pluginSnapshot.markdownHooks}
-          onBack={() => {
-            navEpochRef.current += 1
-            setActiveDoc(null)
-            void refreshLibrary()
-          }}
+          onBack={handleCloseReader}
           onSwitchDoc={(nextDoc) => void openDoc(nextDoc)}
           onToggleFavorite={() => void handleToggleFavorite(activeDoc.id, !activeDoc.isFavorite)}
           onSavePosition={handleSavePosition}
@@ -783,6 +812,7 @@ export const MobileApp: React.FC = () => {
             >
               <Settings size={21} />
               <span>设置</span>
+              {availableUpdateVersion && <span className="m-tab-update-dot" aria-hidden="true" />}
             </button>
           </nav>
         </>

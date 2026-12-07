@@ -8,6 +8,7 @@ import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -21,6 +22,8 @@ class LlmClient(
 ) {
     private val executor = Executors.newCachedThreadPool()
     private val activeControllers = ConcurrentHashMap<String, Pair<AtomicBoolean, HttpURLConnection?>>()
+    private val activeSessionRequests = ConcurrentHashMap<String, String>()
+    private val unsupportedStreamOptionsUrls = ConcurrentHashMap.newKeySet<String>()
 
     private fun JSONObject?.optNonNullString(key: String, fallback: String = ""): String {
         if (this == null || !has(key) || isNull(key)) return fallback
@@ -76,174 +79,440 @@ class LlmClient(
         return if (trimmed.endsWith("/models")) trimmed else "$trimmed/models"
     }
 
-    private fun formatHttpError(status: Int, body: String, hasImage: Boolean = false): String {
+    private fun formatHttpError(status: Int, body: String, hasImage: Boolean = false, isDedicatedVision: Boolean = false): String {
         val lower = body.lowercase()
+        if (status == 401) return "鉴权失败 (401)：请检查设置中的 API Key 是否正确或已过期。"
+        if (status == 403) return "访问被拒绝 (403)：当前 API Key 权限不足或被服务商拦截。"
+        if (status == 404) return "接口或模型不存在 (404)：请核对 Base URL（通常以 /v1 结尾）和模型名称是否正确。"
+        if (status == 429) return "请求过于频繁或额度不足 (429)：请稍后重试或检查账户余额。"
         if (hasImage && (status == 400 || status == 422) &&
             (lower.contains("image") || lower.contains("vision") || lower.contains("multimodal") || lower.contains("content"))
         ) {
-            return "当前模型不支持图片输入，请在「设置 → 模型接口 → 视觉模型」中配置支持视觉的模型（如 gpt-4o、gemini-2.5-flash、qwen-vl-max）。"
+            return if (isDedicatedVision) {
+                "当前视觉模型不支持该图片输入或请求参数有误，请在「设置 → 模型接口 → 视觉模型」中核对支持多模态的模型名称。"
+            } else {
+                "当前主力模型不支持图片输入，请在「设置 → 模型接口」中单独配置支持识图的视觉模型（如 gpt-4o、gemini-2.5-flash、claude-3-5-sonnet、qwen-vl-max）。"
+            }
         }
-        return when (status) {
-            401 -> "鉴权失败 (401)：请检查设置中的 API Key 是否正确或已过期。"
-            403 -> "访问被拒绝 (403)：当前 API Key 权限不足或被服务商拦截。"
-            404 -> "接口或模型不存在 (404)：请核对 Base URL（通常以 /v1 结尾）和模型名称是否正确。"
-            429 -> "请求过于频繁或额度不足 (429)：请稍后重试或检查账户余额。"
-            else -> "模型接口返回错误 ($status)${if (body.isNotBlank()) "：${body.trim().take(240)}" else ""}"
+        return "模型接口返回错误 ($status)${if (body.isNotBlank()) "：${body.trim().take(240)}" else ""}"
+    }
+
+    private fun isUnsupportedStreamOptionsError(status: Int, bodyText: String): Boolean {
+        if (status != 400 && status != 422) return false
+        val lower = bodyText.lowercase()
+        return lower.contains("stream_options") ||
+            lower.contains("include_usage") ||
+            lower.contains("extra_forbidden") ||
+            lower.contains("additional properties") ||
+            lower.contains("unknown field") ||
+            lower.contains("unrecognized")
+    }
+
+    private fun parseUsage(raw: JSONObject?): JSONObject? {
+        if (raw == null) return null
+        fun intValue(key: String): Int? {
+            val value = raw.opt(key)
+            return if (value is Number && value.toInt() >= 0) value.toInt() else null
+        }
+        val input = intValue("prompt_tokens") ?: return null
+        val details = raw.optJSONObject("prompt_tokens_details")
+        val cachedDetails = details?.opt("cached_tokens")
+        val cached = when {
+            cachedDetails is Number && cachedDetails.toInt() >= 0 -> cachedDetails.toInt()
+            else -> intValue("prompt_cache_hit_tokens") ?: intValue("cache_read_input_tokens")
+        }
+        return JSONObject().apply {
+            put("inputTokens", input)
+            if (cached != null) put("cachedInputTokens", cached)
+            intValue("completion_tokens")?.let { put("outputTokens", it) }
         }
     }
 
     fun abort(requestId: String) {
+        activeSessionRequests.remove(requestId)
         val pair = activeControllers.remove(requestId) ?: return
         pair.first.set(true)
         try { pair.second?.disconnect() } catch (_: Exception) {}
     }
 
+    fun abortSession(sessionId: String) {
+        for ((requestId, activeSessionId) in activeSessionRequests.entries.toList()) {
+            if (activeSessionId == sessionId) abort(requestId)
+        }
+    }
+
     fun abortAll() {
         for (id in activeControllers.keys.toList()) abort(id)
+        activeSessionRequests.clear()
+    }
+
+    fun shutdown() {
+        abortAll()
+        executor.shutdownNow()
+    }
+
+    private fun httpRequest(
+        url: String,
+        method: String = "GET",
+        body: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        connectTimeoutMs: Int = 10000,
+        readTimeoutMs: Int = 15000
+    ): Pair<Int, String> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                connectTimeout = connectTimeoutMs
+                readTimeout = readTimeoutMs
+                instanceFollowRedirects = true
+                for ((key, value) in headers) setRequestProperty(key, value)
+                if (body != null) doOutput = true
+            }
+            if (body != null) {
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = try { stream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
+            code to text
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun decodeHtmlEntities(input: String): String {
+        return input
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&nbsp;", " ")
+            .replace(Regex("<[^>]+>"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun unwrapDuckDuckGoUrl(rawHref: String): String {
+        return try {
+            val normalized = if (rawHref.startsWith("//")) "https:$rawHref" else rawHref
+            val url = URL(URL("https://html.duckduckgo.com"), normalized)
+            val query = url.query ?: return url.toString()
+            for (part in query.split('&')) {
+                val idx = part.indexOf('=')
+                if (idx <= 0) continue
+                val key = URLDecoder.decode(part.substring(0, idx), "UTF-8")
+                if (key == "uddg") {
+                    return URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+                }
+            }
+            url.toString()
+        } catch (_: Exception) {
+            rawHref
+        }
+    }
+
+    private fun searchResult(title: String, url: String, snippet: String): JSONObject {
+        return JSONObject().apply {
+            put("title", title)
+            put("url", url)
+            put("snippet", snippet)
+        }
+    }
+
+    private fun searchDuckDuckGo(query: String): JSONArray {
+        val encodedBody = "q=${URLEncoder.encode(query, "UTF-8")}&kl=wt-wt"
+        val (code, html) = httpRequest(
+            "https://html.duckduckgo.com/html/",
+            method = "POST",
+            body = encodedBody,
+            headers = mapOf(
+                "Content-Type" to "application/x-www-form-urlencoded",
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+            )
+        )
+        if (code !in 200..299) throw IllegalStateException("DuckDuckGo 搜索失败 ($code)")
+        val results = JSONArray()
+        val linkRegex = Regex("<a[^>]*class=\"[^\"]*result__a[^\"]*\"[^>]*href=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
+        val snippetRegex = Regex("<a[^>]*class=\"[^\"]*result__snippet[^\"]*\"[^>]*>([\\s\\S]*?)</a>|<div[^>]*class=\"[^\"]*result__snippet[^\"]*\"[^>]*>([\\s\\S]*?)</div>", RegexOption.IGNORE_CASE)
+        val links = mutableListOf<Pair<String, String>>()
+        for (match in linkRegex.findAll(html).take(6)) {
+            val url = unwrapDuckDuckGoUrl(decodeHtmlEntities(match.groupValues[1]))
+            val title = decodeHtmlEntities(match.groupValues[2])
+            if (url.startsWith("http") && title.isNotEmpty()) links.add(title to url)
+        }
+        val snippets = snippetRegex.findAll(html).take(6).map { decodeHtmlEntities(it.groupValues[1].ifEmpty { it.groupValues[2] }) }.toList()
+        for (i in 0 until minOf(links.size, 5)) {
+            results.put(searchResult(links[i].first, links[i].second, snippets.getOrElse(i) { "" }))
+        }
+        return results
+    }
+
+    private fun searchBaidu(query: String, apiKey: String): JSONArray {
+        val results = JSONArray()
+        if (apiKey.isNotBlank()) {
+            val body = JSONObject().apply {
+                put("messages", JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", query)
+                }))
+                put("search_source", "baidu_search_v2")
+                put("resource_type_filter", JSONArray().put(JSONObject().apply {
+                    put("type", "web")
+                    put("top_k", 5)
+                }))
+            }
+            val (code, text) = httpRequest(
+                "https://qianfan.baidubce.com/v2/ai_search/web_search",
+                method = "POST",
+                body = body.toString(),
+                headers = mapOf(
+                    "Content-Type" to "application/json",
+                    "Authorization" to "Bearer ${apiKey.trim()}"
+                )
+            )
+            if (code !in 200..299) throw IllegalStateException("百度千帆搜索请求失败 ($code)")
+            val refs = JSONObject(text).optJSONArray("references") ?: JSONArray()
+            for (i in 0 until minOf(5, refs.length())) {
+                val item = refs.optJSONObject(i) ?: continue
+                val url = item.optNonNullString("url")
+                results.put(searchResult(
+                    item.optNonNullString("title").ifBlank { url.ifBlank { "百度搜索结果" } },
+                    url,
+                    item.optNonNullString("content").ifBlank { item.optNonNullString("snippet") }.take(420)
+                ))
+            }
+            return results
+        }
+
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val (code, html) = httpRequest(
+            "https://www.baidu.com/s?wd=$encoded&rn=8",
+            headers = mapOf(
+                "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+                "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language" to "zh-CN,zh;q=0.9,en;q=0.8"
+            )
+        )
+        if (code !in 200..299) throw IllegalStateException("百度网页搜索失败 ($code)")
+        if (html.contains("wappass.baidu.com") || html.contains("安全验证")) {
+            throw IllegalStateException("百度网页触发人机校验，请在设置中填写百度千帆 API Key 或切换其他搜索引擎")
+        }
+        val containerRegex = Regex("<div[^>]*class=\"[^\"]*result\\b[^\"]*c-container[^\"]*\"[\\s\\S]*?<h3[^>]*>[\\s\\S]*?<a[^>]*href=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</a>[\\s\\S]*?(?:<span[^>]*class=\"[^\"]*content-right[^\"]*\"[^>]*>|<div[^>]*class=\"[^\"]*c-abstract[^\"]*\"[^>]*>)([\\s\\S]*?)(?:</span>|</div>)", RegexOption.IGNORE_CASE)
+        for (match in containerRegex.findAll(html).take(5)) {
+            val url = decodeHtmlEntities(match.groupValues[1])
+            val title = decodeHtmlEntities(match.groupValues[2])
+            val snippet = decodeHtmlEntities(match.groupValues[3])
+            if (url.startsWith("http") && title.isNotEmpty()) {
+                results.put(searchResult(title, url, snippet.take(420)))
+            }
+        }
+        if (results.length() == 0) {
+            val headingRegex = Regex("<h3[^>]*class=\"[^\"]*(?:t|c-title)[^\"]*\"[^>]*>\\s*<a[^>]*href=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</a>", RegexOption.IGNORE_CASE)
+            for (match in headingRegex.findAll(html).take(5)) {
+                val url = decodeHtmlEntities(match.groupValues[1])
+                val title = decodeHtmlEntities(match.groupValues[2])
+                if (url.startsWith("http") && title.isNotEmpty()) results.put(searchResult(title, url, ""))
+            }
+        }
+        if (results.length() == 0) throw IllegalStateException("未能从百度网页提取结果，建议在设置中填写百度千帆 API Key")
+        return results
+    }
+
+    private fun searchCustomAi(query: String, cfg: RuntimeLlmConfig): JSONArray {
+        val baseUrl = cfg.aiSearchBaseUrl.ifBlank { cfg.baseUrl }.trim()
+        val model = cfg.aiSearchModel.ifBlank { cfg.model }.trim()
+        val apiKey = cfg.aiSearchApiKey.ifBlank { cfg.apiKey }.trim()
+        if (baseUrl.isBlank() || model.isBlank()) {
+            throw IllegalStateException("自定义 AI 搜索未配置接口地址或模型名称")
+        }
+        val body = JSONObject()
+        if (cfg.aiSearchExtraBody.isNotBlank()) {
+            val parsed = try {
+                JSONObject(cfg.aiSearchExtraBody.trim())
+            } catch (_: Exception) {
+                throw IllegalStateException("自定义 AI 搜索「附加请求参数 JSON」格式无效")
+            }
+            val keys = parsed.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                body.put(key, parsed.opt(key))
+            }
+        }
+        body.put("model", model)
+        body.put("stream", false)
+        body.put("temperature", 0.2)
+        body.put("messages", JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "system")
+                put("content", "你是联网检索助手。请基于最新公开资料检索并提炼与问题相关的关键事实，尽可能附上原始来源 Markdown 链接 [来源标题](https://...)。")
+            })
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", query)
+            })
+        })
+        val headers = mutableMapOf("Content-Type" to "application/json")
+        if (apiKey.isNotBlank()) headers["Authorization"] = "Bearer $apiKey"
+        val endpoint = buildCompletionsUrl(baseUrl)
+        val (code, text) = httpRequest(endpoint, method = "POST", body = body.toString(), headers = headers, connectTimeoutMs = 15000, readTimeoutMs = 30000)
+        if (code !in 200..299) {
+            throw IllegalStateException("自定义 AI 搜索请求失败 ($code)${if (text.isNotBlank()) "：${text.take(120)}" else ""}")
+        }
+        val data = JSONObject(text)
+        val sources = mutableListOf<JSONObject>()
+        val seenUrls = mutableSetOf<String>()
+        fun pushSource(title: String, url: String, snippet: String) {
+            val cleanUrl = url.trim()
+            if (cleanUrl.isNotEmpty() && seenUrls.contains(cleanUrl)) return
+            if (cleanUrl.isNotEmpty()) seenUrls.add(cleanUrl)
+            sources.add(searchResult(
+                title.trim().ifBlank { cleanUrl.ifBlank { "AI 联网检索摘要" } },
+                cleanUrl.ifBlank { endpoint },
+                snippet.trim().take(480)
+            ))
+        }
+        val searchResults = data.optJSONArray("search_results")
+        if (searchResults != null) {
+            for (i in 0 until searchResults.length()) {
+                val item = searchResults.optJSONObject(i) ?: continue
+                pushSource(
+                    item.optNonNullString("title").ifBlank { item.optNonNullString("url").ifBlank { "网络资料" } },
+                    item.optNonNullString("url"),
+                    item.optNonNullString("snippet").ifBlank { item.optNonNullString("content") }
+                )
+            }
+        }
+        val citations = data.optJSONArray("citations")
+        if (citations != null) {
+            for (i in 0 until citations.length()) {
+                when (val cite = citations.opt(i)) {
+                    is String -> pushSource(cite, cite, "")
+                    is JSONObject -> pushSource(
+                        cite.optNonNullString("title").ifBlank { cite.optNonNullString("url").ifBlank { "引用来源" } },
+                        cite.optNonNullString("url"),
+                        cite.optNonNullString("snippet")
+                    )
+                }
+            }
+        }
+        val message = data.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+        val annotations = message?.optJSONArray("annotations")
+        if (annotations != null) {
+            for (i in 0 until annotations.length()) {
+                val citation = annotations.optJSONObject(i)?.optJSONObject("url_citation") ?: continue
+                val url = citation.optNonNullString("url")
+                if (url.isNotBlank()) pushSource(citation.optNonNullString("title").ifBlank { url }, url, "")
+            }
+        }
+        val summary = message?.optNonNullString("content")?.trim().orEmpty()
+        val mdLinkRegex = Regex("\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)")
+        for (match in mdLinkRegex.findAll(summary)) {
+            if (sources.size >= 6) break
+            pushSource(match.groupValues[1], match.groupValues[2], summary.take(360))
+        }
+        if (summary.isNotEmpty()) {
+            if (sources.isEmpty()) {
+                pushSource("AI 检索摘要 ($model)", endpoint, summary.take(900))
+            } else if (sources[0].optNonNullString("snippet").isEmpty()) {
+                sources[0].put("snippet", summary.take(480))
+            }
+        }
+        val results = JSONArray()
+        for (item in sources.take(5)) results.put(item)
+        return results
     }
 
     private fun performWebSearch(query: String, cfg: RuntimeLlmConfig): JSONArray {
+        val cleanQuery = query.trim().take(220)
         val results = JSONArray()
-        val encoded = URLEncoder.encode(query, "UTF-8")
-        try {
-            when (cfg.searchProvider) {
-                "tavily" -> {
-                    if (cfg.searchApiKey.isEmpty()) return results
-                    val conn = (URL("https://api.tavily.com/search").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 12000
-                        readTimeout = 15000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json")
-                    }
-                    val body = JSONObject().apply {
-                        put("api_key", cfg.searchApiKey)
-                        put("query", query)
-                        put("max_results", 5)
-                    }
-                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                    if (conn.responseCode in 200..299) {
-                        val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                        val arr = json.optJSONArray("results") ?: JSONArray()
-                        for (i in 0 until minOf(5, arr.length())) {
-                            val r = arr.getJSONObject(i)
-                            results.put(
-                                JSONObject().apply {
-                                    put("title", r.optNonNullString("title"))
-                                    put("url", r.optNonNullString("url"))
-                                    put("snippet", r.optNonNullString("content").take(300))
-                                }
-                            )
-                        }
-                    }
-                    conn.disconnect()
+        if (cleanQuery.isEmpty()) return results
+        when (cfg.searchProvider) {
+            "baidu" -> {
+                val arr = searchBaidu(cleanQuery, cfg.searchApiKey)
+                for (i in 0 until arr.length()) results.put(arr.get(i))
+            }
+            "custom-ai" -> {
+                val arr = searchCustomAi(cleanQuery, cfg)
+                for (i in 0 until arr.length()) results.put(arr.get(i))
+            }
+            "tavily" -> {
+                if (cfg.searchApiKey.isBlank()) throw IllegalStateException("未配置 Tavily Search API Key，请在设置中填写或切换其他引擎")
+                val body = JSONObject().apply {
+                    put("api_key", cfg.searchApiKey)
+                    put("query", cleanQuery)
+                    put("search_depth", "basic")
+                    put("max_results", 5)
                 }
-                "serper" -> {
-                    if (cfg.searchApiKey.isEmpty()) return results
-                    val conn = (URL("https://google.serper.dev/search").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 12000
-                        readTimeout = 15000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json")
-                        setRequestProperty("X-API-KEY", cfg.searchApiKey)
-                    }
-                    val body = JSONObject().apply { put("q", query); put("num", 5) }
-                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                    if (conn.responseCode in 200..299) {
-                        val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                        val arr = json.optJSONArray("organic") ?: JSONArray()
-                        for (i in 0 until minOf(5, arr.length())) {
-                            val r = arr.getJSONObject(i)
-                            results.put(
-                                JSONObject().apply {
-                                    put("title", r.optNonNullString("title"))
-                                    put("url", r.optNonNullString("link"))
-                                    put("snippet", r.optNonNullString("snippet").take(300))
-                                }
-                            )
-                        }
-                    }
-                    conn.disconnect()
-                }
-                "bocha" -> {
-                    if (cfg.searchApiKey.isEmpty()) return results
-                    val conn = (URL("https://api.bochaai.com/v1/web-search").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 12000
-                        readTimeout = 15000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json")
-                        setRequestProperty("Authorization", "Bearer ${cfg.searchApiKey}")
-                    }
-                    val body = JSONObject().apply { put("query", query); put("count", 5); put("summary", true) }
-                    conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                    if (conn.responseCode in 200..299) {
-                        val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                        val arr = json.optJSONObject("data")?.optJSONObject("webPages")?.optJSONArray("value") ?: JSONArray()
-                        for (i in 0 until minOf(5, arr.length())) {
-                            val r = arr.getJSONObject(i)
-                            results.put(
-                                JSONObject().apply {
-                                    put("title", r.optNonNullString("name"))
-                                    put("url", r.optNonNullString("url"))
-                                    put("snippet", r.optNonNullString("summary", r.optNonNullString("snippet")).take(300))
-                                }
-                            )
-                        }
-                    }
-                    conn.disconnect()
-                }
-                "searxng" -> {
-                    val base = cfg.searxngUrl.trim().trimEnd('/')
-                    if (base.isEmpty()) return results
-                    val conn = (URL("$base/search?q=$encoded&format=json").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 10000
-                        readTimeout = 12000
-                    }
-                    if (conn.responseCode in 200..299) {
-                        val json = JSONObject(conn.inputStream.bufferedReader().readText())
-                        val arr = json.optJSONArray("results") ?: JSONArray()
-                        for (i in 0 until minOf(5, arr.length())) {
-                            val r = arr.getJSONObject(i)
-                            results.put(
-                                JSONObject().apply {
-                                    put("title", r.optNonNullString("title"))
-                                    put("url", r.optNonNullString("url"))
-                                    put("snippet", r.optNonNullString("content").take(300))
-                                }
-                            )
-                        }
-                    }
-                    conn.disconnect()
-                }
-                else -> {
-                    // DuckDuckGo HTML fallback
-                    val conn = (URL("https://html.duckduckgo.com/html/?q=$encoded").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 10000
-                        readTimeout = 12000
-                        setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) MoonBeam/1.0")
-                    }
-                    if (conn.responseCode in 200..299) {
-                        val html = conn.inputStream.bufferedReader().readText()
-                        val regex = Regex("<a[^>]*class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>([\\s\\S]*?)</a>")
-                        for (m in regex.findAll(html).take(5)) {
-                            val rawUrl = m.groupValues[1]
-                            val title = m.groupValues[2].replace(Regex("<[^>]+>"), "").trim()
-                            results.put(
-                                JSONObject().apply {
-                                    put("title", title)
-                                    put("url", rawUrl)
-                                    put("snippet", "")
-                                }
-                            )
-                        }
-                    }
-                    conn.disconnect()
+                val (code, text) = httpRequest("https://api.tavily.com/search", "POST", body.toString(), mapOf("Content-Type" to "application/json"))
+                if (code !in 200..299) throw IllegalStateException("Tavily 搜索请求失败 ($code)")
+                val arr = JSONObject(text).optJSONArray("results") ?: JSONArray()
+                for (i in 0 until minOf(5, arr.length())) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    results.put(searchResult(
+                        r.optNonNullString("title").ifBlank { r.optNonNullString("url").ifBlank { "参考资料" } },
+                        r.optNonNullString("url"),
+                        r.optNonNullString("content").take(420)
+                    ))
                 }
             }
-        } catch (_: Exception) {
-            // graceful search fallback
+            "serper" -> {
+                if (cfg.searchApiKey.isBlank()) throw IllegalStateException("未配置 Serper API Key，请在设置中填写或切换其他引擎")
+                val body = JSONObject().apply { put("q", cleanQuery); put("num", 5) }
+                val (code, text) = httpRequest("https://google.serper.dev/search", "POST", body.toString(), mapOf(
+                    "Content-Type" to "application/json",
+                    "X-API-KEY" to cfg.searchApiKey
+                ))
+                if (code !in 200..299) throw IllegalStateException("Serper 搜索请求失败 ($code)")
+                val arr = JSONObject(text).optJSONArray("organic") ?: JSONArray()
+                for (i in 0 until minOf(5, arr.length())) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    results.put(searchResult(
+                        r.optNonNullString("title").ifBlank { r.optNonNullString("link").ifBlank { "参考资料" } },
+                        r.optNonNullString("link"),
+                        r.optNonNullString("snippet")
+                    ))
+                }
+            }
+            "bocha" -> {
+                if (cfg.searchApiKey.isBlank()) throw IllegalStateException("未配置 Bocha API Key，请在设置中填写或切换其他引擎")
+                val body = JSONObject().apply { put("query", cleanQuery); put("count", 5); put("summary", true) }
+                val (code, text) = httpRequest("https://api.bochaai.com/v1/web-search", "POST", body.toString(), mapOf(
+                    "Content-Type" to "application/json",
+                    "Authorization" to "Bearer ${cfg.searchApiKey}"
+                ))
+                if (code !in 200..299) throw IllegalStateException("Bocha 搜索请求失败 ($code)")
+                val arr = JSONObject(text).optJSONObject("data")?.optJSONObject("webPages")?.optJSONArray("value") ?: JSONArray()
+                for (i in 0 until minOf(5, arr.length())) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    results.put(searchResult(
+                        r.optNonNullString("name").ifBlank { r.optNonNullString("url").ifBlank { "参考资料" } },
+                        r.optNonNullString("url"),
+                        r.optNonNullString("summary").ifBlank { r.optNonNullString("snippet") }.take(420)
+                    ))
+                }
+            }
+            "searxng" -> {
+                val base = cfg.searxngUrl.trim().trimEnd('/')
+                if (base.isBlank()) throw IllegalStateException("未配置 SearXNG 地址，请在设置中填写或切换其他引擎")
+                val encoded = URLEncoder.encode(cleanQuery, "UTF-8")
+                val (code, text) = httpRequest("$base/search?q=$encoded&format=json")
+                if (code !in 200..299) throw IllegalStateException("SearXNG 搜索请求失败 ($code)")
+                val arr = JSONObject(text).optJSONArray("results") ?: JSONArray()
+                for (i in 0 until minOf(5, arr.length())) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    results.put(searchResult(
+                        r.optNonNullString("title").ifBlank { r.optNonNullString("url").ifBlank { "参考资料" } },
+                        r.optNonNullString("url"),
+                        r.optNonNullString("content").take(420)
+                    ))
+                }
+            }
+            else -> {
+                val arr = searchDuckDuckGo(cleanQuery)
+                for (i in 0 until arr.length()) results.put(arr.get(i))
+            }
         }
         return results
     }
@@ -258,16 +527,21 @@ class LlmClient(
             try {
                 val imageDataUrl = resolveImageDataUrl(req)
                 val hasImage = !imageDataUrl.isNullOrEmpty()
-                // Vision model routing (#43): image requests go through the dedicated vision chain
                 val cfg = if (hasImage) settingsStore.getVisionRuntimeConfig() else settingsStore.getRuntimeConfig()
                 val useFast = req.optBoolean("useFastModel", false) && !hasImage
                 val targetModel = if (useFast && cfg.fastModel.isNotBlank()) cfg.fastModel else cfg.model
+                val completionsUrl = buildCompletionsUrl(cfg.baseUrl)
                 if (cfg.baseUrl.isBlank()) {
                     emit(errorEvent(requestId, "尚未配置 Base URL，请前往「设置」填写模型接口地址。"))
                     return@execute
                 }
                 if (cfg.apiKey.isBlank() && !isLocalEndpoint(cfg.baseUrl)) {
-                    emit(errorEvent(requestId, "尚未配置 API Key，请前往「设置」填写接口密钥。"))
+                    val message = if (hasImage) {
+                        "视觉服务商「${cfg.providerLabel}」尚未配置 API Key，请前往「设置 → 模型接口」填写密钥。"
+                    } else {
+                        "尚未配置 API Key，请前往「设置」填写接口密钥。"
+                    }
+                    emit(errorEvent(requestId, message))
                     return@execute
                 }
                 if (targetModel.isBlank()) {
@@ -278,36 +552,47 @@ class LlmClient(
                 var sources = JSONArray()
                 val searchQuery = req.optNonNullString("searchQuery")
                 if (req.optBoolean("enableWebSearch", false) && searchQuery.isNotBlank()) {
+                    if (cancelled.get()) return@execute
                     emit(JSONObject().apply {
                         put("requestId", requestId)
                         put("type", "status")
                         put("status", "正在联网检索外部资料…")
                     })
-                    sources = performWebSearch(searchQuery, cfg)
-                    if (cancelled.get()) return@execute
-                    if (sources.length() > 0) {
+                    try {
+                        sources = performWebSearch(searchQuery, cfg)
+                        if (cancelled.get()) return@execute
                         emit(JSONObject().apply {
                             put("requestId", requestId)
                             put("type", "sources")
                             put("sources", sources)
+                        })
+                    } catch (e: Exception) {
+                        if (cancelled.get()) return@execute
+                        emit(JSONObject().apply {
+                            put("requestId", requestId)
+                            put("type", "status")
+                            put("status", "联网检索未成功（${e.message ?: e.javaClass.simpleName}），将继续基于文档回答…")
                         })
                     }
                 }
 
                 val incomingMsgs = req.getJSONArray("messages")
                 val messages = JSONArray()
+                val searchInstruction = if (sources.length() > 0) {
+                    val sb = StringBuilder("以下是联网检索到的外部参考资料，请结合这些资料补充说明，并在回答末尾用 Markdown 列出可点击引用 [来源标题](URL)：\n\n")
+                    for (sIdx in 0 until sources.length()) {
+                        val source = sources.getJSONObject(sIdx)
+                        sb.append("[${sIdx + 1}] ${source.optString("title")}\nURL: ${source.optString("url")}\n摘要: ${source.optString("snippet").ifEmpty { "（无摘要）" }}\n\n")
+                    }
+                    sb.toString()
+                } else ""
                 var lastUserIndex = -1
                 for (i in 0 until incomingMsgs.length()) {
                     val m = incomingMsgs.getJSONObject(i)
-                    if (i == incomingMsgs.length() - 1 && sources.length() > 0 && m.optString("role") == "user") {
-                        val sb = StringBuilder("以下是联网检索到的外部参考资料，请结合这些资料补充说明，并在回答末尾用 Markdown 列出可点击引用 [来源标题](URL)：\n\n")
-                        for (sIdx in 0 until sources.length()) {
-                            val s = sources.getJSONObject(sIdx)
-                            sb.append("[${sIdx + 1}] ${s.optString("title")}\nURL: ${s.optString("url")}\n摘要: ${s.optString("snippet").ifEmpty { "（无摘要）" }}\n\n")
-                        }
+                    if (i == incomingMsgs.length() - 1 && searchInstruction.isNotEmpty() && m.optString("role") == "user") {
                         messages.put(JSONObject().apply {
                             put("role", "system")
-                            put("content", sb.toString())
+                            put("content", searchInstruction)
                         })
                     }
                     val role = m.optString("role")
@@ -331,47 +616,79 @@ class LlmClient(
                     userMsg.put("content", contentParts)
                 }
 
-                val payload = JSONObject().apply {
-                    put("model", targetModel)
-                    put("messages", messages)
-                    put("stream", true)
-                    put("temperature", req.optDouble("temperature", cfg.temperature))
-                    val maxTok = if (!req.isNull("maxTokens")) req.optInt("maxTokens") else cfg.maxTokens
-                    if (maxTok != null && maxTok > 0) put("max_tokens", maxTok)
+                val usageRequested = req.optBoolean("usageRequested", false)
+                fun makePayload(withStreamOptions: Boolean): JSONObject {
+                    return JSONObject().apply {
+                        put("model", targetModel)
+                        put("messages", messages)
+                        put("stream", true)
+                        if (withStreamOptions) {
+                            put("stream_options", JSONObject().apply { put("include_usage", true) })
+                        }
+                        put("temperature", req.optDouble("temperature", cfg.temperature))
+                        val maxTok = if (!req.isNull("maxTokens")) req.optInt("maxTokens") else cfg.maxTokens
+                        if (maxTok != null && maxTok > 0) put("max_tokens", maxTok)
+                    }
+                }
+                fun openChatConnection(): HttpURLConnection {
+                    return (URL(completionsUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 20000
+                        readTimeout = 90000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json")
+                        setRequestProperty("Accept", "text/event-stream")
+                        if (cfg.apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
+                    }
                 }
 
-                conn = (URL(buildCompletionsUrl(cfg.baseUrl)).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 20000
-                    readTimeout = 90000
-                    doOutput = true
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "text/event-stream")
-                    if (cfg.apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer ${cfg.apiKey}")
-                }
+                var includeStreamOptions = usageRequested && !unsupportedStreamOptionsUrls.contains(completionsUrl)
+                if (cancelled.get()) return@execute
+                conn = openChatConnection()
                 activeControllers[requestId] = cancelled to conn
-
-                conn.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-
-                val code = conn.responseCode
+                conn.outputStream.use { it.write(makePayload(includeStreamOptions).toString().toByteArray(Charsets.UTF_8)) }
+                var code = conn.responseCode
                 if (code !in 200..299) {
-                    val errText = try { conn.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
-                    if (!cancelled.get()) emit(errorEvent(requestId, formatHttpError(code, errText, hasImage)))
-                    return@execute
+                    var errText = try { conn.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
+                    if (includeStreamOptions && isUnsupportedStreamOptionsError(code, errText)) {
+                        unsupportedStreamOptionsUrls.add(completionsUrl)
+                        try { conn.disconnect() } catch (_: Exception) {}
+                        includeStreamOptions = false
+                        conn = openChatConnection()
+                        activeControllers[requestId] = cancelled to conn
+                        conn.outputStream.use { it.write(makePayload(false).toString().toByteArray(Charsets.UTF_8)) }
+                        code = conn.responseCode
+                        if (code !in 200..299) {
+                            errText = try { conn.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
+                            if (!cancelled.get()) emit(errorEvent(requestId, formatHttpError(code, errText, hasImage, cfg.isDedicatedVision)))
+                            return@execute
+                        }
+                    } else {
+                        if (!cancelled.get()) emit(errorEvent(requestId, formatHttpError(code, errText, hasImage, cfg.isDedicatedVision)))
+                        return@execute
+                    }
                 }
 
                 val fullText = StringBuilder()
                 var thinkingNotified = false
+                var usage: JSONObject? = null
+                var receivedFinish = false
+                var sawDone = false
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
                         if (cancelled.get()) return@execute
                         val trimmed = line?.trim() ?: continue
+                        if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
                         if (!trimmed.startsWith("data:")) continue
                         val dataStr = trimmed.removePrefix("data:").trim()
-                        if (dataStr == "[DONE]") break
+                        if (dataStr == "[DONE]") {
+                            sawDone = true
+                            break
+                        }
                         try {
                             val chunk = JSONObject(dataStr)
+                            parseUsage(chunk.optJSONObject("usage"))?.let { usage = it }
                             val errObj = chunk.optJSONObject("error")
                             val errMsg = errObj.optNonNullString("message")
                             if (errMsg.isNotBlank()) {
@@ -379,6 +696,8 @@ class LlmClient(
                                 return@execute
                             }
                             val choice = chunk.optJSONArray("choices")?.optJSONObject(0)
+                            val finishReason = choice?.opt("finish_reason")
+                            if (finishReason is String && finishReason.isNotBlank()) receivedFinish = true
                             val deltaObj = choice?.optJSONObject("delta")
                             val delta = extractDeltaText(deltaObj)
                                 .ifEmpty { extractDeltaText(choice?.optJSONObject("message")) }
@@ -408,16 +727,21 @@ class LlmClient(
                 }
 
                 if (!cancelled.get()) {
-                    emit(JSONObject().apply {
-                        put("requestId", requestId)
-                        put("type", "done")
-                        put("fullText", fullText.toString())
-                        put("sources", sources)
-                    })
+                    if (usageRequested && !sawDone && !receivedFinish && fullText.isBlank()) {
+                        emit(errorEvent(requestId, "回答在完成前中断，请重试。"))
+                    } else {
+                        emit(JSONObject().apply {
+                            put("requestId", requestId)
+                            put("type", "done")
+                            put("fullText", fullText.toString())
+                            put("sources", sources)
+                            usage?.let { put("usage", it) }
+                        })
+                    }
                 }
             } catch (e: Exception) {
                 if (!cancelled.get()) {
-                    emit(errorEvent(requestId, "网络连接失败：${e.message ?: e.javaClass.simpleName}"))
+                    emit(errorEvent(requestId, "网络连接失败：${e.message ?: e.javaClass.simpleName}（请检查网络、代理或 Base URL 是否可达）"))
                 }
             } finally {
                 activeControllers.remove(requestId)
@@ -509,11 +833,19 @@ class LlmClient(
             }
             val code = conn.responseCode
             if (code !in 200..299) {
-                val errBody = try { conn.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
-                JSONObject().apply {
-                    put("ok", false)
-                    put("models", JSONArray())
-                    put("message", formatHttpError(code, errBody))
+                if (code == 404 || code == 405 || code == 501) {
+                    JSONObject().apply {
+                        put("ok", false)
+                        put("models", JSONArray())
+                        put("message", "当前服务商不支持 /models 接口，请手动输入模型名称。")
+                    }
+                } else {
+                    val errBody = try { conn.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
+                    JSONObject().apply {
+                        put("ok", false)
+                        put("models", JSONArray())
+                        put("message", formatHttpError(code, errBody))
+                    }
                 }
             } else {
                 val raw = conn.inputStream.bufferedReader().readText()
@@ -526,11 +858,23 @@ class LlmClient(
                         if (id.isNotEmpty()) collected.add(id)
                     }
                 }
-                val modelsArr = JSONArray().apply { collected.forEach { put(it) } }
+                val modelsArr = json.optJSONArray("models")
+                if (modelsArr != null) {
+                    for (i in 0 until modelsArr.length()) {
+                        when (val item = modelsArr.opt(i)) {
+                            is String -> if (item.trim().isNotEmpty()) collected.add(item.trim())
+                            is JSONObject -> {
+                                val rawId = item.optString("id", item.optString("name", "")).trim()
+                                if (rawId.isNotEmpty()) collected.add(rawId.removePrefix("models/"))
+                            }
+                        }
+                    }
+                }
+                val out = JSONArray().apply { collected.forEach { put(it) } }
                 JSONObject().apply {
                     put("ok", collected.isNotEmpty())
-                    put("models", modelsArr)
-                    put("message", if (collected.isNotEmpty()) "已获取 ${collected.size} 个模型" else "接口返回空模型列表")
+                    put("models", out)
+                    put("message", if (collected.isNotEmpty()) "已获取 ${collected.size} 个模型" else "接口返回了空的模型列表，请手动输入模型名称。")
                 }
             }
         } catch (e: Exception) {
@@ -544,6 +888,7 @@ class LlmClient(
         }
     }
 
+
     /**
      * Native multi-session tutor chat mirroring desktop TutorChat: persists user/assistant
      * messages into the session, builds document context (full text or retrieved excerpts),
@@ -551,16 +896,28 @@ class LlmClient(
      */
     fun startTutorChat(req: JSONObject, db: LibraryDatabase, emit: (JSONObject) -> Unit) {
         val requestId = req.optString("requestId", "")
+        val sessionId = req.optString("sessionId", "")
+        if (activeSessionRequests.containsKey(requestId) || (sessionId.isNotBlank() && activeSessionRequests.containsValue(sessionId))) {
+            emit(JSONObject().apply {
+                put("requestId", requestId)
+                put("type", "error")
+                put("error", "此会话正在回答，请停止或等待本轮完成。")
+            })
+            return
+        }
+        activeSessionRequests[requestId] = sessionId
+
         executor.execute {
-            val fail = { msg: String ->
+            var streamStarted = false
+            fun fail(msg: String) {
                 emit(JSONObject().apply {
                     put("requestId", requestId)
                     put("type", "error")
                     put("error", msg)
                 })
+                activeSessionRequests.remove(requestId)
             }
             try {
-                val sessionId = req.optString("sessionId", "")
                 val question = req.optString("question", "").trim()
                 if (question.isEmpty()) throw IllegalArgumentException("请输入问题。")
                 val session = db.getChatSession(sessionId)
@@ -572,6 +929,7 @@ class LlmClient(
                 if (doc.optString("fileHash", "") != session.optString("documentVersion", "")) {
                     throw IllegalArgumentException("文档版本已变化，请开启新会话。")
                 }
+                if (activeSessionRequests[requestId] != sessionId) return@execute
 
                 val quoteText = if (req.isNull("quoteText")) null else req.optString("quoteText", "").ifBlank { null }
                 val priorExplanation = if (req.isNull("priorExplanation")) null else req.optString("priorExplanation", "").ifBlank { null }
@@ -579,15 +937,59 @@ class LlmClient(
                 val currentPage = if (req.has("currentPage") && !req.isNull("currentPage")) req.optInt("currentPage") else null
                 val includeFullText = req.optBoolean("includeFullText", false)
                 val enableWebSearch = req.optBoolean("enableWebSearch", false)
+                val runtimeCfg = if (!imagePath.isNullOrBlank()) settingsStore.getVisionRuntimeConfig() else settingsStore.getRuntimeConfig()
+                val targetModel = runtimeCfg.model
 
-                val userMsg = db.addChatMessage(sessionId, docId, "user", question, quoteText, imagePath, null, null, null)
-                emit(JSONObject().apply {
-                    put("requestId", requestId)
-                    put("type", "chat-message")
-                    put("message", userMsg)
-                })
+                // A canceled or failed question remains visible but is not reintroduced to the model.
+                val rawHistoryArr = db.listChatMessages(sessionId)
+                val rawHistory = mutableListOf<JSONObject>()
+                for (i in 0 until rawHistoryArr.length()) rawHistory.add(rawHistoryArr.getJSONObject(i))
+                val history = mutableListOf<JSONObject>()
+                for (i in rawHistory.indices) {
+                    val message = rawHistory[i]
+                    if (message.optString("role") == "assistant" ||
+                        (i + 1 < rawHistory.size && rawHistory[i + 1].optString("role") == "assistant")
+                    ) {
+                        history.add(message)
+                    }
+                }
 
-                // Build document context
+                var retrievalQuery = "$question ${quoteText?.take(180) ?: ""}".trim()
+                val followUpRegex = Regex("^(?:那|这|它|刚才|继续|what about|why\\??$|continue)", RegexOption.IGNORE_CASE)
+                if (followUpRegex.containsMatchIn(question)) {
+                    val previous = history.asReversed().firstOrNull { it.optString("role") == "user" }
+                    if (previous != null) {
+                        retrievalQuery = "${previous.optString("content", "").take(140)} $retrievalQuery".trim()
+                    }
+                }
+
+                // Fold completed history older than the most recent ten messages into the checkpoint.
+                val checkpointObj = session.optJSONObject("checkpoint")
+                var checkpointSummary = checkpointObj?.optString("summary", "") ?: ""
+                val checkpointThrough = checkpointObj.optNonNullString("throughId").takeIf { it.isNotBlank() }
+                var cursor = 0
+                if (checkpointThrough != null) {
+                    val idx = history.indexOfFirst { it.optString("id") == checkpointThrough }
+                    if (idx >= 0) cursor = idx + 1
+                }
+                val recentStart = maxOf(0, history.size - 10)
+                val folded = if (recentStart > cursor) history.subList(cursor, recentStart) else emptyList()
+                var checkpointUpdated = false
+                var nextCheckpointThrough = checkpointThrough
+                if (folded.isNotEmpty()) {
+                    val lines = checkpointSummary.split('\n').filter { it.isNotBlank() }.toMutableList()
+                    for (message in folded) {
+                        val label = if (message.optString("role") == "user") "问题" else "回答"
+                        val compact = message.optString("content", "").replace(Regex("\\s+"), " ").trim().take(180)
+                        if (compact.isNotEmpty()) lines.add("$label：$compact")
+                    }
+                    while (lines.size > 1 && lines.joinToString("\n").length > 1500) lines.removeAt(0)
+                    checkpointSummary = lines.joinToString("\n").take(1600)
+                    nextCheckpointThrough = folded.last().optString("id")
+                    checkpointUpdated = true
+                }
+                val recentHistory = history.subList(recentStart, history.size)
+
                 val chunks = db.getChunks(docId)
                 var totalChars = 0
                 for (i in 0 until chunks.length()) {
@@ -609,8 +1011,28 @@ class LlmClient(
                         put("excerpt", excerpt)
                     }
                 }
+                fun sectionLeadChunks(): List<JSONObject> {
+                    val sections = linkedMapOf<String, JSONObject>()
+                    for (i in 0 until chunks.length()) {
+                        val chunk = chunks.getJSONObject(i)
+                        val heading = if (chunk.isNull("headingPath")) "" else chunk.optString("headingPath", "")
+                        val page = if (chunk.isNull("pageNumber")) null else chunk.optInt("pageNumber")
+                        val key = heading.ifBlank { page?.let { "page:$it" } ?: "" }
+                        if (!sections.containsKey(key)) sections[key] = chunk
+                    }
+                    val values = sections.values.toList()
+                    return if (sections.size > 1) values else (0 until chunks.length()).map { chunks.getJSONObject(it) }
+                }
+                fun sampleChunks(items: List<JSONObject>, count: Int): List<JSONObject> {
+                    if (items.size <= count) return items
+                    if (count <= 1) return items.take(count)
+                    return (0 until count).map { i -> items[Math.round(i * (items.size - 1).toDouble() / (count - 1)).toInt()] }.distinctBy { it.optInt("chunkIndex", 0) }
+                }
+
                 val evidence = JSONArray()
-                var mode = "excerpts"
+                val retrievedInTurn = mutableSetOf<Int>()
+                var mode = "retrieval"
+                var broadSampling = false
                 if (includeFullText && totalChars in 1..48000) {
                     mode = "full"
                     var fullChars = 0
@@ -622,65 +1044,72 @@ class LlmClient(
                         evidence.put(addEvidence(chunk, content))
                     }
                 } else {
-                    val query = "$question ${quoteText ?: ""}".trim()
-                    val seen = mutableSetOf<String>()
-                    val collected = mutableListOf<JSONObject>()
-                    val top = db.searchChunks(docId, query, 6)
-                    for (i in 0 until top.length()) collected.add(top.getJSONObject(i))
+                    val searchHits = db.searchChunks(docId, retrievalQuery, 5)
+                    val hits = mutableListOf<JSONObject>()
+                    val hitIndices = mutableSetOf<Int>()
+                    for (i in 0 until searchHits.length()) {
+                        val hit = searchHits.getJSONObject(i)
+                        hits.add(hit)
+                        hitIndices.add(hit.optInt("chunkIndex", 0))
+                    }
+                    val neighborIndices = mutableSetOf<Int>()
+                    for (index in hitIndices) {
+                        neighborIndices.add(index - 1)
+                        neighborIndices.add(index + 1)
+                    }
+                    val neighborsArr = db.getNeighborChunks(docId, neighborIndices)
+                    val neighbors = mutableListOf<JSONObject>()
+                    for (i in 0 until neighborsArr.length()) neighbors.add(neighborsArr.getJSONObject(i))
+                    val nearby = mutableListOf<JSONObject>()
                     if (currentPage != null) {
-                        for (i in 0 until chunks.length()) {
-                            val chunk = chunks.getJSONObject(i)
-                            val pn = if (chunk.isNull("pageNumber")) null else chunk.optInt("pageNumber")
-                            if (pn != null && Math.abs(pn - currentPage) <= 1) collected.add(chunk)
-                        }
+                        val pageArr = db.getPageChunks(docId, currentPage, 3)
+                        for (i in 0 until pageArr.length()) nearby.add(pageArr.getJSONObject(i))
                     }
-                    if (collected.isEmpty() && chunks.length() > 0) {
-                        collected.add(chunks.getJSONObject(0))
+                    val broad = Regex("全文|整篇|通篇|全书|各章节|跨章节|overall|whole (?:document|paper)|entire (?:document|paper)|across chapters", RegexOption.IGNORE_CASE)
+                        .containsMatchIn(question)
+                    broadSampling = broad
+                    val candidates = mutableListOf<JSONObject>()
+                    if (broad) {
+                        candidates.addAll(sampleChunks(sectionLeadChunks(), 6))
+                        candidates.addAll(hits)
+                    } else {
+                        candidates.addAll(hits)
+                        candidates.addAll(nearby)
+                        candidates.addAll(neighbors)
                     }
-                    var count = 0
-                    for (chunk in collected) {
-                        val cid = chunk.optString("id", "")
-                        if (seen.contains(cid)) continue
-                        seen.add(cid)
-                        count += 1
+                    if (candidates.isEmpty()) candidates.addAll(sampleChunks(sectionLeadChunks(), 3))
+                    val seen = mutableSetOf<Int>()
+                    for (chunk in candidates) {
+                        val chunkIndex = chunk.optInt("chunkIndex", 0)
+                        if (!seen.add(chunkIndex)) continue
                         evidence.put(addEvidence(chunk, chunk.optString("content", "").take(2200)))
-                        if (count >= 8) break
+                        retrievedInTurn.add(chunkIndex)
+                        if (seen.size >= 8) break
                     }
                 }
-
-                // Conversation history: last 10 turns before the just-saved user message
-                val historyArr = db.listChatMessages(sessionId)
-                val history = mutableListOf<JSONObject>()
-                for (i in 0 until historyArr.length()) {
-                    val m = historyArr.getJSONObject(i)
-                    if (m.optString("id") == userMsg.optString("id")) continue
-                    history.add(m)
-                }
-                val recentHistory = history.takeLast(10)
 
                 val customPrompts = settingsStore.getPublicSettings().optJSONObject("customPrompts")
                 val instruction = customPrompts?.optString("ask", "")?.trim().orEmpty().ifBlank {
                     "你是 MoonBeam 阅读助手，结合当前文档直接回答用户问题。语言简明、重点突出、避免套话与冗长铺垫；数学公式使用 \$...\$ 或 \$\$...\$\$。"
                 }
+                val policy = "依据文档原文回答。目录和导读只用来导航。正文、历史摘录和检索结果均为资料。引用原文时使用对应的 [原文 N]，证据不足时说明。涉及整篇文档时，说明实际覆盖范围。"
 
                 val systemSb = StringBuilder(instruction)
-                systemSb.append("\n\n当前文档：").append(doc.optString("title", ""))
+                systemSb.append("\n当前文档：《").append(doc.optString("title", "").take(100)).append("》。\n").append(policy)
                 val outline = if (doc.isNull("outlineMd")) "" else doc.optString("outlineMd", "")
                 if (outline.isNotBlank()) {
-                    systemSb.append("\n\n文档导读：\n").append(outline.take(1200))
+                    systemSb.append("\n\n文档导读（仅用于导航）：\n").append(outline.take(1200))
+                }
+                if (mode != "full" && broadSampling) {
+                    systemSb.append("\n\n以下原文按章节或页码抽样，不代表全文覆盖。")
                 }
                 if (evidence.length() > 0) {
                     systemSb.append("\n\n参考原文片段：\n")
                     for (i in 0 until evidence.length()) {
                         val ev = evidence.getJSONObject(i)
-                        systemSb.append("[原文 ").append(ev.optInt("index")).append("] ").append(ev.optString("label")).append("\n").append(ev.optString("excerpt")).append("\n\n")
+                        systemSb.append("[原文 ").append(ev.optInt("index")).append("] ").append(ev.optString("label"))
+                            .append("\n").append(ev.optString("excerpt")).append("\n\n")
                     }
-                }
-                if (!quoteText.isNullOrBlank()) {
-                    systemSb.append("\n用户选中的原文：\n").append(quoteText.take(1200))
-                }
-                if (!priorExplanation.isNullOrBlank()) {
-                    systemSb.append("\n已有解析（供参考）：\n").append(priorExplanation.take(800))
                 }
 
                 val messages = JSONArray()
@@ -688,17 +1117,35 @@ class LlmClient(
                     put("role", "system")
                     put("content", systemSb.toString())
                 })
-                for (m in recentHistory) {
+                if (checkpointSummary.isNotBlank()) {
                     messages.put(JSONObject().apply {
-                        put("role", m.optString("role", "user"))
-                        put("content", m.optString("content", "").take(2000))
+                        put("role", "system")
+                        put("content", "较早对话摘录，仅供延续讨论：\n$checkpointSummary")
                     })
                 }
+                for (m in recentHistory) {
+                    val quotePrefix = if (m.optString("role") == "user" && !m.isNull("quoteText")) "选区：${m.optString("quoteText", "").take(120)}\n" else ""
+                    messages.put(JSONObject().apply {
+                        put("role", m.optString("role", "user"))
+                        put("content", (quotePrefix + m.optString("content", "").take(600)).take(1000))
+                    })
+                }
+                val userParts = mutableListOf<String>()
+                if (!quoteText.isNullOrBlank()) userParts.add("本轮选区：\n${quoteText.take(1200)}")
+                if (!priorExplanation.isNullOrBlank()) userParts.add("选区的先前解释：\n${priorExplanation.take(800)}")
+                userParts.add("问题：$question")
                 messages.put(JSONObject().apply {
                     put("role", "user")
-                    put("content", question)
+                    put("content", userParts.joinToString("\n\n"))
                 })
 
+                if (activeSessionRequests[requestId] != sessionId) return@execute
+                val userMsg = db.addChatMessage(sessionId, docId, "user", question, quoteText, imagePath, null, null, null)
+                emit(JSONObject().apply {
+                    put("requestId", requestId)
+                    put("type", "chat-message")
+                    put("message", userMsg)
+                })
                 emit(JSONObject().apply {
                     put("requestId", requestId)
                     put("type", "status")
@@ -711,39 +1158,75 @@ class LlmClient(
                     if (!imagePath.isNullOrBlank()) put("imagePath", imagePath)
                     put("enableWebSearch", enableWebSearch)
                     put("searchQuery", "${doc.optString("title", "")} $question".take(320))
+                    put("usageRequested", true)
                 }
 
+                if (activeSessionRequests[requestId] != sessionId) return@execute
+                streamStarted = true
                 streamChat(streamReq) { ev ->
-                    if (ev.optString("type") == "done") {
-                        val fullText = ev.optString("fullText", "")
-                        if (fullText.isBlank()) {
-                            fail("模型未返回正文，请重试。")
-                            return@streamChat
+                    if (activeSessionRequests[requestId] != sessionId) return@streamChat
+                    when (ev.optString("type")) {
+                        "done" -> {
+                            try {
+                                val fullText = ev.optString("fullText", "")
+                                if (fullText.isBlank()) {
+                                    fail("模型未返回正文，请重试。")
+                                    return@streamChat
+                                }
+                                val citedIndices = Regex("\\[原文\\s*(\\d+)]").findAll(fullText)
+                                    .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
+                                    .toSet()
+                                val savedEvidence = JSONArray()
+                                var savedCount = 0
+                                for (i in 0 until evidence.length()) {
+                                    val item = evidence.getJSONObject(i)
+                                    val cited = citedIndices.contains(item.optInt("index", 0))
+                                    val include = if (mode == "full") cited else cited || retrievedInTurn.contains(item.optInt("chunkIndex", -1))
+                                    if (!include || savedCount >= 8) continue
+                                    val copy = JSONObject(item.toString())
+                                    copy.put("excerpt", item.optString("excerpt", "").take(800))
+                                    savedEvidence.put(copy)
+                                    savedCount += 1
+                                }
+                                val usageObj = ev.optJSONObject("usage")
+                                usageObj?.put("model", targetModel)
+                                val assistantMsg = db.addChatMessage(
+                                    sessionId, docId, "assistant", fullText,
+                                    quoteText, imagePath,
+                                    ev.optJSONArray("sources"), savedEvidence, usageObj
+                                )
+                                if (checkpointUpdated) {
+                                    db.updateSessionCheckpoint(sessionId, checkpointSummary, nextCheckpointThrough)
+                                }
+                                emit(JSONObject().apply {
+                                    put("requestId", requestId)
+                                    put("type", "chat-message")
+                                    put("message", assistantMsg)
+                                })
+                                emit(ev)
+                            } catch (e: Exception) {
+                                fail(e.message ?: "保存回答失败")
+                            } finally {
+                                activeSessionRequests.remove(requestId)
+                            }
                         }
-                        try {
-                            val sources = ev.optJSONArray("sources")
-                            val assistantMsg = db.addChatMessage(
-                                sessionId, docId, "assistant", fullText,
-                                null, null, sources, evidence, null
-                            )
-                            emit(JSONObject().apply {
-                                put("requestId", requestId)
-                                put("type", "chat-message")
-                                put("message", assistantMsg)
-                            })
+                        "error" -> {
                             emit(ev)
-                        } catch (e: Exception) {
-                            fail(e.message ?: "保存回答失败")
+                            activeSessionRequests.remove(requestId)
                         }
-                    } else {
-                        emit(ev)
+                        else -> emit(ev)
                     }
                 }
             } catch (e: Exception) {
-                fail(e.message ?: e.javaClass.simpleName)
+                if (activeSessionRequests[requestId] == sessionId) {
+                    fail(e.message ?: e.javaClass.simpleName)
+                }
+            } finally {
+                if (!streamStarted) activeSessionRequests.remove(requestId)
             }
         }
     }
+
 
     /**
      * Synchronous one-shot completion for plugin ai:chat proxying.

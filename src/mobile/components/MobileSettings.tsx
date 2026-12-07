@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   CheckCircle2,
   Download,
@@ -6,6 +6,7 @@ import {
   EyeOff,
   Github,
   Loader2,
+  Pipette,
   Plus,
   Puzzle,
   RefreshCw,
@@ -21,6 +22,7 @@ import {
   PAPER_BG_PRESETS
 } from '../../shared/appearance'
 import { MarkdownView } from '../../renderer/src/components/MarkdownView'
+import { CONTRIBUTORS_URL, ISSUES_URL, LICENSE_URL, RELEASES_URL, REPO_URL } from '../../shared/contributors'
 import { DEFAULT_PROMPTS } from '../../shared/defaultPrompts'
 import { isLocalModelEndpoint } from '../../shared/modelProviders'
 import type {
@@ -94,11 +96,12 @@ const PROMPT_FIELDS: Array<{ key: keyof CustomPrompts; label: string }> = [
 
 const SEARCH_PROVIDER_OPTIONS: Array<{ value: SearchProvider; label: string; subtitle: string }> = [
   { value: 'duckduckgo', label: 'DuckDuckGo', subtitle: '免密钥' },
-  { value: 'baidu', label: '百度搜索', subtitle: '免密钥' },
+  { value: 'baidu', label: '百度搜索', subtitle: '免密钥 / 可选千帆 Key' },
   { value: 'tavily', label: 'Tavily', subtitle: '需要 API Key' },
   { value: 'serper', label: 'Serper (Google)', subtitle: '需要 API Key' },
   { value: 'bocha', label: '博查 AI 搜索', subtitle: '需要 API Key' },
-  { value: 'searxng', label: '自建 SearXNG', subtitle: '本地 / 私有实例' }
+  { value: 'searxng', label: '自建 SearXNG', subtitle: '本地 / 私有实例' },
+  { value: 'custom-ai', label: '自定义 AI 搜索引擎', subtitle: 'OpenAI 兼容联网模型' }
 ]
 
 export const MobileSettings: React.FC<MobileSettingsProps> = ({
@@ -132,11 +135,16 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   const [searchApiKey, setSearchApiKey] = useState('')
   const [clearSearchKey, setClearSearchKey] = useState(false)
   const [searxngUrl, setSearxngUrl] = useState(settings.searxngUrl)
+  const [aiSearchBaseUrl, setAiSearchBaseUrl] = useState(settings.aiSearchBaseUrl ?? '')
+  const [aiSearchModel, setAiSearchModel] = useState(settings.aiSearchModel ?? '')
+  const [aiSearchApiKey, setAiSearchApiKey] = useState('')
+  const [clearAiSearchApiKey, setClearAiSearchApiKey] = useState(false)
+  const [aiSearchExtraBody, setAiSearchExtraBody] = useState(settings.aiSearchExtraBody ?? '')
   const [prompts, setPrompts] = useState<CustomPrompts>({ ...DEFAULT_PROMPTS, ...settings.customPrompts })
   const [temperature, setTemperature] = useState(settings.temperature)
   const [maxTokensInput, setMaxTokensInput] = useState(settings.maxTokens ? String(settings.maxTokens) : '')
   const [showPrompts, setShowPrompts] = useState(false)
-  const [appVersion, setAppVersion] = useState('1.0.5')
+  const [appVersion, setAppVersion] = useState('1.0.6')
   const [modelMode, setModelMode] = useState<'primary' | 'vision'>('primary')
   const [visionProviderId, setVisionProviderId] = useState(settings.visionProviderId ?? '')
   const [visionModelOverride, setVisionModelOverride] = useState(settings.visionModel ?? '')
@@ -169,17 +177,40 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
     }
   }, [updateNoticeNonce])
 
+  const lastSyncedFormKeyRef = useRef<string | null>(null)
+  const formSettingsKey = JSON.stringify({
+    activeProviderId: settings.activeProviderId,
+    modelProviders: settings.modelProviders,
+    visionProviderId: settings.visionProviderId,
+    visionModel: settings.visionModel,
+    searchProvider: settings.searchProvider,
+    searxngUrl: settings.searxngUrl,
+    aiSearchBaseUrl: settings.aiSearchBaseUrl,
+    aiSearchModel: settings.aiSearchModel,
+    aiSearchExtraBody: settings.aiSearchExtraBody,
+    hasSearchApiKey: settings.hasSearchApiKey,
+    hasAiSearchApiKey: settings.hasAiSearchApiKey,
+    customPrompts: settings.customPrompts,
+    temperature: settings.temperature,
+    maxTokens: settings.maxTokens
+  })
+
   useEffect(() => {
+    if (lastSyncedFormKeyRef.current === formSettingsKey) return
+    lastSyncedFormKeyRef.current = formSettingsKey
     setProviders(toDrafts(settings.modelProviders))
     setActiveProviderId(settings.activeProviderId)
     setSearchProvider(settings.searchProvider)
     setSearxngUrl(settings.searxngUrl)
+    setAiSearchBaseUrl(settings.aiSearchBaseUrl ?? '')
+    setAiSearchModel(settings.aiSearchModel ?? '')
+    setAiSearchExtraBody(settings.aiSearchExtraBody ?? '')
     setPrompts({ ...DEFAULT_PROMPTS, ...settings.customPrompts })
     setTemperature(settings.temperature)
     setMaxTokensInput(settings.maxTokens ? String(settings.maxTokens) : '')
     setVisionProviderId(settings.visionProviderId ?? '')
     setVisionModelOverride(settings.visionModel ?? '')
-  }, [settings])
+  }, [settings, formSettingsKey])
 
   useEffect(() => {
     void window.api.getAppVersion().then((v) => v && setAppVersion(v)).catch(() => undefined)
@@ -343,12 +374,20 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         searchApiKey: searchApiKey.trim() || undefined,
         clearSearchApiKey: clearSearchKey,
         searxngUrl: searxngUrl.trim(),
+        aiSearchBaseUrl: aiSearchBaseUrl.trim(),
+        aiSearchModel: aiSearchModel.trim(),
+        aiSearchApiKey: aiSearchApiKey.trim() || undefined,
+        clearAiSearchApiKey,
+        aiSearchExtraBody: aiSearchExtraBody.trim(),
+        pluginSafeMode: false,
         customPrompts: prompts,
         temperature,
         maxTokens: parsedMaxTokens && Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? Math.round(parsedMaxTokens) : null
       })
       setSearchApiKey('')
       setClearSearchKey(false)
+      setAiSearchApiKey('')
+      setClearAiSearchApiKey(false)
     } catch (err) {
       onNotice(err instanceof Error ? err.message : '保存设置失败')
     } finally {
@@ -359,7 +398,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   return (
     <div style={{ padding: 'calc(var(--safe-top) + 12px) 16px 14px' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
-        <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>设置</h1>
+        <h1 className="m-settings-title">设置</h1>
         <button
           type="button"
           className="m-btn m-btn-primary m-btn-sm"
@@ -406,7 +445,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
 
         {modelMode === 'vision' ? (
           <div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 12 }}>
+            <div className="m-settings-sub" style={{ marginBottom: 12 }}>
               默认沿用主力模型，设置后识图优先使用
             </div>
             <div className="m-field">
@@ -427,7 +466,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 onChange={(val) => {
                   setVisionProviderId(val)
                   const target = providers.find((p) => p.id === val)
-                  if (target?.visionModel) setVisionModelOverride(target.visionModel)
+                  setVisionModelOverride(target?.visionModel ?? '')
                   setVisionTestMsg(null)
                 }}
               />
@@ -456,9 +495,9 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             </div>
             {visionTestMsg && (
               <div
+                className="m-fs-12-5"
                 style={{
                   marginTop: 8,
-                  fontSize: 12.5,
                   color: visionTestMsg.ok ? 'var(--accent)' : 'var(--danger)',
                   display: 'flex',
                   alignItems: 'center',
@@ -471,10 +510,10 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             )}
             {!visionProviderId && (
               <div
-                className="m-card-elevated"
-                style={{ marginTop: 12, fontSize: 12.5, color: 'var(--text-secondary)' }}
+                className="m-card-elevated m-settings-sub"
+                style={{ marginTop: 12 }}
               >
-                <strong style={{ fontSize: 13.5 }}>当前沿用主力模型</strong>
+                <strong className="m-settings-strong">当前沿用主力模型</strong>
                 <div style={{ marginTop: 4 }}>点击上方服务商可单独设置视觉模型</div>
               </div>
             )}
@@ -516,7 +555,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         {selected && (
           <>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-              <strong style={{ fontSize: 14.5 }}>当前使用：{selected.label}</strong>
+              <strong className="m-settings-strong">当前使用：{selected.label}</strong>
               {!selected.builtin && (
                 <button
                   type="button"
@@ -525,6 +564,10 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                     const next = providers.filter((p) => p.id !== selected.id)
                     setProviders(next)
                     if (next[0]) setActiveProviderId(next[0].id)
+                    if (visionProviderId === selected.id) {
+                      setVisionProviderId('')
+                      setVisionModelOverride('')
+                    }
                   }}
                 >
                   <Trash2 size={14} />
@@ -553,7 +596,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                   {selected.hasApiKey && !selected.clearApiKey && (
                     <button
                       type="button"
-                      style={{ fontSize: 12, color: 'var(--danger)' }}
+                      className="m-fs-12"
+                      style={{ color: 'var(--danger)' }}
                       onClick={() => updateSelected({ clearApiKey: true, apiKeyInput: '' })}
                     >
                       清除
@@ -614,16 +658,36 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
 
             {fetchedModels.length > 0 && (
               <div className="m-field">
-                <label className="m-label">已获取模型列表</label>
-                <MobileSelect
-                  title="选择主力模型"
-                  value={selected.model}
-                  placeholder="选择模型…"
-                  searchable
-                  searchPlaceholder="搜索模型名称…"
-                  options={fetchedModels.map((m) => ({ value: m, label: m }))}
-                  onChange={(val) => updateSelected({ model: val })}
-                />
+                <label className="m-label">从已获取模型快速选择</label>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <MobileSelect
+                    title="选择主力模型"
+                    value={selected.model}
+                    placeholder="主力模型…"
+                    searchable
+                    searchPlaceholder="搜索模型名称…"
+                    options={fetchedModels.map((m) => ({ value: m, label: m }))}
+                    onChange={(val) => updateSelected({ model: val })}
+                  />
+                  <MobileSelect
+                    title="选择快速模型"
+                    value={selected.fastModel}
+                    placeholder="快速模型…"
+                    searchable
+                    searchPlaceholder="搜索模型名称…"
+                    options={fetchedModels.map((m) => ({ value: m, label: m }))}
+                    onChange={(val) => updateSelected({ fastModel: val })}
+                  />
+                  <MobileSelect
+                    title="选择视觉模型"
+                    value={selected.visionModel ?? ''}
+                    placeholder="视觉模型…"
+                    searchable
+                    searchPlaceholder="搜索模型名称…"
+                    options={fetchedModels.map((m) => ({ value: m, label: m }))}
+                    onChange={(val) => updateSelected({ visionModel: val })}
+                  />
+                </div>
               </div>
             )}
 
@@ -651,9 +715,9 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
 
             {fetchMsg && (
               <div
+                className="m-fs-12-5"
                 style={{
                   marginTop: 8,
-                  fontSize: 12.5,
                   color: fetchMsg.ok ? 'var(--accent)' : 'var(--danger)',
                   display: 'flex',
                   alignItems: 'center',
@@ -667,9 +731,9 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
 
             {testMsg && (
               <div
+                className="m-fs-12-5"
                 style={{
                   marginTop: 8,
-                  fontSize: 12.5,
                   color: testMsg.ok ? 'var(--accent)' : 'var(--danger)',
                   display: 'flex',
                   alignItems: 'center',
@@ -766,6 +830,15 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 onClick={() => onQuickAppearance({ accentColor: c.id })}
               />
             ))}
+            <label className={`m-color-picker-pill ${settings.accentColor && !ACCENT_PRESETS.some((c) => c.id.toLowerCase() === settings.accentColor.toLowerCase()) ? 'active' : ''}`}>
+              <Pipette size={13} />
+              <input
+                type="color"
+                value={/^#[0-9a-fA-F]{6}$/.test(settings.accentColor) ? settings.accentColor : '#7c6f5a'}
+                onChange={(e) => onQuickAppearance({ accentColor: e.target.value })}
+                aria-label="自定义强调色"
+              />
+            </label>
           </div>
         </div>
 
@@ -791,8 +864,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           <label className="m-label">字号：{settings.fontSize}px</label>
           <input
             type="range"
-            min={14}
-            max={22}
+            min={13}
+            max={24}
             step={0.5}
             value={settings.fontSize}
             onChange={(e) => onQuickAppearance({ fontSize: Number(e.target.value) })}
@@ -845,22 +918,56 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           />
         </div>
 
-        {(searchProvider === 'tavily' || searchProvider === 'serper' || searchProvider === 'bocha') && (
+        {(searchProvider === 'baidu' || searchProvider === 'tavily' || searchProvider === 'serper' || searchProvider === 'bocha') && (
           <div className="m-field">
             <label className="m-label">
               搜索 API Key {settings.hasSearchApiKey && !clearSearchKey ? `（已保存 ${settings.searchApiKeyPreview}）` : ''}
             </label>
-            <input
-              className="m-input"
-              type="password"
-              value={searchApiKey}
-              onChange={(e) => {
-                setSearchApiKey(e.target.value)
-                setClearSearchKey(false)
-              }}
-              placeholder="输入搜索服务 API Key"
-            />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input
+                className="m-input"
+                style={{ flex: 1 }}
+                type="password"
+                value={searchApiKey}
+                onChange={(e) => {
+                  setSearchApiKey(e.target.value)
+                  setClearSearchKey(false)
+                }}
+                placeholder="输入搜索服务 API Key"
+              />
+              {settings.hasSearchApiKey && !clearSearchKey && (
+                <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => { setSearchApiKey(''); setClearSearchKey(true) }}>
+                  清除
+                </button>
+              )}
+            </div>
           </div>
+        )}
+
+        {searchProvider === 'custom-ai' && (
+          <>
+            <div className="m-field">
+              <label className="m-label">AI 搜索 Base URL</label>
+              <input className="m-input" value={aiSearchBaseUrl} onChange={(e) => setAiSearchBaseUrl(e.target.value)} placeholder="留空沿用主力服务商" />
+            </div>
+            <div className="m-field">
+              <label className="m-label">AI 搜索模型</label>
+              <input className="m-input" value={aiSearchModel} onChange={(e) => setAiSearchModel(e.target.value)} placeholder="留空沿用主力模型" />
+            </div>
+            <div className="m-field">
+              <label className="m-label">AI 搜索 API Key {settings.hasAiSearchApiKey && !clearAiSearchApiKey ? `（已保存 ${settings.aiSearchApiKeyPreview}）` : ''}</label>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <input className="m-input" style={{ flex: 1 }} type="password" value={aiSearchApiKey} onChange={(e) => { setAiSearchApiKey(e.target.value); setClearAiSearchApiKey(false) }} placeholder="留空沿用主力密钥" />
+                {settings.hasAiSearchApiKey && !clearAiSearchApiKey && (
+                  <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => { setAiSearchApiKey(''); setClearAiSearchApiKey(true) }}>清除</button>
+                )}
+              </div>
+            </div>
+            <div className="m-field">
+              <label className="m-label">额外请求参数 JSON（可选）</label>
+              <textarea className="m-textarea" value={aiSearchExtraBody} onChange={(e) => setAiSearchExtraBody(e.target.value)} placeholder='{"search_type":"auto"}' />
+            </div>
+          </>
         )}
 
         {searchProvider === 'searxng' && (
@@ -914,7 +1021,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           onClick={() => setShowPrompts((v) => !v)}
         >
           <span className="m-section-label" style={{ margin: 0 }}>自定义系统提示词</span>
-          <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>{showPrompts ? '收起' : '展开'}</span>
+          <span className="m-fs-12-5" style={{ color: 'var(--text-muted)' }}>{showPrompts ? '收起' : '展开'}</span>
         </button>
 
         {showPrompts && (
@@ -926,7 +1033,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                   {prompts[item.key] !== DEFAULT_PROMPTS[item.key] && (
                     <button
                       type="button"
-                      style={{ fontSize: 12, color: 'var(--accent)' }}
+                      className="m-fs-12"
+                      style={{ color: 'var(--accent)' }}
                       onClick={() =>
                         setPrompts((prev) => ({ ...prev, [item.key]: DEFAULT_PROMPTS[item.key] }))
                       }
@@ -951,7 +1059,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div>
             <div className="m-section-label" style={{ margin: 0 }}>插件管理与社区市场</div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginTop: 4 }}>
+            <div className="m-settings-sub" style={{ marginTop: 4 }}>
               已安装 {pluginSnapshot?.installed.length ?? 0} 个插件
               {pluginSnapshot && Object.keys(pluginSnapshot.errors).length > 0
                 ? ` · ${Object.keys(pluginSnapshot.errors).length} 个加载失败`
@@ -994,7 +1102,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
               重置
             </button>
           </div>
-          <div style={{ marginTop: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
+          <div className="m-fs-11-5" style={{ marginTop: 6, color: 'var(--text-muted)' }}>
             重置后恢复官方默认索引仓库。
           </div>
         </details>
@@ -1005,8 +1113,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
           <BrandLogo size={38} />
           <div>
-            <div style={{ fontSize: 16, fontWeight: 700 }}>MoonBeam</div>
-            <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>v{appVersion}</div>
+            <div className="m-settings-about-title">MoonBeam</div>
+            <div className="m-settings-sub">v{appVersion}</div>
           </div>
           <span style={{ flex: 1 }} />
           <button
@@ -1019,8 +1127,14 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             <span>{updateChecking ? '正在检查' : '检查更新'}</span>
           </button>
         </div>
-        <div style={{ fontSize: 12.5, color: 'var(--text-muted)', marginBottom: 10 }}>
+        <div className="m-settings-sub" style={{ marginBottom: 10 }}>
           月光相伴，沉浸式 AI 阅读助手
+        </div>
+        <div className="m-about-links">
+          <button type="button" onClick={() => void window.api.openExternal(REPO_URL)}>GitHub 仓库</button>
+          <button type="button" onClick={() => void window.api.openExternal(RELEASES_URL)}>历史发布版本</button>
+          <button type="button" onClick={() => void window.api.openExternal(ISSUES_URL)}>问题反馈</button>
+          <button type="button" onClick={() => void window.api.openExternal(LICENSE_URL)}>MIT 协议</button>
         </div>
 
         <button
@@ -1032,7 +1146,6 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             width: '100%',
             padding: '10px 2px',
             marginBottom: 8,
-            fontSize: 13,
             color: 'var(--text-primary)',
             background: 'none',
             border: 'none',
@@ -1040,7 +1153,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           }}
           onClick={() => void onSave({ autoCheckUpdates: !settings.autoCheckUpdates })}
         >
-          <span>启动时自动静默检查更新</span>
+          <span className="m-settings-row-toggle">启动时自动静默检查更新</span>
           <span className={`m-switch ${settings.autoCheckUpdates !== false ? 'active' : ''}`}>
             <span className="m-switch-knob" />
           </span>
@@ -1056,11 +1169,11 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           >
             {updateResult.status === 'update-available' ? (
               <>
-                <div style={{ fontSize: 13.5, fontWeight: 600, marginBottom: 4 }}>
+                <div className="m-fs-13-5" style={{ fontWeight: 600, marginBottom: 4 }}>
                   发现新版本 v{updateResult.latestVersion}
                 </div>
                 {updateResult.releaseName && (
-                  <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                  <div className="m-fs-12-5" style={{ color: 'var(--text-secondary)', marginBottom: 6 }}>
                     {updateResult.releaseName}
                   </div>
                 )}
@@ -1094,19 +1207,19 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                     </button>
                   )}
                   {settings.ignoredUpdateVersion === updateResult.latestVersion && (
-                    <span style={{ fontSize: 12, color: 'var(--text-muted)', alignSelf: 'center' }}>
+                    <span className="m-fs-12" style={{ color: 'var(--text-muted)', alignSelf: 'center' }}>
                       已忽略此版本
                     </span>
                   )}
                 </div>
               </>
             ) : updateResult.status === 'up-to-date' ? (
-              <div style={{ fontSize: 13, color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div className="m-fs-13" style={{ color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <CheckCircle2 size={15} />
                 当前已是最新版本
               </div>
             ) : (
-              <div style={{ fontSize: 13, color: 'var(--danger)' }}>
+              <div className="m-fs-13" style={{ color: 'var(--danger)' }}>
                 {updateResult.error || '检查更新失败，请稍后重试'}
               </div>
             )}
@@ -1115,7 +1228,10 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
 
         {contributors.length > 0 && (
           <>
-            <div className="m-section-label">贡献者</div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div className="m-section-label">贡献者</div>
+              <button type="button" className="m-about-inline-link" onClick={() => void window.api.openExternal(CONTRIBUTORS_URL)}>全部贡献者</button>
+            </div>
             <div className="m-contributor-row">
               {contributors.map((c) => (
                 <button
@@ -1134,7 +1250,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         )}
       </section>
 
-      <div style={{ textAlign: 'center', fontSize: 12, color: 'var(--text-muted)', padding: '8px 0 18px' }}>
+      <div className="m-fs-12" style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '8px 0 18px' }}>
         MoonBeam v{appVersion}
       </div>
 
@@ -1145,6 +1261,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         onNotice={onNotice}
         onPluginsChanged={() => onPluginsChanged?.()}
         pluginSettingsPanels={pluginSnapshot?.settingsPanels ?? []}
+        pluginErrors={pluginSnapshot?.errors ?? {}}
         activeDoc={activeDoc ?? null}
         notes={notes ?? []}
       />

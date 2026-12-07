@@ -604,6 +604,59 @@ class LibraryDatabase(
         return res
     }
 
+    private fun mapChunk(c: Cursor): JSONObject {
+        return JSONObject().apply {
+            put("id", c.getString(0))
+            put("docId", c.getString(1))
+            put("chunkIndex", c.getInt(2))
+            put("pageNumber", if (c.isNull(3)) JSONObject.NULL else c.getInt(3))
+            put("headingPath", if (c.isNull(4)) JSONObject.NULL else c.getString(4))
+            put("content", c.getString(5))
+        }
+    }
+
+    fun getPageChunks(docId: String, pageNumber: Int, limit: Int = 3): JSONArray {
+        val arr = JSONArray()
+        readableDatabase.rawQuery(
+            """
+            SELECT id, doc_id, chunk_index, page_number, heading_path, content
+            FROM doc_chunks
+            WHERE doc_id = ? AND page_number IS NOT NULL AND ABS(page_number - ?) <= 1
+            ORDER BY ABS(page_number - ?) ASC, chunk_index ASC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(docId, pageNumber.toString(), pageNumber.toString(), limit.toString())
+        ).use { c -> while (c.moveToNext()) arr.put(mapChunk(c)) }
+        return arr
+    }
+
+    fun getNeighborChunks(docId: String, indices: Collection<Int>): JSONArray {
+        val arr = JSONArray()
+        val unique = indices.distinct()
+        if (unique.isEmpty()) return arr
+        val placeholders = unique.joinToString(",") { "?" }
+        val args = mutableListOf(docId)
+        args.addAll(unique.map { it.toString() })
+        readableDatabase.rawQuery(
+            """
+            SELECT id, doc_id, chunk_index, page_number, heading_path, content
+            FROM doc_chunks
+            WHERE doc_id = ? AND chunk_index IN ($placeholders)
+            ORDER BY chunk_index ASC
+            """.trimIndent(),
+            args.toTypedArray()
+        ).use { c -> while (c.moveToNext()) arr.put(mapChunk(c)) }
+        return arr
+    }
+
+    fun updateSessionCheckpoint(sessionId: String, summary: String, throughId: String?) {
+        val cv = ContentValues().apply {
+            put("checkpoint_summary", summary)
+            if (throughId.isNullOrBlank()) putNull("checkpoint_through_id") else put("checkpoint_through_id", throughId)
+        }
+        writableDatabase.update("chat_sessions", cv, "id = ?", arrayOf(sessionId))
+    }
+
     private fun mapNote(c: Cursor): JSONObject {
         val anchorRaw = c.getString(c.getColumnIndexOrThrow("anchor_json"))
         val anchorVal: Any = if (anchorRaw.isNullOrEmpty()) {
@@ -815,6 +868,9 @@ class LibraryDatabase(
         evidence: JSONArray?,
         usage: JSONObject?
     ): JSONObject {
+        if (getChatSession(sessionId) == null) {
+            throw IllegalStateException("会话不存在或已删除")
+        }
         val id = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
         val cv = ContentValues().apply {
@@ -870,6 +926,7 @@ class LibraryDatabase(
     }
 
     fun appendPdfIndexBatch(docId: String, firstPage: Int, pages: JSONArray, totalPages: Int): Boolean {
+        if (firstPage > 1 && getPdfIndexNextPage(docId) != firstPage) return false
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -886,21 +943,31 @@ class LibraryDatabase(
             ).use { c -> if (c.moveToFirst() && !c.isNull(0)) maxIndex = c.getInt(0) }
             var nextIndex = maxIndex + 1
             for (i in 0 until pages.length()) {
-                val item = pages.getJSONObject(i)
-                stmt.clearBindings()
-                stmt.bindString(1, UUID.randomUUID().toString())
-                stmt.bindString(2, docId)
-                stmt.bindLong(3, nextIndex.toLong())
-                val pageNumber = if (item.has("pageNumber") && !item.isNull("pageNumber")) {
-                    item.getLong("pageNumber")
+                val obj = pages.optJSONObject(i)
+                val pageNumber: Long
+                val content: String
+                if (obj != null) {
+                    pageNumber = if (obj.has("pageNumber") && !obj.isNull("pageNumber")) {
+                        obj.getLong("pageNumber")
+                    } else {
+                        (firstPage + i).toLong()
+                    }
+                    content = obj.optString("content", "").trim()
                 } else {
-                    (firstPage + i).toLong()
+                    pageNumber = (firstPage + i).toLong()
+                    content = pages.optString(i, "").trim()
                 }
-                stmt.bindLong(4, pageNumber)
-                stmt.bindNull(5)
-                stmt.bindString(6, item.optString("content", ""))
-                stmt.executeInsert()
-                nextIndex += 1
+                if (content.isNotEmpty()) {
+                    stmt.clearBindings()
+                    stmt.bindString(1, UUID.randomUUID().toString())
+                    stmt.bindString(2, docId)
+                    stmt.bindLong(3, nextIndex.toLong())
+                    stmt.bindLong(4, pageNumber)
+                    stmt.bindString(5, "第 $pageNumber 页")
+                    stmt.bindString(6, content)
+                    stmt.executeInsert()
+                    nextIndex += 1
+                }
             }
             val nextPage = firstPage + pages.length()
             val pcv = ContentValues().apply {
