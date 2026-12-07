@@ -83,19 +83,26 @@ const ONLY_DARK_CLASS_RE = /\bonly-dark\b|themedComponent--dark/i;
 function normalizeCardLayout(body: Element, doc: Document) {
   const cardLinks = new Set<Element>();
   const cardElements = new Set<Element>();
+  const hasCardAncestor = (el: Element) => {
+    for (let p = el.parentElement; p && p !== body; p = p.parentElement) {
+      if (cardElements.has(p)) return true;
+    }
+    return false;
+  };
   for (const el of Array.from(body.querySelectorAll("*"))) {
     if (el.closest("pre, code, table")) continue;
     const cls = el.getAttribute("class") ?? "";
     const parentCls = el.parentElement?.getAttribute("class") ?? "";
     const isCardLink =
       el.localName === "a" &&
+      !hasCardAncestor(el) &&
       (CARD_ELEMENT_RE.test(cls) ||
         CARD_CONTAINER_RE.test(parentCls) ||
         Boolean(el.querySelector("h1, h2, h3, h4, h5, h6, p, div")));
     if (isCardLink) {
       cardLinks.add(el);
       cardElements.add(el);
-    } else if (CARD_ELEMENT_RE.test(cls)) {
+    } else if (CARD_ELEMENT_RE.test(cls) && !CARD_CONTAINER_RE.test(cls)) {
       cardElements.add(el);
     }
   }
