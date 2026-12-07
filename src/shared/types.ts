@@ -29,7 +29,7 @@ export type {
   PluginUpdateStatus
 }
 
-export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt'
+export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'epub'
 
 export type AppPlatform = 'darwin' | 'win32' | 'linux' | (string & {})
 

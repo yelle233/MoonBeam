@@ -94,6 +94,7 @@ function BookCover({ doc }: { doc: DocumentRecord }) {
         <>
           <span className="book-cover-title">{title}</span>
           {(format === 'docx' || format === 'pdf') && <FileText className="book-cover-mark" strokeWidth={1.35} />}
+          {format === 'epub' && <BookOpen className="book-cover-mark" strokeWidth={1.35} />}
         </>
       )}
     </span>

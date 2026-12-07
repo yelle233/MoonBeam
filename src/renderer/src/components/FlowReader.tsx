@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { computeFlowZoomAnchor, computeFlowZoomScroll } from '../engine/zoomAnchor'
+import type { FlowZoomAnchor, ZoomFocalPoint } from '../engine/zoomAnchor'
 import type { DetectedTextEncoding, TextEncodingOption } from '../../../shared/textEncoding'
 import type {
   DocChunkInput,
@@ -57,6 +59,7 @@ interface FlowReaderProps {
   readerFontFamily: string
   encoding?: TextEncodingOption
   markdownHooks?: MarkdownRenderHooks
+  zoomFocalPointRef?: React.MutableRefObject<ZoomFocalPoint | null>
   captureMode: boolean
   shortcutsDisabled?: boolean
   activeCaptureBox?: { left: number; top: number; width: number; height: number } | null
@@ -149,6 +152,7 @@ VirtualSectionView.displayName = 'VirtualSectionView'
 export const FlowReader: React.FC<FlowReaderProps> = ({
   docId,
   format,
+  zoomFocalPointRef,
   zoom,
   paperWidth,
   paperMarginX,
@@ -215,6 +219,8 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   const scrollRafRef = useRef<number | null>(null)
   const isProgrammaticScrollRef = useRef(false)
   const pendingRatioRestoreRef = useRef<number | null>(null)
+  const prevLayoutKeyRef = useRef<string | null>(null)
+  const pendingFlowAnchorRef = useRef<FlowZoomAnchor | null>(null)
   const pendingScrollTopRef = useRef<{
     top: number
     isInitial: boolean
@@ -261,6 +267,42 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     })
   }, [sections, effectiveFontSize, effectiveContentWidth, metricsVersion])
   metricsRef.current = metrics
+
+  // #71: capture the exact zoom anchor during render, while the DOM still carries
+  // the OLD layout (before layout effects re-flow anything at the new zoom).
+  if (
+    hasRestoredInitialScrollRef.current &&
+    !loading &&
+    !loadError &&
+    prevLayoutKeyRef.current !== null &&
+    prevLayoutKeyRef.current !== layoutKey
+  ) {
+    const stage = stageRef.current
+    const prose = proseRef.current
+    if (stage && prose) {
+      const stageRect = stage.getBoundingClientRect()
+      const blocks: Array<{ blockIndex: number; sectionIndex: number; top: number; height: number }> = []
+      for (const el of Array.from(prose.querySelectorAll('[data-block-index]')) as HTMLElement[]) {
+        const rect = el.getBoundingClientRect()
+        if (rect.bottom < stageRect.top - 200 || rect.top > stageRect.bottom + 200) continue
+        const sectionEl = el.closest('.flow-vsection[data-section-index]') as HTMLElement | null
+        blocks.push({
+          blockIndex: Number(el.getAttribute('data-block-index') ?? '0'),
+          sectionIndex: sectionEl ? Number(sectionEl.getAttribute('data-section-index') ?? '0') : 0,
+          top: rect.top,
+          height: rect.height
+        })
+      }
+      const focal = zoomFocalPointRef?.current
+      const focalY = focal && Date.now() - focal.nonce < 500 ? focal.clientY : null
+      pendingFlowAnchorRef.current = computeFlowZoomAnchor(
+        { left: stageRect.left, top: stageRect.top, width: stage.clientWidth, height: stage.clientHeight },
+        blocks,
+        focalY
+      )
+    }
+  }
+  prevLayoutKeyRef.current = layoutKey
 
   useEffect(() => {
     const stage = stageRef.current
@@ -326,6 +368,8 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     pendingJumpRef.current = null
     pendingScrollTopRef.current = null
     pendingRatioRestoreRef.current = null
+    prevLayoutKeyRef.current = null
+    pendingFlowAnchorRef.current = null
     isProgrammaticScrollRef.current = false
     scrollRatioRef.current = 0
     hasRestoredInitialScrollRef.current = false
@@ -534,16 +578,49 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     }
   }, [isVirtualized, loading, loadError, visibleRange, metrics])
 
-  // Preserve reading position proportionally when layout or zoom changes
+  // Preserve reading position when layout or zoom changes.
+  // #71: an exact zoom anchor always beats proportional ratio restoration.
   useLayoutEffect(() => {
     if (loading || loadError || !hasRestoredInitialScrollRef.current) return
     const stage = stageRef.current
     if (!stage) return
     if (isVirtualized) {
-      pendingRatioRestoreRef.current = scrollRatioRef.current
+      const anchor = pendingFlowAnchorRef.current
+      if (anchor) {
+        // Keep the anchored section mounted through the reflow; the exact scroll
+        // is applied by the dedicated anchor effect once the section commits.
+        setPinnedSectionIndex(anchor.sectionIndex)
+      } else {
+        pendingRatioRestoreRef.current = scrollRatioRef.current
+      }
       measuredHeightsRef.current.clear()
       setMetricsVersion((v) => v + 1)
       return
+    }
+    const anchor = pendingFlowAnchorRef.current
+    if (anchor) {
+      const prose = proseRef.current
+      const block = prose?.querySelector(`[data-block-index="${anchor.blockIndex}"]`) as HTMLElement | null
+      if (block) {
+        const stageRect = stage.getBoundingClientRect()
+        const blockRect = block.getBoundingClientRect()
+        const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight)
+        const targetTop = computeFlowZoomScroll(
+          anchor,
+          stageRect.top,
+          blockRect.top,
+          blockRect.height,
+          stage.scrollTop,
+          maxScroll
+        )
+        isProgrammaticScrollRef.current = true
+        stage.scrollTop = targetTop
+        isProgrammaticScrollRef.current = false
+        scrollRatioRef.current = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
+        pendingFlowAnchorRef.current = null
+        if (zoomFocalPointRef) zoomFocalPointRef.current = null
+        return
+      }
     }
     const maxScroll = stage.scrollHeight - stage.clientHeight
     if (maxScroll > 0) {
@@ -552,6 +629,37 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       isProgrammaticScrollRef.current = false
     }
   }, [paperWidth, paperMarginX, fontSize, readerFontFamily, zoom, loading, loadError, isVirtualized])
+
+  // #71 virtualized path: apply the exact anchor scroll as soon as the pinned
+  // section (with the anchored block) has committed at the new layout.
+  useLayoutEffect(() => {
+    const anchor = pendingFlowAnchorRef.current
+    if (!anchor || !isVirtualized || loading || loadError) return
+    if (!hasRestoredInitialScrollRef.current) return
+    const stage = stageRef.current
+    const prose = proseRef.current
+    if (!stage || !prose) return
+    const block = prose.querySelector(`[data-block-index="${anchor.blockIndex}"]`) as HTMLElement | null
+    if (!block) return
+    const stageRect = stage.getBoundingClientRect()
+    const blockRect = block.getBoundingClientRect()
+    const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight)
+    const targetTop = computeFlowZoomScroll(
+      anchor,
+      stageRect.top,
+      blockRect.top,
+      blockRect.height,
+      stage.scrollTop,
+      maxScroll
+    )
+    isProgrammaticScrollRef.current = true
+    stage.scrollTop = targetTop
+    isProgrammaticScrollRef.current = false
+    scrollRatioRef.current = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
+    pendingFlowAnchorRef.current = null
+    if (zoomFocalPointRef) zoomFocalPointRef.current = null
+    setPinnedSectionIndex(null)
+  }, [layoutKey, visibleRange, metrics, isVirtualized, loading, loadError])
 
   const handleSectionMeasure = useCallback(
     (index: number, height: number, el: HTMLDivElement): void => {

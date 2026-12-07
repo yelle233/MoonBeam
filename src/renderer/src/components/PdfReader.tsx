@@ -18,11 +18,14 @@ import {
 } from '../engine/findInDocument'
 import { getDocument } from '../engine/pdf'
 import { calculateReadingPercent, getRestoredScrollTop, getScrollReadingPercent } from '../engine/readingPercent'
+import { computePdfZoomAnchor, computePdfZoomScroll } from '../engine/zoomAnchor'
+import type { PdfZoomAnchor, ZoomFocalPoint } from '../engine/zoomAnchor'
 import { useScrollSave } from '../engine/useScrollSave'
 import type { PopoverSelectionPayload } from './SelectionPopover'
 
 interface PdfReaderProps {
   docId: string
+  zoomFocalPointRef?: React.MutableRefObject<ZoomFocalPoint | null>
   zoom: number
   fitWidth: boolean
   layoutMode: PdfLayoutMode
@@ -576,6 +579,7 @@ PdfPageView.displayName = 'PdfPageView'
 
 export const PdfReader: React.FC<PdfReaderProps> = ({
   docId,
+  zoomFocalPointRef,
   zoom,
   fitWidth,
   layoutMode,
@@ -614,6 +618,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
   const currentPageRef = useRef(initialPdfPage)
   const previousLayoutRef = useRef(layoutMode)
   const restoredRef = useRef(false)
+  const prevEffectiveZoomRef = useRef<number | null>(null)
+  const pendingZoomAnchorRef = useRef<PdfZoomAnchor | null>(null)
   const panStartRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number } | null>(null)
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null)
@@ -659,6 +665,33 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     onFitZoomChange?.(effectiveZoom)
   }, [effectiveZoom, onFitZoomChange])
 
+  // #71: capture the exact zoom anchor during render, while the DOM still carries
+  // the OLD scaled page rects, before any layout effect re-flows the pages.
+  if (
+    restoredRef.current &&
+    !loading &&
+    !loadError &&
+    prevEffectiveZoomRef.current !== null &&
+    Math.abs(effectiveZoom - prevEffectiveZoomRef.current) > 1e-4
+  ) {
+    const stage = stageRef.current
+    if (stage) {
+      const focal = zoomFocalPointRef?.current
+      const focalFresh = focal && Date.now() - focal.nonce < 500 ? focal : null
+      const stageRect = stage.getBoundingClientRect()
+      const pages: Array<{ pageNumber: number; rect: { left: number; top: number; width: number; height: number } }> = []
+      for (const [pageNumber, shell] of pageShellsRef.current) {
+        pages.push({ pageNumber, rect: shell.getBoundingClientRect() })
+      }
+      pendingZoomAnchorRef.current = computePdfZoomAnchor(
+        { left: stageRect.left, top: stageRect.top, width: stage.clientWidth, height: stage.clientHeight },
+        pages,
+        focalFresh
+      )
+    }
+  }
+  prevEffectiveZoomRef.current = effectiveZoom
+
   useLayoutEffect(() => {
     const stage = stageRef.current
     if (!stage || loading || loadError || !restoredRef.current) return
@@ -676,6 +709,35 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         scrollRatioRef.current = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
       }
       return
+    }
+    // #71: exact anchor-preserving restore beats proportional ratio restore.
+    const anchor = pendingZoomAnchorRef.current
+    if (anchor) {
+      pendingZoomAnchorRef.current = null
+      const shell = pageShellsRef.current.get(anchor.pageNumber)
+      if (shell) {
+        const stageRect = stage.getBoundingClientRect()
+        const next = computePdfZoomScroll(
+          anchor,
+          { left: stageRect.left, top: stageRect.top, width: stage.clientWidth, height: stage.clientHeight },
+          shell.getBoundingClientRect(),
+          {
+            scrollTop: stage.scrollTop,
+            scrollLeft: stage.scrollLeft,
+            scrollHeight: stage.scrollHeight,
+            scrollWidth: stage.scrollWidth
+          }
+        )
+        stage.scrollTop = next.scrollTop
+        stage.scrollLeft = next.scrollLeft
+        lastScrollTopRef.current = stage.scrollTop
+        const maxScroll = Math.max(0, stage.scrollHeight - stage.clientHeight)
+        scrollRatioRef.current = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
+        const maxX = Math.max(0, stage.scrollWidth - stage.clientWidth)
+        scrollXRatioRef.current = maxX > 0 ? stage.scrollLeft / maxX : 0.5
+        if (zoomFocalPointRef) zoomFocalPointRef.current = null
+        return
+      }
     }
     const maxScrollX = Math.max(0, stage.scrollWidth - stage.clientWidth)
     const desiredLeft = maxScrollX > 0 ? Math.round(scrollXRatioRef.current * maxScrollX) : 0
@@ -856,6 +918,8 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     setActivePagedNumber(1)
     pageTextsCacheRef.current = []
     setPageTextsReadyCount(0)
+    prevEffectiveZoomRef.current = null
+    pendingZoomAnchorRef.current = null
 
     ;(async () => {
       try {
