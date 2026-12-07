@@ -80,7 +80,7 @@ export const MobileCalendar: React.FC<MobileCalendarProps> = ({ docs, onOpenDoc 
   const selectedEntry = byDay.get(selectedDay)
 
   return (
-    <div style={{ padding: '14px 16px' }}>
+    <div style={{ padding: 'calc(var(--safe-top) + 12px) 16px 14px' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
         <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>阅读日历</h1>
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>

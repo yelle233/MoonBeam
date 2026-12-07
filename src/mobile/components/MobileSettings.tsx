@@ -357,7 +357,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   }
 
   return (
-    <div style={{ padding: '14px 16px' }}>
+    <div style={{ padding: 'calc(var(--safe-top) + 12px) 16px 14px' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
         <h1 style={{ margin: 0, fontSize: 22, fontWeight: 700 }}>设置</h1>
         <button
@@ -967,33 +967,6 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             <span>管理插件与社区市场</span>
           </button>
         </div>
-        <button
-          type="button"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            width: '100%',
-            padding: '10px 2px 2px',
-            fontSize: 13,
-            color: 'var(--text-primary)',
-            background: 'none',
-            border: 'none',
-            cursor: 'pointer'
-          }}
-          onClick={() => void onSave({ pluginSafeMode: !settings.pluginSafeMode })}
-        >
-          <span>插件安全模式</span>
-          <span className={`m-switch ${settings.pluginSafeMode ? 'active' : ''}`}>
-            <span className="m-switch-knob" />
-          </span>
-        </button>
-        {settings.pluginSafeMode && (
-          <div style={{ marginTop: 4, fontSize: 12, color: 'var(--danger)' }}>
-            插件安全模式已开启，所有插件已暂停运行。
-          </div>
-        )}
-
         <details className="m-perm-details" style={{ marginTop: 10 }}>
           <summary>自定义插件市场索引地址</summary>
           <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>

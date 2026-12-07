@@ -140,9 +140,9 @@ export const MobileApp: React.FC = () => {
   )
 
   useEffect(() => {
-    void reloadPlugins(settings.pluginSafeMode)
+    void reloadPlugins(false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.pluginSafeMode])
+  }, [])
 
   const refreshFonts = useCallback(async () => {
     const inv = await listMobileFonts().catch(() => ({
@@ -749,7 +749,7 @@ export const MobileApp: React.FC = () => {
                 onQuickAppearance={handleQuickAppearance}
                 onNotice={showToast}
                 pluginSnapshot={pluginSnapshot}
-                onPluginsChanged={() => void reloadPlugins(settings.pluginSafeMode)}
+                onPluginsChanged={() => void reloadPlugins(false)}
                 initialUpdateResult={updateCheckResult}
                 onUpdateResultChange={setUpdateCheckResult}
                 updateNoticeNonce={updateNoticeNonce}
