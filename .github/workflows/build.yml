@@ -66,7 +66,7 @@ jobs:
           $archive = Join-Path $env:RUNNER_TEMP 'winCodeSign-2.6.0.7z'
           $cache = Join-Path $env:LOCALAPPDATA 'electron-builder/Cache/winCodeSign/winCodeSign-2.6.0'
           Invoke-WebRequest 'https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z' -OutFile $archive
-          $extractor = node -p "require('7zip-bin').path7za"
+          $extractor = if (Get-Command 7z -ErrorAction SilentlyContinue) { '7z' } else { node -p "require('7zip-bin').path7za" }
           & $extractor x $archive "-o$cache" rcedit-x64.exe -y
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path -LiteralPath (Join-Path $cache 'rcedit-x64.exe'))) { throw 'rcedit-x64.exe is missing' }
@@ -77,7 +77,7 @@ jobs:
         shell: bash
         run: npm run "$PACKAGE_SCRIPT" -- --publish never
 
-      - name: Verify macOS application architecture
+      - name: Verify macOS application architecture and signature
         if: runner.os == 'macOS'
         env:
           EXPECTED_ARCH: ${{ matrix.mac-arch }}
@@ -86,6 +86,31 @@ jobs:
           executable=$(find dist -type f -path '*/MoonBeam.app/Contents/MacOS/MoonBeam' -print -quit)
           test -n "$executable"
           test "$(lipo -archs "$executable")" = "$EXPECTED_ARCH"
+
+          app_bundle=$(find dist -maxdepth 2 -type d -name 'MoonBeam.app' -print -quit)
+          test -n "$app_bundle"
+          codesign --verify --deep --strict --verbose=2 "$app_bundle"
+
+          zip_file=$(find dist -maxdepth 1 -type f -name '*-macos-*.zip' -print -quit)
+          test -n "$zip_file"
+          zip_dir=$(mktemp -d)
+          trap 'rm -rf "$zip_dir"' EXIT
+          ditto -xk "$zip_file" "$zip_dir"
+          zip_app=$(find "$zip_dir" -maxdepth 2 -type d -name 'MoonBeam.app' -print -quit)
+          test -n "$zip_app"
+          codesign --verify --deep --strict --verbose=2 "$zip_app"
+
+          dmg_file=$(find dist -maxdepth 1 -type f -name '*-macos-*.dmg' -print -quit)
+          test -n "$dmg_file"
+          dmg_mnt=$(mktemp -d)
+          trap 'hdiutil detach -force "$dmg_mnt" >/dev/null 2>&1 || true; rm -rf "$zip_dir" "$dmg_mnt"' EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$dmg_mnt" "$dmg_file"
+          ls -la "$dmg_mnt"
+          find "$dmg_mnt" -maxdepth 2 -type f \( -name '.background.*' -o -path '*/.background/*' \) | grep -q .
+          test -f "$dmg_mnt/.DS_Store"
+          grep -a -q "bplist00" "$dmg_mnt/.DS_Store"
+          ! grep -a -q "bybiplist" "$dmg_mnt/.DS_Store"
+          codesign --verify --deep --strict --verbose=2 "$dmg_mnt/MoonBeam.app"
 
       - name: Verify .deb install, shared libraries, AppArmor, and purge
         if: runner.os == 'Linux'
@@ -231,5 +256,8 @@ jobs:
             gh release create "$MOONBEAM_RELEASE_TAG" "${assets[@]}" --draft --verify-tag --generate-notes "${release_flags[@]}"
           fi
 
+          gh release view "$MOONBEAM_RELEASE_TAG" --json tagName,name,body,assets \
+            | node scripts/ci-packages.mjs manifest > "$RUNNER_TEMP/latest.json"
+          gh release upload "$MOONBEAM_RELEASE_TAG" "$RUNNER_TEMP/latest.json" --clobber
           read_release | node scripts/ci-packages.mjs verify-remote uploaded
           gh release edit "$MOONBEAM_RELEASE_TAG" --draft=false "${release_flags[@]}"

@@ -30,6 +30,7 @@ import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
 import type { BookshelfFilters } from './components/BookshelfControls'
 import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
+import type { ZoomFocalPoint } from './engine/zoomAnchor'
 import { LeftDrawer } from './components/LeftDrawer'
 import { NoteHoverCard } from './components/NoteHoverCard'
 import { PdfReader } from './components/PdfReader'
@@ -42,6 +43,7 @@ import type { PopoverSelectionPayload } from './components/SelectionPopover'
 import { SettingsModal, type SettingsTab } from './components/SettingsModal'
 import { TopBar } from './components/TopBar'
 import { PluginRuntimeManager, type LoadedPluginSnapshot } from './engine/pluginRuntime'
+import { useReadingHistory } from './engine/useReadingHistory'
 import {
   clampDrawerWidths,
   clampFloatingRect,
@@ -139,6 +141,7 @@ export const App: React.FC = () => {
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
+  const readingRevision = useReadingHistory(activeDoc?.id ?? null)
   const [notes, setNotes] = useState<NoteRecord[]>([])
   const [toc, setToc] = useState<TocItem[]>([])
   const [chunks, setChunks] = useState<DocChunk[]>([])
@@ -418,6 +421,7 @@ export const App: React.FC = () => {
     const accentTokens = computeAccentTokens(effectiveSettings.accentColor, activeTheme)
     const palette = getPaperPalette(activeTheme, effectiveSettings.paperBgPreset)
 
+    root.style.setProperty('--ui-font-scale', String(effectiveSettings.uiFontScale / 100))
     root.style.setProperty('--reader-font-size', `${effectiveSettings.fontSize}px`)
     root.style.setProperty('--paper-max-width', `${effectiveSettings.paperWidth}px`)
     root.style.setProperty('--paper-padding-x', `${effectiveSettings.paperMarginX}px`)
@@ -509,6 +513,12 @@ export const App: React.FC = () => {
     setActiveDoc(null)
     requestAnimationFrame(() => document.getElementById('bookshelf-title')?.focus())
   }, [resetReader])
+
+  const openReadingHistoryDocument = useCallback((docId: string): void => {
+    const doc = docsRef.current.find((item) => item.id === docId)
+    if (doc) void openDoc(doc)
+    else showToast('该文档已不在书架中')
+  }, [openDoc, showToast])
 
   const refreshLibrary = useCallback(async (): Promise<DocumentRecord[]> => {
     const list = await window.api.listDocuments()
@@ -606,16 +616,18 @@ export const App: React.FC = () => {
       setSettingsOpen(true)
     })
 
+    // #69: silent delayed startup check — never blocks rendering, never surfaces
+    // offline/error noise, and never touches state when already up-to-date with fresher info.
     const updateTimer = window.setTimeout(() => {
       void window.api
         .checkForUpdates(false)
         .then((res) => {
-          if (!cancelled && res.status === 'update-available') {
-            setUpdateCheckResult(res)
+          if (!cancelled && !res.skippedByCooldown && res.status !== 'error') {
+            setUpdateCheckResult(previous => previous && previous.checkedAt > res.checkedAt ? previous : res)
           }
         })
         .catch(() => undefined)
-    }, 4000)
+    }, 3000)
 
     return () => {
       cancelled = true
@@ -911,6 +923,10 @@ export const App: React.FC = () => {
     saveQuickAppearance({ pdfFitWidth: next })
   }
 
+  // #71: focal point for anchor-preserving zoom. Ctrl+wheel records the cursor
+  // position; TopBar +/- buttons null it so readers anchor to viewport center.
+  const zoomFocalPointRef = useRef<ZoomFocalPoint | null>(null)
+
   const applyZoom = useCallback(
     (next: number) => {
       if (activeDoc?.format === 'pdf') {
@@ -944,6 +960,7 @@ export const App: React.FC = () => {
         : flowZoom
       const direction = e.deltaY < 0 ? 1 : -1
       const next = Math.min(maxZoom, Math.max(minZoom, Number((currentZoom + direction * step).toFixed(2))))
+      zoomFocalPointRef.current = { clientX: e.clientX, clientY: e.clientY, nonce: Date.now() }
       applyZoom(next)
     }
 
@@ -960,7 +977,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
       if (settingsOpen) {
-        if (e.key === 'Escape') {
+        if (e.key === 'Escape' && !document.querySelector('dialog:modal')) {
           e.preventDefault()
           closeSettings()
         }
@@ -1151,7 +1168,10 @@ export const App: React.FC = () => {
             setSettingsOpen(true)
           }}
           onToggleFullscreen={() => void window.api.toggleFullscreen()}
-          onZoomChange={applyZoom}
+          onZoomChange={(next) => {
+            zoomFocalPointRef.current = null
+            applyZoom(next)
+          }}
           onTogglePdfFitWidth={handleTogglePdfFitWidth}
           onPdfJumpPage={(page) => setPdfPageJump({ page, nonce: Date.now() })}
           onToggleCaptureMode={() => setCaptureMode((v) => !v)}
@@ -1177,6 +1197,8 @@ export const App: React.FC = () => {
           sidebarExpanded={shelfSidebarExpanded}
           filters={shelfFilters}
           appearanceSettings={effectiveSettings}
+          readingRevision={readingRevision}
+          onOpenReadingHistoryDocument={openReadingHistoryDocument}
           onViewChange={setShelfView}
           onFiltersChange={setShelfFilters}
           onAppearanceChange={saveQuickAppearance}
@@ -1259,6 +1281,7 @@ export const App: React.FC = () => {
             {activeDoc.format === 'pdf' ? (
               <PdfReader
                 key={activeDoc.id}
+                zoomFocalPointRef={zoomFocalPointRef}
                 docId={activeDoc.id}
                 zoom={pdfZoom}
                 fitWidth={effectiveSettings.pdfFitWidth}
@@ -1307,6 +1330,7 @@ export const App: React.FC = () => {
             ) : (
               <FlowReader
                 key={activeDoc.id}
+                zoomFocalPointRef={zoomFocalPointRef}
                 docId={activeDoc.id}
                 format={activeDoc.format}
                 zoom={flowZoom}
@@ -1394,14 +1418,10 @@ export const App: React.FC = () => {
             dock={
               <ReaderDock
                 open={rightOpen}
-                docId={activeDoc.id}
+                readingRevision={readingRevision}
                 share={workspaceLayout.readerDockShare}
                 onShareChange={saveReaderDockShare}
-                onOpenDocument={(docId) => {
-                  const doc = docsRef.current.find((item) => item.id === docId)
-                  if (doc) void openDoc(doc)
-                  else showToast('该文档已不在书架中')
-                }}
+                onOpenDocument={openReadingHistoryDocument}
                 outline={
                   <ReaderOutline
                     key={activeDoc.id}
@@ -1486,6 +1506,9 @@ export const App: React.FC = () => {
         initialTab={settingsInitialTab}
         initialUpdateResult={updateCheckResult}
         pluginErrors={pluginSnapshot.errors}
+        pluginSettingsPanels={pluginSnapshot.settingsPanels}
+        activeDoc={activeDoc}
+        notes={notes}
         onClose={closeSettings}
         onSave={handleSaveSettings}
         onPreviewChange={setPreviewAppearance}
@@ -1495,12 +1518,9 @@ export const App: React.FC = () => {
 
       {isDraggingFiles && (
         <div className="drop-overlay">
-          <strong style={{ fontSize: 18, color: 'var(--accent)' }}>
+          <strong style={{ fontSize: 'var(--ui-text-18)', color: 'var(--accent)' }}>
             {activeDoc ? '松开鼠标以打开文档' : '松开鼠标以添加到书架'}
           </strong>
-          <span style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
-            支持 PDF、Markdown、Word 与 TXT 文件
-          </span>
         </div>
       )}
 

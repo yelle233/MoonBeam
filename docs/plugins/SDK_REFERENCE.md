@@ -1,6 +1,6 @@
 # MoonBeam Plugin SDK v1 接口参考文档
 
-MoonBeam（月光）采用**跨端统一的 Web 渲染层插件体系**：通用插件可一套代码运行于 Windows / macOS / Linux / Android 四端；仅依赖桌面文件系统或原生桌面的扩展可通过 `isDesktopOnly: true` 标记。
+MoonBeam（月光）的插件使用统一的 Web 渲染层。现有桌面端支持 Windows、macOS 和 Linux，Android 客户端仍在开发中。用 `platforms` 声明插件适配的平台。
 
 ---
 
@@ -25,11 +25,16 @@ my-plugin/
 | `description` | `string` | 是 | 简短功能描述 |
 | `author` | `string` | 是 | 作者名称或 GitHub 用户名 |
 | `minAppVersion` | `string` | 否 | 最低兼容的 MoonBeam 版本号 |
-| `isDesktopOnly` | `boolean` | 否 | 为 `true` 时表示仅桌面端可用，移动端市场自动过滤/提示 |
+| `isDesktopOnly` | `boolean` | 否 | 旧版桌面兼容性标记。新插件使用 `platforms` |
 | `main` | `string` | 否 | 入口文件名，默认为 `main.js`（仅允许安全相对路径） |
 | `styles` | `string` | 否 | 样式文件名，如 `styles.css` |
 | `permissions` | `string[]` | 是 | 插件声明的权限清单，见第 2 节 |
 | `homepage` | `string` | 否 | 主页或源码仓库 HTTPS 地址 |
+| `categories` | `string[]` | 否 | `functionality` 功能拓展、`appearance` 外观样式、`entertainment` 休闲娱乐、`productivity` 效率提升 |
+| `platforms` | `string[]` | 否 | `windows`、`macos`、`linux`、`android`（Android 客户端开发中） |
+| `cover` | `string` | 否 | 插件包中的 PNG、JPEG 或 WebP 相对路径，最大 512 KiB |
+
+市场索引接受同样的 `categories` 和 `platforms`，并可用 `coverUrl` 指定 GitHub Raw 或 jsDelivr 上的公开 HTTPS 封面。旧索引中可识别的用途标签和桌面标记仍会参与筛选。平台为兼容性声明，官方收录或审核不保证社区插件的稳定性或安全性。
 
 ---
 
@@ -78,6 +83,8 @@ module.exports = {
 2. **`ctx.registerPanel(def)`**（需 `ui:panel`）
    - `def`: `{ id, title, placement?: 'right-drawer' | 'settings', render(container, host) }`
    - `host`: `{ getActiveDoc(), getNotes(), showToast(msg) }`
+   - 使用 `placement: 'settings'` 后，用户可从「设置 → 插件」中对应插件的设置图标打开独立弹窗。用 `ctx.storage.get()` 和 `ctx.storage.set(data)` 读取和保存参数。
+   - `render` 可以返回清理函数，在面板替换或弹窗关闭时移除监听器和定时器。
 
 3. **Markdown Hooks**（需 `markdown:transform`）
    - `ctx.registerMarkdownPreprocessor((markdown) => string)`

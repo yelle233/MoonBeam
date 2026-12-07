@@ -26,31 +26,6 @@
   padding-right: 12px;
 }
 
-.app-shell.is-bookshelf .window-ctrl-btn {
-  width: 56px;
-}
-
-.app-shell.is-bookshelf .window-ctrl-btn:not(:hover) {
-  color: var(--text-primary);
-}
-
-.app-shell.is-bookshelf .window-ctrl-btn svg {
-  width: 24px;
-  height: 24px;
-  stroke-width: 1.5;
-}
-
-.app-shell.is-bookshelf .window-ctrl-btn.maximize svg {
-  width: 18px;
-  height: 18px;
-  stroke-width: 1.8;
-}
-
-.app-shell.is-bookshelf .window-ctrl-btn.close svg {
-  width: 25px;
-  height: 25px;
-}
-
 .shelf-brand {
   display: inline-flex;
   align-items: center;
@@ -58,7 +33,7 @@
   gap: 10px;
   padding: 0 7px;
   border-radius: 8px;
-  font-size: 18px;
+  font-size: var(--ui-text-18);
   font-weight: 550;
 }
 
@@ -164,7 +139,7 @@
 .shelf-nav-label {
   flex: none;
   opacity: 0;
-  font-size: clamp(15px, 1.36vw, 21px);
+  font-size: calc(clamp(15px, 1.36vw, 21px) * var(--ui-font-scale));
   font-weight: 610;
   white-space: nowrap;
   transform: translateX(-5px);
@@ -200,9 +175,143 @@
 
 .bookshelf-heading h1 {
   margin: 0;
-  font-size: clamp(35px, 3.35vw, 52px);
+  font-size: calc(clamp(35px, 3.35vw, 52px) * var(--ui-font-scale));
   font-weight: 750;
   line-height: 1.15;
+}
+
+.shelf-calendar {
+  container: shelf-calendar / inline-size;
+}
+
+.shelf-calendar .reading-calendar {
+  --calendar-gap: clamp(12px, 2cqi, 24px);
+  --calendar-padding: clamp(14px, 2.3cqi, 28px);
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  align-items: start;
+  gap: var(--calendar-gap);
+  min-width: 0;
+  padding: 0;
+  font-size: calc(clamp(14px, 1.6cqi, 18px) * var(--ui-font-scale));
+}
+
+.shelf-calendar .reading-calendar-month-panel,
+.shelf-calendar .reading-calendar-details,
+.shelf-calendar .reading-calendar-summary {
+  min-width: 0;
+  padding: var(--calendar-padding);
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  background: var(--shelf-sidebar-surface);
+}
+
+.shelf-calendar .reading-calendar-month > strong {
+  font-size: 1.15em;
+}
+
+.shelf-calendar .reading-calendar-month .icon-btn {
+  height: 36px;
+  min-width: 36px;
+}
+
+.shelf-calendar .reading-calendar-grid {
+  gap: 4px;
+}
+
+.shelf-calendar .reading-calendar-grid[aria-hidden='true'] {
+  margin-block: 12px 7px;
+  font-size: 0.85em;
+}
+
+.shelf-calendar .reading-calendar-day {
+  height: clamp(38px, 5cqi, 82px);
+  border-radius: 10px;
+  background: var(--bg-app);
+}
+
+.shelf-calendar .reading-calendar-day:hover {
+  background: var(--bg-hover);
+}
+
+.shelf-calendar .reading-calendar-day[aria-pressed='true'] {
+  background: var(--accent-soft);
+}
+
+.shelf-calendar .reading-calendar-day.has-records::after {
+  bottom: 6px;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 4px;
+  background: var(--accent);
+}
+
+.shelf-calendar .reading-calendar-side-panel {
+  display: grid;
+  gap: var(--calendar-gap);
+}
+
+.shelf-calendar .reading-calendar-details {
+  margin: 0;
+}
+
+.shelf-calendar h2 {
+  margin: 0 0 12px;
+  font-size: 1.05em;
+}
+
+.shelf-calendar .reading-calendar-total {
+  flex-wrap: wrap;
+  padding-inline: 0;
+  font-size: 0.9em;
+}
+
+.shelf-calendar .reader-dock-message {
+  margin: 12px 0 0;
+  padding-inline: 0;
+  font-size: 0.85em;
+}
+
+.shelf-calendar .reading-calendar-entries {
+  margin-top: 8px;
+}
+
+.shelf-calendar .reading-calendar-entries button {
+  min-height: 40px;
+  padding-inline: 8px;
+}
+
+.shelf-calendar .reading-calendar-entries button > small {
+  font-size: 0.8em;
+}
+
+.shelf-calendar .reading-calendar-summary dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.shelf-calendar .reading-calendar-summary dl > div {
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--bg-app);
+}
+
+.shelf-calendar .reading-calendar-summary dt {
+  color: var(--text-secondary);
+  font-size: 0.8em;
+}
+
+.shelf-calendar .reading-calendar-summary dd {
+  margin: 4px 0 0;
+  font-weight: 650;
+}
+
+@container shelf-calendar (max-width: 690px) {
+  .shelf-calendar .reading-calendar {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .bookshelf :focus-visible,
@@ -224,7 +333,7 @@
   padding: 0 clamp(14px, 1.45vw, 22px);
   border: 1px solid transparent;
   border-radius: 13px;
-  font-size: clamp(15px, 1.41vw, 22px);
+  font-size: calc(clamp(15px, 1.41vw, 22px) * var(--ui-font-scale));
   font-weight: 620;
   white-space: nowrap;
   transition: background-color 150ms ease, border-color 150ms ease;
@@ -234,7 +343,7 @@
   min-height: 39px;
   border-color: var(--border-subtle);
   background: var(--bg-paper);
-  font-size: 14px;
+  font-size: var(--ui-text-14);
 }
 
 .shelf-secondary:hover {
@@ -281,12 +390,12 @@
 .shelf-continue-label,
 .shelf-continue-action {
   color: var(--shelf-accent);
-  font-size: clamp(14px, 1.35vw, 21px);
+  font-size: calc(clamp(14px, 1.35vw, 21px) * var(--ui-font-scale));
   font-weight: 670;
 }
 
 .shelf-continue-title {
-  font-size: clamp(22px, 2.15vw, 33px);
+  font-size: calc(clamp(22px, 2.15vw, 33px) * var(--ui-font-scale));
   font-weight: 720;
   line-height: 1.18;
 }
@@ -296,7 +405,7 @@
   flex-wrap: wrap;
   gap: 4px 10px;
   color: var(--text-secondary);
-  font-size: clamp(13px, 1.3vw, 20px);
+  font-size: calc(clamp(13px, 1.3vw, 20px) * var(--ui-font-scale));
 }
 
 .shelf-continue-meta .shelf-reading-percent {
@@ -348,7 +457,7 @@
 
 .shelf-library-heading h2 {
   margin: 0;
-  font-size: clamp(25px, 2.45vw, 37px);
+  font-size: calc(clamp(25px, 2.45vw, 37px) * var(--ui-font-scale));
   font-weight: 730;
   line-height: 1.16;
 }
@@ -356,7 +465,7 @@
 .shelf-status {
   padding: 15px 0;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: var(--ui-text-14);
   animation: shelf-surface-in 160ms ease-out;
 }
 
@@ -368,8 +477,9 @@
 }
 
 .book-card {
-  --book-card-title-line: clamp(21px, 1.5vw, 25px);
-  --book-card-caption-line: clamp(17px, 1.28vw, 21px);
+  --book-card-title-line: calc(clamp(21px, 1.5vw, 25px) * var(--ui-font-scale));
+  --book-card-caption-line: calc(clamp(17px, 1.28vw, 21px) * var(--ui-font-scale));
+  --book-card-action-width: 30px;
   position: relative;
   min-width: 0;
 }
@@ -447,6 +557,13 @@
   background: linear-gradient(155deg, #7496be, #284e7a 70%);
 }
 
+.book-cover[data-format='epub'].is-placeholder {
+  --cover-wave: linear-gradient(135deg, #b96a45, #7d3f22);
+  padding-top: clamp(25px, 4.5vw, 68px);
+  color: #fdf3e7;
+  background: linear-gradient(155deg, #c98a5e, #8a4b2a 72%);
+}
+
 .book-cover[data-format='txt'].is-placeholder {
   --cover-wave: linear-gradient(145deg, #f9efe2, #f0ddc4);
   padding-top: clamp(25px, 4.5vw, 68px);
@@ -499,12 +616,13 @@
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
-  font-size: clamp(15px, 1.75vw, 26px);
+  font-size: calc(clamp(15px, 1.75vw, 26px) * var(--ui-font-scale));
   font-weight: 730;
   line-height: 1.24;
 }
 
 .book-cover[data-format='docx'] .book-cover-title,
+.book-cover[data-format='epub'] .book-cover-title,
 .book-cover[data-format='txt'] .book-cover-title {
   font-family: 'Noto Serif SC', SimSun, var(--font-serif);
 }
@@ -518,7 +636,7 @@
 }
 
 .shelf-continue .book-cover-title {
-  font-size: clamp(13px, 1.18vw, 18px);
+  font-size: calc(clamp(13px, 1.18vw, 18px) * var(--ui-font-scale));
 }
 
 .shelf-book-name {
@@ -530,17 +648,18 @@
 
 .book-card-details {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   margin-top: 9px;
   padding-left: 2px;
 }
 
 .book-card-title {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 5px;
-  padding-right: 32px;
-  font-size: clamp(14px, 1.23vw, 19px);
+  padding-inline-end: calc(var(--book-card-action-width) + 4px);
+  font-size: calc(clamp(14px, 1.23vw, 19px) * var(--ui-font-scale));
   font-weight: 700;
   line-height: var(--book-card-title-line);
 }
@@ -553,7 +672,7 @@
 .book-card-format,
 .book-card-progress {
   color: var(--text-secondary);
-  font-size: clamp(12px, 1.16vw, 17px);
+  font-size: calc(clamp(12px, 1.16vw, 17px) * var(--ui-font-scale));
   line-height: var(--book-card-caption-line);
 }
 
@@ -572,7 +691,7 @@
 
 .book-card-actions {
   position: absolute;
-  right: 0;
+  inset-inline-end: 0;
   bottom: calc(2 * var(--book-card-caption-line) + 4px);
 }
 
@@ -582,7 +701,7 @@
 
 .book-actions-trigger {
   display: grid;
-  width: 30px;
+  width: var(--book-card-action-width);
   height: var(--book-card-title-line);
   place-items: center;
   padding: 0;
@@ -616,7 +735,7 @@
   gap: 8px;
   padding: 0 8px;
   border-radius: 7px;
-  font-size: 13px;
+  font-size: var(--ui-text-13);
   white-space: nowrap;
 }
 
@@ -665,13 +784,13 @@
 
 .shelf-rename-dialog h2 {
   margin: 0 0 16px;
-  font-size: 18px;
+  font-size: var(--ui-text-18);
 }
 
 .shelf-rename-dialog label {
   display: block;
   margin-bottom: 6px;
-  font-size: 13px;
+  font-size: var(--ui-text-13);
 }
 
 .shelf-rename-dialog input {
@@ -687,7 +806,7 @@
 .shelf-rename-dialog p {
   margin: 6px 0 0;
   color: var(--danger);
-  font-size: 13px;
+  font-size: var(--ui-text-13);
 }
 
 .shelf-rename-actions {
@@ -724,13 +843,13 @@
 
 .shelf-empty h2 {
   margin: 19px 0 8px;
-  font-size: 23px;
+  font-size: var(--ui-text-23);
 }
 
 .shelf-empty p {
   margin: 0 0 22px;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: var(--ui-text-14);
   line-height: 1.5;
 }
 

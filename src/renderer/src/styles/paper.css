@@ -215,7 +215,7 @@
 
 /* Compact markdown inside popovers, drawers, and chat */
 .prose-compact {
-  font-size: 13.5px;
+  font-size: var(--ui-text-13-5);
   line-height: 1.65;
   color: var(--text-primary);
   word-break: break-word;
@@ -245,7 +245,7 @@
   border-radius: 6px;
   background: var(--bg-muted);
   overflow-x: auto;
-  font-size: 12px;
+  font-size: var(--ui-text-12);
 }
 
 .prose-compact code {

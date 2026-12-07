@@ -63,7 +63,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
             placeholder="搜索文档…"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            style={{ padding: '6px 9px', fontSize: 12.5 }}
+            style={{ padding: '6px 9px', fontSize: 'var(--ui-text-12-5)' }}
           />
           <button className="btn-primary btn-sm" onClick={onImport} style={{ flexShrink: 0 }}>
             <Upload size={13} />
@@ -96,7 +96,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
         </div>
 
         {filteredDocs.length === 0 ? (
-          <div style={{ color: 'var(--text-muted)', fontSize: 12.5, padding: 12 }}>
+          <div style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-12-5)', padding: 12 }}>
             {docScope === 'recent'
               ? '暂无最近阅读记录'
               : docScope === 'favorites'
@@ -129,7 +129,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                         display: 'flex',
                         alignItems: 'center',
                         gap: 6,
-                        fontSize: 13,
+                        fontSize: 'var(--ui-text-13)',
                         fontWeight: isActive ? 600 : 500
                       }}
                     >
@@ -150,7 +150,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                         alignItems: 'center',
                         gap: 8,
                         marginTop: 4,
-                        fontSize: 11,
+                        fontSize: 'var(--ui-text-11)',
                         color: 'var(--text-muted)'
                       }}
                     >

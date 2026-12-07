@@ -20,8 +20,8 @@ async function importTypeScript(relativePath) {
   return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 }
 
-test('Unsaved model providers never inherit another provider credential', async () => {
-  const server = await createServer({
+function createSettingsTestServer() {
+  return createServer({
     configFile: false,
     plugins: [{
       name: 'test-electron-safe-storage',
@@ -37,6 +37,10 @@ test('Unsaved model providers never inherit another provider credential', async 
     optimizeDeps: { noDiscovery: true },
     server: { middlewareMode: true, hmr: false, watch: null }
   })
+}
+
+test('Unsaved model providers never inherit another provider credential', async () => {
+  const server = await createSettingsTestServer()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-provider-'))
   const originalFetch = globalThis.fetch
   const requests = []
@@ -737,7 +741,7 @@ test('Bookshelf delete (#14), flow highlight persistence across scroll saves (#1
   const rightDrawerSrc = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
   const settingsModalSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
   const llmSrc = fs.readFileSync(path.resolve('src/main/llm.ts'), 'utf8')
-  assert.ok(rightDrawerSrc.includes('tutor-provider-select') && rightDrawerSrc.includes('onSwitchProvider'))
+  assert.ok(rightDrawerSrc.includes('value={activeProviderId}') && rightDrawerSrc.includes('onChange={onSwitchProvider}'))
   assert.ok(settingsModalSrc.includes('modelProviders') && settingsModalSrc.includes('activeProviderId'))
   assert.ok(llmSrc.includes('getRuntimeConfig(override?.providerId)'))
 })
@@ -816,7 +820,11 @@ test('PDF horizontal pan (#22), /models fetch (#19), and active capture box (#18
   const flowReaderSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
   const appSrc = fs.readFileSync(path.resolve('src/renderer/src/App.tsx'), 'utf8')
   assert.ok(pdfReaderSrc.includes('pdf-active-capture') && pdfReaderSrc.includes('activeCaptureRects'))
+  assert.match(pdfReaderSrc, /captureAnchor:\s*\{[\s\S]*?element:\s*shell[\s\S]*?normalized:\s*true/)
   assert.ok(flowReaderSrc.includes('flowCaptureBox') && flowReaderSrc.includes('flow-active-capture'))
+  assert.match(flowReaderSrc, /captureAnchor:\s*\{\s*element:\s*stage,\s*rect:\s*flowCaptureBox\s*\}/)
+  const selectionPopoverSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
+  assert.ok(selectionPopoverSrc.includes('getVisibleCaptureRect') && selectionPopoverSrc.includes('stage.addEventListener(\'scroll\''))
   assert.ok(appSrc.includes('activeCapture={') && appSrc.includes('activeCaptureBox={'))
 })
 
@@ -1178,6 +1186,50 @@ test('macOS port preserves its assets, entitlements, and both architecture build
   assert.ok(settingsModalSrc.includes("platform === 'darwin'"))
   assert.ok(globalCss.includes('.app-shell.is-mac:not(.is-fullscreen) .topbar'))
   assert.ok(bookshelfCss.includes('.app-shell.is-mac.is-bookshelf:not(.is-fullscreen) .topbar'))
+
+  const afterPackSrc = fs.readFileSync(path.resolve('scripts/after-pack.mjs'), 'utf8')
+  for (const token of [
+    "context.electronPlatformName === 'darwin'",
+    'codesign',
+    "'--force'",
+    "'--deep'",
+    "'--sign'",
+    "'-'",
+    "'--verify'",
+    '--entitlements',
+    'entitlements.mac.plist'
+  ]) {
+    assert.ok(afterPackSrc.includes(token), `scripts/after-pack.mjs missing ad-hoc signing token: ${token}`)
+  }
+
+  const buildWorkflow = fs.readFileSync(path.resolve('.github/workflows/build.yml'), 'utf8')
+  assert.ok(
+    buildWorkflow.includes('codesign --verify --deep --strict'),
+    '.github/workflows/build.yml should verify macOS signatures with codesign --verify --deep --strict'
+  )
+
+  const pngSize = (file) => {
+    const buf = fs.readFileSync(path.resolve(file))
+    assert.equal(buf.subarray(1, 4).toString('ascii'), 'PNG', `${file} must be a PNG`)
+    assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR', `${file} must have an IHDR chunk`)
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
+  }
+  assert.deepEqual(pngSize('resources/dmg-background.png'), { width: 640, height: 420 })
+  assert.deepEqual(pngSize('resources/dmg-background@2x.png'), { width: 1280, height: 840 })
+
+  for (const token of ['background: resources/dmg-background.png', 'iconSize: 80', 'width: 640', 'height: 420']) {
+    assert.ok(builderYml.includes(token), `electron-builder.yml missing dmg token: ${token}`)
+  }
+  assert.ok(
+    buildWorkflow.includes('! grep -a -q "bybiplist"'),
+    '.github/workflows/build.yml should assert macOS DMG .DS_Store contains no bybiplist1.0 corruption'
+  )
+  const ebVer = String(pkgJson.devDependencies?.['electron-builder'] ?? '').replace(/^[~^]/, '')
+  const [ebMajor, ebMinor] = ebVer.split('.').map((n) => Number.parseInt(n, 10))
+  assert.ok(
+    ebMajor > 26 || (ebMajor === 26 && ebMinor >= 5),
+    `electron-builder must be >= 26.5.0 for macOS 26.2+ DMG background support (found ${ebVer})`
+  )
 })
 
 test('CI names daily packages with the commit hash and release packages with the version', async () => {
@@ -1651,12 +1703,16 @@ test('Settings modal and shared appearance controls align with desktop UI font s
 
   assert.ok(settingsSrc.includes('settings-modal') && settingsSrc.includes('settings-modal-title'))
   assert.ok(!/fontSize:\s*1[012](?:\.\d+)?/.test(settingsSrc), 'SettingsModal should avoid hardcoded small inline font sizes')
-  assert.match(globalCss, /\.settings-tab-btn\s*\{[^}]*font-size:\s*14px/)
-  assert.match(globalCss, /\.settings-modal\s+\.form-input[\s\S]*?font-size:\s*14px/)
-  assert.match(globalCss, /\.form-label\s*\{[^}]*font-size:\s*13\.5px/)
-  assert.match(globalCss, /\.preset-chip\s*\{[^}]*font-size:\s*13px/)
-  assert.match(globalCss, /\.font-tile-name\s*\{[^}]*font-size:\s*12\.5px/)
-  assert.match(globalCss, /\.paper-swatch\s*\{[^}]*font-size:\s*12\.5px/)
+  const tokens = fs.readFileSync(path.resolve('src/renderer/src/styles/tokens.css'), 'utf8')
+  for (const [selector, px] of [
+    ['.settings-tab-btn', 14], ['.settings-modal .form-textarea', 14], ['.form-label', 13.5],
+    ['.preset-chip', 13], ['.font-tile-name', 12.5], ['.paper-swatch', 12.5]
+  ]) {
+    const token = `--ui-text-${String(px).replace('.', '-')}`
+    const declaration = globalCss.split(`${selector} {`)[1]?.split('}')[0]
+    assert.ok(declaration?.includes(`font-size: var(${token})`), `${selector} should scale from ${px}px`)
+    assert.ok(tokens.includes(`${token}: calc(${px}px * var(--ui-font-scale))`))
+  }
 })
 
 // Replay is tested at the actual HTTP boundary, not just the prompt builder.
@@ -2122,6 +2178,26 @@ test('In-document search engine finds matches across flow blocks and PDF pages (
   assert.ok(appSrc.includes("key === 'f'") && appSrc.includes('FindBar'))
 })
 
+test('UI font scale persists independently of reader layout, including legacy settings (#66)', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-type-scale-'))
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const file = path.join(root, 'settings.json')
+    fs.writeFileSync(file, JSON.stringify({ fontSize: 19, paperWidth: 800, pdfFitWidth: true }))
+    const store = new SettingsStore(file)
+    assert.equal(store.getPublicSettings().uiFontScale, 100)
+    for (const [input, expected] of [[0, 50], [50, 50], [137, 137], [200, 200], [201, 200], [NaN, 100]]) {
+      store.saveSettings({ uiFontScale: input })
+      const { uiFontScale, fontSize, paperWidth, pdfFitWidth } = new SettingsStore(file).getPublicSettings()
+      assert.deepEqual([uiFontScale, fontSize, paperWidth, pdfFitWidth], [expected, 19, 800, true])
+    }
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('Independent vision model routes image requests without disturbing text models (#43)', async () => {
   const server = await createServer({
     configFile: false,
@@ -2185,6 +2261,83 @@ test('Independent vision model routes image requests without disturbing text mod
   }
 })
 
+function releasePageResponse(url, init) {
+  return Object.defineProperty(new Response(null, init), 'url', { value: url })
+}
+
+test('Update checker reads the release page before requesting optional tag-specific details (#57)', async (t) => {
+  const { buildUpdateManifest, packageNames, verifyReleaseInventory } = await import('../scripts/ci-packages.mjs')
+  const server = await createServer({
+    configFile: false, optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  try {
+    const { checkLatestRelease } = await server.ssrLoadModule('/src/main/updater.ts')
+    const version = '1.2.3', tag = `v${version}`, repo = 'yelle233/MoonBeam'
+    const base = `https://github.com/${repo}/releases`
+    const installers = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+      .flatMap(target => packageNames(target, version))
+      .map(name => ({ name, size: 123, state: 'uploaded' }))
+    const release = { tagName: tag, name: 'MoonBeam 1.2.3', body: '修复阅读进度', assets: installers }
+    const manifest = buildUpdateManifest(release, version, repo)
+    const uploaded = [...installers, { name: 'latest.json', size: 1024, state: 'uploaded' }]
+    assert.deepEqual(buildUpdateManifest({ ...release, assets: uploaded }, version, repo), manifest, 'draft retry excludes the manifest itself')
+    assert.throws(() => buildUpdateManifest({ ...release, assets: installers.slice(1) }, version, repo), /Missing:/)
+    assert.throws(() => verifyReleaseInventory(installers, version, tag, { withManifest: true }), /Missing: latest.json/)
+    verifyReleaseInventory(uploaded, version, tag, { withManifest: true })
+
+    const tagUrl = `${base}/tag/${tag}`
+    const check = async (options = {}, manifestResponse, page = releasePageResponse(tagUrl)) => {
+      const requests = []
+      const result = await checkLatestRelease({
+        currentVersion: '1.0.5', ...options,
+        fetchImpl: async (url, init) => {
+          requests.push([init.method, url])
+          return requests.length === 1 ? page : manifestResponse
+        }
+      })
+      const expected = [['HEAD', `${base}/latest`]]
+      if (manifestResponse) expected.push(['GET', `${base}/download/${tag}/latest.json`])
+      assert.deepEqual(requests, expected)
+      return result
+    }
+    for (const [platform, arch, suffix] of [
+      ['win32', 'x64', 'windows-x64.exe'], ['darwin', 'arm64', 'macos-arm64.dmg'],
+      ['darwin', 'x64', 'macos-x64.dmg'], ['linux', 'x64', 'linux-amd64.deb']
+    ]) {
+      const res = await check({ platform, arch }, Response.json(manifest))
+      assert.equal(res.status, 'update-available')
+      assert.equal(res.latestVersion, version)
+      assert.equal(res.releaseNotes, release.body)
+      assert.equal(res.releaseName, release.name)
+      assert.equal(res.htmlUrl, `${base}/tag/${tag}`)
+      assert.equal(res.asset?.url, `${base}/download/${tag}/MoonBeam-${version}-${suffix}`)
+    }
+    for (const currentVersion of [version, '2.0.0']) {
+      assert.equal((await check({ currentVersion })).status, 'up-to-date')
+    }
+    for (const optional of [
+      new Response(null, { status: 404 }), new Response('Not JSON'),
+      Response.json({ ...manifest, tag_name: 'v9.0.0' })
+    ]) {
+      const res = await check({}, optional)
+      assert.equal(res.status, 'update-available')
+      assert.equal(res.latestVersion, version)
+      assert.equal(res.htmlUrl, tagUrl)
+      assert.equal(res.asset, undefined)
+    }
+    assert.equal((await check({}, undefined, releasePageResponse('https://github.com/login'))).status, 'error')
+    const denied = await check({}, undefined, releasePageResponse(tagUrl, { status: 403 }))
+    assert.match(denied.error, /被拒绝.*403/)
+    const now = Date.UTC(2026, 11, 5, 12)
+    t.mock.method(Date, 'now', () => now)
+    const limited = await check({}, undefined, releasePageResponse(tagUrl, { status: 429, headers: { 'Retry-After': '60' } }))
+    assert.ok(limited.error.includes(new Date(now + 60_000).toLocaleString('zh-CN', { hour12: false })))
+  } finally {
+    await server.close()
+  }
+})
+
 test('Update checker compares semver, selects platform assets, and contributors metadata exist (#39, #51)', async () => {
   const server = await createServer({
     configFile: false,
@@ -2209,22 +2362,6 @@ test('Update checker compares semver, selects platform assets, and contributors 
     assert.equal(selectPlatformReleaseAsset(sampleAssets, 'darwin', 'arm64')?.name, 'MoonBeam-1.0.5-macos-arm64.dmg')
     assert.equal(selectPlatformReleaseAsset(sampleAssets, 'darwin', 'x64')?.name, 'MoonBeam-1.0.5-macos-x64.dmg')
     assert.equal(selectPlatformReleaseAsset(sampleAssets, 'linux', 'x64')?.name, 'MoonBeam-1.0.5-linux-amd64.deb')
-
-    const updateRes = await checkLatestRelease({
-      currentVersion: '1.0.4',
-      platform: 'win32',
-      arch: 'x64',
-      fetchImpl: async () => new Response(JSON.stringify({
-        tag_name: 'v1.0.5',
-        name: 'v1.0.5',
-        body: 'Release notes',
-        html_url: 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.5',
-        assets: sampleAssets
-      }), { status: 200 })
-    })
-    assert.equal(updateRes.status, 'update-available')
-    assert.equal(updateRes.latestVersion, '1.0.5')
-    assert.equal(updateRes.asset?.name, 'MoonBeam-1.0.5-windows-x64.exe')
 
     const offlineRes = await checkLatestRelease({
       currentVersion: '1.0.4',
@@ -2262,7 +2399,7 @@ test('Update checker compares semver, selects platform assets, and contributors 
 })
 
 test('Cross-platform plugin validation, lifecycle, permissions, and official example (#52)', async () => {
-  const { validatePluginManifest } = await importTypeScript('../src/shared/plugins.ts')
+  const { validatePluginManifest, getPluginClassification } = await importTypeScript('../src/shared/plugins.ts')
   const server = await createServer({
     configFile: false,
     plugins: [{
@@ -2287,6 +2424,15 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
   const exampleManifest = JSON.parse(fs.readFileSync(exampleManifestPath, 'utf8'))
   const validatedExample = validatePluginManifest(exampleManifest)
   assert.equal(validatedExample.ok, true)
+  assert.equal(validatePluginManifest({ ...exampleManifest, cover: '../cover.webp' }).ok, false)
+  assert.equal(validatePluginManifest({ ...exampleManifest, cover: 'cover.svg' }).ok, false)
+  assert.deepEqual(getPluginClassification({ tags: ['小游戏'], isDesktopOnly: true }), {
+    categories: ['entertainment'], platforms: ['windows', 'macos', 'linux']
+  })
+  assert.deepEqual(getPluginClassification({ categories: ['appearance'], platforms: ['android'], tags: ['小游戏'] }), {
+    categories: ['appearance'], platforms: ['android']
+  })
+  assert.deepEqual(getPluginClassification({ tags: ['跨端通用'] }).platforms, [])
 
   assert.ok(fs.existsSync(path.resolve('docs/plugins/SDK_REFERENCE.md')))
   assert.ok(fs.existsSync(path.resolve('docs/plugins/TUTORIAL.md')))
@@ -2296,13 +2442,39 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
   try {
     const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
     let safeMode = false
-    const mockSettings = { getPublicSettings: () => ({ pluginSafeMode: safeMode, pluginRegistryUrl: '' }) }
+    let pluginRegistryUrl = ''
+    const mockSettings = { getPublicSettings: () => ({ pluginSafeMode: safeMode, pluginRegistryUrl }) }
     const mockLlm = { streamChat: async () => {} }
     const manager = new PluginManager(tempPluginsDir, mockSettings, mockLlm)
 
     const installed = manager.installFromLocalDir(path.resolve('examples/reading-companion-plugin'), 'local')
     assert.equal(installed.manifest.id, 'moonbeam-reading-companion')
     assert.equal(manager.listInstalled().length, 1)
+    assert.equal(installed.manifest.cover, 'cover.webp')
+    assert.match(await manager.readPluginCover(installed.manifest.id, false), /^data:image\/webp;base64,/)
+    assert.match(await manager.readPluginCover(installed.manifest.id, true), /^data:image\/webp;base64,/)
+    assert.equal(await manager.readPluginCover('missing-plugin', true), null)
+
+    pluginRegistryUrl = 'https://registry.example.test/plugins.json'
+    const manifestUrl = 'https://raw.githubusercontent.com/author/plugin/main/manifest.json'
+    const catalogPlugin = { ...exampleManifest, id: 'catalog-fixture', manifestUrl }
+    const catalog = await manager.fetchMarketplaceIndex(async (url) => {
+      if (url === pluginRegistryUrl) {
+        const { categories, platforms, cover, ...legacyEntry } = catalogPlugin
+        return Response.json({ plugins: [legacyEntry] })
+      }
+      assert.equal(url, manifestUrl)
+      return Response.json({ ...catalogPlugin, categories: ['appearance'], platforms: ['android'] })
+    })
+    assert.deepEqual(getPluginClassification(catalog.entries[0]), { categories: ['appearance'], platforms: ['android'] })
+    const webp = fs.readFileSync(path.resolve('examples/reading-companion-plugin/cover.webp'))
+    const fetchedCover = await manager.readPluginCover(catalogPlugin.id, true, async (url, init) => {
+      assert.equal(url, 'https://raw.githubusercontent.com/author/plugin/main/cover.webp')
+      assert.equal(init.redirect, 'error')
+      return new Response(webp)
+    })
+    assert.equal(fetchedCover, `data:image/webp;base64,${webp.toString('base64')}`)
+    pluginRegistryUrl = ''
 
     const bundle = manager.readBundle('moonbeam-reading-companion')
     assert.ok(bundle && bundle.mainCode.includes('registerPopoverAction'))
@@ -2485,7 +2657,9 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
     assert.ok(settingsSrc.includes('checkPluginUpdates') && settingsSrc.includes('openExternal'))
     const marketModalSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PluginMarketplaceModal.tsx'), 'utf8')
     assert.ok(marketModalSrc.includes('installGithubPlugin') && marketModalSrc.includes('MoonBeam-Plugins'))
-    assert.ok(marketModalSrc.includes('PAGE_SIZE') && marketModalSrc.includes('createPortal'))
+    const pluginDialogSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PluginDialog.tsx'), 'utf8')
+    assert.ok(marketModalSrc.includes('PAGE_SIZE') && marketModalSrc.includes('PluginDialog'))
+    assert.ok(settingsSrc.includes('<PluginDialog') && pluginDialogSrc.includes('showModal()'))
     assert.ok(marketModalSrc.includes('openExternal') && marketModalSrc.includes('checkPluginUpdates'))
   } finally {
     await server.close()
@@ -2857,8 +3031,739 @@ test('Plugin semver comparison, homepage resolution, dual-source update checking
       assert.ok(html.includes('已安装'), 'plugins tab should render installed-plugins management view')
       assert.ok(html.includes('浏览社区市场'))
     }
+
+    // 6. Regression fixes (#1-#5): ./ asset paths, setEnabled coverUrl & order preservation,
+    //    transient cover failure retry, bundledExampleId undefined guard, deferred save & uninstall reset
+    {
+      const { validatePluginManifest } = await importTypeScript('../src/shared/plugins.ts')
+      const dotPrefixed = validatePluginManifest({
+        id: 'dot-asset-plugin',
+        name: 'Dot Asset Plugin',
+        version: '1.0.0',
+        description: 'desc',
+        author: 'author',
+        main: './main.js',
+        styles: './styles.css',
+        cover: './cover.webp',
+        permissions: ['ui:popover']
+      })
+      assert.equal(dotPrefixed.ok, true)
+      if (dotPrefixed.ok) {
+        assert.equal(dotPrefixed.manifest.main, 'main.js')
+        assert.equal(dotPrefixed.manifest.styles, 'styles.css')
+        assert.equal(dotPrefixed.manifest.cover, 'cover.webp')
+      }
+      assert.equal(validatePluginManifest({
+        id: 'bad-dot-plugin',
+        name: 'Bad',
+        version: '1.0.0',
+        description: 'desc',
+        author: 'author',
+        main: './',
+        permissions: []
+      }).ok, false)
+      assert.equal(validatePluginManifest({
+        id: 'bad-traversal-plugin',
+        name: 'Bad',
+        version: '1.0.0',
+        description: 'desc',
+        author: 'author',
+        main: '../evil.js',
+        permissions: []
+      }).ok, false)
+
+      const regManager = new PluginManager(
+        path.join(tempPluginsDir, 'm-reg'),
+        { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) },
+        mockLlm
+      )
+      const coverUrlA = 'https://raw.githubusercontent.com/octo/plugin-a/main/cover.png'
+      regManager.installFromZipBuffer(buildPluginZip('plugin-a', '1.0.0'), 'marketplace', {
+        repo: 'octo/plugin-a',
+        coverUrl: coverUrlA
+      })
+      await new Promise((r) => setTimeout(r, 15))
+      regManager.installFromZipBuffer(buildPluginZip('plugin-b', '1.0.0'), 'marketplace', {
+        repo: 'octo/plugin-b',
+        coverUrl: 'https://raw.githubusercontent.com/octo/plugin-b/main/cover.png'
+      })
+      const beforeOrder = regManager.listInstalled().map((p) => p.manifest.id)
+      const beforeAUpdatedAt = regManager.listInstalled().find((p) => p.manifest.id === 'plugin-a')?.updatedAt
+      const afterToggle = regManager.setEnabled('plugin-a', false)
+      assert.deepEqual(afterToggle.map((p) => p.manifest.id), beforeOrder, 'setEnabled must preserve list order')
+      const toggledA = afterToggle.find((p) => p.manifest.id === 'plugin-a')
+      assert.equal(toggledA?.coverUrl, coverUrlA, 'setEnabled must preserve coverUrl')
+      assert.equal(toggledA?.updatedAt, beforeAUpdatedAt, 'setEnabled must not bump updatedAt')
+
+      const validPng = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13])
+      let coverAttempts = 0
+      const retryFetch = async () => {
+        coverAttempts += 1
+        return coverAttempts === 1
+          ? new Response('unavailable', { status: 503 })
+          : new Response(validPng, { status: 200 })
+      }
+      assert.equal(await regManager.readPluginCover('plugin-a', false, retryFetch), null)
+      const retriedCover = await regManager.readPluginCover('plugin-a', false, retryFetch)
+      assert.match(retriedCover ?? '', /^data:image\/png;base64,/)
+      assert.equal(coverAttempts, 2)
+
+      // undefined bundledExampleId must never short-circuit to a bundled example
+      await assert.rejects(
+        () => regManager.installFromMarketplace({
+          id: 'non-bundled-plugin',
+          name: 'Non Bundled',
+          version: '1.0.0',
+          description: '',
+          author: 'octo',
+          permissions: []
+        }),
+        /缺少有效的 zipUrl/
+      )
+
+      const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+      assert.ok(settingsSrc.includes('pluginEnabledDraft') && settingsSrc.includes('hasPluginToggleChanges'))
+      const marketSrc = fs.readFileSync(path.resolve('src/renderer/src/components/PluginMarketplaceModal.tsx'), 'utf8')
+      assert.ok(marketSrc.includes('setConfirmUninstallId(null)') && marketSrc.includes('[clampedPage, open]'))
+    }
   } finally {
     await server.close()
     fs.rmSync(tempPluginsDir, { recursive: true, force: true })
   }
+})
+
+test('Main-process systemFetch routes remote requests through Electron net (system proxy), tracks HEAD redirect URLs, and bypasses loopback', async () => {
+  const { setElectronNet, systemFetch } = await importTypeScript('../src/main/netFetch.ts')
+
+  const originalFetch = globalThis.fetch
+  let globalFetchCalls = 0
+  globalThis.fetch = async () => {
+    globalFetchCalls += 1
+    return new Response('{}', { status: 200 })
+  }
+
+  const createMockNet = () => {
+    const netFetchCalls = []
+    const requestCalls = []
+    const mockNet = {
+      fetch: async (input, init) => {
+        netFetchCalls.push({ input, init })
+        return new Response('proxied', { status: 200 })
+      },
+      request: (options) => {
+        const listeners = {}
+        const emit = (event, ...args) => {
+          for (const listener of listeners[event] ?? []) listener(...args)
+        }
+        const reqRecord = { options, headers: {}, followedRedirects: 0, aborted: false, ended: false }
+        requestCalls.push(reqRecord)
+        const req = {
+          setHeader(name, value) { reqRecord.headers[name] = value },
+          on(event, listener) { (listeners[event] ??= []).push(listener); return req },
+          followRedirect() {
+            reqRecord.followedRedirects += 1
+            queueMicrotask(() => {
+              const resListeners = {}
+              const res = {
+                statusCode: 200,
+                headers: { 'content-type': 'application/json', 'x-multi': ['a', 'b'] },
+                on(event, listener) { (resListeners[event] ??= []).push(listener); return res }
+              }
+              emit('response', res)
+              queueMicrotask(() => {
+                for (const listener of resListeners.end ?? []) listener()
+              })
+            })
+          },
+          abort() {
+            reqRecord.aborted = true
+            emit('abort')
+          },
+          end() {
+            reqRecord.ended = true
+            if (!reqRecord.noRedirect) {
+              queueMicrotask(() =>
+                emit('redirect', 302, 'HEAD', 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.6')
+              )
+            }
+          }
+        }
+        req._record = reqRecord
+        req._emit = emit
+        return req
+      }
+    }
+    return { mockNet, netFetchCalls, requestCalls }
+  }
+
+  try {
+    // 1. With no Electron net registered, everything falls back to globalThis.fetch
+    setElectronNet(null)
+    globalFetchCalls = 0
+    const fallbackResp = await systemFetch('https://example.com/remote')
+    assert.equal(fallbackResp.status, 200)
+    assert.equal(globalFetchCalls, 1)
+
+    const { mockNet, netFetchCalls, requestCalls } = createMockNet()
+    setElectronNet(mockNet)
+
+    // 2. Remote GET/POST route through Electron net with bypassCustomProtocolHandlers
+    globalFetchCalls = 0
+    await systemFetch('https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json')
+    assert.equal(netFetchCalls.length, 1)
+    assert.equal(netFetchCalls[0].init?.bypassCustomProtocolHandlers, true)
+    assert.equal(globalFetchCalls, 0)
+
+    await systemFetch('https://api.github.com/repos/yelle233/MoonBeam/releases/latest', { method: 'POST' })
+    assert.equal(netFetchCalls.length, 2)
+    assert.equal(netFetchCalls[1].init?.bypassCustomProtocolHandlers, true)
+    assert.equal(globalFetchCalls, 0)
+
+    // 3. Loopback URLs bypass Electron net entirely
+    for (const loopback of [
+      'http://localhost:11434/v1/models',
+      'http://127.0.0.1:1234/v1/chat/completions',
+      'http://[::1]:8080/search',
+      'http://ollama.localhost:11434/v1/models'
+    ]) {
+      const before = netFetchCalls.length
+      const globalBefore = globalFetchCalls
+      await systemFetch(loopback)
+      assert.equal(netFetchCalls.length, before, `${loopback} must not use Electron net`)
+      assert.equal(globalFetchCalls, globalBefore + 1, `${loopback} must use globalThis.fetch`)
+    }
+
+    // 4. HEAD requests use net.request, follow redirects synchronously, track final URL
+    const headResp = await systemFetch('https://github.com/yelle233/MoonBeam/releases/latest', { method: 'HEAD' })
+    assert.equal(requestCalls.length, 1)
+    assert.equal(requestCalls[0].options.method, 'HEAD')
+    assert.equal(requestCalls[0].options.redirect, 'manual')
+    assert.equal(requestCalls[0].followedRedirects, 1)
+    assert.equal(requestCalls[0].ended, true)
+    assert.equal(headResp.status, 200)
+    assert.equal(headResp.url, 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.6')
+    assert.equal(headResp.headers.get('content-type'), 'application/json')
+    assert.ok(netFetchCalls.every((c) => c.init?.method !== 'HEAD'), 'HEAD must not go through net.fetch')
+
+    // 5. AbortSignal aborts in-flight HEAD via req.abort() and rejects cleanly
+    const { mockNet: mockNet2, requestCalls: requestCalls2 } = createMockNet()
+    setElectronNet(mockNet2)
+    // Override: make request never redirect or respond
+    const origRequest = mockNet2.request
+    mockNet2.request = (options) => {
+      const req = origRequest(options)
+      req._record.noRedirect = true
+      return req
+    }
+    const controller = new AbortController()
+    const pending = systemFetch('https://github.com/yelle233/MoonBeam/releases/latest', {
+      method: 'HEAD',
+      signal: controller.signal
+    })
+    controller.abort()
+    await assert.rejects(pending, (err) => err?.name === 'AbortError' || /abort/i.test(err?.message ?? ''))
+    assert.equal(requestCalls2[0].aborted, true)
+  } finally {
+    setElectronNet(null)
+    globalThis.fetch = originalFetch
+  }
+
+  const indexSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8')
+  assert.ok(indexSrc.includes('setElectronNet(net)'), 'src/main/index.ts should register Electron net')
+  for (const file of ['src/main/pluginManager.ts', 'src/main/updater.ts', 'src/main/llm.ts', 'src/main/search.ts']) {
+    const src = fs.readFileSync(path.resolve(file), 'utf8')
+    assert.ok(src.includes('systemFetch'), `${file} should import/use systemFetch`)
+    assert.ok(!src.includes('await fetch('), `${file} should have zero bare await fetch( calls`)
+  }
+})
+
+test('#69 startup update check has no multi-hour cooldown and stays silent on errors', () => {
+  const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
+  assert.ok(!ipcSrc.includes('UPDATE_COOLDOWN_MS'), 'ipc.ts should not suppress startup checks for 6 hours (#69)')
+  const checkHandler = ipcSrc.match(/app:check-updates[\s\S]*?\n  \}\)/)?.[0] ?? ''
+  assert.ok(checkHandler.includes('autoCheckUpdates'), 'startup check should respect autoCheckUpdates setting')
+  assert.ok(!checkHandler.includes('lastUpdateCheckAt <'), 'startup check should not compare lastUpdateCheckAt cooldown')
+
+  const appSrc = fs.readFileSync(path.resolve('src/renderer/src/App.tsx'), 'utf8')
+  assert.ok(appSrc.includes("res.status !== 'error'"), 'App.tsx startup check must ignore error responses silently (#69)')
+  assert.ok(appSrc.includes('}, 3000)'), 'App.tsx startup check should be delayed so rendering is never blocked')
+  const topBarSrc = fs.readFileSync(path.resolve('src/renderer/src/components/TopBar.tsx'), 'utf8')
+  assert.ok(topBarSrc.includes('update-pill-btn'), 'TopBar should render the update pill button')
+  assert.ok(
+    topBarSrc.includes('availableUpdateVersion && onOpenUpdateNotice'),
+    'update pill should render only when availableUpdateVersion is non-null'
+  )
+  assert.ok(
+    appSrc.includes("setSettingsInitialTab('about')") && appSrc.includes('onOpenUpdateNotice'),
+    'clicking the update pill should open SettingsModal on the about tab'
+  )
+})
+
+test('#70 release notes render as Markdown in about tab', () => {
+  const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+  assert.ok(settingsSrc.includes("import { MarkdownView } from './MarkdownView'"), 'SettingsModal should import MarkdownView (#70)')
+  assert.ok(settingsSrc.includes('about-release-notes'), 'SettingsModal should use the about-release-notes container (#70)')
+  assert.ok(settingsSrc.includes('<MarkdownView content={updateResult.releaseNotes}'), 'release notes must render via MarkdownView (#70)')
+  assert.ok(!/<pre[\s\S]{0,400}updateResult\.releaseNotes/.test(settingsSrc), 'release notes must not render inside a raw <pre> (#70)')
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  assert.ok(css.includes('.about-release-notes h1'), 'global.css should style release-notes markdown typography (#70)')
+})
+
+test('#71 zoom anchor math pins the exact viewport pixel in PDF and flow readers', async () => {
+  const { computePdfZoomAnchor, computePdfZoomScroll, computeFlowZoomAnchor, computeFlowZoomScroll } =
+    await importTypeScript('../src/renderer/src/engine/zoomAnchor.ts')
+
+  // --- PDF, viewport center, zoom in ---
+  const stageRect = { left: 0, top: 0, width: 800, height: 600 }
+  const oldPages = [
+    { pageNumber: 2, rect: { left: 100, top: -1200, width: 600, height: 800 } },
+    { pageNumber: 3, rect: { left: 100, top: -400, width: 600, height: 800 } },
+    { pageNumber: 4, rect: { left: 100, top: 400, width: 600, height: 800 } }
+  ]
+  const centerAnchor = computePdfZoomAnchor(stageRect, oldPages, null)
+  assert.equal(centerAnchor.pageNumber, 3)
+  assert.equal(centerAnchor.viewportX, 400)
+  assert.equal(centerAnchor.viewportY, 300)
+  assert.ok(Math.abs(centerAnchor.relY - 0.875) < 1e-9)
+  assert.ok(Math.abs(centerAnchor.relX - 0.5) < 1e-9)
+
+  // after zoom-in the page is 1.3x larger; DOM rect observed post-reflow
+  const newPageRect = { left: 70, top: -550, width: 780, height: 1040 }
+  const currentScroll = { scrollTop: 1000, scrollLeft: 0, scrollHeight: 5200, scrollWidth: 1000 }
+  const restored = computePdfZoomScroll(centerAnchor, stageRect, newPageRect, currentScroll)
+  // verify: fraction (relX, relY) of the new page lands exactly on (viewportX, viewportY)
+  const anchorContentY = newPageRect.top - stageRect.top + currentScroll.scrollTop + centerAnchor.relY * newPageRect.height
+  const anchorContentX = newPageRect.left - stageRect.left + currentScroll.scrollLeft + centerAnchor.relX * newPageRect.width
+  assert.ok(Math.abs(anchorContentY - restored.scrollTop - centerAnchor.viewportY) < 1e-9, 'zoom-in: vertical pixel drift must be zero')
+  assert.ok(Math.abs(anchorContentX - restored.scrollLeft - centerAnchor.viewportX) < 1e-9, 'zoom-in: horizontal pixel drift must be zero')
+
+  // --- PDF, cursor focal point, zoom out ---
+  const focalAnchor = computePdfZoomAnchor(stageRect, oldPages, { clientX: 200, clientY: 100 })
+  assert.equal(focalAnchor.pageNumber, 3)
+  assert.equal(focalAnchor.viewportX, 200)
+  assert.equal(focalAnchor.viewportY, 100)
+  assert.ok(Math.abs(focalAnchor.relY - 0.625) < 1e-9)
+  const zoomedOutPageRect = { left: 130, top: -310, width: 462, height: 616 }
+  const outScroll = { scrollTop: 1000, scrollLeft: 0, scrollHeight: 3100, scrollWidth: 900 }
+  const restoredOut = computePdfZoomScroll(focalAnchor, stageRect, zoomedOutPageRect, outScroll)
+  const outContentY = zoomedOutPageRect.top - stageRect.top + outScroll.scrollTop + focalAnchor.relY * zoomedOutPageRect.height
+  const outContentX = zoomedOutPageRect.left - stageRect.left + outScroll.scrollLeft + focalAnchor.relX * zoomedOutPageRect.width
+  assert.ok(Math.abs(outContentY - restoredOut.scrollTop - focalAnchor.viewportY) < 1e-9, 'zoom-out focal: vertical pixel drift must be zero')
+  assert.ok(Math.abs(outContentX - restoredOut.scrollLeft - focalAnchor.viewportX) < 1e-9, 'zoom-out focal: horizontal pixel drift must be zero')
+
+  // --- focal outside the stage is clamped inside the viewport ---
+  const clampedAnchor = computePdfZoomAnchor(stageRect, oldPages, { clientX: 5000, clientY: -40 })
+  assert.equal(clampedAnchor.viewportX, 800)
+  assert.equal(clampedAnchor.viewportY, 0)
+
+  // --- Flow, eye-line (no focal) ---
+  const flowStage = { left: 0, top: 0, width: 800, height: 600 }
+  const flowBlocks = [
+    { blockIndex: 10, sectionIndex: 2, top: -260, height: 140 },
+    { blockIndex: 11, sectionIndex: 2, top: -120, height: 340 },
+    { blockIndex: 12, sectionIndex: 3, top: 180, height: 200 }
+  ]
+  const flowAnchor = computeFlowZoomAnchor(flowStage, flowBlocks, null)
+  assert.equal(flowAnchor.viewportY, 210) // 35% eye-line
+  assert.equal(flowAnchor.blockIndex, 11)
+  assert.equal(flowAnchor.sectionIndex, 2)
+  // absoluteY = 210; block 11 spans -120..180; closest is block 11 (distance 30) vs block 12 (distance 0 at 180? no: 210-180=30 vs 210-(-120)=330)
+  // verify fracY math is consistent with whichever block was chosen
+  assert.ok(flowAnchor.fracY >= 0 && flowAnchor.fracY <= 1)
+
+  const newBlockTop = -80
+  const newBlockHeight = 360
+  const flowTarget = computeFlowZoomScroll(flowAnchor, 0, newBlockTop, newBlockHeight, 500, 9000)
+  const flowContentY = newBlockTop - 0 + 500 + flowAnchor.fracY * newBlockHeight
+  assert.ok(Math.abs(flowContentY - flowTarget - flowAnchor.viewportY) < 1e-9, 'flow zoom: reading line drift must be zero')
+
+  // --- Flow, focalY variant (virtualized section-anchored) ---
+  const focalFlowAnchor = computeFlowZoomAnchor(flowStage, flowBlocks, 400)
+  assert.equal(focalFlowAnchor.viewportY, 400)
+  assert.equal(focalFlowAnchor.blockIndex, 12)
+  assert.equal(focalFlowAnchor.sectionIndex, 3)
+  const flowTarget2 = computeFlowZoomScroll(focalFlowAnchor, 0, 100, 240, 500, 9000)
+  const flowContentY2 = 100 + 500 + focalFlowAnchor.fracY * 240
+  assert.ok(Math.abs(flowContentY2 - flowTarget2 - focalFlowAnchor.viewportY) < 1e-9, 'flow focal zoom: reading line drift must be zero')
+
+  // clamping: never negative, never past maxScrollTop
+  const clamped = computeFlowZoomScroll(flowAnchor, 0, -100000, 200, 0, 300)
+  assert.ok(clamped >= 0 && clamped <= 300)
+})
+
+test('Desktop renderer has zero native select elements and SelectMenu is unified', () => {
+  const componentsDir = path.resolve('src/renderer/src/components')
+  for (const file of fs.readdirSync(componentsDir)) {
+    if (!file.endsWith('.tsx')) continue
+    const src = fs.readFileSync(path.join(componentsDir, file), 'utf8')
+    assert.ok(!src.includes('<select'), `${file} must not use native <select>`)
+  }
+  const selectMenuSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SelectMenu.tsx'), 'utf8')
+  assert.ok(selectMenuSrc.includes("variant?: 'compact' | 'form'"), 'SelectMenu should support variant="form"')
+  assert.ok(selectMenuSrc.includes('className?: string'), 'SelectMenu should accept className')
+  assert.ok(selectMenuSrc.includes('is-up') && selectMenuSrc.includes('setOpenUp'), 'SelectMenu should flip upward when space below is tight')
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  assert.ok(css.includes('.select-menu-list.is-up'), 'global.css should style upward-flipping dropdowns')
+  assert.ok(css.includes('.select-menu.is-form .select-menu-trigger'), 'global.css should style the form variant')
+  assert.ok(css.includes('.select-menu.encoding-select-menu'), 'global.css should style the encoding picker')
+  const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+  assert.ok((settingsSrc.match(/<SelectMenu/g) ?? []).length >= 2, 'SettingsModal should use SelectMenu for search provider and close behavior')
+  const topBarSrc = fs.readFileSync(path.resolve('src/renderer/src/components/TopBar.tsx'), 'utf8')
+  assert.ok(topBarSrc.includes('encoding-select-menu'), 'TopBar encoding picker should use SelectMenu')
+})
+
+// --- EPUB (#68) helpers: minimal in-memory ZIP writer (store + deflate) ---
+function crc32(buf) {
+  let table = crc32.table
+  if (!table) {
+    table = crc32.table = new Int32Array(256)
+    for (let n = 0; n < 256; n++) {
+      let c = n
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+      table[n] = c
+    }
+  }
+  let crc = -1
+  for (let i = 0; i < buf.length; i++) crc = (crc >>> 8) ^ table[(crc ^ buf[i]) & 0xff]
+  return (crc ^ -1) >>> 0
+}
+
+function buildZip(entries) {
+  // entries: Array<{ name: string, data: Buffer, deflate?: boolean }>
+  const localParts = []
+  const centralParts = []
+  let offset = 0
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8')
+    const method = entry.deflate ? 8 : 0
+    const compressed = entry.deflate ? zlib.deflateRawSync(entry.data) : entry.data
+    const crc = crc32(entry.data)
+
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0, 6)
+    local.writeUInt16LE(method, 8)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(compressed.length, 18)
+    local.writeUInt32LE(entry.data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    local.writeUInt16LE(0, 28)
+    localParts.push(local, nameBuf, compressed)
+
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(0, 8)
+    central.writeUInt16LE(method, 10)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(compressed.length, 20)
+    central.writeUInt32LE(entry.data.length, 24)
+    central.writeUInt16LE(nameBuf.length, 28)
+    central.writeUInt32LE(offset, 42)
+    centralParts.push(central, nameBuf)
+
+    offset += 30 + nameBuf.length + compressed.length
+  }
+  const cdStart = offset
+  const cdBuf = Buffer.concat(centralParts)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(entries.length, 8)
+  eocd.writeUInt16LE(entries.length, 10)
+  eocd.writeUInt32LE(cdBuf.length, 12)
+  eocd.writeUInt32LE(cdStart, 16)
+  return Buffer.concat([...localParts, cdBuf, eocd])
+}
+
+function tinyPng() {
+  // 1x1 transparent PNG
+  return Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64'
+  )
+}
+
+function makeSyntheticEpub({ withNav = true } = {}) {
+  const png = tinyPng()
+  const entries = [
+    { name: 'mimetype', data: Buffer.from('application/epub+zip') },
+    {
+      name: 'META-INF/container.xml',
+      data: Buffer.from(`<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`, 'utf8')
+    },
+    {
+      name: 'OEBPS/content.opf',
+      data: Buffer.from(`<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>合成测试电子书 &amp; 月光</dc:title>
+    <dc:creator>Tester</dc:creator>
+    <meta name="cover" content="cover-img"/>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="cover-img" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="fig1" href="images/fig1.png" media-type="image/png"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`, 'utf8'),
+      deflate: true
+    },
+    {
+      name: 'OEBPS/nav.xhtml',
+      data: Buffer.from(`<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+<nav epub:type="toc">
+  <ol>
+    <li><a href="ch1.xhtml">第一章 开始</a>
+      <ol>
+        <li><a href="ch1.xhtml#sec-1">第一节 基础</a></li>
+      </ol>
+    </li>
+    <li><a href="ch2.xhtml#sec-2">第二章 进阶</a></li>
+  </ol>
+</nav>
+</body>
+</html>`, 'utf8'),
+      deflate: true
+    },
+    {
+      name: 'OEBPS/toc.ncx',
+      data: Buffer.from(`<?xml version="1.0"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+<navMap>
+  <navPoint id="np1"><navLabel><text>第一章 开始</text></navLabel><content src="ch1.xhtml"/>
+    <navPoint id="np2"><navLabel><text>第一节 基础</text></navLabel><content src="ch1.xhtml#sec-1"/></navPoint>
+  </navPoint>
+  <navPoint id="np3"><navLabel><text>第二章 进阶</text></navLabel><content src="ch2.xhtml#sec-2"/></navPoint>
+</navMap>
+</ncx>`, 'utf8'),
+      deflate: true
+    },
+    { name: 'OEBPS/images/cover.png', data: png },
+    { name: 'OEBPS/images/fig1.png', data: png },
+    {
+      name: 'OEBPS/ch1.xhtml',
+      data: Buffer.from(`<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>ch1</title><script>alert('evil')</script></head>
+<body>
+<section>
+  <h1 id="chapter-1">第一章 开始</h1>
+  <p>这是第一章的第一段。</p>
+  <h2 id="sec-1">第一节 基础</h2>
+  <p>参见<a href="ch2.xhtml#sec-2">第二章第二节</a>的内容。</p>
+  <div class="formula">E = mc^2</div>
+  <p><img src="images/fig1.png" alt="图1"/></p>
+  <svg viewBox="0 0 10 10"><rect x="0" y="0" width="10" height="10"/></svg>
+  <script>alert('body-evil')</script>
+</section>
+</body>
+</html>`, 'utf8'),
+      deflate: true
+    },
+    {
+      name: 'OEBPS/ch2.xhtml',
+      data: Buffer.from(`<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+<section>
+  <h1 id="chapter-2">第二章 进阶</h1>
+  <h2 id="sec-2">第二节 深入</h2>
+  <p>第二章内容，回到<a href="ch1.xhtml#sec-1">第一节</a>。</p>
+  <svg xmlns="http://www.w3.org/2000/svg"><image xlink:href="images/cover.png" width="10" height="10"/></svg>
+</section>
+</body>
+</html>`, 'utf8'),
+      deflate: true
+    }
+  ]
+  if (!withNav) {
+    // EPUB2-style: drop the nav document entirely
+    const filtered = entries.filter((e) => e.name !== 'OEBPS/nav.xhtml')
+    // strip properties="nav" from manifest so only NCX remains
+    const opfIdx = filtered.findIndex((e) => e.name === 'OEBPS/content.opf')
+    filtered[opfIdx] = {
+      ...filtered[opfIdx],
+      data: Buffer.from(filtered[opfIdx].data.toString('utf8').replace(' properties="nav"', '').replace(/<item id="nav"[^/]*\/>/g, ''), 'utf8')
+    }
+    return buildZip(filtered)
+  }
+  return buildZip(entries)
+}
+
+test('EPUB import archives book, extracts cover/images/OPF metadata, builds hierarchical Nav/NCX TOC, and parses into FlowReader chunks (#68)', async () => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const app = { getVersion: () => "1.0.6", getPath: () => "" }; export const BrowserWindow = class {}; export const dialog = {}; export const ipcMain = { handle() {} }; export const nativeImage = {}; export const shell = {}; export const safeStorage = { isEncryptionAvailable: () => false }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-epub-'))
+  const filesDir = path.join(root, 'data', 'files')
+  fs.mkdirSync(filesDir, { recursive: true })
+  for (const d of ['captures', 'exports', 'plugins']) fs.mkdirSync(path.join(root, 'data', d), { recursive: true })
+
+  let db
+  try {
+    const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+    const { importLocalFiles } = await server.ssrLoadModule('/src/main/ipc.ts')
+
+    const epubPath = path.join(root, 'synthetic.epub')
+    fs.writeFileSync(epubPath, makeSyntheticEpub())
+
+    db = new LibraryDatabase(path.join(root, 'data', 'library.db'), path.join(root, 'data'))
+    const pathsObj = {
+      rootDir: path.join(root, 'data'),
+      filesDir,
+      capturesDir: path.join(root, 'data', 'captures'),
+      exportsDir: path.join(root, 'data', 'exports'),
+      pluginsDir: path.join(root, 'data', 'plugins'),
+      dbPath: path.join(root, 'data', 'library.db'),
+      settingsPath: path.join(root, 'data', 'settings.json')
+    }
+    const result = importLocalFiles([epubPath], db, pathsObj)
+    assert.equal(result.skipped.length, 0, `import should not skip: ${JSON.stringify(result.skipped)}`)
+    assert.equal(result.imported.length, 1)
+    const doc = db.getDocument(result.imported[0].id) ?? result.imported[0]
+    assert.equal(doc.format, 'epub')
+    assert.equal(doc.title, '合成测试电子书 & 月光', 'title must come from <dc:title>, not filename')
+
+    // Cover extracted and stored as PNG
+    assert.ok(doc.coverId, 'coverId should be set')
+    const coverPng = db.readDocumentCover(doc.id, doc.coverId)
+    assert.ok(coverPng, 'cover bytes should be readable')
+    assert.equal(coverPng[0], 0x89)
+    assert.equal(coverPng[1], 0x50, 'cover must be PNG')
+
+    // Archive files exist on disk
+    assert.ok(fs.existsSync(path.join(filesDir, `${doc.id}.epub`)), 'original epub must be archived')
+    const assetsDir = path.join(filesDir, `${doc.id}-assets`)
+    const bookJsonPath = path.join(assetsDir, 'book.json')
+    assert.ok(fs.existsSync(bookJsonPath), 'book.json must exist')
+    const book = JSON.parse(fs.readFileSync(bookJsonPath, 'utf8'))
+    assert.equal(book.title, '合成测试电子书 & 月光')
+
+    // image extraction
+    const assetFiles = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.png'))
+    assert.ok(assetFiles.length >= 2, `chapter images should be extracted, got: ${assetFiles}`)
+
+    // HTML assembly assertions
+    assert.ok(book.html.includes('moonbeam-asset://files/'), 'img src must be rewritten to moonbeam-asset URLs')
+    assert.ok(!book.html.includes('<script'), 'script tags must be stripped')
+    assert.ok(!book.html.includes('evil'), 'script content must be stripped')
+    assert.ok(book.html.includes('<rect'), 'genuine inline svg diagrams must be preserved')
+    assert.ok(book.html.includes('mb-epub-cover-wrap'), 'single-image svg wrapper must become a cover-wrap img')
+    assert.ok(book.html.includes('id="epub-ch-0"'), 'chapter anchor epub-ch-0 must exist')
+    assert.ok(book.html.includes('id="epub-ch-1"'), 'chapter anchor epub-ch-1 must exist')
+    assert.ok(book.html.includes('is-chapter-break'), 'chapter 2 anchor must carry is-chapter-break')
+    assert.ok(book.html.includes('href="#epub-ch-1--sec-2"'), 'cross-chapter link must map to sanitized epub anchor')
+    assert.ok(book.html.includes('href="#epub-ch-0--sec-1"'), 'backward cross-chapter link must resolve too')
+    assert.ok(book.html.includes('id="epub-ch-0--sec-1"'), 'element ids must be namespaced per chapter')
+
+    // Hierarchical TOC from nav.xhtml
+    assert.equal(book.toc.length, 3)
+    assert.deepEqual(
+      book.toc.map((t) => [t.id, t.title, t.level]),
+      [
+        ['epub-ch-0', '第一章 开始', 1],
+        ['epub-ch-0--sec-1', '第一节 基础', 2],
+        ['epub-ch-1--sec-2', '第二章 进阶', 1]
+      ]
+    )
+
+    // EPUB2 NCX-only fallback
+    const epub2Path = path.join(root, 'legacy.epub')
+    fs.writeFileSync(epub2Path, makeSyntheticEpub({ withNav: false }))
+    const result2 = importLocalFiles([epub2Path], db, pathsObj)
+    assert.equal(result2.imported.length, 1)
+    const doc2 = result2.imported[0]
+    const book2 = JSON.parse(fs.readFileSync(path.join(filesDir, `${doc2.id}-assets`, 'book.json'), 'utf8'))
+    assert.equal(book2.toc.length, 3, 'NCX fallback must produce the same hierarchical TOC')
+    assert.equal(book2.toc[1].level, 2)
+    assert.equal(book2.toc[1].id, 'epub-ch-0--sec-1')
+
+    // deleteDocument cleans both archive and assets
+    db.deleteDocument(doc.id)
+    assert.ok(!fs.existsSync(path.join(filesDir, `${doc.id}.epub`)), 'delete must remove archived epub')
+    assert.ok(!fs.existsSync(assetsDir), 'delete must remove epub assets dir')
+  } finally {
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('#71 flow zoom lock rescales measured heights and pins the anchor across renders', async () => {
+  const { scaleMeasuredHeights } = await importTypeScript('../src/renderer/src/engine/zoomAnchor.ts')
+
+  // zoom-in: font 16 -> 20, same width => scale = 1.25
+  const measured = new Map([[0, 200], [1, 480], [2, 120]])
+  scaleMeasuredHeights(measured, { fontSize: 16, contentWidth: 640 }, { fontSize: 20, contentWidth: 640 })
+  assert.equal(measured.get(0), 250)
+  assert.equal(measured.get(1), 600)
+  assert.equal(measured.get(2), 150)
+  assert.equal(measured.size, 3, 'all keys must be preserved')
+
+  // zoom-out decreases heights smoothly
+  scaleMeasuredHeights(measured, { fontSize: 20, contentWidth: 640 }, { fontSize: 16, contentWidth: 640 })
+  assert.equal(measured.get(0), 200)
+  assert.equal(measured.get(1), 480)
+
+  // narrower width (more line wraps) increases height even at same font size
+  const m2 = new Map([[0, 300]])
+  scaleMeasuredHeights(m2, { fontSize: 16, contentWidth: 800 }, { fontSize: 16, contentWidth: 400 })
+  assert.ok(m2.get(0) > 300, 'narrower content width should increase estimated heights')
+
+  // clamping: extreme zoom never exceeds factor 2.0 / 0.5, never below 48px
+  const m3 = new Map([[0, 100], [1, 2000]])
+  scaleMeasuredHeights(m3, { fontSize: 10, contentWidth: 640 }, { fontSize: 40, contentWidth: 640 })
+  assert.equal(m3.get(1), 4000, 'scale clamped at 2.0')
+  scaleMeasuredHeights(m3, { fontSize: 40, contentWidth: 640 }, { fontSize: 10, contentWidth: 640 })
+  assert.ok(m3.get(0) >= 48, 'heights never drop below 48px floor')
+
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  assert.ok(flowSrc.includes('zoomLockRef'), 'FlowReader must use the persistent zoomLockRef session')
+  assert.ok(flowSrc.includes('scaleMeasuredHeights(measuredHeightsRef.current'), 'FlowReader must rescale measured heights instead of clearing them')
+  assert.ok(flowSrc.includes('applyZoomAnchorLock'), 'FlowReader must implement applyZoomAnchorLock')
+  assert.ok(flowSrc.includes('scheduleZoomLockRelease'), 'FlowReader must keep the lock alive across re-measure renders')
+  // measuredHeightsRef.clear() is only legitimate on docId switch, never on zoom layout change
+  const clearCalls = flowSrc.match(/measuredHeightsRef\.current\.clear\(\)/g) ?? []
+  assert.ok(clearCalls.length <= 1, 'measuredHeightsRef must not be cleared on zoom layout change')
+  assert.ok(!flowSrc.includes('pendingFlowAnchorRef'), 'old one-shot pendingFlowAnchorRef must be gone')
+  assert.ok(
+    flowSrc.includes("stage.addEventListener('wheel'") && flowSrc.includes("stage.addEventListener('pointerdown'"),
+    'zoom lock must release on real user wheel/pointer interaction'
+  )
+  assert.ok(
+    flowSrc.includes('pinnedSectionIndex: zoomLockRef.current?.anchor.sectionIndex ?? pinnedSectionIndex'),
+    'zoom-locked section must stay pinned into the visible range'
+  )
+
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  assert.ok(css.includes('.prose-paper .mb-epub-chapter-anchor'), 'EPUB chapter break CSS must target .prose-paper')
+  assert.ok(!css.includes('.prose .mb-epub-chapter-anchor'), 'EPUB CSS must not target bare .prose')
+  assert.ok(css.includes('.prose-paper .formula') && css.includes('.prose-paper svg'), 'EPUB formula/svg CSS must target .prose-paper')
 })

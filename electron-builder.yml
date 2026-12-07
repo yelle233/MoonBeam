@@ -27,11 +27,16 @@ mac:
     - zip
 dmg:
   title: MoonBeam ${version}
+  background: resources/dmg-background.png
+  iconSize: 80
+  window:
+    width: 640
+    height: 420
   contents:
-    - x: 140
-      y: 220
-    - x: 410
-      y: 220
+    - x: 180
+      y: 166
+    - x: 460
+      y: 166
       type: link
       path: /Applications
 win:
@@ -63,11 +68,13 @@ linux:
     - text/markdown
     - application/vnd.openxmlformats-officedocument.wordprocessingml.document
     - text/plain
+    - application/epub+zip
   desktop:
-    Name: MoonBeam
-    Comment: MoonBeam (月光) — Distraction-free desktop study reader with local notes and AI assistance
-    StartupWMClass: moonbeam
-    Keywords: PDF;Markdown;DOCX;Reader;Notes;AI;
+    entry:
+      Name: MoonBeam
+      Comment: MoonBeam (月光) — Distraction-free desktop study reader with local notes and AI assistance
+      StartupWMClass: moonbeam
+      Keywords: PDF;Markdown;DOCX;EPUB;Reader;Notes;AI;
 deb:
   artifactName: ${productName}-${version}-linux-amd64.${ext}
   packageCategory: utils
@@ -100,6 +107,10 @@ fileAssociations:
   - ext: docx
     name: Word Document
     description: Word Document (MoonBeam)
+    role: Viewer
+  - ext: epub
+    name: EPUB Ebook
+    description: EPUB Ebook (MoonBeam)
     role: Viewer
   - ext: txt
     name: Text Document

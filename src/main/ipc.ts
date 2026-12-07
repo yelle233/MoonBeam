@@ -22,6 +22,7 @@ import { decodeTextBytes } from '../shared/textEncoding'
 import type { LibraryDatabase } from './db'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
+import { extractAndArchiveEpub } from './epubArchive'
 import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markdownAssets'
 import type { AppPaths } from './paths'
 import { PluginManager } from './pluginManager'
@@ -30,7 +31,7 @@ import type { SettingsStore } from './settings'
 import { TutorChat } from './tutorChat'
 import { checkLatestRelease, fetchRepoContributors } from './updater'
 
-const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt'])
+const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub'])
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
 const MAX_COVER_WIDTH = 540
 const MAX_COVER_HEIGHT = 800
@@ -46,9 +47,59 @@ function extToFormat(ext: string): DocFormat | null {
       return 'docx'
     case '.txt':
       return 'txt'
+    case '.epub':
+      return 'epub'
     default:
       return null
   }
+}
+
+function convertEpubCoverToPng(coverBytes: Buffer): Uint8Array | null {
+  try {
+    const image = (nativeImage as unknown as {
+      createFromBuffer?: (buf: Buffer) => {
+        isEmpty(): boolean
+        getSize(): { width: number; height: number }
+        resize(opts: { width: number; height: number; quality: string }): unknown
+        toPNG(): Uint8Array
+      }
+    })?.createFromBuffer?.(coverBytes)
+    if (image && !image.isEmpty()) {
+      const { width, height } = image.getSize()
+      const scale = Math.min(1, MAX_COVER_WIDTH / width, MAX_COVER_HEIGHT / height)
+      const cover = scale === 1
+        ? image
+        : (image.resize({
+            width: Math.max(1, Math.round(width * scale)),
+            height: Math.max(1, Math.round(height * scale)),
+            quality: 'best'
+          }) as typeof image)
+      return cover.toPNG()
+    }
+  } catch {
+    // fall through to raw PNG pass-through
+  }
+  if (
+    coverBytes.length > 8 &&
+    coverBytes[0] === 0x89 &&
+    coverBytes[1] === 0x50 &&
+    coverBytes[2] === 0x4e &&
+    coverBytes[3] === 0x47
+  ) {
+    return new Uint8Array(coverBytes)
+  }
+  return null
+}
+
+function ensureEpubArchiveExtracted(docId: string, epubAbsPath: string, filesDir: string): void {
+  const bookJsonPath = path.join(filesDir, `${docId}-assets`, 'book.json')
+  if (fs.existsSync(bookJsonPath)) return
+  if (!fs.existsSync(epubAbsPath)) return
+  extractAndArchiveEpub({
+    epubBuffer: fs.readFileSync(epubAbsPath),
+    docId,
+    filesDir
+  })
 }
 
 function collectFilesRecursively(inputPaths: string[]): string[] {
@@ -83,7 +134,7 @@ export function importLocalFiles(
   if (files.length === 0 && pathsInput.length > 0) {
     skipped.push({
       filePath: pathsInput[0],
-      reason: '未找到受支持的文档格式（支持 .pdf / .md / .docx / .txt）'
+      reason: '未找到受支持的文档格式'
     })
     return { imported, skipped }
   }
@@ -157,6 +208,12 @@ export function importLocalFiles(
           fs.writeFileSync(existingArchiveAbs, nextArchiveText, 'utf8')
         }
       }
+      if (format === 'epub' && existing.filePath) {
+        const existingArchiveAbs = path.isAbsolute(existing.filePath)
+          ? existing.filePath
+          : path.join(paths.rootDir, existing.filePath)
+        ensureEpubArchiveExtracted(existing.id, existingArchiveAbs, paths.filesDir)
+      }
       db.touchDocument(existing.id)
       return db.getDocument(existing.id) ?? existing
     }
@@ -190,14 +247,35 @@ export function importLocalFiles(
       fs.writeFileSync(absArchivePath, buf)
     }
 
-    const title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
-    return db.insertDocument({
+    let title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
+    let epubCoverBytes: Buffer | null = null
+    if (format === 'epub') {
+      const parsed = extractAndArchiveEpub({
+        epubBuffer: buf,
+        docId,
+        filesDir: paths.filesDir
+      })
+      if (parsed.title) title = parsed.title
+      epubCoverBytes = parsed.coverBytes
+    }
+    const record = db.insertDocument({
       id: docId,
       title,
       format,
       filePath: relArchivePath,
       fileHash
     })
+    if (epubCoverBytes) {
+      const coverPng = convertEpubCoverToPng(epubCoverBytes)
+      if (coverPng) {
+        try {
+          db.setDocumentCover(docId, coverPng)
+        } catch {
+          // cover extraction is best-effort
+        }
+      }
+    }
+    return record
   }
 
   for (const filePath of files) {
@@ -246,10 +324,11 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
       title: '导入本地学习资料',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: '支持的学习文档', extensions: ['pdf', 'md', 'markdown', 'docx', 'txt'] },
+        { name: '支持的学习文档', extensions: ['pdf', 'md', 'markdown', 'docx', 'txt', 'epub'] },
         { name: 'PDF 文档', extensions: ['pdf'] },
         { name: 'Markdown / 纯文本', extensions: ['md', 'markdown', 'txt'] },
-        { name: 'Word 文档', extensions: ['docx'] }
+        { name: 'Word 文档', extensions: ['docx'] },
+        { name: 'EPUB 电子书', extensions: ['epub'] }
       ]
     })
     if (result.canceled || result.filePaths.length === 0) {
@@ -292,6 +371,14 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
       : path.join(paths.rootDir, doc.filePath)
     if (!fs.existsSync(absPath)) {
       throw new Error(`本地归档文件已丢失: ${absPath}`)
+    }
+    if (doc.format === 'epub') {
+      ensureEpubArchiveExtracted(docId, absPath, paths.filesDir)
+      const bookJsonPath = path.join(paths.filesDir, `${docId}-assets`, 'book.json')
+      if (!fs.existsSync(bookJsonPath)) {
+        throw new Error('EPUB 解析失败，无法读取电子书内容')
+      }
+      return new Uint8Array(fs.readFileSync(bookJsonPath))
     }
     return new Uint8Array(fs.readFileSync(absPath))
   })
@@ -490,7 +577,6 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('settings:get-data-dir', () => paths.rootDir)
   ipcMain.handle('app:get-version', () => app.getVersion())
 
-  const UPDATE_COOLDOWN_MS = 6 * 60 * 60 * 1000
   ipcMain.handle('app:check-updates', async (_e, force = false) => {
     const currentVersion = app.getVersion()
     const currentSettings = settingsStore.getPublicSettings()
@@ -503,17 +589,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
           skippedByCooldown: true
         }
       }
-      if (
-        currentSettings.lastUpdateCheckAt > 0 &&
-        Date.now() - currentSettings.lastUpdateCheckAt < UPDATE_COOLDOWN_MS
-      ) {
-        return {
-          status: 'up-to-date',
-          currentVersion,
-          checkedAt: currentSettings.lastUpdateCheckAt,
-          skippedByCooldown: true
-        }
-      }
+      // #69: no multi-hour cooldown on silent startup checks — the HEAD /releases/latest
+      // probe costs no API quota, and suppressing it would hide a fresh update badge
+      // for hours after every app restart.
     }
     const result = await checkLatestRelease({
       currentVersion,
@@ -550,6 +628,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('plugin:list', () => pluginManager.listInstalled())
   ipcMain.handle('plugin:read-bundle', (_e, pluginId: string) =>
     pluginManager.readBundle(pluginId)
+  )
+  ipcMain.handle('plugin:read-cover', (_e, pluginId: string, marketplace: boolean) =>
+    pluginManager.readPluginCover(pluginId, marketplace)
   )
   ipcMain.handle('plugin:marketplace-index', () => pluginManager.fetchMarketplaceIndex())
   ipcMain.handle('plugin:install-marketplace', (_e, entry: MarketplacePluginEntry) =>

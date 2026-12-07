@@ -9,6 +9,7 @@ import { importLocalFiles, registerIpcHandlers } from './ipc'
 import { LlmGateway } from './llm'
 import { isAllowedMoonbeamAssetPath } from './markdownAssets'
 import { getAppPaths } from './paths'
+import { setElectronNet } from './netFetch'
 import { SettingsStore } from './settings'
 
 protocol.registerSchemesAsPrivileged([
@@ -24,7 +25,7 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 const isMac = process.platform === 'darwin'
-const SUPPORTED_EXTS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt'])
+const SUPPORTED_EXTS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub'])
 
 function normalizeIncomingFileArg(arg: string): string | null {
   if (!arg || arg.startsWith('-')) return null
@@ -430,6 +431,9 @@ function createWindow(): BrowserWindow {
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {
+  if (!app.isPackaged) {
+    console.warn('MoonBeam 已有实例正在运行')
+  }
   app.quit()
 } else {
   app.on('open-file', (event, filePath) => {
@@ -458,6 +462,7 @@ if (!gotLock) {
   })
 
   app.whenReady().then(() => {
+    setElectronNet(net)
     const paths = getAppPaths()
 
     // Grant local-fonts permission for user custom font enumeration in Settings

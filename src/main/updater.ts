@@ -1,8 +1,6 @@
 import type { ContributorInfo, ReleaseAssetInfo, UpdateCheckResult } from '../shared/types'
+import { systemFetch } from './netFetch'
 import { CORE_CONTRIBUTORS, RELEASES_URL } from '../shared/contributors'
-
-export const LATEST_RELEASE_API_URL =
-  'https://api.github.com/repos/yelle233/MoonBeam/releases/latest'
 
 export const CONTRIBUTORS_API_URL =
   'https://api.github.com/repos/yelle233/MoonBeam/contributors?per_page=30'
@@ -40,7 +38,7 @@ export function selectPlatformReleaseAsset(
   const valid = assets
     .filter(
       (a): a is { name: string; browser_download_url: string; size?: number } =>
-        typeof a.name === 'string' &&
+        typeof a?.name === 'string' &&
         typeof a.browser_download_url === 'string' &&
         /^https?:\/\//i.test(a.browser_download_url) &&
         !/\.blockmap$/i.test(a.name) &&
@@ -90,19 +88,65 @@ export function selectPlatformReleaseAsset(
   return null
 }
 
+function describeUpdateHttpError(resp: Response): string {
+  const retryAfter = resp.headers.get('retry-after')
+  const now = Date.now()
+  const retryAt = retryAfter && /^\d+$/.test(retryAfter)
+    ? now + Number(retryAfter) * 1000
+    : retryAfter && /^[A-Za-z]{3},/.test(retryAfter) ? Date.parse(retryAfter) : NaN
+  const retryDate = new Date(retryAt)
+  if (resp.status === 429 || (resp.status === 403 && Number.isFinite(retryDate.getTime()))) {
+    if (retryDate.getTime() > now) {
+      return `更新请求受限，可于本地时间 ${retryDate.toLocaleString('zh-CN', { hour12: false })} 后重试。`
+    }
+    return '更新请求受限，请稍后重试。'
+  }
+  if (resp.status === 403) return '更新请求被拒绝 (HTTP 403)。'
+  return `检查更新失败 (HTTP ${resp.status})，可稍后重试。`
+}
+
+// A missing or unreadable manifest must not hide an update confirmed by the tag.
+async function readReleaseDetails(
+  tag: string, platform: string, arch: string, fetchImpl: typeof fetch, signal: AbortSignal
+) {
+  try {
+    const resp = await fetchImpl(`${RELEASES_URL}/download/${tag}/latest.json`, {
+      method: 'GET', headers: { Accept: 'application/json' }, signal
+    })
+    if (!resp.ok) {
+      await resp.body?.cancel()
+      return {}
+    }
+    const data = (await resp.json()) as {
+      tag_name?: unknown
+      name?: unknown
+      body?: unknown
+      published_at?: unknown
+      assets?: Array<{ name?: unknown; browser_download_url?: unknown; size?: unknown }>
+    } | null
+    if (data?.tag_name !== tag || !Array.isArray(data.assets)) return {}
+    return {
+      releaseName: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : tag,
+      releaseNotes: typeof data.body === 'string' ? data.body.trim().slice(0, 1800) : '',
+      publishedAt: typeof data.published_at === 'string' ? data.published_at : undefined,
+      asset: selectPlatformReleaseAsset(data.assets, platform, arch)
+    }
+  } catch {
+    return {}
+  }
+}
+
 export async function checkLatestRelease(params: {
   currentVersion: string
   platform?: string
   arch?: string
   fetchImpl?: typeof fetch
-  releaseApiUrl?: string
 }): Promise<UpdateCheckResult> {
   const {
     currentVersion,
     platform = process.platform,
     arch = process.arch,
-    fetchImpl = fetch,
-    releaseApiUrl = LATEST_RELEASE_API_URL
+    fetchImpl = systemFetch
   } = params
 
   const checkedAt = Date.now()
@@ -110,86 +154,23 @@ export async function checkLatestRelease(params: {
   const timer = setTimeout(() => controller.abort(), 12_000)
 
   try {
-    const resp = await fetchImpl(releaseApiUrl, {
-      method: 'GET',
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `MoonBeam/${currentVersion}`
-      },
-      signal: controller.signal
-    })
-
-    if (!resp.ok) {
-      const msg =
-        resp.status === 403 || resp.status === 429
-          ? 'GitHub API 请求频率受限，请稍后再试或直接前往 Releases 页面查看。'
-          : `检查更新失败 (HTTP ${resp.status})，可稍后重试。`
+    const page = await fetchImpl(`${RELEASES_URL}/latest`, { method: 'HEAD', signal: controller.signal })
+    const prefix = `${RELEASES_URL}/tag/`
+    const tag = page.url.startsWith(prefix) ? page.url.slice(prefix.length) : ''
+    const match = /^v?(\d+\.\d+\.\d+)$/.exec(tag)
+    if (!page.ok || !match) {
       return {
-        status: 'error',
-        currentVersion,
-        htmlUrl: RELEASES_URL,
-        checkedAt,
-        error: msg
+        status: 'error', currentVersion, checkedAt, htmlUrl: RELEASES_URL,
+        error: page.ok ? '无法从最新稳定版发布页确认版本号。' : describeUpdateHttpError(page)
       }
     }
 
-    const data = (await resp.json().catch(() => null)) as {
-      tag_name?: unknown
-      name?: unknown
-      body?: unknown
-      html_url?: unknown
-      published_at?: unknown
-      assets?: Array<{ name?: unknown; browser_download_url?: unknown; size?: unknown }>
-    } | null
+    const latestVersion = match[1]
+    const release = { currentVersion, latestVersion, releaseName: tag, htmlUrl: page.url, checkedAt }
+    if (compareSemver(latestVersion, currentVersion) <= 0) return { ...release, status: 'up-to-date' }
 
-    const rawTag = typeof data?.tag_name === 'string' ? data.tag_name.trim() : ''
-    const latestVersion = rawTag.replace(/^v/i, '')
-    if (!latestVersion) {
-      return {
-        status: 'error',
-        currentVersion,
-        htmlUrl: RELEASES_URL,
-        checkedAt,
-        error: '未在 GitHub Release 中读取到有效版本号。'
-      }
-    }
-
-    const htmlUrl =
-      typeof data?.html_url === 'string' && /^https?:\/\//i.test(data.html_url)
-        ? data.html_url
-        : RELEASES_URL
-    const releaseName = typeof data?.name === 'string' ? data.name.trim() : `v${latestVersion}`
-    const releaseNotes = typeof data?.body === 'string' ? data.body.trim().slice(0, 1800) : ''
-    const publishedAt = typeof data?.published_at === 'string' ? data.published_at : undefined
-    const asset = Array.isArray(data?.assets)
-      ? selectPlatformReleaseAsset(data.assets, platform, arch)
-      : null
-
-    if (compareSemver(latestVersion, currentVersion) > 0) {
-      return {
-        status: 'update-available',
-        currentVersion,
-        latestVersion,
-        releaseName,
-        releaseNotes,
-        publishedAt,
-        htmlUrl,
-        asset,
-        checkedAt
-      }
-    }
-
-    return {
-      status: 'up-to-date',
-      currentVersion,
-      latestVersion,
-      releaseName,
-      releaseNotes,
-      publishedAt,
-      htmlUrl,
-      asset,
-      checkedAt
-    }
+    const details = await readReleaseDetails(tag, platform, arch, fetchImpl, controller.signal)
+    return { ...release, ...details, status: 'update-available' }
   } catch (err) {
     return {
       status: 'error',
@@ -214,7 +195,7 @@ export async function fetchRepoContributors(params?: {
 }): Promise<{ list: ContributorInfo[]; fromNetwork: boolean }> {
   const {
     currentVersion = '1.0.0',
-    fetchImpl = fetch,
+    fetchImpl = systemFetch,
     apiUrl = CONTRIBUTORS_API_URL
   } = params ?? {}
 

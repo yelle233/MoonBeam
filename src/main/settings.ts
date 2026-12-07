@@ -3,6 +3,7 @@ import { safeStorage } from 'electron'
 import {
   clampPaperMarginX,
   clampPaperWidth,
+  clampUiFontScale,
   DEFAULT_APPEARANCE,
   sanitizeFontSetting,
   sanitizeHexColor,
@@ -50,6 +51,7 @@ interface StoredSettings {
   paperMarginX: number
   pdfFitWidth: boolean
   readerFontFamily: string
+  uiFontScale: number
   uiFontFamily: string
   accentColor: string
   paperBgPreset: PaperBgPreset
@@ -86,6 +88,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
   paperMarginX: DEFAULT_APPEARANCE.paperMarginX,
   pdfFitWidth: DEFAULT_APPEARANCE.pdfFitWidth,
   readerFontFamily: DEFAULT_APPEARANCE.readerFontFamily,
+  uiFontScale: DEFAULT_APPEARANCE.uiFontScale,
   uiFontFamily: DEFAULT_APPEARANCE.uiFontFamily,
   accentColor: DEFAULT_APPEARANCE.accentColor,
   paperBgPreset: DEFAULT_APPEARANCE.paperBgPreset,
@@ -237,6 +240,7 @@ export class SettingsStore {
         paperMarginX: clampPaperMarginX(raw.paperMarginX),
         pdfFitWidth: Boolean(raw.pdfFitWidth),
         readerFontFamily: sanitizeFontSetting(raw.readerFontFamily),
+        uiFontScale: clampUiFontScale(raw.uiFontScale),
         uiFontFamily: sanitizeFontSetting(raw.uiFontFamily),
         accentColor: sanitizeHexColor(raw.accentColor),
         paperBgPreset: sanitizePaperBgPreset(raw.paperBgPreset),
@@ -331,6 +335,7 @@ export class SettingsStore {
       paperMarginX: this.state.paperMarginX,
       pdfFitWidth: this.state.pdfFitWidth,
       readerFontFamily: this.state.readerFontFamily,
+      uiFontScale: this.state.uiFontScale,
       uiFontFamily: this.state.uiFontFamily,
       accentColor: this.state.accentColor,
       paperBgPreset: this.state.paperBgPreset,
@@ -509,6 +514,7 @@ export class SettingsStore {
     if (patch.readerFontFamily !== undefined) {
       this.state.readerFontFamily = sanitizeFontSetting(patch.readerFontFamily)
     }
+    if (patch.uiFontScale !== undefined) this.state.uiFontScale = clampUiFontScale(patch.uiFontScale)
     if (patch.uiFontFamily !== undefined) {
       this.state.uiFontFamily = sanitizeFontSetting(patch.uiFontFamily)
     }

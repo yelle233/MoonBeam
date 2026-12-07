@@ -212,7 +212,7 @@
   right: 10px;
   bottom: 8px;
   z-index: 3;
-  font-size: 11px;
+  font-size: var(--ui-text-11);
   padding: 2px 7px;
   border-radius: 999px;
   background: rgba(35, 34, 30, 0.62);
@@ -220,17 +220,33 @@
   pointer-events: none;
 }
 
-.pdf-capture-hint {
+.reader-capture-overlay {
+  position: sticky;
+  top: 8px;
+  left: 0;
+  z-index: 25;
+  height: 0;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  pointer-events: none;
+}
+
+.pdf-index-notice {
   position: sticky;
   top: 8px;
   z-index: 25;
   margin: 0 auto 14px;
   width: fit-content;
+}
+
+.reader-capture-hint,
+.pdf-index-notice {
   padding: 6px 14px;
   border-radius: 999px;
   background: var(--accent);
   color: var(--accent-text);
-  font-size: 12.5px;
+  font-size: var(--ui-text-12-5);
   font-weight: 600;
   box-shadow: var(--shadow-float);
 }
@@ -254,6 +270,6 @@
   background: var(--bg-paper);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-paper);
-  font-size: 13px;
+  font-size: var(--ui-text-13);
   color: var(--text-secondary);
 }

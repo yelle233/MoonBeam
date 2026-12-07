@@ -1,6 +1,6 @@
 {
   "name": "moonbeam",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "MoonBeam (月光) — Distraction-free desktop study reader with local notes and AI assistance",
   "main": "./out/main/index.js",
   "desktopName": "moonbeam.desktop",
@@ -29,7 +29,6 @@
     "build:linux:dir": "electron-vite build && electron-builder --linux --dir",
     "test": "node --test tests/smoke.mjs"
   },
-  "dependencies": {},
   "devDependencies": {
     "@types/katex": "^0.16.7",
     "@types/node": "^22.13.5",
@@ -37,7 +36,7 @@
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
     "electron": "^35.0.0",
-    "electron-builder": "^25.1.8",
+    "electron-builder": "26.18.1",
     "electron-vite": "^3.0.0",
     "katex": "^0.16.21",
     "lucide-react": "^0.475.0",

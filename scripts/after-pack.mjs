@@ -19,6 +19,25 @@ function findRceditX64() {
 }
 
 export default async function afterPack(context) {
+  if (context.electronPlatformName === 'darwin') {
+    // Ad-hoc re-sign the bundle on macOS when no real signing identity is configured,
+    // so Gatekeeper does not report the app as damaged on Apple Silicon.
+    if (process.platform !== 'darwin' || process.env.CSC_LINK || process.env.CSC_NAME) return
+    const appPath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.app`)
+    if (!fs.existsSync(appPath)) return
+
+    const signArgs = ['--force', '--deep', '--sign', '-']
+    const entitlementsPath = path.resolve('build/entitlements.mac.plist')
+    if (fs.existsSync(entitlementsPath)) {
+      signArgs.push('--entitlements', entitlementsPath)
+    }
+    signArgs.push(appPath)
+
+    execFileSync('codesign', signArgs, { stdio: 'inherit' })
+    execFileSync('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appPath], { stdio: 'inherit' })
+    console.log(`[afterPack] Applied and verified ad-hoc signature on ${appPath}`)
+    return
+  }
   if (context.electronPlatformName !== 'win32') return
   const exePath = path.join(context.appOutDir, `${context.packager.appInfo.productFilename}.exe`)
   const icoPath = path.resolve('resources/icon.ico')

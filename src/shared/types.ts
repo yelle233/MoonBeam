@@ -29,7 +29,7 @@ export type {
   PluginUpdateStatus
 }
 
-export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt'
+export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'epub'
 
 export type AppPlatform = 'darwin' | 'win32' | 'linux' | (string & {})
 
@@ -292,6 +292,7 @@ export interface AppSettings {
   paperMarginX: number
   pdfFitWidth: boolean
   readerFontFamily: string
+  uiFontScale: number
   uiFontFamily: string
   accentColor: string
   paperBgPreset: PaperBgPreset
@@ -336,6 +337,7 @@ export interface AppSettingsUpdate {
   paperMarginX?: number
   pdfFitWidth?: boolean
   readerFontFamily?: string
+  uiFontScale?: number
   uiFontFamily?: string
   accentColor?: string
   paperBgPreset?: PaperBgPreset
@@ -517,6 +519,7 @@ export interface BanduApi {
   // Plugins
   listPlugins: () => Promise<InstalledPluginRecord[]>
   readPluginBundle: (pluginId: string) => Promise<PluginBundle | null>
+  readPluginCover: (pluginId: string, marketplace: boolean) => Promise<string | null>
   fetchPluginMarketplace: () => Promise<{ entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }>
   installMarketplacePlugin: (entry: MarketplacePluginEntry) => Promise<InstalledPluginRecord>
   installGithubPlugin: (repoInput: string) => Promise<InstalledPluginRecord>

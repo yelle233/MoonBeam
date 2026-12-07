@@ -21,9 +21,10 @@ function verifyTag(version, tag) {
   }
 }
 
-export function verifyReleasePackages(names, version, tag, { draft = false } = {}) {
+export function verifyReleasePackages(names, version, tag, { draft = false, withManifest = false } = {}) {
   verifyTag(version, tag)
   const expected = Object.keys(extensions).flatMap((target) => packageNames(target, version))
+  if (withManifest) expected.push('latest.json')
   const missing = draft ? [] : expected.filter((name) => !names.includes(name))
   const unexpected = names.filter((name) => !expected.includes(name))
   if (missing.length || unexpected.length) {
@@ -31,14 +32,31 @@ export function verifyReleasePackages(names, version, tag, { draft = false } = {
   }
 }
 
-export function verifyReleaseInventory(assets, version, tag, { draft = false } = {}) {
-  verifyReleasePackages(assets.map((asset) => asset.name), version, tag, { draft })
-  if (draft) return
+export function verifyReleaseInventory(assets, version, tag, options = {}) {
+  verifyReleasePackages(assets.map((asset) => asset.name), version, tag, options)
+  if (options.draft) return
 
   for (const { name, size, state } of assets) {
     if (state !== 'uploaded' || !Number.isSafeInteger(size) || size <= 0) {
       throw new Error(`Missing or incomplete upload: ${name}`)
     }
+  }
+}
+
+// Draft release URLs can contain temporary identifiers. Pin public links to the tag instead.
+export function buildUpdateManifest({ tagName, name, body, assets }, version, repo) {
+  const installers = assets.filter((asset) => asset.name !== 'latest.json')
+  verifyReleaseInventory(installers, version, tagName)
+  const base = `https://github.com/${repo}/releases`
+  const tag = encodeURIComponent(tagName)
+  return {
+    tag_name: tagName,
+    name: name || tagName,
+    body: body || '',
+    html_url: `${base}/tag/${tag}`,
+    assets: installers.map(({ name, size }) => ({
+      name, size, browser_download_url: `${base}/download/${tag}/${encodeURIComponent(name)}`
+    }))
   }
 }
 
@@ -59,13 +77,20 @@ function run() {
     for (const name of names) verifyFile(path.join(output, name))
     return
   }
+  if (mode === 'manifest') {
+    const release = JSON.parse(fs.readFileSync(0, 'utf8'))
+    const repo = process.env.GITHUB_REPOSITORY
+    if (!repo) throw new Error('Missing GITHUB_REPOSITORY')
+    console.log(JSON.stringify(buildUpdateManifest(release, version, repo), null, 2))
+    return
+  }
   if (mode === 'verify-remote' && (target === 'draft' || target === 'uploaded')) {
     const { assets } = JSON.parse(fs.readFileSync(0, 'utf8'))
-    verifyReleaseInventory(assets, version, tag, { draft: target === 'draft' })
+    verifyReleaseInventory(assets, version, tag, { draft: target === 'draft', withManifest: true })
     return
   }
   if (mode !== 'stage') {
-    throw new Error('Usage: ci-packages.mjs stage <target> | verify | verify-remote <draft|uploaded>')
+    throw new Error('Usage: ci-packages.mjs stage <target> | verify | manifest | verify-remote <draft|uploaded>')
   }
 
   const commit = tag ? '' : process.env.GITHUB_SHA

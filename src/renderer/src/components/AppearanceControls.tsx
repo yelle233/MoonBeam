@@ -20,7 +20,8 @@ import {
   FONT_PRESETS,
   getPaperPalette,
   PAPER_BG_PRESETS,
-  resolveFontStack
+  resolveFontStack,
+  UI_FONT_SCALE_RANGE
 } from '../../../shared/appearance'
 import type { AppSettings } from '../../../shared/types'
 
@@ -34,7 +35,8 @@ interface AppearanceControlsProps {
 const rangeControls = [
   { field: 'paperWidth', label: '纸宽', min: 640, max: 1400, step: 20, decimals: 0 },
   { field: 'paperMarginX', label: '边距', min: 16, max: 96, step: 2, decimals: 0 },
-  { field: 'fontSize', label: '字号', min: 14.5, max: 20, step: 0.5, decimals: 1 }
+  { field: 'fontSize', label: '正文字号', min: 14.5, max: 20, step: 0.5, decimals: 1 },
+  { field: 'uiFontScale', label: '界面字号', ...UI_FONT_SCALE_RANGE, step: 1, decimals: 0 }
 ] as const
 
 const themeOptions = [
@@ -343,14 +345,14 @@ export function AppearanceControls({ settings, onChange }: AppearanceControlsPro
         </div>
       </div>
 
-      <div className="layout-slider-grid" role="group" aria-label="正文排版">
+      <div className="layout-slider-grid" role="group" aria-label="字号与排版">
         {rangeControls.map(({ field, label, min, max, step, decimals }) => (
           <label className="layout-slider-item" key={field}>
             <span className="layout-slider-head">
               <span>{label}</span>
-              <strong aria-hidden="true">{settings[field].toFixed(decimals)} px</strong>
+              <strong aria-hidden="true">{settings[field].toFixed(decimals)}{field === 'uiFontScale' ? '%' : ' px'}</strong>
             </span>
-            <input type="range" min={min} max={max} step={step} value={settings[field]} onChange={(event) => onChange({ [field]: Number(event.target.value) })} />
+            <input type="range" aria-valuetext={`${settings[field]}${field === 'uiFontScale' ? '%' : ' px'}`} min={min} max={max} step={step} value={settings[field]} onChange={(event) => onChange({ [field]: Number(event.target.value) })} />
           </label>
         ))}
       </div>
