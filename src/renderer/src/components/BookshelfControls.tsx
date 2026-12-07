@@ -5,7 +5,7 @@ import { AppearanceControls } from './AppearanceControls'
 import type { AppearanceSettings } from './AppearanceControls'
 import '../styles/bookshelf-controls.css'
 
-export const formatLabels = { pdf: 'PDF', md: 'Markdown', docx: 'Word', txt: 'TXT' }
+export const formatLabels = { pdf: 'PDF', md: 'Markdown', docx: 'Word', txt: 'TXT', epub: 'EPUB' }
 
 export interface BookshelfFilters {
   format: DocFormat | 'all'

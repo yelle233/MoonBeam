@@ -25,7 +25,7 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 const isMac = process.platform === 'darwin'
-const SUPPORTED_EXTS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt'])
+const SUPPORTED_EXTS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub'])
 
 function normalizeIncomingFileArg(arg: string): string | null {
   if (!arg || arg.startsWith('-')) return null
