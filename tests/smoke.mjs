@@ -1207,6 +1207,19 @@ test('macOS port preserves its assets, entitlements, and both architecture build
     buildWorkflow.includes('codesign --verify --deep --strict'),
     '.github/workflows/build.yml should verify macOS signatures with codesign --verify --deep --strict'
   )
+
+  const pngSize = (file) => {
+    const buf = fs.readFileSync(path.resolve(file))
+    assert.equal(buf.subarray(1, 4).toString('ascii'), 'PNG', `${file} must be a PNG`)
+    assert.equal(buf.subarray(12, 16).toString('ascii'), 'IHDR', `${file} must have an IHDR chunk`)
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) }
+  }
+  assert.deepEqual(pngSize('resources/dmg-background.png'), { width: 640, height: 420 })
+  assert.deepEqual(pngSize('resources/dmg-background@2x.png'), { width: 1280, height: 840 })
+
+  for (const token of ['background: resources/dmg-background.png', 'iconSize: 80', 'width: 640', 'height: 420']) {
+    assert.ok(builderYml.includes(token), `electron-builder.yml missing dmg token: ${token}`)
+  }
 })
 
 test('CI names daily packages with the commit hash and release packages with the version', async () => {
