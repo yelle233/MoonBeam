@@ -31,6 +31,7 @@ import {
 } from '../../../shared/textEncoding'
 import type { DocumentRecord } from '../../../shared/types'
 import { BrandLogo } from './BrandLogo'
+import { SelectMenu } from './SelectMenu'
 
 interface TopBarProps {
   favorite?: boolean
@@ -254,25 +255,24 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           {(doc.format === 'txt' || (doc.format === 'md' && detectedEncoding && detectedEncoding !== 'utf-8')) &&
             onTextEncodingChange && (
-              <select
-                className="encoding-select"
-                value={textEncoding}
-                onChange={(e) => onTextEncodingChange(e.target.value as TextEncodingOption)}
-                aria-label="文档字符编码"
+              <SelectMenu
+                className="encoding-select-menu"
+                label="文档字符编码"
                 title={
                   detectedEncoding
                     ? `当前识别编码：${TEXT_ENCODING_LABELS[detectedEncoding] ?? detectedEncoding}`
                     : '切换字符编码'
                 }
-              >
-                {TEXT_ENCODING_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.value === 'auto' && detectedEncoding
+                value={textEncoding}
+                options={TEXT_ENCODING_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label:
+                    opt.value === 'auto' && detectedEncoding
                       ? `自动 (${detectedEncoding.toUpperCase()})`
-                      : opt.label}
-                  </option>
-                ))}
-              </select>
+                      : opt.label
+                }))}
+                onChange={(next) => onTextEncodingChange(next as TextEncodingOption)}
+              />
             )}
         </div>
       )}

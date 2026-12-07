@@ -1,4 +1,5 @@
 import type { ContributorInfo, ReleaseAssetInfo, UpdateCheckResult } from '../shared/types'
+import { systemFetch } from './netFetch'
 import { CORE_CONTRIBUTORS, RELEASES_URL } from '../shared/contributors'
 
 export const CONTRIBUTORS_API_URL =
@@ -145,7 +146,7 @@ export async function checkLatestRelease(params: {
     currentVersion,
     platform = process.platform,
     arch = process.arch,
-    fetchImpl = fetch
+    fetchImpl = systemFetch
   } = params
 
   const checkedAt = Date.now()
@@ -194,7 +195,7 @@ export async function fetchRepoContributors(params?: {
 }): Promise<{ list: ContributorInfo[]; fromNetwork: boolean }> {
   const {
     currentVersion = '1.0.0',
-    fetchImpl = fetch,
+    fetchImpl = systemFetch,
     apiUrl = CONTRIBUTORS_API_URL
   } = params ?? {}
 

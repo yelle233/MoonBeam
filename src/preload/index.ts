@@ -118,6 +118,7 @@ const api: BanduApi = {
   // Plugins
   listPlugins: () => ipcRenderer.invoke('plugin:list'),
   readPluginBundle: (pluginId: string) => ipcRenderer.invoke('plugin:read-bundle', pluginId),
+  readPluginCover: (pluginId, marketplace) => ipcRenderer.invoke('plugin:read-cover', pluginId, marketplace),
   fetchPluginMarketplace: () => ipcRenderer.invoke('plugin:marketplace-index'),
   installMarketplacePlugin: (entry: MarketplacePluginEntry) =>
     ipcRenderer.invoke('plugin:install-marketplace', entry),

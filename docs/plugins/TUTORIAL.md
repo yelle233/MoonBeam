@@ -18,14 +18,18 @@
   "description": "划词点击“速查”即可生成释义与例句卡片。",
   "author": "your-github-id",
   "minAppVersion": "1.0.5",
-  "isDesktopOnly": false,
+  "categories": ["functionality", "productivity"],
+  "platforms": ["windows", "macos", "linux"],
+  "cover": "cover.webp",
   "main": "main.js",
   "styles": "styles.css",
   "permissions": ["ui:popover", "ui:styles", "ai:chat"]
 }
 ```
 
-> 请仅声明实际使用的权限。如果插件不涉及桌面端原生能力，请保持 `isDesktopOnly: false`，以便四端（Windows / macOS / Linux / Android）用户都能安装。
+用途可多选。使用 `functionality`（功能拓展）、`appearance`（外观样式）、`entertainment`（休闲娱乐）或 `productivity`（效率提升）。平台填写已适配的 `windows`、`macos`、`linux`，以及预留的 `android`。Android 客户端仍在开发中。
+
+`cover` 可省略。若填写，请在插件包中附上路径对应的 PNG、JPEG 或 WebP 图片，每张不超过 512 KiB。市场索引还可用 `coverUrl` 链接到 GitHub Raw 或 jsDelivr 的公开封面。推荐 16:9 构图，把主题放在中央，便于在卡片和详情中裁切。
 
 ---
 
@@ -62,10 +66,9 @@ module.exports = {
 
 ## 第三步：打包为 `.zip` 并在本地调试
 
-1. 将插件文件夹中的 `manifest.json`、`main.js`（以及可选的 `styles.css`）打包为 `.zip` 压缩包；
-2. 打开 MoonBeam 桌面端 → 进入「设置 → 插件市场」；
-3. 点击右上角 **「本地安装」**，选择你的 `.zip` 插件压缩包；
-4. 开启插件开关并点击 **「保存」** 后即会加载生效。
+1. 将 `manifest.json`、`main.js` 和用到的样式、封面一起打包为 `.zip`。
+2. 打开 MoonBeam 桌面端的「设置 → 插件」，点击文件夹图标「本地安装 ZIP 插件」，选择压缩包。
+3. 启用插件。若插件注册了 `placement: 'settings'` 面板，点击条目上的设置图标会打开独立弹窗。
 
 ---
 
@@ -79,6 +82,6 @@ module.exports = {
 2. **免审直装自测**：打开 MoonBeam → 「设置 → 插件市场 → 社区市场」，在顶部输入框粘贴你的 `owner/repo` 或完整 GitHub 仓库链接，点击 **「仓库安装」** 即可直接从仓库安装测试。
 3. **提交收录至社区市场**：
    - 在 MoonBeam 「社区市场」点击 **「提交插件」**，或直接打开 [MoonBeam-Plugins 提交表单](https://github.com/yelle233/MoonBeam-Plugins/issues/new?template=submit-plugin.yml)；
-   - 仅需填写你的 `owner/repo` 与可选标签，无需手写完整配置；
+   - 填写 `owner/repo`，在插件清单中声明用途、平台和可选封面；
    - GitHub Actions 会自动拉取你仓库中的 `manifest.json` 与入口脚本进行校验，生成收录 PR；
    - 合并后，索引工作流每 6 小时自动同步各插件的版本号、Release `.zip` 链接与 Star 数至 `registry.json`（客户端内置 jsDelivr CDN 回退），所有用户即可在应用内一键搜索并安装你的插件。

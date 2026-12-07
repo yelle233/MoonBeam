@@ -1,10 +1,12 @@
 import fs from 'node:fs'
+import { systemFetch } from './netFetch'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { app } from 'electron'
 import {
   comparePluginSemver,
   extractGithubRepoFromUrl,
+  pluginCoverMime,
   resolvePluginHomepageUrl,
   validatePluginManifest,
   validateSiteProfile,
@@ -28,12 +30,115 @@ interface PluginRegistryMeta {
   dirName: string
   repo?: string
   homepage?: string
+  coverUrl?: string
 }
+
+type PluginInstallMetadata = Pick<PluginRegistryMeta, 'repo' | 'homepage' | 'coverUrl'>
 
 const MAX_PLUGIN_ASSET_BYTES = 512 * 1024
 const MAX_PLUGIN_ZIP_BYTES = 2 * 1024 * 1024
 const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 2 * 1024 * 1024
 const MAX_PROXY_RESPONSE_BYTES = 1024 * 1024
+
+function publicPluginAssetUrl(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  try {
+    const url = new URL(value)
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+        ['raw.githubusercontent.com', 'cdn.jsdelivr.net'].includes(url.hostname)) return url.href
+  } catch {
+    // Invalid or unavailable covers use the default artwork.
+  }
+}
+
+function coverData(bytes: Buffer): string | null {
+  if (bytes.length > MAX_PLUGIN_ASSET_BYTES || bytes.length < 12) return null
+  const mime = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png'
+    : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? 'image/jpeg'
+    : bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp'
+    : null
+  return mime ? `data:${mime};base64,${bytes.toString('base64')}` : null
+}
+
+function readCoverFile(root: string, relative: string | undefined): Buffer | null {
+  if (!relative || !pluginCoverMime(relative)) return null
+  try {
+    const filename = fs.realpathSync(path.resolve(root, relative))
+    if (!isInsideDir(filename, fs.realpathSync(root))) return null
+    const stat = fs.statSync(filename)
+    return stat.isFile() && stat.size <= MAX_PLUGIN_ASSET_BYTES ? fs.readFileSync(filename) : null
+  } catch {
+    return null
+  }
+}
+
+async function downloadPluginAsset(url: string | undefined, fetchImpl = systemFetch, signal = AbortSignal.timeout(6_000)): Promise<Buffer | null> {
+  if (!url) return null
+  try {
+    const response = await fetchImpl(url, { redirect: 'error', signal })
+    if (!response.ok || !response.body) return null
+    const reader = response.body.getReader()
+    const chunks: Buffer[] = []
+    let size = 0
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > MAX_PLUGIN_ASSET_BYTES) {
+        await reader.cancel()
+        return null
+      }
+      chunks.push(Buffer.from(value))
+    }
+    return Buffer.concat(chunks, size)
+  } catch {
+    return null
+  }
+}
+
+function manifestCoverUrl(cover: string | undefined, manifestUrl: string): string | undefined {
+  if (!cover) return undefined
+  const relative = cover.split('/').map(encodeURIComponent).join('/')
+  return publicPluginAssetUrl(new URL(relative, manifestUrl).href)
+}
+
+async function enrichMarketplaceEntries(entries: MarketplacePluginEntry[], fetchImpl: typeof fetch): Promise<MarketplacePluginEntry[]> {
+  const signal = AbortSignal.timeout(3_000)
+  const queue = entries.entries()
+  const result = [...entries]
+  const fill = async (): Promise<void> => {
+    for (const [index, entry] of queue) {
+      if (entry.categories && entry.platforms && entry.coverUrl) continue
+      const manifestUrl = publicPluginAssetUrl(entry.manifestUrl)
+      if (!manifestUrl || signal.aborted || entry.bundledExampleId) continue
+      const bytes = await downloadPluginAsset(manifestUrl, fetchImpl, signal)
+      if (!bytes) continue
+      try {
+        const parsed = validatePluginManifest(JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')))
+        if (!parsed.ok || parsed.manifest.id !== entry.id) continue
+        const manifest = parsed.manifest
+        result[index] = {
+          ...entry,
+          categories: entry.categories ?? manifest.categories,
+          platforms: entry.platforms ?? manifest.platforms,
+          coverUrl: publicPluginAssetUrl(entry.coverUrl) ?? manifestCoverUrl(manifest.cover, manifestUrl)
+        }
+      } catch {
+        // A marketplace entry stays available when optional metadata cannot be loaded.
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(6, entries.length) }, fill))
+  return result
+}
+
+function saveCover(root: string, relative: string | undefined, bytes: Buffer | null | undefined): void {
+  if (!relative || !bytes || !coverData(bytes)) return
+  const target = path.resolve(root, relative)
+  if (!isInsideDir(target, root)) return
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, bytes)
+}
 
 /**
  * Extracts and validates files from a plugin `.zip` archive using pure Node.js built-ins.
@@ -202,7 +307,8 @@ export const BUILTIN_FALLBACK_MARKETPLACE: MarketplacePluginEntry[] = [
     ],
     homepage: 'https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin',
     bundledExampleId: 'reading-companion-plugin',
-    tags: ['官方示例', 'SDK v1', '全扩展点']
+    categories: ['functionality', 'productivity'],
+    platforms: ['windows', 'macos', 'linux']
   }
 ]
 
@@ -216,7 +322,7 @@ function isInsideDir(targetPath: string, baseDir: string): boolean {
 function resolveExamplePluginDir(exampleId: string): string | null {
   const candidates = [
     path.join(process.resourcesPath || '', 'examples', exampleId),
-    path.join(__dirname, '../../examples', exampleId),
+    ...(typeof __dirname === 'string' ? [path.join(__dirname, '../../examples', exampleId)] : []),
     path.join(app.getAppPath(), 'examples', exampleId),
     path.resolve(process.cwd(), 'examples', exampleId)
   ]
@@ -272,6 +378,13 @@ export class PluginManager {
   private readonly settingsStore: SettingsStore
   private readonly llm: LlmGateway
   private readonly registryPath: string
+  private marketCoverEntries = new Map(BUILTIN_FALLBACK_MARKETPLACE.map((entry) => [entry.id, entry]))
+  private marketCovers = new Map<string, Promise<string | null>>()
+  private lastMarketIndex: {
+    entries: MarketplacePluginEntry[]
+    fromFallback: boolean
+    fetchedAt: number
+  } | null = null
   private readonly configDir: string
 
   constructor(pluginsDir: string, settingsStore: SettingsStore, llm: LlmGateway) {
@@ -322,6 +435,7 @@ export class PluginManager {
           updatedAt: meta?.updatedAt ?? Date.now(),
           dirName: entry.name,
           repo: meta?.repo,
+          coverUrl: meta?.coverUrl,
           homepage:
             resolvePluginHomepageUrl({
               homepage: validated.manifest.homepage || meta?.homepage,
@@ -387,10 +501,51 @@ export class PluginManager {
     return profiles
   }
 
+  async readPluginCover(pluginId: string, marketplace: boolean, fetchImpl = systemFetch): Promise<string | null> {
+    const installed = marketplace ? undefined : this.listInstalled().find((plugin) => plugin.manifest.id === pluginId)
+    if (installed) {
+      const bytes = readCoverFile(path.join(this.pluginsDir, installed.dirName), installed.manifest.cover)
+      if (bytes) {
+        const cover = coverData(bytes)
+        if (cover) return cover
+      }
+    }
+
+    const entry = this.marketCoverEntries.get(pluginId)
+    const url = publicPluginAssetUrl(entry?.coverUrl) ?? publicPluginAssetUrl(installed?.coverUrl)
+    if (url) {
+      let cover = this.marketCovers.get(url)
+      if (!cover) {
+        cover = downloadPluginAsset(url, fetchImpl).then((bytes) => bytes ? coverData(bytes) : null)
+        if (this.marketCovers.size >= 64) {
+          const oldest = this.marketCovers.keys().next().value
+          if (oldest) this.marketCovers.delete(oldest)
+        }
+        this.marketCovers.set(url, cover)
+      }
+      const data = await cover
+      if (data) return data
+      if (this.marketCovers.get(url) === cover) {
+        this.marketCovers.delete(url)
+      }
+    }
+
+    const bundled = BUILTIN_FALLBACK_MARKETPLACE.find((item) => item.id === pluginId)?.bundledExampleId
+    const root = bundled ? resolveExamplePluginDir(bundled) : null
+    if (!root) return null
+    try {
+      const manifest = validatePluginManifest(JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8')))
+      const bytes = manifest.ok ? readCoverFile(root, manifest.manifest.cover) : null
+      return bytes ? coverData(bytes) : null
+    } catch {
+      return null
+    }
+  }
+
   installFromLocalDir(
     sourceDir: string,
     installSource: 'local' | 'marketplace' | 'builtin' | 'github' = 'local',
-    extraMeta?: { repo?: string; homepage?: string }
+    extraMeta?: PluginInstallMetadata
   ): InstalledPluginRecord {
     const resolvedDir = path.resolve(sourceDir)
     const manifestPath = path.join(resolvedDir, 'manifest.json')
@@ -429,6 +584,7 @@ export class PluginManager {
     const destMain = path.resolve(targetDir, mainRel)
     fs.mkdirSync(path.dirname(destMain), { recursive: true })
     fs.copyFileSync(srcMain, destMain)
+    saveCover(targetDir, manifest.cover, readCoverFile(resolvedDir, manifest.cover))
 
     if (manifest.styles) {
       const srcStyles = path.resolve(resolvedDir, manifest.styles)
@@ -450,7 +606,8 @@ export class PluginManager {
       updatedAt: now,
       dirName: manifest.id,
       repo: extraMeta?.repo ?? prev?.repo,
-      homepage: extraMeta?.homepage ?? prev?.homepage
+      homepage: extraMeta?.homepage ?? prev?.homepage,
+      coverUrl: publicPluginAssetUrl(extraMeta?.coverUrl)
     }
     this.writeMetaMap(metaMap)
 
@@ -462,7 +619,7 @@ export class PluginManager {
   installFromZipFile(
     zipPath: string,
     installSource: 'local' | 'marketplace' | 'builtin' | 'github' = 'local',
-    extraMeta?: { repo?: string; homepage?: string }
+    extraMeta?: PluginInstallMetadata
   ): InstalledPluginRecord {
     const resolvedZip = path.resolve(zipPath)
     if (!fs.existsSync(resolvedZip)) {
@@ -475,7 +632,7 @@ export class PluginManager {
   installFromZipBuffer(
     zipBuffer: Buffer,
     installSource: 'local' | 'marketplace' | 'builtin' | 'github' = 'local',
-    extraMeta?: { repo?: string; homepage?: string }
+    extraMeta?: PluginInstallMetadata
   ): InstalledPluginRecord {
     if (zipBuffer.length > MAX_PLUGIN_ZIP_BYTES) {
       throw new Error('插件压缩包超过 2MB 安全限制')
@@ -517,6 +674,7 @@ export class PluginManager {
     }
     fs.mkdirSync(path.dirname(destMain), { recursive: true })
     fs.writeFileSync(destMain, mainBuf)
+    saveCover(targetDir, manifest.cover, manifest.cover ? entries.get(manifest.cover) : null)
 
     if (manifest.styles) {
       const stylesRel = manifest.styles.replace(/\\/g, '/')
@@ -542,7 +700,8 @@ export class PluginManager {
       updatedAt: now,
       dirName: manifest.id,
       repo: extraMeta?.repo ?? prev?.repo,
-      homepage: extraMeta?.homepage ?? prev?.homepage
+      homepage: extraMeta?.homepage ?? prev?.homepage,
+      coverUrl: publicPluginAssetUrl(extraMeta?.coverUrl)
     }
     this.writeMetaMap(metaMap)
 
@@ -553,7 +712,7 @@ export class PluginManager {
 
   async installFromMarketplace(
     entry: MarketplacePluginEntry,
-    fetchImpl: typeof fetch = fetch,
+    fetchImpl: typeof fetch = systemFetch,
     options?: { installSource?: 'marketplace' | 'github'; repo?: string; homepage?: string }
   ): Promise<InstalledPluginRecord> {
     const resolvedRepo =
@@ -561,12 +720,17 @@ export class PluginManager {
     const resolvedHomepage =
       resolvePluginHomepageUrl({ homepage: options?.homepage ?? entry.homepage, repo: resolvedRepo }) ??
       undefined
-    if (entry.bundledExampleId) {
-      const exampleDir = resolveExamplePluginDir(entry.bundledExampleId)
+    const coverUrl = publicPluginAssetUrl(entry.coverUrl)
+    const bundled = entry.bundledExampleId
+      ? BUILTIN_FALLBACK_MARKETPLACE.find((item) => item.bundledExampleId === entry.bundledExampleId)?.bundledExampleId
+      : undefined
+    if (bundled) {
+      const exampleDir = resolveExamplePluginDir(bundled)
       if (exampleDir) {
         return this.installFromLocalDir(exampleDir, 'builtin', {
           repo: resolvedRepo,
-          homepage: resolvedHomepage
+          homepage: resolvedHomepage,
+          coverUrl
         })
       }
     }
@@ -583,7 +747,8 @@ export class PluginManager {
         const zipBuf = Buffer.from(await zipResp.arrayBuffer())
         return this.installFromZipBuffer(zipBuf, options?.installSource ?? 'marketplace', {
           repo: resolvedRepo,
-          homepage: resolvedHomepage
+          homepage: resolvedHomepage,
+          coverUrl
         })
       } catch (zipErr) {
         if (!entry.manifestUrl || !entry.mainUrl) {
@@ -614,6 +779,7 @@ export class PluginManager {
     if (!validated.ok) throw new Error(validated.error)
     const mainCode = await fetchText(entry.mainUrl)
     const stylesCss = entry.stylesUrl ? await fetchText(entry.stylesUrl) : ''
+    const cover = await downloadPluginAsset(manifestCoverUrl(validated.manifest.cover, entry.manifestUrl), fetchImpl)
 
     const targetDir = path.join(this.pluginsDir, validated.manifest.id)
     fs.mkdirSync(targetDir, { recursive: true })
@@ -625,6 +791,7 @@ export class PluginManager {
     const destMain = path.resolve(targetDir, validated.manifest.main || 'main.js')
     fs.mkdirSync(path.dirname(destMain), { recursive: true })
     fs.writeFileSync(destMain, mainCode, 'utf8')
+    saveCover(targetDir, validated.manifest.cover, cover)
     if (validated.manifest.styles && stylesCss) {
       const destStyles = path.resolve(targetDir, validated.manifest.styles)
       fs.mkdirSync(path.dirname(destStyles), { recursive: true })
@@ -641,7 +808,8 @@ export class PluginManager {
       updatedAt: now,
       dirName: validated.manifest.id,
       repo: resolvedRepo ?? prev?.repo,
-      homepage: resolvedHomepage ?? prev?.homepage
+      homepage: resolvedHomepage ?? prev?.homepage,
+      coverUrl
     }
     this.writeMetaMap(metaMap)
 
@@ -652,7 +820,7 @@ export class PluginManager {
 
   async installFromGithubRepo(
     repoInput: string,
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<InstalledPluginRecord> {
     const repo = normalizeGithubRepoInput(repoInput)
     if (!repo) {
@@ -765,7 +933,7 @@ export class PluginManager {
 
   async checkGithubRepoLatest(
     repo: string,
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<{ latestVersion: string; releaseUrl: string; permissions?: PluginPermission[] }> {
     const ghHeaders = { Accept: 'application/vnd.github+json', 'User-Agent': 'MoonBeam-Desktop' }
     const withTimeout = async (url: string, init?: RequestInit): Promise<Response> => {
@@ -866,7 +1034,7 @@ export class PluginManager {
     fetchImpl?: typeof fetch
     marketIndex?: { entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }
   }): Promise<PluginUpdateCheckResponse> {
-    const fetchImpl = options?.fetchImpl ?? fetch
+    const fetchImpl = options?.fetchImpl ?? systemFetch
     const marketIndex = options?.marketIndex ?? (await this.fetchMarketplaceIndex(fetchImpl))
     const installed = this.listInstalled()
     const targets = options?.pluginId
@@ -960,9 +1128,33 @@ export class PluginManager {
 
   async updateInstalledPlugin(
     pluginId: string,
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<InstalledPluginRecord> {
-    const result = await this.checkPluginUpdates({ pluginId, fetchImpl })
+    let cachedMarketIndex:
+      | { entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }
+      | undefined
+    if (
+      fetchImpl === systemFetch &&
+      this.lastMarketIndex &&
+      Date.now() - this.lastMarketIndex.fetchedAt < 120_000
+    ) {
+      const cachedEntry = this.lastMarketIndex.entries.find((e) => e.id === pluginId)
+      const installed = this.listInstalled().find((p) => p.manifest.id === pluginId)
+      if (
+        cachedEntry &&
+        (!installed || comparePluginSemver(cachedEntry.version, installed.manifest.version) > 0)
+      ) {
+        cachedMarketIndex = {
+          entries: this.lastMarketIndex.entries,
+          fromFallback: this.lastMarketIndex.fromFallback
+        }
+      }
+    }
+    const result = await this.checkPluginUpdates({
+      pluginId,
+      fetchImpl,
+      ...(cachedMarketIndex ? { marketIndex: cachedMarketIndex } : {})
+    })
     const item = result.items[pluginId]
     if (!item) {
       throw new Error(`未找到已安装插件：${pluginId}`)
@@ -985,10 +1177,11 @@ export class PluginManager {
         enabled,
         installSource: existing.installSource,
         installedAt: existing.installedAt,
-        updatedAt: Date.now(),
+        updatedAt: prevMeta?.updatedAt ?? existing.updatedAt,
         dirName: existing.dirName,
         repo: existing.repo ?? prevMeta?.repo,
-        homepage: prevMeta?.homepage
+        homepage: prevMeta?.homepage,
+        coverUrl: prevMeta?.coverUrl ?? existing.coverUrl
       }
       this.writeMetaMap(metaMap)
     }
@@ -1029,10 +1222,13 @@ export class PluginManager {
   }
 
   async fetchMarketplaceIndex(
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<{ entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }> {
     const primaryUrl = this.settingsStore.getPublicSettings().pluginRegistryUrl
     if (!primaryUrl || !/^https?:\/\//i.test(primaryUrl)) {
+      this.marketCoverEntries = new Map(BUILTIN_FALLBACK_MARKETPLACE.map((entry) => [entry.id, entry]))
+      this.marketCovers.clear()
+      this.lastMarketIndex = null
       return { entries: BUILTIN_FALLBACK_MARKETPLACE, fromFallback: true }
     }
     const candidates =
@@ -1059,8 +1255,18 @@ export class PluginManager {
           : data && Array.isArray(data.plugins)
             ? data.plugins
             : []
-        if (rawList.length > 0) {
-          return { entries: rawList, fromFallback: false }
+        const entries = rawList.filter((entry) => entry && typeof entry.id === 'string' &&
+          typeof entry.name === 'string' && typeof entry.version === 'string' && Array.isArray(entry.permissions))
+          .map((entry) => {
+            const bundled = BUILTIN_FALLBACK_MARKETPLACE.find((item) => item.id === entry.id && item.bundledExampleId === entry.bundledExampleId)
+            return bundled ? { ...entry, categories: entry.categories ?? bundled.categories, platforms: entry.platforms ?? bundled.platforms } : entry
+          })
+        if (entries.length > 0) {
+          const enriched = await enrichMarketplaceEntries(entries, fetchImpl)
+          this.marketCoverEntries = new Map(enriched.map((entry) => [entry.id, entry]))
+          this.marketCovers.clear()
+          this.lastMarketIndex = { entries: enriched, fromFallback: false, fetchedAt: Date.now() }
+          return { entries: enriched, fromFallback: false }
         }
         lastError = '远程插件索引为空'
       } catch (err) {
@@ -1070,6 +1276,9 @@ export class PluginManager {
       }
     }
 
+    this.marketCoverEntries = new Map(BUILTIN_FALLBACK_MARKETPLACE.map((entry) => [entry.id, entry]))
+    this.marketCovers.clear()
+    this.lastMarketIndex = null
     return {
       entries: BUILTIN_FALLBACK_MARKETPLACE,
       fromFallback: true,
@@ -1098,7 +1307,7 @@ export class PluginManager {
     pluginId: string,
     rawUrl: string,
     init?: { method?: string; headers?: Record<string, string>; body?: string },
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<PluginHttpFetchResponse> {
     const check = this.assertPluginPermission(pluginId, 'network:fetch')
     if (!check.ok) return { ok: false, status: 403, body: '', error: check.error }

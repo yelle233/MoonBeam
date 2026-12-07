@@ -51,7 +51,7 @@ import type {
 } from '../engine/pluginRuntime'
 import { MarkdownView } from './MarkdownView'
 import { PluginPanel } from './PluginPanel'
-import { TutorSelect } from './TutorSelect'
+import { SelectMenu } from './SelectMenu'
 
 const FLOATING_RESIZE_DIRS: ResizeDirection[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']
 
@@ -698,7 +698,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                 <span>{enableWebSearch ? '联网' : '联网搜索'}</span>
               </button>
 
-              {open && <TutorSelect
+              {open && <SelectMenu
                 label="切换模型服务商"
                 title="切换当前回答使用的模型服务商"
                 value={activeProviderId}
@@ -710,7 +710,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               />}
             </div>
             <div className="tutor-toolbar-row">
-              {open && <TutorSelect
+              {open && <SelectMenu
                 label="伴读会话"
                 title={session?.title || '伴读会话'}
                 value={sessionId}

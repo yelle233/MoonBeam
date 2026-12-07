@@ -1,30 +1,60 @@
-import { Fragment, useEffect, useId, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import { Check, ChevronDown } from 'lucide-react'
 
-interface Choice {
-  value: string
+interface Choice<T extends string> {
+  value: T
   label: string
   group?: string
 }
 
-interface TutorSelectProps {
+interface SelectMenuProps<T extends string> {
   label: string
   title: string
-  value: string
+  value: T
+  icon?: ReactNode
   placeholder?: string
-  options: Choice[]
+  options: Choice<T>[]
   disabled?: boolean
-  onChange: (value: string) => void
+  className?: string
+  variant?: 'compact' | 'form'
+  onChange: (value: T) => void
 }
 
 /** A select-only combobox. DOM focus stays on the trigger while browsing. */
-export function TutorSelect({ label, title, value, options, placeholder, disabled, onChange }: TutorSelectProps) {
+export function SelectMenu<T extends string>({ label, title, value, icon, options, placeholder, disabled, className, variant, onChange }: SelectMenuProps<T>) {
   const listId = useId()
   const root = useRef<HTMLDivElement>(null)
   const [cursor, setCursor] = useState<string | null>(null)
   const unavailable = disabled || options.length === 0
   const open = !unavailable && cursor !== null
+  const [openUp, setOpenUp] = useState(false)
+
+  // Flip upward when the space below the trigger (within the viewport and the
+  // nearest scrollable ancestor) is too small for the list.
+  useLayoutEffect(() => {
+    if (!open) {
+      setOpenUp(false)
+      return
+    }
+    const el = root.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    let spaceBelow = window.innerHeight - rect.bottom
+    let spaceAbove = rect.top
+    let ancestor = el.parentElement
+    while (ancestor) {
+      const style = window.getComputedStyle(ancestor)
+      if (/(auto|scroll)/.test(style.overflowY) && ancestor.scrollHeight > ancestor.clientHeight) {
+        const ancestorRect = ancestor.getBoundingClientRect()
+        spaceBelow = Math.min(spaceBelow, ancestorRect.bottom - rect.bottom)
+        spaceAbove = Math.min(spaceAbove, rect.top - ancestorRect.top)
+        break
+      }
+      ancestor = ancestor.parentElement
+    }
+    setOpenUp(spaceBelow < 190 && spaceAbove > spaceBelow)
+  }, [open])
   const selected = options.find((item) => item.value === value)
   const active = options.find((item) => item.value === cursor) ?? options[0]
   const activeId = active ? `${listId}-${options.indexOf(active)}` : undefined
@@ -50,7 +80,7 @@ export function TutorSelect({ label, title, value, options, placeholder, disable
   function show(): void {
     setCursor((selected ?? options[0])?.value ?? '')
   }
-  function choose(item: Choice): void {
+  function choose(item: Choice<T>): void {
     setCursor(null)
     if (item.value !== value) onChange(item.value)
   }
@@ -79,22 +109,23 @@ export function TutorSelect({ label, title, value, options, placeholder, disable
   }
 
   return (
-    <div className="tutor-select" ref={root}>
-      <button type="button" className="tutor-select-trigger" role="combobox" aria-label={label}
+    <div className={`select-menu${variant === 'form' ? ' is-form' : ''}${className ? ` ${className}` : ''}`} ref={root}>
+      <button type="button" className="select-menu-trigger" role="combobox" aria-label={label}
         aria-expanded={open} aria-controls={open ? listId : undefined} aria-activedescendant={open ? activeId : undefined}
         title={title} disabled={unavailable} onKeyDown={onKeyDown} onClick={() => open ? setCursor(null) : show()}>
-        <span>{selected?.label ?? placeholder}</span><ChevronDown size={13} aria-hidden="true" />
+        {icon}
+        <span>{selected?.label ?? placeholder}</span><ChevronDown size={13} aria-hidden="true" className="select-menu-chevron" />
       </button>
       {open && (
-        <div id={listId} role="listbox" aria-label={label} className="tutor-select-list">
+        <div id={listId} role="listbox" aria-label={label} className={`select-menu-list${openUp ? ' is-up' : ''}`}>
           {options.map((item, index) => (
             <Fragment key={item.value}>
               {item.group && item.group !== options[index - 1]?.group && (
-                <div className="tutor-select-group" aria-hidden="true">{item.group}</div>
+                <div className="select-menu-group" aria-hidden="true">{item.group}</div>
               )}
               <div id={`${listId}-${index}`} role="option" aria-selected={item.value === value}
                 aria-label={item.group ? `${item.group}：${item.label}` : undefined}
-                data-active={item === active || undefined} className="tutor-select-option"
+                data-active={item === active || undefined} className="select-menu-option"
                 onMouseDown={(event) => event.preventDefault()} onClick={() => choose(item)}>
                 <span>{item.label}</span>{item.value === value && <Check size={13} aria-hidden="true" />}
               </div>

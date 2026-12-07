@@ -5,6 +5,7 @@ export const formatLabels = {
   md: "Markdown",
   docx: "Word",
   txt: "TXT",
+  epub: "EPUB",
   html: "DocSite",
 } satisfies Record<DocFormat, string>;
 

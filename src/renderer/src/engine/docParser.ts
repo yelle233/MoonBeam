@@ -493,7 +493,7 @@ export function renderMarkdownWithMath(
  * Post-processes parsed HTML via DOMParser to sanitize unsafe tags, inject heading IDs,
  * stamp `data-block-index`, extract TOC items, and group into ~650-char semantic chunks.
  */
-function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
+function postProcessHtmlAndExtractChunks(rawHtml: string, externalToc?: TocItem[]): ParsedFlowDocument {
   const parser = new DOMParser()
   const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html')
   const root = doc.body.firstElementChild as HTMLElement
@@ -517,21 +517,26 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
         processNodeList(child)
         continue
       }
-      if (!child.matches(blockSelectors) && child.children.length > 0 && tag === 'div') {
+      if (
+        !child.matches(blockSelectors) &&
+        child.children.length > 0 &&
+        (tag === 'div' || tag === 'section' || tag === 'article' || tag === 'main' || tag === 'header' || tag === 'figure') &&
+        child.querySelector('h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, div, section, article, figure, hr')
+      ) {
         processNodeList(child)
         continue
       }
 
       const el = child as HTMLElement
       const text = (el.textContent || '').replace(/\s+/g, ' ').trim()
-      if (!text && !el.querySelector('img')) continue
+      if (!text && !el.querySelector('img, svg')) continue
 
       const blockIndex = blockCounter++
       el.setAttribute('data-block-index', String(blockIndex))
 
       if (/^h[1-4]$/.test(tag)) {
         const level = Number(tag.slice(1))
-        const headingId = `h-${++headingCounter}`
+        const headingId = el.id && el.id.startsWith('epub-ch-') ? el.id : `h-${++headingCounter}`
         el.id = headingId
         toc.push({ id: headingId, title: text, level })
 
@@ -565,7 +570,11 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
       anchorEl.getAttribute('data-heading-target') ??
       anchorEl.getAttribute('href')?.slice(1) ??
       ''
-    const resolvedId = resolveTocHeadingId(rawTarget, exactHeadingMap, compactHeadingMap, toc)
+    let resolvedId = resolveTocHeadingId(rawTarget, exactHeadingMap, compactHeadingMap, toc)
+    if (!resolvedId && rawTarget.startsWith('epub-ch-')) {
+      const targetEl = root.querySelector(`#${CSS.escape(rawTarget)}`)
+      if (targetEl) resolvedId = rawTarget
+    }
     anchorEl.classList.add('mb-internal-link')
     if (resolvedId) {
       anchorEl.setAttribute('data-toc-id', resolvedId)
@@ -599,7 +608,17 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
   // Group blocks into chunks (~600-900 chars) while preserving heading boundaries
   const { chunks, totalChars } = groupFlowBlocks(blocks)
 
-  return { html: root.innerHTML, sections: buildSections(root), toc, chunks, plainTextLength: totalChars }
+  let finalToc = toc
+  if (externalToc && externalToc.length > 0) {
+    const validExternal = externalToc.filter((item) =>
+      Boolean(item.id) && root.querySelector(`#${CSS.escape(item.id)}`) !== null
+    )
+    if (validExternal.length > 0) {
+      finalToc = validExternal
+    }
+  }
+
+  return { html: root.innerHTML, sections: buildSections(root), toc: finalToc, chunks, plainTextLength: totalChars }
 }
 
 function buildSections(root: Element, targetSelector = 'h1[id], h2[id], h3[id], h4[id]'): FlowVirtualSection[] {
@@ -627,11 +646,14 @@ function buildSections(root: Element, targetSelector = 'h1[id], h2[id], h3[id], 
         if (idx < minBlock) minBlock = idx
         if (idx > maxBlock) maxBlock = idx
       })
-      if (el.matches(targetSelector) && el.id) {
+      if (el.matches(targetSelector) && el.id && !headingIds.includes(el.id)) {
         headingIds.push(el.id)
       }
-      el.querySelectorAll(targetSelector).forEach((h) => {
-        if (h.id) headingIds.push(h.id)
+      if (el.id && el.id.startsWith('epub-ch-') && !headingIds.includes(el.id)) {
+        headingIds.push(el.id)
+      }
+      el.querySelectorAll(`${targetSelector}, [id^="epub-ch-"]`).forEach((h) => {
+        if (h.id && !headingIds.includes(h.id)) headingIds.push(h.id)
       })
       htmlParts.push(el.outerHTML)
     }
@@ -676,7 +698,7 @@ function buildSections(root: Element, targetSelector = 'h1[id], h2[id], h3[id], 
       tag === 'img' ||
       el.classList.contains('bandu-math-block') ||
       el.classList.contains('mb-mermaid-block') ||
-      el.querySelector('pre, table, img, .bandu-math-block, .mb-mermaid-block') !== null
+      el.querySelector('pre, table, img, svg, .bandu-math-block, .mb-mermaid-block') !== null
     ) {
       batchHeavy = true
     }
@@ -746,6 +768,15 @@ export async function parseFlowDocument(
     const arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
     const res = await mammoth.convertToHtml({ arrayBuffer })
     return postProcessHtmlAndExtractChunks(res.value)
+  }
+
+  if (format === 'epub') {
+    const jsonText = new TextDecoder('utf-8').decode(bytes)
+    const payload = JSON.parse(jsonText) as {
+      html?: string
+      toc?: Array<{ id: string; title: string; level: number }>
+    }
+    return postProcessHtmlAndExtractChunks(payload.html ?? '', payload.toc ?? [])
   }
 
   // txt
