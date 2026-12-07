@@ -237,18 +237,35 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
     until: number;
     active: number;
     limit: number;
+    successStreak: number;
     waiters: (() => void)[];
   };
   const HEALTHY_ORIGIN_SLOTS = 8;
+  const RECOVERED_ORIGIN_SLOTS = 4;
+  const RECOVERY_STREAK = 20;
   const originStates = new Map<string, OriginThrottle>();
   const throttledOrigins = new Set<string>();
   function getOriginState(origin: string): OriginThrottle {
     let state = originStates.get(origin);
     if (!state) {
-      state = { until: 0, active: 0, limit: HEALTHY_ORIGIN_SLOTS, waiters: [] };
+      state = { until: 0, active: 0, limit: HEALTHY_ORIGIN_SLOTS, successStreak: 0, waiters: [] };
       originStates.set(origin, state);
     }
     return state;
+  }
+  function noteOriginSuccess(origin: string) {
+    if (!throttledOrigins.has(origin)) return;
+    const state = getOriginState(origin);
+    if (state.limit >= RECOVERED_ORIGIN_SLOTS) return;
+    state.successStreak++;
+    if (state.successStreak >= RECOVERY_STREAK) {
+      state.successStreak = 0;
+      state.limit = Math.min(RECOVERED_ORIGIN_SLOTS, state.limit * 2);
+      while (state.active < state.limit && state.waiters.length > 0) {
+        state.active++;
+        state.waiters.shift()!();
+      }
+    }
   }
   async function acquireOriginTurn(
     origin: string,
@@ -300,7 +317,8 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
       const now = performance.now();
       const targetAt = Math.max(state.until, now);
       if (throttledOrigins.has(origin)) {
-        state.until = targetAt + 120;
+        const paceMs = state.limit <= 1 ? 120 : state.limit === 2 ? 60 : 0;
+        if (paceMs > 0) state.until = targetAt + paceMs;
       }
       if (targetAt > now) await delay(targetAt - now, undefined, { signal });
       return release;
@@ -417,6 +435,7 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
               throttledOrigins.add(url.origin);
               const state = getOriginState(url.origin);
               state.limit = 1;
+              state.successStreak = 0;
               state.until = Math.max(state.until, performance.now() + waitMs);
             }
             throw Object.assign(new Error(`无法读取 ${label}（HTTP ${status}）`), {
@@ -437,6 +456,7 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
             (headers["If-None-Match"] || headers["If-Modified-Since"])
           ) {
             await drainBodyless();
+            noteOriginSuccess(url.origin);
             return { resource: { stamp: previous! } };
           }
           if (method === "HEAD" && (status === 405 || status === 501)) {
@@ -447,6 +467,7 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
             throw new Error(`无法读取 ${label}（HTTP ${status}）`);
           if (method === "HEAD") {
             await drainBodyless();
+            noteOriginSuccess(url.origin);
             return {
               resource: {
                 stamp: "",
@@ -465,6 +486,7 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
               ? ["date", res.headers["last-modified"]]
               : ["hash", createHash("sha256").update(bytes).digest("hex")];
           const stamp = JSON.stringify([url.href, ...validator]);
+          noteOriginSuccess(url.origin);
           return {
             resource: {
               bytes: previous === stamp ? undefined : bytes,

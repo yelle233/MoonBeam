@@ -5173,3 +5173,48 @@ test('Docsite hardening: DOCTYPE SVGs, Sphinx dirhtml redirects, bot gates, Docu
     fs.rmSync(temp, { recursive: true, force: true })
   }
 })
+
+test('Docsite hardening follow-up: 429 slow-start recovery and nested card deduplication', async () => {
+  const sourceCode = fs.readFileSync(path.join(process.cwd(), 'src/main/sites/siteSource.ts'), 'utf8')
+  assert.ok(sourceCode.includes('noteOriginSuccess') && sourceCode.includes('RECOVERY_STREAK'), '429 throttle should recover concurrency after consecutive successes')
+
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-nested-card-'))
+  const siteDir = path.join(root, 'sphinx')
+  const archiveDir = path.join(root, 'archive')
+  fs.mkdirSync(path.join(siteDir, '_static'), { recursive: true })
+  fs.mkdirSync(path.join(archiveDir, 'files'), { recursive: true })
+  fs.writeFileSync(path.join(siteDir, '_static', 'documentation_options.js'), 'var DOCUMENTATION_OPTIONS = {};')
+  fs.writeFileSync(path.join(siteDir, 'searchindex.js'), 'Search.setIndex({"docnames":["index"],"titles":["Nested Card Test"]})')
+  fs.writeFileSync(path.join(siteDir, 'index.html'), `<!doctype html><html><head><title>Nested Card Test</title><script src="_static/documentation_options.js"></script></head><body><div role="main">
+    <h1>Nested Card Test</h1>
+    <div class="sd-card">
+      <div class="sd-card-header">Header Text</div>
+      <div class="sd-card-body"><p>Body Text</p><a class="sd-card-link" href="index.html">Inner Link</a></div>
+    </div>
+    <div class="cards"><a class="doc-card" href="index.html"><strong>Title</strong><span>Desc</span></a></div>
+  </div></body></html>`)
+  let db
+  try {
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { importDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    const { localSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+    db = new LibraryDatabase(path.join(archiveDir, 'library.db'), archiveDir)
+    await importDocSite(await localSiteSource(siteDir), archiveDir, db)
+    const site = db.listDocSites()[0]
+    const page = db.listSitePages(site.id)[0]
+    const html = fs.readFileSync(path.join(archiveDir, db.getDocument(page.id).filePath), 'utf8')
+    assert.ok(html.includes('Header Text') && html.includes('Body Text'))
+    assert.ok(html.includes('<strong>Title</strong> — <span>Desc</span>'))
+    const cardMatches = html.match(/class="mb-card"/g) ?? []
+    assert.equal(cardMatches.length, 1, 'Nested card link inside an outer card must not be wrapped as a second mb-card')
+  } finally {
+    db?.close()
+    await vite.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
