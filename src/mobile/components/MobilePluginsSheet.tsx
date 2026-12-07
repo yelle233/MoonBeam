@@ -24,12 +24,18 @@ import {
   PLUGIN_PLATFORMS,
   resolvePluginHomepageUrl
 } from '../../shared/plugins'
-import type { PluginCategory } from '../../shared/plugins'
+import type { PluginCategory, PluginPlatform } from '../../shared/plugins'
 import { PluginPanel } from '../../renderer/src/components/PluginPanel'
+import {
+  PluginClassification,
+  PluginCover,
+  pluginCategoryIcons,
+  pluginPlatformIcons
+} from '../../renderer/src/components/PluginArtwork'
 import type { RegisteredPluginPanel } from '../../renderer/src/engine/pluginRuntime'
 import type { DocumentRecord, NoteRecord } from '../../shared/types'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { Settings2 } from 'lucide-react'
+import { Settings2, ShieldAlert, Plus } from 'lucide-react'
 import type {
   InstalledPluginRecord,
   MarketplacePluginEntry,
@@ -84,59 +90,6 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
   const [view, setView] = useState<SubView>('installed')
   const [categoryFilter, setCategoryFilter] = useState<'all' | PluginCategory>('all')
   const [settingsPanelPluginId, setSettingsPanelPluginId] = useState<string | null>(null)
-  const coverCacheRef = useRef<Map<string, string>>(new Map())
-  const inflightCoversRef = useRef<Set<string>>(new Set())
-  const [, forceCoverTick] = useState(0)
-
-  useEffect(() => {
-    if (open) {
-      coverCacheRef.current.clear()
-      inflightCoversRef.current.clear()
-    }
-  }, [open])
-
-  const pluginCoverUrl = useCallback((pluginId: string, marketplace: boolean): string | null | undefined => {
-    const key = `${marketplace ? 'm' : 'i'}:${pluginId}`
-    if (coverCacheRef.current.has(key)) return coverCacheRef.current.get(key)
-    if (inflightCoversRef.current.has(key)) return undefined
-    inflightCoversRef.current.add(key)
-    void window.api.readPluginCover(pluginId, marketplace).then((url) => {
-      if (url) {
-        coverCacheRef.current.set(key, url)
-        forceCoverTick((v) => v + 1)
-      }
-    }).catch(() => undefined).finally(() => {
-      inflightCoversRef.current.delete(key)
-    })
-    return undefined
-  }, [])
-
-  const renderCover = (pluginId: string, marketplace: boolean): React.ReactNode => {
-    const url = pluginCoverUrl(pluginId, marketplace)
-    if (!url) {
-      return (
-        <div className="m-plugin-cover is-placeholder">
-          <Puzzle size={18} />
-        </div>
-      )
-    }
-    return (
-      <div className="m-plugin-cover">
-        <img src={url} alt="" loading="lazy" />
-      </div>
-    )
-  }
-
-  const platformBadges = (plugin: { categories?: PluginCategory[]; platforms?: Array<keyof typeof PLUGIN_PLATFORMS>; isDesktopOnly?: boolean; tags?: string[] }): React.ReactNode => {
-    const cls = getPluginClassification(plugin)
-    return (
-      <>
-        {cls.platforms.map((pf) => (
-          <span key={pf} className="m-plugin-platform-badge">{PLUGIN_PLATFORMS[pf]}</span>
-        ))}
-      </>
-    )
-  }
   const [installed, setInstalled] = useState<InstalledPluginRecord[]>([])
   const [marketEntries, setMarketEntries] = useState<MarketplacePluginEntry[]>([])
   const [marketError, setMarketError] = useState<string | null>(null)
@@ -155,13 +108,13 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
   const [marketSearch, setMarketSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
   const [sortMode, setSortMode] = useState<SortMode>('default')
-  const [activeTag, setActiveTag] = useState<string | null>(null)
-  const [showDesktopOnly, setShowDesktopOnly] = useState(false)
+  const [platformFilter, setPlatformFilter] = useState<'' | PluginPlatform>('android')
   const [page, setPage] = useState(0)
   const [detailEntry, setDetailEntry] = useState<MarketplacePluginEntry | null>(null)
   const [githubInput, setGithubInput] = useState('')
   const [githubOpen, setGithubOpen] = useState(false)
   const [githubBusy, setGithubBusy] = useState(false)
+  const [marketRefreshNonce, setMarketRefreshNonce] = useState(0)
 
   const mountedRef = useRef(true)
   useEffect(() => {
@@ -189,7 +142,11 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
     return list
   }, [])
 
-  const loadMarketplace = useCallback(async () => {
+  const [loadingMarket, setLoadingMarket] = useState(false)
+
+  const loadMarketplace = useCallback(async (force = false) => {
+    if (loadingMarket && force) return
+    if (force) setLoadingMarket(true)
     const res = await window.api.fetchPluginMarketplace().catch(() => null)
     if (!mountedRef.current) return
     if (res) {
@@ -199,7 +156,12 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
       setMarketError('无法加载插件市场')
     }
     setMarketLoaded(true)
-  }, [])
+    setLoadingMarket(false)
+    if (force) {
+      setMarketRefreshNonce((n) => n + 1)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadingMarket])
 
   useEffect(() => {
     if (!open) return
@@ -453,20 +415,31 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
   }, [installed, installSearch])
 
   // ---------- market view data ----------
-  const allTags = useMemo(() => {
-    const tags = new Set<string>()
-    for (const e of marketEntries) for (const t of e.tags ?? []) tags.add(t)
-    return Array.from(tags).slice(0, 12)
-  }, [marketEntries])
-
   const installedIds = useMemo(() => new Set(installed.map((r) => r.manifest.id)), [installed])
+
+  const updatableCount = useMemo(() => {
+    let count = 0
+    for (const rec of installed) {
+      const item = updateMap[rec.manifest.id]
+      const entry = marketEntries.find((e) => e.id === rec.manifest.id)
+      if (
+        item?.status === 'update-available' ||
+        (entry ? comparePluginSemver(entry.version, rec.manifest.version) > 0 : false)
+      ) count += 1
+    }
+    return count
+  }, [installed, updateMap, marketEntries])
 
   const filteredMarket = useMemo(() => {
     const q = marketSearch.trim().toLowerCase()
     let list = marketEntries.filter((e) => {
-      if (!showDesktopOnly && e.isDesktopOnly) return false
-      if (activeTag && !(e.tags ?? []).includes(activeTag)) return false
-      if (categoryFilter !== 'all' && !getPluginClassification(e).categories.includes(categoryFilter)) return false
+      const cls = getPluginClassification(e)
+      if (
+        platformFilter &&
+        !cls.platforms.includes(platformFilter) &&
+        !(platformFilter === 'android' && cls.platforms.length === 0 && !e.isDesktopOnly)
+      ) return false
+      if (categoryFilter !== 'all' && !cls.categories.includes(categoryFilter)) return false
       if (q) {
         const hay = `${e.name} ${e.description} ${e.author} ${(e.tags ?? []).join(' ')} ${e.id}`.toLowerCase()
         if (!hay.includes(q)) return false
@@ -491,7 +464,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
       list = [...list].sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN'))
     }
     return list
-  }, [marketEntries, marketSearch, statusFilter, sortMode, activeTag, categoryFilter, showDesktopOnly, installedIds, updateMap, installed])
+  }, [marketEntries, marketSearch, statusFilter, sortMode, platformFilter, categoryFilter, installedIds, updateMap, installed])
 
   const pageCount = Math.max(1, Math.ceil(filteredMarket.length / PAGE_SIZE))
   const safePage = Math.min(page, pageCount - 1)
@@ -499,7 +472,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
 
   useEffect(() => {
     setPage(0)
-  }, [marketSearch, statusFilter, sortMode, activeTag, showDesktopOnly])
+  }, [marketSearch, statusFilter, sortMode, platformFilter, categoryFilter])
 
   const updateStatusBadge = (pluginId: string, currentVersion: string): React.ReactNode => {
     const item = updateMap[pluginId]
@@ -598,7 +571,12 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
     return (
       <div key={rec.manifest.id} className="m-plugin-card">
         <div className="m-plugin-card-head">
-          {renderCover(rec.manifest.id, false)}
+          <PluginCover
+            pluginId={rec.manifest.id}
+            version={rec.manifest.version}
+            category={getPluginClassification(rec.manifest).categories[0]}
+            marketplace={false}
+          />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="m-plugin-card-title-row">
               <span className="m-plugin-name">{rec.manifest.name}</span>
@@ -609,7 +587,10 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               {rec.manifest.author || 'Community'}
               {rec.manifest.isDesktopOnly ? ' · 仅桌面端' : ''}
             </div>
-            <div className="m-plugin-platforms">{platformBadges(rec.manifest)}</div>
+            <PluginClassification
+              categories={getPluginClassification(rec.manifest).categories}
+              platforms={getPluginClassification(rec.manifest).platforms}
+            />
           </div>
         </div>
         {rec.manifest.description && <div className="m-plugin-desc">{rec.manifest.description}</div>}
@@ -738,6 +719,24 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
             </div>
           </div>
         </div>
+        <div className="m-plugin-detail-cover">
+          <PluginCover
+            pluginId={entry.id}
+            version={`${entry.version}:${marketRefreshNonce}`}
+            category={getPluginClassification(entry).categories[0]}
+            marketplace
+          />
+        </div>
+        <div className="m-plugin-detail-meta">
+          {typeof entry.stars === 'number' && entry.stars > 0 && <span>★ {entry.stars}</span>}
+          {entry.updatedAt && <span>更新于 {entry.updatedAt}</span>}
+        </div>
+        <div style={{ margin: '6px 0 10px' }}>
+          <PluginClassification
+            categories={getPluginClassification(entry).categories}
+            platforms={getPluginClassification(entry).platforms}
+          />
+        </div>
         {rec && (
           <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', margin: '8px 0' }}>
             已安装 v{rec.manifest.version}
@@ -751,9 +750,15 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
           </div>
         )}
         {entry.permissions.length > 0 && (
-          <>
-            <div className="m-section-label">权限声明</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+          <details
+            className="m-perm-details"
+            open={!rec || entry.permissions.some((perm) => rec && !rec.manifest.permissions.includes(perm))}
+          >
+            <summary>
+              权限声明
+              <span className="m-plugin-badge">{entry.permissions.length}</span>
+            </summary>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, margin: '8px 0 12px' }}>
               {entry.permissions.map((perm) => {
                 const isNew = Boolean(rec && !rec.manifest.permissions.includes(perm))
                 return (
@@ -767,7 +772,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
                 )
               })}
             </div>
-          </>
+          </details>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
           {homepage && (
@@ -866,7 +871,12 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
         }}
       >
         <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-          {renderCover(entry.id, true)}
+          <PluginCover
+            pluginId={entry.id}
+            version={`${entry.version}:${marketRefreshNonce}`}
+            category={getPluginClassification(entry).categories[0]}
+            marketplace
+          />
           <div style={{ flex: 1, minWidth: 0 }}>
             <div className="m-plugin-card-title-row">
               <span className="m-plugin-name">{entry.name}</span>
@@ -879,7 +889,10 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               {entry.author || 'Community'}
               {typeof entry.stars === 'number' && entry.stars > 0 ? ` · ★ ${entry.stars}` : ''}
             </div>
-            <div className="m-plugin-platforms">{platformBadges(entry)}</div>
+            <PluginClassification
+              categories={getPluginClassification(entry).categories}
+              platforms={getPluginClassification(entry).platforms}
+            />
           </div>
         </div>
         {entry.description && <div className="m-plugin-desc">{entry.description}</div>}
@@ -902,6 +915,42 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
         </button>
         <span className="m-plugins-title">插件</span>
         <span className="m-plugin-badge">{installed.length}</span>
+        <span style={{ flex: 1 }} />
+        {view === 'market' && !detailEntry && (
+          <>
+            <button
+              type="button"
+              className="m-icon-btn"
+              aria-label="刷新索引"
+              title="刷新索引"
+              disabled={loadingMarket}
+              onClick={() => void loadMarketplace(true)}
+            >
+              <RefreshCw size={18} className={loadingMarket ? 'is-spinning' : ''} />
+            </button>
+            <button
+              type="button"
+              className={`m-icon-btn ${githubOpen ? 'active' : ''}`}
+              aria-label="GitHub 直装"
+              aria-expanded={githubOpen}
+              onClick={() => setGithubOpen((v) => !v)}
+            >
+              <Github size={18} />
+            </button>
+            <button
+              type="button"
+              className="m-market-submit-btn"
+              onClick={() =>
+                void window.api.openExternal(
+                  'https://github.com/yelle233/MoonBeam-Plugins/issues/new?template=submit-plugin.yml'
+                )
+              }
+            >
+              <Plus size={14} />
+              提交插件
+            </button>
+          </>
+        )}
       </header>
 
       <div className="m-pill-row" style={{ padding: '0 16px', marginBottom: 10 }}>
@@ -1001,7 +1050,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
                 type="search"
                 value={marketSearch}
                 onChange={(e) => setMarketSearch(e.target.value)}
-                placeholder="搜索插件名称、作者或标签…"
+                placeholder="搜索插件…"
               />
               {marketSearch && (
                 <button type="button" onClick={() => setMarketSearch('')} aria-label="清空搜索">
@@ -1010,54 +1059,98 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               )}
             </div>
 
-            <div className="m-pill-row" style={{ marginBottom: 8 }}>
-              {(
-                [
-                  ['all', '全部'],
-                  ['not-installed', '未安装'],
-                  ['installed', '已安装'],
-                  ['updatable', '可更新']
-                ] as Array<[StatusFilter, string]>
-              ).map(([val, label]) => (
-                <button
-                  key={val}
-                  type="button"
-                  className={`m-pill ${statusFilter === val ? 'active' : ''}`}
-                  onClick={() => setStatusFilter(val)}
-                >
-                  {label}
-                </button>
-              ))}
-              <button
-                type="button"
-                className={`m-pill ${showDesktopOnly ? 'active' : ''}`}
-                onClick={() => setShowDesktopOnly((v) => !v)}
-              >
-                显示仅桌面端插件
-              </button>
+            <div className="m-market-safety">
+              <ShieldAlert size={15} />
+              <span>
+                社区插件可能存在稳定性或安全风险。即使经过官方审核，MoonBeam
+                也无法保证插件始终稳定运行或完全安全。安装前请查看来源和权限。
+              </span>
             </div>
 
-            <div className="m-pill-row" style={{ marginBottom: 8 }}>
+            {githubOpen && (
+              <div className="m-market-github-bar">
+                <input
+                  className="m-input"
+                  style={{ flex: 1 }}
+                  value={githubInput}
+                  onChange={(e) => setGithubInput(e.target.value)}
+                  placeholder="输入 owner/repo 或 GitHub 仓库链接"
+                />
+                <button
+                  type="button"
+                  className="m-btn m-btn-primary m-btn-sm"
+                  disabled={githubBusy || !githubInput.trim()}
+                  onClick={() => void handleInstallGithub()}
+                >
+                  {githubBusy ? '安装中…' : '仓库安装'}
+                </button>
+              </div>
+            )}
+
+            <div className="m-pill-row" role="group" aria-label="按用途筛选" style={{ marginBottom: 8 }}>
               <button
                 type="button"
                 className={`m-pill ${categoryFilter === 'all' ? 'active' : ''}`}
                 onClick={() => setCategoryFilter('all')}
               >
-                全部
+                全部用途
               </button>
-              {(Object.keys(PLUGIN_CATEGORIES) as PluginCategory[]).map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  className={`m-pill ${categoryFilter === cat ? 'active' : ''}`}
-                  onClick={() => setCategoryFilter(cat)}
-                >
-                  {PLUGIN_CATEGORIES[cat]}
-                </button>
-              ))}
+              {(Object.keys(PLUGIN_CATEGORIES) as PluginCategory[]).map((cat) => {
+                const Icon = pluginCategoryIcons[cat]
+                return (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`m-pill ${categoryFilter === cat ? 'active' : ''}`}
+                    onClick={() => setCategoryFilter(cat)}
+                  >
+                    <Icon size={13} />
+                    {PLUGIN_CATEGORIES[cat]}
+                  </button>
+                )
+              })}
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <div className="m-pill-row" role="group" aria-label="按平台筛选" style={{ marginBottom: 8 }}>
+              <button
+                type="button"
+                className={`m-pill ${platformFilter === '' ? 'active' : ''}`}
+                onClick={() => setPlatformFilter('')}
+              >
+                全部平台
+              </button>
+              {(Object.keys(PLUGIN_PLATFORMS) as PluginPlatform[]).map((pf) => {
+                const Icon = pluginPlatformIcons[pf]
+                return (
+                  <button
+                    key={pf}
+                    type="button"
+                    className={`m-pill ${platformFilter === pf ? 'active' : ''}`}
+                    onClick={() => setPlatformFilter(pf)}
+                  >
+                    <Icon size={14} />
+                    {PLUGIN_PLATFORMS[pf]}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="m-market-select-row">
+              <MobileSelect
+                variant="pill"
+                title="安装状态"
+                value={statusFilter}
+                options={[
+                  { value: 'all', label: '所有状态' },
+                  { value: 'not-installed', label: '未安装' },
+                  { value: 'installed', label: '已安装' },
+                  {
+                    value: 'updatable',
+                    label: `可更新${updatableCount > 0 ? ` (${updatableCount})` : ''}`
+                  }
+                ]}
+                onChange={(val) => setStatusFilter(val as StatusFilter)}
+              />
               <MobileSelect
                 variant="pill"
                 title="排序方式"
@@ -1066,66 +1159,6 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
                 onChange={(val) => setSortMode(val as SortMode)}
               />
             </div>
-
-            {allTags.length > 0 && (
-              <div className="m-pill-row" style={{ marginBottom: 8 }}>
-                {allTags.map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    className={`m-pill ${activeTag === tag ? 'active' : ''}`}
-                    onClick={() => setActiveTag((cur) => (cur === tag ? null : tag))}
-                  >
-                    {tag}
-                  </button>
-                ))}
-              </div>
-            )}
-
-            <div className="m-card" style={{ marginBottom: 10 }}>
-              <button
-                type="button"
-                style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
-                onClick={() => setGithubOpen((v) => !v)}
-              >
-                <span style={{ fontSize: 13.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Github size={15} />
-                  GitHub 直装
-                </span>
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{githubOpen ? '收起' : '展开'}</span>
-              </button>
-              {githubOpen && (
-                <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                  <input
-                    className="m-input"
-                    style={{ flex: 1 }}
-                    value={githubInput}
-                    onChange={(e) => setGithubInput(e.target.value)}
-                    placeholder="owner/repo 或 GitHub 链接"
-                  />
-                  <button
-                    type="button"
-                    className="m-btn m-btn-primary m-btn-sm"
-                    disabled={githubBusy || !githubInput.trim()}
-                    onClick={() => void handleInstallGithub()}
-                  >
-                    {githubBusy ? '安装中…' : '安装'}
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              style={{ fontSize: 12.5, color: 'var(--accent)', marginBottom: 10, alignSelf: 'flex-start' }}
-              onClick={() =>
-                void window.api.openExternal(
-                  'https://github.com/yelle233/MoonBeam-Plugins/issues/new?template=submit-plugin.yml'
-                )
-              }
-            >
-              提交插件到社区市场 →
-            </button>
 
             {marketError && (
               <div style={{ fontSize: 12.5, color: 'var(--danger)', marginBottom: 8 }}>{marketError}</div>

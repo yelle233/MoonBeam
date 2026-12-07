@@ -362,6 +362,11 @@ class SettingsStore(context: Context, rootDir: File) {
         for (k in simpleKeys) {
             if (patch.has(k)) state.put(k, patch.get(k))
         }
+        // A blank custom registry URL must never disable the remote marketplace —
+        // fall back to the official default index instead.
+        if (patch.has("pluginRegistryUrl") && state.optStr("pluginRegistryUrl", "").trim().isBlank()) {
+            state.put("pluginRegistryUrl", "https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json")
+        }
         if (patch.has("visionModelOverride")) {
             state.put("visionModelOverride", patch.optStr("visionModelOverride", "").trim())
         }
