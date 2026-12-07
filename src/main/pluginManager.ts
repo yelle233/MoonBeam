@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { systemFetch } from './netFetch'
 import path from 'node:path'
 import zlib from 'node:zlib'
 import { app } from 'electron'
@@ -69,7 +70,7 @@ function readCoverFile(root: string, relative: string | undefined): Buffer | nul
   }
 }
 
-async function downloadPluginAsset(url: string | undefined, fetchImpl = fetch, signal = AbortSignal.timeout(6_000)): Promise<Buffer | null> {
+async function downloadPluginAsset(url: string | undefined, fetchImpl = systemFetch, signal = AbortSignal.timeout(6_000)): Promise<Buffer | null> {
   if (!url) return null
   try {
     const response = await fetchImpl(url, { redirect: 'error', signal })
@@ -428,7 +429,7 @@ export class PluginManager {
     return { manifest: rec.manifest, mainCode, stylesCss }
   }
 
-  async readPluginCover(pluginId: string, marketplace: boolean, fetchImpl = fetch): Promise<string | null> {
+  async readPluginCover(pluginId: string, marketplace: boolean, fetchImpl = systemFetch): Promise<string | null> {
     const installed = marketplace ? undefined : this.listInstalled().find((plugin) => plugin.manifest.id === pluginId)
     if (installed) {
       const bytes = readCoverFile(path.join(this.pluginsDir, installed.dirName), installed.manifest.cover)
@@ -628,7 +629,7 @@ export class PluginManager {
 
   async installFromMarketplace(
     entry: MarketplacePluginEntry,
-    fetchImpl: typeof fetch = fetch,
+    fetchImpl: typeof fetch = systemFetch,
     options?: { installSource?: 'marketplace' | 'github'; repo?: string; homepage?: string }
   ): Promise<InstalledPluginRecord> {
     const resolvedRepo =
@@ -736,7 +737,7 @@ export class PluginManager {
 
   async installFromGithubRepo(
     repoInput: string,
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<InstalledPluginRecord> {
     const repo = normalizeGithubRepoInput(repoInput)
     if (!repo) {
@@ -849,7 +850,7 @@ export class PluginManager {
 
   async checkGithubRepoLatest(
     repo: string,
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<{ latestVersion: string; releaseUrl: string; permissions?: PluginPermission[] }> {
     const ghHeaders = { Accept: 'application/vnd.github+json', 'User-Agent': 'MoonBeam-Desktop' }
     const withTimeout = async (url: string, init?: RequestInit): Promise<Response> => {
@@ -950,7 +951,7 @@ export class PluginManager {
     fetchImpl?: typeof fetch
     marketIndex?: { entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }
   }): Promise<PluginUpdateCheckResponse> {
-    const fetchImpl = options?.fetchImpl ?? fetch
+    const fetchImpl = options?.fetchImpl ?? systemFetch
     const marketIndex = options?.marketIndex ?? (await this.fetchMarketplaceIndex(fetchImpl))
     const installed = this.listInstalled()
     const targets = options?.pluginId
@@ -1044,13 +1045,13 @@ export class PluginManager {
 
   async updateInstalledPlugin(
     pluginId: string,
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<InstalledPluginRecord> {
     let cachedMarketIndex:
       | { entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }
       | undefined
     if (
-      fetchImpl === fetch &&
+      fetchImpl === systemFetch &&
       this.lastMarketIndex &&
       Date.now() - this.lastMarketIndex.fetchedAt < 120_000
     ) {
@@ -1138,7 +1139,7 @@ export class PluginManager {
   }
 
   async fetchMarketplaceIndex(
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<{ entries: MarketplacePluginEntry[]; fromFallback: boolean; error?: string }> {
     const primaryUrl = this.settingsStore.getPublicSettings().pluginRegistryUrl
     if (!primaryUrl || !/^https?:\/\//i.test(primaryUrl)) {
@@ -1223,7 +1224,7 @@ export class PluginManager {
     pluginId: string,
     rawUrl: string,
     init?: { method?: string; headers?: Record<string, string>; body?: string },
-    fetchImpl: typeof fetch = fetch
+    fetchImpl: typeof fetch = systemFetch
   ): Promise<PluginHttpFetchResponse> {
     const check = this.assertPluginPermission(pluginId, 'network:fetch')
     if (!check.ok) return { ok: false, status: 403, body: '', error: check.error }

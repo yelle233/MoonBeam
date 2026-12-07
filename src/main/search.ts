@@ -1,4 +1,5 @@
 import type { SearchProvider, SearchSource } from '../shared/types'
+import { systemFetch } from './netFetch'
 
 interface SearchOptions {
   provider: SearchProvider
@@ -46,7 +47,7 @@ const BROWSER_USER_AGENT =
 
 async function searchDuckDuckGo(query: string, signal?: AbortSignal): Promise<SearchSource[]> {
   const body = new URLSearchParams({ q: query, kl: 'wt-wt' }).toString()
-  const resp = await fetch('https://html.duckduckgo.com/html/', {
+  const resp = await systemFetch('https://html.duckduckgo.com/html/', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -95,7 +96,7 @@ async function searchBaidu(
   signal?: AbortSignal
 ): Promise<SearchSource[]> {
   if (apiKey.trim()) {
-    const resp = await fetch('https://qianfan.baidubce.com/v2/ai_search/web_search', {
+    const resp = await systemFetch('https://qianfan.baidubce.com/v2/ai_search/web_search', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -119,7 +120,7 @@ async function searchBaidu(
     }))
   }
 
-  const resp = await fetch(`https://www.baidu.com/s?wd=${encodeURIComponent(query)}&rn=8`, {
+  const resp = await systemFetch(`https://www.baidu.com/s?wd=${encodeURIComponent(query)}&rn=8`, {
     headers: {
       'User-Agent': BROWSER_USER_AGENT,
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -195,7 +196,7 @@ async function searchCustomAi(query: string, opts: SearchOptions): Promise<Searc
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`
 
-  const resp = await fetch(buildCompletionsUrl(baseUrl), {
+  const resp = await systemFetch(buildCompletionsUrl(baseUrl), {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -310,7 +311,7 @@ async function searchTavily(
   signal?: AbortSignal
 ): Promise<SearchSource[]> {
   if (!apiKey) throw new Error('未配置 Tavily Search API Key，请在设置中填写或切换其他引擎')
-  const resp = await fetch('https://api.tavily.com/search', {
+  const resp = await systemFetch('https://api.tavily.com/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -338,7 +339,7 @@ async function searchSerper(
   signal?: AbortSignal
 ): Promise<SearchSource[]> {
   if (!apiKey) throw new Error('未配置 Serper API Key，请在设置中填写或切换其他引擎')
-  const resp = await fetch('https://google.serper.dev/search', {
+  const resp = await systemFetch('https://google.serper.dev/search', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -364,7 +365,7 @@ async function searchBocha(
   signal?: AbortSignal
 ): Promise<SearchSource[]> {
   if (!apiKey) throw new Error('未配置 Bocha API Key，请在设置中填写或切换其他引擎')
-  const resp = await fetch('https://api.bochaai.com/v1/web-search', {
+  const resp = await systemFetch('https://api.bochaai.com/v1/web-search', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -399,7 +400,7 @@ async function searchSearxng(
 ): Promise<SearchSource[]> {
   const endpoint = baseUrl.replace(/\/+$/, '')
   const url = `${endpoint}/search?q=${encodeURIComponent(query)}&format=json`
-  const resp = await fetch(url, { signal })
+  const resp = await systemFetch(url, { signal })
   if (!resp.ok) throw new Error(`SearXNG 搜索请求失败 (${resp.status})`)
   const data = (await resp.json()) as {
     results?: Array<{ title?: string; url?: string; content?: string }>

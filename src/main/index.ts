@@ -9,6 +9,7 @@ import { importLocalFiles, registerIpcHandlers } from './ipc'
 import { LlmGateway } from './llm'
 import { isAllowedMoonbeamAssetPath } from './markdownAssets'
 import { getAppPaths } from './paths'
+import { setElectronNet } from './netFetch'
 import { SettingsStore } from './settings'
 
 protocol.registerSchemesAsPrivileged([
@@ -461,6 +462,7 @@ if (!gotLock) {
   })
 
   app.whenReady().then(() => {
+    setElectronNet(net)
     const paths = getAppPaths()
 
     // Grant local-fonts permission for user custom font enumeration in Settings

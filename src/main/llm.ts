@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import { systemFetch } from './netFetch'
 import path from 'node:path'
 import type {
   AppSettingsUpdate,
@@ -287,7 +288,7 @@ export class LlmGateway {
         ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {})
       })
       const includeStreamOptions = Boolean(req.usageRequested) && !this.unsupportedStreamOptionsUrls.has(url)
-      let resp = await fetch(url, {
+      let resp = await systemFetch(url, {
         method: 'POST',
         headers,
         body: makeBody(includeStreamOptions),
@@ -298,7 +299,7 @@ export class LlmGateway {
         let errText = await resp.text().catch(() => '')
         if (includeStreamOptions && isUnsupportedStreamOptionsError(resp.status, errText)) {
           this.unsupportedStreamOptionsUrls.add(url)
-          resp = await fetch(url, {
+          resp = await systemFetch(url, {
             method: 'POST',
             headers,
             body: makeBody(false),
@@ -429,7 +430,7 @@ export class LlmGateway {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`
 
-      const resp = await fetch(buildCompletionsUrl(baseUrl), {
+      const resp = await systemFetch(buildCompletionsUrl(baseUrl), {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -490,7 +491,7 @@ export class LlmGateway {
       const headers: Record<string, string> = {}
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`
 
-      const resp = await fetch(buildModelsUrl(baseUrl), {
+      const resp = await systemFetch(buildModelsUrl(baseUrl), {
         method: 'GET',
         headers,
         signal: controller.signal

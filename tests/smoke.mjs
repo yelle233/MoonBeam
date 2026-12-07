@@ -3131,3 +3131,148 @@ test('Plugin semver comparison, homepage resolution, dual-source update checking
     fs.rmSync(tempPluginsDir, { recursive: true, force: true })
   }
 })
+
+test('Main-process systemFetch routes remote requests through Electron net (system proxy), tracks HEAD redirect URLs, and bypasses loopback', async () => {
+  const { setElectronNet, systemFetch } = await importTypeScript('../src/main/netFetch.ts')
+
+  const originalFetch = globalThis.fetch
+  let globalFetchCalls = 0
+  globalThis.fetch = async () => {
+    globalFetchCalls += 1
+    return new Response('{}', { status: 200 })
+  }
+
+  const createMockNet = () => {
+    const netFetchCalls = []
+    const requestCalls = []
+    const mockNet = {
+      fetch: async (input, init) => {
+        netFetchCalls.push({ input, init })
+        return new Response('proxied', { status: 200 })
+      },
+      request: (options) => {
+        const listeners = {}
+        const emit = (event, ...args) => {
+          for (const listener of listeners[event] ?? []) listener(...args)
+        }
+        const reqRecord = { options, headers: {}, followedRedirects: 0, aborted: false, ended: false }
+        requestCalls.push(reqRecord)
+        const req = {
+          setHeader(name, value) { reqRecord.headers[name] = value },
+          on(event, listener) { (listeners[event] ??= []).push(listener); return req },
+          followRedirect() {
+            reqRecord.followedRedirects += 1
+            queueMicrotask(() => {
+              const resListeners = {}
+              const res = {
+                statusCode: 200,
+                headers: { 'content-type': 'application/json', 'x-multi': ['a', 'b'] },
+                on(event, listener) { (resListeners[event] ??= []).push(listener); return res }
+              }
+              emit('response', res)
+              queueMicrotask(() => {
+                for (const listener of resListeners.end ?? []) listener()
+              })
+            })
+          },
+          abort() {
+            reqRecord.aborted = true
+            emit('abort')
+          },
+          end() {
+            reqRecord.ended = true
+            if (!reqRecord.noRedirect) {
+              queueMicrotask(() =>
+                emit('redirect', 302, 'HEAD', 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.6')
+              )
+            }
+          }
+        }
+        req._record = reqRecord
+        req._emit = emit
+        return req
+      }
+    }
+    return { mockNet, netFetchCalls, requestCalls }
+  }
+
+  try {
+    // 1. With no Electron net registered, everything falls back to globalThis.fetch
+    setElectronNet(null)
+    globalFetchCalls = 0
+    const fallbackResp = await systemFetch('https://example.com/remote')
+    assert.equal(fallbackResp.status, 200)
+    assert.equal(globalFetchCalls, 1)
+
+    const { mockNet, netFetchCalls, requestCalls } = createMockNet()
+    setElectronNet(mockNet)
+
+    // 2. Remote GET/POST route through Electron net with bypassCustomProtocolHandlers
+    globalFetchCalls = 0
+    await systemFetch('https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json')
+    assert.equal(netFetchCalls.length, 1)
+    assert.equal(netFetchCalls[0].init?.bypassCustomProtocolHandlers, true)
+    assert.equal(globalFetchCalls, 0)
+
+    await systemFetch('https://api.github.com/repos/yelle233/MoonBeam/releases/latest', { method: 'POST' })
+    assert.equal(netFetchCalls.length, 2)
+    assert.equal(netFetchCalls[1].init?.bypassCustomProtocolHandlers, true)
+    assert.equal(globalFetchCalls, 0)
+
+    // 3. Loopback URLs bypass Electron net entirely
+    for (const loopback of [
+      'http://localhost:11434/v1/models',
+      'http://127.0.0.1:1234/v1/chat/completions',
+      'http://[::1]:8080/search',
+      'http://ollama.localhost:11434/v1/models'
+    ]) {
+      const before = netFetchCalls.length
+      const globalBefore = globalFetchCalls
+      await systemFetch(loopback)
+      assert.equal(netFetchCalls.length, before, `${loopback} must not use Electron net`)
+      assert.equal(globalFetchCalls, globalBefore + 1, `${loopback} must use globalThis.fetch`)
+    }
+
+    // 4. HEAD requests use net.request, follow redirects synchronously, track final URL
+    const headResp = await systemFetch('https://github.com/yelle233/MoonBeam/releases/latest', { method: 'HEAD' })
+    assert.equal(requestCalls.length, 1)
+    assert.equal(requestCalls[0].options.method, 'HEAD')
+    assert.equal(requestCalls[0].options.redirect, 'manual')
+    assert.equal(requestCalls[0].followedRedirects, 1)
+    assert.equal(requestCalls[0].ended, true)
+    assert.equal(headResp.status, 200)
+    assert.equal(headResp.url, 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.6')
+    assert.equal(headResp.headers.get('content-type'), 'application/json')
+    assert.ok(netFetchCalls.every((c) => c.init?.method !== 'HEAD'), 'HEAD must not go through net.fetch')
+
+    // 5. AbortSignal aborts in-flight HEAD via req.abort() and rejects cleanly
+    const { mockNet: mockNet2, requestCalls: requestCalls2 } = createMockNet()
+    setElectronNet(mockNet2)
+    // Override: make request never redirect or respond
+    const origRequest = mockNet2.request
+    mockNet2.request = (options) => {
+      const req = origRequest(options)
+      req._record.noRedirect = true
+      return req
+    }
+    const controller = new AbortController()
+    const pending = systemFetch('https://github.com/yelle233/MoonBeam/releases/latest', {
+      method: 'HEAD',
+      signal: controller.signal
+    })
+    controller.abort()
+    await assert.rejects(pending, (err) => err?.name === 'AbortError' || /abort/i.test(err?.message ?? ''))
+    assert.equal(requestCalls2[0].aborted, true)
+  } finally {
+    setElectronNet(null)
+    globalThis.fetch = originalFetch
+  }
+
+  const indexSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8')
+  assert.ok(indexSrc.includes('setElectronNet(net)'), 'src/main/index.ts should register Electron net')
+  for (const file of ['src/main/pluginManager.ts', 'src/main/updater.ts', 'src/main/llm.ts', 'src/main/search.ts']) {
+    const src = fs.readFileSync(path.resolve(file), 'utf8')
+    assert.ok(src.includes('systemFetch'), `${file} should import/use systemFetch`)
+    assert.ok(!src.includes('await fetch('), `${file} should have zero bare await fetch( calls`)
+  }
+})
