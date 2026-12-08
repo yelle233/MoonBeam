@@ -116,9 +116,10 @@ MoonBeam 核心仅内置 **Sphinx** 与 **Docusaurus**。其他静态或前端�
 - 插件包仍必须包含合法 `main.js` 与 `manifest.json`（不得构造无脚本纯 JSON 包），但宿主解析文档站时**直接读取校验通过的画像 JSON，不依赖执行 `main.js`**。
 - 开启「安全模式」或停用插件后，第三方站点画像自动失效（内置 Sphinx/Docusaurus 保持可用）。
 - 画像 JSON 字段契约：
-  - `id`（必填，不能使用保留字 `sphinx` / `docusaurus`）、`name`（可选）、`marker`（必填 CSS 选择器，用于识别入口页）、`body`（必填正文容器选择器）、`remove`（可选剔除选择器）。
-  - `enum`（必填枚举方式）：`"sitemap"`（兼容 `<urlset>` 与 `<sitemapindex>`，可选 `pathPrefix` / `excludePrefixes`）、`"search-json"`（如 `path: "search/search_index.json"`、`itemsKey`、`locationKey` 读取纯 JSON 文档列表）、`"nav-links"`（从入口 `sidebar`/`tree` 链接枚举）或 `"render-links"`（结构期走沙箱浏览器后按链接枚举）。
-  - `tree` / `sidebar` / `next` / `title`（可选选择器，提取导航层级、下一页与标题）与 `scope`（可选 `{ meta?, langAttr? }` 版本/语言隔离字段）。
+  - `id`（必填，不能使用保留字 `sphinx` / `docusaurus`）、`name`（可选）、`marker`（必填 CSS 选择器，用于识别入口页）、`detect`（可选多条件识别 `{ all?: string[], fileExists?: string[] }`，全部满足才命中）、`landingLinkSelector`（可选，当入口为营销落地页且无正文时，自动顺着 CTA 链接进入真实文档首页）。
+  - `body`（必填正文容器选择器）、`remove`（可选剔除选择器）、`callouts`（可选提示框选择器，宿主会安全映射为统一的 `.mb-callout` 样式）。
+  - `enum`（必填枚举方式，支持单个对象或最多 4 项的回退数组，按顺序尝试直到成功）：`"sitemap"`（兼容 `<urlset>` 与 `<sitemapindex>`，可选 `pathPrefix` / `excludePrefixes`）、`"search-json"`（支持点路径 `itemsKey`、以及 `stripPrefix`/`stripSuffix` 剥离简单 JS 包装后解析 JSON）、`"nav-links"`（从入口 `sidebar`/`tree` 链接枚举）或 `"render-links"`（结构期走沙箱浏览器后按链接枚举）。
+  - `tree` / `sidebar` / `next` / `title`（可选选择器，提取导航层级、下一页与标题）、`mergeSidebar`（可选布尔值，设为 `true` 时按每页侧栏合并构建完整跨页目录树）与 `scope`（可选 `{ meta?, langAttr?, switcherSelector? }`，除版本/语言标识外还可根据切换器链接自动排除其他版本或语言路径前缀）。
   - `browser`（可选，默认 `"static"`）：`{ mode: "static" | "structure" | "auto" | "render", readySelector?, settleMs?, expandSelector? }`。`"structure"` 仅在入口缺少静态正文或枚举失败时开启一次无痕隔离沙箱探测；`"auto"` 对单页静态正文为空时启用单页沙箱渲染兜底；网络同源限制、私网黑洞拦截与 HTML 清洗均由宿主强制执行，画像无法放宽权限。
 
 ---

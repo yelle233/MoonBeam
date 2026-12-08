@@ -25,7 +25,7 @@ import {
   extractSphinxPageNav,
   type SphinxNavData,
 } from "./sphinxNavigation";
-import { readPluginSite } from "./pluginSite";
+import { matchPluginProfile, readPluginSidebar, readPluginSite } from "./pluginSite";
 import type { ProxyResolver } from "./siteConnection";
 import { imageExtension } from "./siteImage";
 import {
@@ -332,14 +332,12 @@ async function readSite(
     entrySource.root;
   activity?.({ phase: "index" });
 
-  const matchPlugin = (doc: Document) =>
-    (options?.profiles ?? []).find((p) => {
-      try {
-        return Boolean(doc.querySelector(p.marker));
-      } catch {
-        return false;
-      }
-    });
+  const matchPlugin = async (doc: Document) => {
+    for (const p of options?.profiles ?? []) {
+      if (await matchPluginProfile(doc, entrySource, p)) return p;
+    }
+    return undefined;
+  };
 
   let pluginMatch =
     !index.querySelector(docusaurus.marker) &&
@@ -347,7 +345,7 @@ async function readSite(
       index.querySelector(sphinx.marker) &&
       selectProfileBody(index, sphinx.body)
     )
-      ? matchPlugin(index)
+      ? await matchPlugin(index)
       : undefined;
 
   if (
@@ -383,9 +381,12 @@ async function readSite(
       });
       const buf = Buffer.from(rendered.html, "utf8");
       const renderedDoc = parseHTML(rendered.html).document;
+      const renderedPluginMatch = !renderedDoc.querySelector(docusaurus.marker)
+        ? await matchPlugin(renderedDoc)
+        : undefined;
       if (
         renderedDoc.querySelector(docusaurus.marker) ||
-        matchPlugin(renderedDoc)
+        renderedPluginMatch
       ) {
         index = renderedDoc;
         activeEntry = {
@@ -397,9 +398,7 @@ async function readSite(
           ]),
           basePath: initialEntry.basePath,
         };
-        pluginMatch = !renderedDoc.querySelector(docusaurus.marker)
-          ? matchPlugin(renderedDoc)
-          : undefined;
+        pluginMatch = renderedPluginMatch;
       }
     }
   }
@@ -425,7 +424,12 @@ async function readSite(
       : index;
     return {
       ...site,
-      profile: site.profile as typeof site.profile & { title?: string },
+      profile: site.profile as typeof site.profile & {
+        title?: string;
+        callouts?: string;
+      },
+      mergeSidebar: false,
+      sidebarSelector: undefined as string | undefined,
       entry,
       tree,
       siteTitle: siteTitleFor(entryDoc),
@@ -604,7 +608,9 @@ async function readSite(
     return alt ? existsInScope(alt) : false;
   };
   return {
-    profile: sphinx as typeof sphinx & { title?: string },
+    profile: sphinx as typeof sphinx & { title?: string; callouts?: string },
+    mergeSidebar: false,
+    sidebarSelector: undefined as string | undefined,
     scope: null as string | null,
     scopeOf: undefined,
     source: entrySource,
@@ -817,6 +823,10 @@ async function extractPage(
     inputs.sidebar = readDocusaurusSidebar(doc, (href) =>
       site.resolvePage(base, href),
     );
+  else if (site.mergeSidebar && site.sidebarSelector)
+    inputs.sidebar = readPluginSidebar(doc, site.sidebarSelector, (href) =>
+      site.resolvePage(base, href),
+    );
   else if (profile.id === "sphinx")
     inputs.sphinxNav = extractSphinxPageNav(
       doc,
@@ -849,6 +859,23 @@ async function extractPage(
     else if (ONLY_DARK_CLASS_RE.test(cls)) onlyDarkImgs.add(imgEl);
   }
   const cardLinks = normalizeCardLayout(body, doc);
+  const calloutEls = new Set<Element>();
+  if (profile.callouts) {
+    try {
+      for (const el of Array.from(body.querySelectorAll(profile.callouts))) {
+        if (!allowedTags.has(el.localName.toLowerCase())) {
+          const box = doc.createElement("div");
+          box.append(...Array.from(el.childNodes));
+          el.replaceWith(box);
+          calloutEls.add(box);
+        } else {
+          calloutEls.add(el);
+        }
+      }
+    } catch {
+      // ignore invalid callout selector
+    }
+  }
   const headings: string[] = [];
   const blocks: { headingPath: string; text: string }[] = [];
   const title =
@@ -884,6 +911,7 @@ async function extractPage(
     }
     const preservedClasses: string[] = [];
     if (cardLinks.has(el)) preservedClasses.push("mb-card");
+    if (calloutEls.has(el)) preservedClasses.push("mb-callout");
     if (onlyLightImgs.has(el)) preservedClasses.push("mb-only-light");
     if (onlyDarkImgs.has(el)) preservedClasses.push("mb-only-dark");
     if (preservedClasses.length)
@@ -1186,7 +1214,9 @@ export async function importDocSite(
       signal?.throwIfAborted();
       const next = new Map<string, string | null>();
       const docusNav =
-        site.profile.id === "docusaurus" ? new DocusaurusNavigation() : null;
+        site.profile.id === "docusaurus" || site.mergeSidebar
+          ? new DocusaurusNavigation()
+          : null;
       const sphinxNav =
         site.profile.id === "sphinx"
           ? new SphinxNavigation(site.tree, site.entryPath)
@@ -1289,7 +1319,9 @@ export async function resyncDocSite(
     );
     const next = new Map<string, string | null>();
     const docusNav =
-      site.profile.id === "docusaurus" ? new DocusaurusNavigation() : null;
+      site.profile.id === "docusaurus" || site.mergeSidebar
+        ? new DocusaurusNavigation()
+        : null;
     const sphinxNav =
       site.profile.id === "sphinx"
         ? new SphinxNavigation(site.tree, site.entryPath)

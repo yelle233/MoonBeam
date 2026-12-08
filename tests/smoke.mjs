@@ -6033,3 +6033,122 @@ test('Docsite hardening follow-up: 429 slow-start recovery and nested card dedup
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Docsite plugins v2: detect rules, landing CTA, enum fallback chain, switcher scope, mergeSidebar, and callouts', async () => {
+  const vite = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-plugin-v2-'))
+  const siteDir = path.join(root, 'site')
+  const archiveDir = path.join(root, 'archive')
+  fs.mkdirSync(path.join(siteDir, 'docs', 'guide'), { recursive: true })
+  fs.mkdirSync(path.join(siteDir, 'v1'), { recursive: true })
+  fs.mkdirSync(path.join(siteDir, 'search'), { recursive: true })
+  fs.mkdirSync(path.join(archiveDir, 'files'), { recursive: true })
+
+  // Marker file checked by detect.fileExists
+  fs.writeFileSync(path.join(siteDir, 'search', 'index.js'), 'window.__DOCS_INDEX__ = {"data":{"pages":[{"loc":"docs/intro.html"},{"loc":"docs/guide/start.html"},{"loc":"v1/legacy.html"}]}};')
+
+  // Landing page without doc body, linking to docs/intro.html
+  fs.writeFileSync(path.join(siteDir, 'index.html'), `<!doctype html><html lang="en"><head><title>DemoDocs</title><meta name="generator" content="DemoPress"></head><body>
+    <header class="hero"><a class="cta-docs" href="docs/intro.html">Get Started</a></header>
+  </body></html>`)
+
+  // Docs intro page with version switcher, sidebar showing intro + group, and a callout
+  fs.writeFileSync(path.join(siteDir, 'docs', 'intro.html'), `<!doctype html><html lang="en"><head><title>Intro</title><meta name="generator" content="DemoPress"></head><body>
+    <nav class="ver-switcher"><a href="../v1/legacy.html">v1</a></nav>
+    <aside class="sidebar"><ul>
+      <li class="nav-item"><a href="intro.html">Introduction</a></li>
+      <li class="nav-item"><span>Guide</span><ul>
+        <li class="nav-item"><a href="guide/start.html">Quick Start</a></li>
+      </ul></li>
+    </ul></aside>
+    <main class="doc-body">
+      <h1>Introduction</h1>
+      <p>Welcome to DemoDocs.</p>
+      <aside class="custom-tip"><p><strong>Tip</strong></p><p>Declarative callout preserved.</p></aside>
+    </main>
+  </body></html>`)
+
+  // Guide page with expanded sidebar
+  fs.writeFileSync(path.join(siteDir, 'docs', 'guide', 'start.html'), `<!doctype html><html lang="en"><head><title>Quick Start</title><meta name="generator" content="DemoPress"></head><body>
+    <nav class="ver-switcher"><a href="../../v1/legacy.html">v1</a></nav>
+    <aside class="sidebar"><ul>
+      <li class="nav-item"><a href="../intro.html">Introduction</a></li>
+      <li class="nav-item"><span>Guide</span><ul>
+        <li class="nav-item"><a href="start.html">Quick Start</a></li>
+      </ul></li>
+    </ul></aside>
+    <main class="doc-body">
+      <h1>Quick Start</h1>
+      <p>Install and run DemoDocs.</p>
+    </main>
+  </body></html>`)
+
+  // Excluded older version page
+  fs.writeFileSync(path.join(siteDir, 'v1', 'legacy.html'), `<!doctype html><html lang="en"><head><title>Legacy</title><meta name="generator" content="DemoPress"></head><body>
+    <main class="doc-body"><h1>Legacy v1</h1><p>Old version.</p></main>
+  </body></html>`)
+
+  let db
+  try {
+    const { validateSiteProfile } = await vite.ssrLoadModule('/src/shared/plugins.ts')
+    const { LibraryDatabase } = await vite.ssrLoadModule('/src/main/db.ts')
+    const { importDocSite } = await vite.ssrLoadModule('/src/main/sites/docSite.ts')
+    const { localSiteSource } = await vite.ssrLoadModule('/src/main/sites/siteSource.ts')
+
+    const profile = {
+      id: 'demopress-v2',
+      name: 'DemoPress v2',
+      marker: 'meta[name="generator"][content*="DemoPress"]',
+      detect: {
+        all: ['header.hero, main.doc-body'],
+        fileExists: ['search/index.js']
+      },
+      landingLinkSelector: 'a.cta-docs',
+      body: 'main.doc-body',
+      sidebar: '.sidebar li.nav-item',
+      mergeSidebar: true,
+      callouts: '.custom-tip',
+      scope: {
+        langAttr: true,
+        switcherSelector: '.ver-switcher a[href]'
+      },
+      enum: [
+        { mode: 'sitemap', path: 'missing-sitemap.xml' },
+        {
+          mode: 'search-json',
+          path: 'search/index.js',
+          itemsKey: 'data.pages',
+          locationKey: 'loc',
+          stripPrefix: 'window.__DOCS_INDEX__ =',
+          stripSuffix: ';'
+        }
+      ]
+    }
+    assert.equal(validateSiteProfile(profile).ok, true, 'v2 SiteProfile should pass validation')
+
+    db = new LibraryDatabase(path.join(archiveDir, 'library.db'), archiveDir)
+    const siteId = await importDocSite(await localSiteSource(siteDir), archiveDir, db, undefined, undefined, undefined, {
+      profiles: [profile]
+    })
+    const pages = db.listSitePages(siteId)
+    const pagePaths = pages.map((p) => p.path).sort()
+    assert.deepEqual(pagePaths, ['docs/guide/start.html', 'docs/intro.html'], 'switcherSelector should exclude v1/ while enum fallback chain discovers docs pages')
+
+    const navEntries = db.siteNavEntries(siteId)
+    assert.ok(navEntries.some((n) => n.title === 'Guide' && n.path === null), 'mergeSidebar should preserve nested category nodes')
+    assert.ok(navEntries.some((n) => n.title === 'Quick Start' && n.path === 'docs/guide/start.html'), 'mergeSidebar should include child pages')
+
+    const introPage = pages.find((p) => p.path === 'docs/intro.html')
+    const introHtml = fs.readFileSync(path.join(archiveDir, db.getDocument(introPage.id).filePath), 'utf8')
+    assert.ok(introHtml.includes('class="mb-callout"'), 'callouts selector should be mapped to mb-callout')
+    assert.ok(introHtml.includes('Declarative callout preserved.'), 'callout body text should be preserved')
+  } finally {
+    db?.close()
+    await vite.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

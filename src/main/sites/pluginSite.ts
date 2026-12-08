@@ -305,14 +305,13 @@ export async function readPluginSite(
     }
   }
 
-  const rawEntryUrl = remote
-    ? (stampUrl(entryResource.stamp) ?? effectiveSource.root)
-    : effectiveRoot.href;
-  const entryTargetRef = resolveSiteRef(
-    effectiveRoot,
-    "index.html",
-    rawEntryUrl,
-  );
+  const entryTargetRef = remote
+    ? resolveSiteRef(
+        effectiveRoot,
+        "index.html",
+        stampUrl(entryResource.stamp) ?? effectiveSource.root,
+      )
+    : null;
   const entryBasePath =
     entryTargetRef?.relative ?? entryResource.basePath ?? "index.html";
   const entryPath = pageKey(entryBasePath);

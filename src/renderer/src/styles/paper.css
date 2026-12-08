@@ -204,6 +204,18 @@
   margin-bottom: 0;
 }
 
+[data-docsite] .prose-paper .mb-callout {
+  padding: 10px 14px;
+}
+
+[data-docsite] .prose-paper .mb-callout > :first-child {
+  margin-top: 0;
+}
+
+[data-docsite] .prose-paper .mb-callout > :last-child {
+  margin-bottom: 0;
+}
+
 .prose-paper a {
   color: var(--accent);
   text-decoration: underline;
