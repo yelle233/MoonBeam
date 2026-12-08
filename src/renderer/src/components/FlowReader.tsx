@@ -231,6 +231,8 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     expectedRange: FlowVisibleRange
   } | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
+  const selectionUpCleanupRef = useRef<(() => void) | null>(null)
+  const handleMouseUpRef = useRef<() => void>(() => undefined)
   const pendingFindGlobalIndexRef = useRef<number | null>(null)
   const pendingJumpRef = useRef<
     | { kind: 'toc'; headingId: string; secIdx: number; nonce: number }
@@ -389,6 +391,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     return () => {
       observer.disconnect()
       marqueeCleanupRef.current?.()
+      selectionUpCleanupRef.current?.()
       if (measureRafRef.current !== null) cancelAnimationFrame(measureRafRef.current)
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
     }
@@ -1195,6 +1198,23 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     })
   }
 
+  handleMouseUpRef.current = handleMouseUp
+
+  // A drag selection often ends in the page margin, so finish it wherever the button is released.
+  const handleProseMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
+    if (e.button !== 0) return
+    selectionUpCleanupRef.current?.()
+    const finishSelection = (): void => {
+      selectionUpCleanupRef.current?.()
+      handleMouseUpRef.current()
+    }
+    selectionUpCleanupRef.current = () => {
+      window.removeEventListener('mouseup', finishSelection)
+      selectionUpCleanupRef.current = null
+    }
+    window.addEventListener('mouseup', finishSelection)
+  }
+
   const handleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (captureMode || altHeld) return
     const target = e.target as HTMLElement
@@ -1327,7 +1347,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
             ref={proseRef}
             className="prose-paper"
             style={{ fontSize: fontSize * zoom, fontFamily: readerFontFamily }}
-            onMouseUp={handleMouseUp}
+            onMouseDown={handleProseMouseDown}
             onClick={handleClick}
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}

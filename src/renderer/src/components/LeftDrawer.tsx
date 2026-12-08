@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import { FileText, Heart, Trash2, Upload } from 'lucide-react'
 import type { DocumentRecord } from '../../../shared/types'
 
@@ -35,6 +35,13 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('')
   const [docScope, setDocScope] = useState<'all' | 'recent' | 'favorites'>('all')
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!confirmDeleteId) return
+    const timer = window.setTimeout(() => setConfirmDeleteId(null), 4000)
+    return () => window.clearTimeout(timer)
+  }, [confirmDeleteId])
 
   const getOpenedRank = (d: DocumentRecord): number =>
     d.lastOpenedAt ?? (d.lastScrollPos > 0 || d.lastPdfPage > 1 ? d.updatedAt : -1)
@@ -182,14 +189,24 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                     </button>
                     <button
                       className="icon-btn"
-                      style={{ height: 26, padding: '0 6px' }}
-                      title="从本地库删除"
+                      style={{
+                        height: 26,
+                        padding: '0 6px',
+                        ...(confirmDeleteId === doc.id ? { color: 'var(--danger)' } : {})
+                      }}
+                      title={confirmDeleteId === doc.id ? '再次点击确认删除，笔记与会话会一并删除' : '从本地库删除'}
                       onClick={(e) => {
                         e.stopPropagation()
+                        if (confirmDeleteId !== doc.id) {
+                          setConfirmDeleteId(doc.id)
+                          return
+                        }
+                        setConfirmDeleteId(null)
                         onDeleteDoc(doc.id)
                       }}
                     >
                       <Trash2 size={13} />
+                      {confirmDeleteId === doc.id && <span>确认删除</span>}
                     </button>
                   </div>
                 </div>
