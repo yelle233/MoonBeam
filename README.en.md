@@ -156,9 +156,9 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 ## Quick Start
 
 1. **Install** from [GitHub Releases](https://github.com/yelle233/MoonBeam/releases/latest):
-   - **Windows (x64)**: `MoonBeam-1.0.6-windows-x64.exe`
-   - **macOS (Apple / Intel)**: `MoonBeam-1.0.6-macos-arm64.dmg` / `x64.dmg` (or `.zip`)
-   - **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)**: `sudo apt install ./MoonBeam-1.0.6-linux-amd64.deb`
+   - **Windows (x64)**: `MoonBeam-*-windows-x64.exe`
+   - **macOS (Apple / Intel)**: `MoonBeam-*-macos-arm64.dmg` / `x64.dmg` (or `.zip`)
+   - **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)**: `sudo apt install ./MoonBeam-*-linux-amd64.deb`
 2. **Import**: drag `.pdf` / `.md` / `.docx` / `.txt` / `.epub` files or folders into the window, or open the built-in sample (`阅读示例`).
 3. **Connect AI (optional)**: open **Settings (`设置`) → Model API (`模型接口`)**, choose a provider (or `+ 新增服务商`), enter Base URL & Key *(loopback Ollama / LM Studio need no key)*, fetch models, test, and save. Offline reading, notes, find, and export require no AI setup.
 

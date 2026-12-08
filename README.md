@@ -154,9 +154,9 @@
 ## 快速上手
 
 1. **安装**：在 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases/latest) 下载对应安装包：
-   - **Windows (x64)**：`MoonBeam-1.0.6-windows-x64.exe`
-   - **macOS (Apple / Intel)**：`MoonBeam-1.0.6-macos-arm64.dmg` / `x64.dmg`（或 `.zip`）
-   - **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)**：`sudo apt install ./MoonBeam-1.0.6-linux-amd64.deb`
+   - **Windows (x64)**：`MoonBeam-*-windows-x64.exe`
+   - **macOS (Apple / Intel)**：`MoonBeam-*-macos-arm64.dmg` / `x64.dmg`（或 `.zip`）
+   - **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)**：`sudo apt install ./MoonBeam-*-linux-amd64.deb`
 2. **导入**：拖入 `.pdf` / `.md` / `.docx` / `.txt` / `.epub` 文件或文件夹，或在空书架点 **「阅读示例」**。
 3. **连接模型（可选）**：打开 **「设置 → 模型接口」**，选服务商（或 `+ 新增服务商`），填 Base URL 与 Key（本机 Ollama / LM Studio 免密），获取模型并测试连接后保存；离线阅读、高亮笔记、查找与导出无需配置模型。
 
