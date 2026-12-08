@@ -3,6 +3,7 @@ import type {
   CustomPrompts,
   DocChunk,
   LlmChatMessagePayload,
+  SiteTocSummary,
   TocItem
 } from '../../../shared/types'
 
@@ -166,10 +167,12 @@ export function buildPopoverFollowupMessages(params: {
   quote: string
   surroundingText: string
   hasImage: boolean
-  retrievedChunks: DocChunk[]
+  retrievedChunks: Array<DocChunk & { docTitle?: string }>
   turns: Array<{ role: 'user' | 'assistant'; content: string }>
   userQuestion: string
   customPrompts?: Partial<CustomPrompts>
+  siteMode?: boolean
+  siteToc?: SiteTocSummary | null
 }): LlmChatMessagePayload[] {
   const {
     docTitle,
@@ -180,13 +183,30 @@ export function buildPopoverFollowupMessages(params: {
     retrievedChunks,
     turns,
     userQuestion,
-    customPrompts
+    customPrompts,
+    siteMode,
+    siteToc
   } = params
 
   const baseSystem = customPrompts?.ask?.trim() || DEFAULT_PROMPTS.ask
+  const siteRule = siteMode
+    ? '引用站内原文片段时请统一使用 [原文 N]（按下方编号从 1 开始），涉及其他页面时请直接给出页面名称与目录路径。'
+    : ''
   const systemParts: string[] = [
-    `${baseSystem}\n当前正在阅读：《${docTitle}》。回答尽量简明扼要、直击问题。`
+    `${baseSystem}\n当前正在阅读：《${docTitle}》。回答尽量简明扼要、直击问题。${siteRule}`
   ]
+
+  if (siteMode && siteToc) {
+    const tocLines = [
+      siteToc.topLevel.length ? `站点一级目录：${siteToc.topLevel.join(' / ')}` : '',
+      siteToc.matchedPages.length
+        ? `目录标题相关页面：${siteToc.matchedPages.map((m) => m.breadcrumb).join('；')}`
+        : ''
+    ].filter(Boolean)
+    if (tocLines.length) {
+      systemParts.push(`\n【文档站目录】\n${tocLines.join('\n')}`)
+    }
+  }
 
   if (outlineMd) {
     systemParts.push(`\n【文档导读】\n${outlineMd.slice(0, 1000)}`)
@@ -205,13 +225,18 @@ export function buildPopoverFollowupMessages(params: {
   if (retrievedChunks.length > 0) {
     const chunkBlock = retrievedChunks
       .map((c, idx) => {
+        if (siteMode) {
+          const title = c.docTitle || docTitle
+          const loc = c.headingPath ? `${title} · ${c.headingPath}` : title
+          return `[原文 ${idx + 1}] ${loc}\n${c.content.slice(0, 600)}`
+        }
         const loc = c.pageNumber
           ? `第 ${c.pageNumber} 页`
           : c.headingPath || `片段 ${c.chunkIndex + 1}`
         return `[参考片段 ${idx + 1} · ${loc}]\n${c.content.slice(0, 600)}`
       })
       .join('\n\n')
-    systemParts.push(`\n【相关原文片段】\n${chunkBlock}`)
+    systemParts.push(`\n【${siteMode ? '站内相关原文' : '相关原文片段'}】\n${chunkBlock}`)
   }
 
   const messages: LlmChatMessagePayload[] = [

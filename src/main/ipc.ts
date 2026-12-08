@@ -392,6 +392,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('site:search', (_e, siteId: string, query: string, limit?: number) =>
     db.searchSiteChunks(siteId, query, limit)
   )
+  ipcMain.handle('site:toc-summary', (_e, siteId: string, query?: string) =>
+    db.getSiteTocSummary(siteId, query)
+  )
   const urlImports = new Map<string, AbortController>()
   ipcMain.handle('site:cancel-import', ({ sender }, requestId: string) => {
     urlImports.get(`${sender.id}:${requestId}`)?.abort(new Error('已取消添加'))

@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BookmarkPlus, Highlighter, PanelRight, Send, Square, Underline } from 'lucide-react'
 import { HIGHLIGHT_COLORS } from '../../../shared/highlightColors'
-import type { CustomPrompts, DocumentAnchor, HighlightColor, NoteMarkStyle } from '../../../shared/types'
+import type { CustomPrompts, DocChunk, DocumentAnchor, DocumentEvidence, HighlightColor, NoteMarkStyle, SiteTocSummary } from '../../../shared/types'
 import {
   buildExplainMessages,
   buildPopoverFollowupMessages,
@@ -84,12 +84,15 @@ function getVisibleCaptureRect(
 interface PopoverTurn {
   role: 'user' | 'assistant'
   content: string
+  evidence?: DocumentEvidence[]
 }
 
 interface SelectionPopoverProps {
   docId: string
   docTitle: string
+  siteId?: string | null
   outlineMd: string | null
+  onJumpToEvidence?: (ev: DocumentEvidence) => Promise<{ ok: boolean; reason?: 'removed' | 'changed' }>
   customPrompts: CustomPrompts
   defaultMarkStyle: NoteMarkStyle
   selection: PopoverSelectionPayload
@@ -115,7 +118,9 @@ type PopoverMode = 'idle' | 'translate' | 'explain' | 'vision' | 'vision-transla
 export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   docId,
   docTitle,
+  siteId,
   outlineMd,
+  onJumpToEvidence,
   customPrompts,
   defaultMarkStyle,
   selection,
@@ -128,6 +133,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   const bodyRef = useRef<HTMLDivElement>(null)
   const activeReqRef = useRef<string | null>(null)
   const streamingAccRef = useRef('')
+  const activeEvidenceRef = useRef<DocumentEvidence[] | undefined>(undefined)
 
   const [mode, setMode] = useState<PopoverMode>('idle')
   const [activePluginActionId, setActivePluginActionId] = useState<string | null>(null)
@@ -179,12 +185,15 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         streamingAccRef.current = ''
         setIsStreaming(false)
         setStreamingReply('')
+        const evList = activeEvidenceRef.current
+        activeEvidenceRef.current = undefined
         if (finalText.trim()) {
-          setTurns((prev) => [...prev, { role: 'assistant', content: finalText }])
+          setTurns((prev) => [...prev, { role: 'assistant', content: finalText, ...(evList?.length ? { evidence: evList } : {}) }])
         }
       } else if (ev.type === 'error') {
         activeReqRef.current = null
         streamingAccRef.current = ''
+        activeEvidenceRef.current = undefined
         setIsStreaming(false)
         setStreamingReply('')
         setErrorMsg(ev.error)
@@ -258,9 +267,11 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     }
     if (streamingAccRef.current.trim()) {
       const partial = streamingAccRef.current
-      setTurns((prev) => [...prev, { role: 'assistant', content: partial }])
+      const evList = activeEvidenceRef.current
+      setTurns((prev) => [...prev, { role: 'assistant', content: partial, ...(evList?.length ? { evidence: evList } : {}) }])
     }
     streamingAccRef.current = ''
+    activeEvidenceRef.current = undefined
     setStreamingReply('')
     setIsStreaming(false)
   }
@@ -341,7 +352,29 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     setTurns((prev) => [...prev, { role: 'user', content: question }])
 
     const querySeed = `${question} ${selection.quote}`.trim()
-    const retrievedChunks = await window.api.searchDocChunks(docId, querySeed, 3).catch(() => [])
+    let retrievedChunks: Array<DocChunk & { docTitle?: string }> = []
+    let siteToc: SiteTocSummary | null = null
+    if (siteId) {
+      const [hits, toc] = await Promise.all([
+        window.api.searchSiteChunks(siteId, querySeed, 5).catch(() => []),
+        window.api.getSiteTocSummary(siteId, querySeed).catch(() => null)
+      ])
+      retrievedChunks = hits
+      siteToc = toc
+      activeEvidenceRef.current = hits.map((hit, idx) => ({
+        index: idx + 1,
+        chunkIndex: hit.chunkIndex,
+        pageNumber: hit.pageNumber ?? null,
+        label: hit.headingPath ? `${hit.docTitle} · ${hit.headingPath}` : hit.docTitle,
+        excerpt: hit.content.slice(0, 240),
+        docId: hit.docId,
+        docTitle: hit.docTitle,
+        headingPath: hit.headingPath ?? null
+      }))
+    } else {
+      activeEvidenceRef.current = undefined
+      retrievedChunks = await window.api.searchDocChunks(docId, querySeed, 3).catch(() => [])
+    }
 
     const messages = buildPopoverFollowupMessages({
       docTitle,
@@ -352,7 +385,9 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       retrievedChunks,
       turns: priorTurns,
       userQuestion: question,
-      customPrompts
+      customPrompts,
+      siteMode: Boolean(siteId),
+      siteToc
     })
 
     const requestId = `pop-ask-${crypto.randomUUID()}`
@@ -586,7 +621,25 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
                     </div>
                   ) : (
                     <div key={idx} className="popover-msg-assistant">
-                      <MarkdownView content={turn.content} />
+                      <MarkdownView
+                        content={turn.content}
+                        citationLabels={
+                          turn.evidence?.length
+                            ? Object.fromEntries(turn.evidence.map((ev) => [ev.index, ev.label]))
+                            : undefined
+                        }
+                        onCitationClick={
+                          turn.evidence?.length && onJumpToEvidence
+                            ? (citeIdx) => {
+                                const target = turn.evidence?.find((ev) => ev.index === citeIdx)
+                                if (target) {
+                                  void onJumpToEvidence(target)
+                                  onClose()
+                                }
+                              }
+                            : undefined
+                        }
+                      />
                     </div>
                   )
                 )}

@@ -71,6 +71,7 @@ export class TutorChat {
         // Read all SQLite context synchronously before invoking the LLM stream (no long transactions).
         const breadcrumb = this.db.getSiteBreadcrumb(site.id, activeDoc.id)
         const navNeighbors = this.db.siteNeighbors(activeDoc.id)
+        const tocSummary = this.db.getSiteTocSummary(site.id, query)
         const currentPageChunks = req.includeFullText ? this.db.getChunks(activeDoc.id) : []
         const nearby = req.currentChunkIndex != null
           ? this.db.getChunksAround(activeDoc.id, req.currentChunkIndex, 1)
@@ -116,6 +117,8 @@ export class TutorChat {
             },
             currentPageChunks,
             allowCurrentPageFullText: req.includeFullText && currentPageChunks.length > 0,
+            tocOverview: tocSummary.topLevel,
+            matchedPages: tocSummary.matchedPages,
             siteRetrieve: () => siteHits,
             docNeighbors: (docId, indices) => {
               const docMap = neighborMap.get(docId)

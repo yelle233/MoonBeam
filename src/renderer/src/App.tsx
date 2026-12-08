@@ -1732,7 +1732,9 @@ export const App: React.FC = () => {
         <SelectionPopover
           docId={activeDoc.id}
           docTitle={activeDoc.title}
+          siteId={activeDoc.siteId ?? null}
           outlineMd={activeDoc.outlineMd}
+          onJumpToEvidence={handleJumpToEvidence}
           customPrompts={settings.customPrompts}
           defaultMarkStyle={effectiveSettings.defaultMarkStyle}
           selection={selection}

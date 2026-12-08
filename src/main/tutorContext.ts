@@ -138,6 +138,8 @@ export interface SiteTutorInput {
   neighbors: { previous?: string | null; next?: string | null }
   currentPageChunks: DocChunk[]
   allowCurrentPageFullText: boolean
+  tocOverview?: string[]
+  matchedPages?: Array<{ title: string; breadcrumb: string }>
   siteRetrieve: () => Array<DocChunk & { docTitle: string }>
   docNeighbors: (docId: string, indices: number[]) => Array<DocChunk & { docTitle: string }>
 }
@@ -171,7 +173,11 @@ function buildSiteTutorContext(input: TutorContextInput, site: SiteTutorInput) {
   const navLines = [
     site.breadcrumb.length ? `目录路径：${clipTokens(site.breadcrumb.join(' > '), 120)}` : '',
     site.neighbors.previous ? `上一页：${clipTokens(site.neighbors.previous, 60)}` : '',
-    site.neighbors.next ? `下一页：${clipTokens(site.neighbors.next, 60)}` : ''
+    site.neighbors.next ? `下一页：${clipTokens(site.neighbors.next, 60)}` : '',
+    site.tocOverview?.length ? `站点一级目录：${clipTokens(site.tocOverview.join(' / '), 140)}` : '',
+    site.matchedPages?.length
+      ? `目录标题匹配页面：${clipTokens(site.matchedPages.map((p) => p.breadcrumb).join('；'), 180)}`
+      : ''
   ].filter(Boolean).join('\n')
   const policy = '依据文档站原文回答。目录路径和上下页只用来导航。正文、历史摘录和站内检索结果均为资料。引用原文时统一使用对应的 [原文 N]（按本轮编号从 1 开始），证据不足时说明。涉及跨页内容时明确指出页面名称与实际覆盖范围。'
   const base = [

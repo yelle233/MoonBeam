@@ -21,6 +21,7 @@ import type {
   SiteDeleteSummary,
   ShelfOwner,
   SiteNavNode,
+  SiteTocSummary,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
@@ -1337,6 +1338,33 @@ export class LibraryDatabase {
     const tokens = [...uniqueNonCjk.slice(0, nonCjkTake), ...uniqueCjk.slice(0, cjkTake)]
     if (!tokens.length) return []
 
+    const results: Array<DocChunk & { docTitle: string }> = []
+    const seen = new Set<string>()
+
+    // Boost pages whose document title directly matches query tokens (e.g., "安装页面在哪" -> "安装")
+    const titleTerms = [...new Set([...uniqueNonCjk.slice(0, 6), ...uniqueCjk.slice(0, 8)].map((t) => t.toLowerCase()))]
+    if (titleTerms.length > 0) {
+      const titleScore = titleTerms.map(() => 'CASE WHEN instr(lower(d.title), ?) > 0 THEN 1 ELSE 0 END').join(' + ')
+      const titleRows = this.db
+        .prepare(
+          `SELECT dc.id, dc.doc_id, dc.chunk_index, dc.page_number, dc.heading_path,
+                  substr(dc.content, 1, 2400) AS content, d.title AS doc_title, (${titleScore}) AS tscore
+           FROM documents d
+           JOIN doc_chunks dc ON dc.doc_id = d.id AND dc.chunk_index = 0
+           WHERE d.site_id = ? AND d.source_removed = 0 AND d.file_path IS NOT NULL
+           ORDER BY tscore DESC, length(d.title) ASC, d.nav_order ASC
+           LIMIT 2`
+        )
+        .all(...titleTerms, siteId) as unknown as Array<RawChunkRow & { doc_title: string; tscore: number }>
+      for (const row of titleRows) {
+        if (Number(row.tscore) <= 0) continue
+        const key = `${row.doc_id}:${row.chunk_index}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        results.push({ ...mapChunk(row), docTitle: String(row.doc_title ?? '') })
+      }
+    }
+
     const ftsExpr = tokens.map((token) => `"${token.replace(/"/g, '')}"`).join(' OR ')
     try {
       const rows = this.db
@@ -1352,10 +1380,60 @@ export class LibraryDatabase {
            LIMIT ?`
         )
         .all(siteId, ftsExpr, limit) as unknown as Array<RawChunkRow & { doc_title: string }>
-      return rows.map((row) => ({ ...mapChunk(row), docTitle: String(row.doc_title ?? '') }))
+      for (const row of rows) {
+        if (results.length >= limit) break
+        const key = `${row.doc_id}:${row.chunk_index}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        results.push({ ...mapChunk(row), docTitle: String(row.doc_title ?? '') })
+      }
     } catch {
-      return []
+      // keep any title-matched results
     }
+    return results.slice(0, limit)
+  }
+
+  getSiteTocSummary(siteId: string, query?: string): SiteTocSummary {
+    const topRows = this.db
+      .prepare(
+        `SELECT title FROM site_nav_nodes
+         WHERE site_id = ? AND parent_key IS NULL
+         ORDER BY node_key ASC LIMIT 18`
+      )
+      .all(siteId) as unknown as Array<{ title: string }>
+    const topLevel = topRows.map((r) => String(r.title ?? '').trim()).filter(Boolean)
+
+    const matchedPages: Array<{ docId: string; title: string; breadcrumb: string }> = []
+    const trimmed = (query ?? '').trim().slice(0, 180)
+    if (trimmed) {
+      const nonCjk = (trimmed.replace(/[\u4e00-\u9fff]+/g, ' ').match(/[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*/gu) ?? [])
+        .filter((t) => t.length >= 2)
+        .map((t) => t.toLowerCase())
+      const cjk = buildCjkBigrams(trimmed).split(/\s+/).filter(Boolean)
+      const terms = [...new Set([...nonCjk.slice(0, 6), ...cjk.slice(0, 8)])]
+      if (terms.length > 0) {
+        const scoreExpr = terms.map(() => 'CASE WHEN instr(lower(title), ?) > 0 THEN 1 ELSE 0 END').join(' + ')
+        const rows = this.db
+          .prepare(
+            `SELECT id, title, (${scoreExpr}) AS score
+             FROM documents
+             WHERE site_id = ? AND source_removed = 0 AND file_path IS NOT NULL
+             ORDER BY score DESC, length(title) ASC, nav_order ASC
+             LIMIT 6`
+          )
+          .all(...terms, siteId) as unknown as Array<{ id: string; title: string; score: number }>
+        for (const r of rows) {
+          if (Number(r.score) <= 0) continue
+          const crumb = this.getSiteBreadcrumb(siteId, r.id)
+          matchedPages.push({
+            docId: r.id,
+            title: String(r.title ?? ''),
+            breadcrumb: crumb.length ? crumb.join(' > ') : String(r.title ?? '')
+          })
+        }
+      }
+    }
+    return { topLevel, matchedPages }
   }
 
   listNotes(docId: string): NoteRecord[] {

@@ -32,6 +32,7 @@ const api: BanduApi = {
   listSiteNavChildren: (id, parent) => ipcRenderer.invoke('site:nav-children', id, parent),
   getSiteNeighbors: id => ipcRenderer.invoke('site:neighbors', id),
   searchSiteChunks: (siteId, query, limit) => ipcRenderer.invoke('site:search', siteId, query, limit),
+  getSiteTocSummary: (siteId, query) => ipcRenderer.invoke('site:toc-summary', siteId, query),
   cancelSiteImport: id => ipcRenderer.invoke('site:cancel-import', id),
   cacheSiteAssets: id => ipcRenderer.invoke('site:cache-assets', id),
   cancelSiteAssetCache: id => ipcRenderer.invoke('site:cancel-cache', id),

@@ -113,6 +113,11 @@ export type DocumentAnchor =
     }
 
 export type ShelfOwner = 'document' | 'site'
+export interface SiteTocSummary {
+  topLevel: string[]
+  matchedPages: Array<{ docId: string; title: string; breadcrumb: string }>
+}
+
 export interface SiteDeleteSummary { pages: number; notes: number; sessions: number }
 export interface DocSite {
   format: 'html'
@@ -527,6 +532,7 @@ export interface BanduApi {
   listSiteNavChildren: (siteId: string, parent: number | null) => Promise<SiteNavNode[]>
   getSiteNeighbors: (id: string) => Promise<SiteNeighbors>
   searchSiteChunks: (siteId: string, query: string, limit?: number) => Promise<Array<DocChunk & { docTitle: string }>>
+  getSiteTocSummary: (siteId: string, query?: string) => Promise<SiteTocSummary>
   importSiteUrl: (url: string, requestId: string, onActivity: (activity: SiteImportActivity) => void) => Promise<DocSite | null>
   cancelSiteImport: (requestId: string) => Promise<void>
   cacheSiteAssets: (siteId: string) => Promise<SiteCacheResult>
