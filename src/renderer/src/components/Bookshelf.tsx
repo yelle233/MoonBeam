@@ -94,6 +94,7 @@ function BookCover({ doc }: { doc: DocumentRecord }) {
         <>
           <span className="book-cover-title">{title}</span>
           {(format === 'docx' || format === 'pdf') && <FileText className="book-cover-mark" strokeWidth={1.35} />}
+          {format === 'epub' && <BookOpen className="book-cover-mark" strokeWidth={1.35} />}
         </>
       )}
     </span>
@@ -438,7 +439,7 @@ export function Bookshelf({
           <section className="shelf-empty" aria-labelledby="shelf-empty-title">
             <div className="shelf-empty-icon" aria-hidden="true"><LibraryBig size={32} strokeWidth={1.4} /></div>
             <h2 id="shelf-empty-title">书架还是空的</h2>
-            <p>拖入 PDF、Markdown、Word 或 TXT 文件，或从本地导入。</p>
+            <p>将文档拖入此处，或从本地导入。</p>
             <button className="shelf-action shelf-secondary" type="button" onClick={onOpenSample}>阅读示例</button>
           </section>
         ) : (

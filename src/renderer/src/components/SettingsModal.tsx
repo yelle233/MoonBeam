@@ -51,6 +51,8 @@ import type { RegisteredPluginPanel } from '../engine/pluginRuntime'
 import { AppearanceControls } from './AppearanceControls'
 import type { AppearanceSettings } from './AppearanceControls'
 import { BrandLogo } from './BrandLogo'
+import { MarkdownView } from './MarkdownView'
+import { SelectMenu } from './SelectMenu'
 import { PluginMarketplaceModal } from './PluginMarketplaceModal'
 import { PluginPanel } from './PluginPanel'
 import { PluginCover, PluginClassification } from './PluginArtwork'
@@ -1371,19 +1373,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <h3 className="form-section-title">联网搜索</h3>
                 <div className="form-field">
                   <label className="form-label">搜索引擎</label>
-                  <select
-                    className="form-select"
+                  <SelectMenu
+                    variant="form"
+                    label="搜索引擎"
+                    title="选择联网搜索提供商"
                     value={searchProvider}
-                    onChange={(e) => setSearchProvider(e.target.value as SearchProvider)}
-                  >
-                    <option value="duckduckgo">DuckDuckGo</option>
-                    <option value="baidu">百度搜索</option>
-                    <option value="custom-ai">自定义 AI 搜索引擎</option>
-                    <option value="tavily">Tavily</option>
-                    <option value="serper">Serper</option>
-                    <option value="bocha">博查 (Bocha)</option>
-                    <option value="searxng">SearXNG</option>
-                  </select>
+                    options={[
+                      { value: 'duckduckgo', label: 'DuckDuckGo' },
+                      { value: 'baidu', label: '百度搜索' },
+                      { value: 'custom-ai', label: '自定义 AI 搜索引擎' },
+                      { value: 'tavily', label: 'Tavily' },
+                      { value: 'serper', label: 'Serper' },
+                      { value: 'bocha', label: '博查 (Bocha)' },
+                      { value: 'searxng', label: 'SearXNG' }
+                    ]}
+                    onChange={(next) => setSearchProvider(next as SearchProvider)}
+                  />
                 </div>
 
                 {searchProvider === 'baidu' && (
@@ -1500,16 +1505,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <h3 className="form-section-title">窗口与数据存储</h3>
                 <div className="form-field">
                   <label className="form-label">关闭主窗口时</label>
-                  <select
-                    className="form-select"
+                  <SelectMenu
+                    variant="form"
+                    label="关闭主窗口时"
+                    title="选择关闭主窗口时的行为"
                     value={closeBehavior}
-                    onChange={(e) => setCloseBehavior(e.target.value as CloseBehavior)}
-                  >
-                    <option value="tray">
-                      {isMac ? '隐藏到菜单栏与 Dock（保留后台）' : '最小化到系统托盘'}
-                    </option>
-                    <option value="quit">直接退出程序</option>
-                  </select>
+                    options={[
+                      {
+                        value: 'tray',
+                        label: isMac ? '隐藏到菜单栏与 Dock（保留后台）' : '最小化到系统托盘'
+                      },
+                      { value: 'quit', label: '直接退出程序' }
+                    ]}
+                    onChange={(next) => setCloseBehavior(next as CloseBehavior)}
+                  />
                 </div>
 
                 <div className="settings-data-dir">
@@ -1850,22 +1859,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </span>
                     </div>
                     {updateResult.releaseNotes && (
-                      <pre
-                        style={{
-                          margin: 0,
-                          padding: 10,
-                          maxHeight: 140,
-                          overflowY: 'auto',
-                          borderRadius: 8,
-                          background: 'var(--bg-paper)',
-                          border: '1px solid var(--border-subtle)',
-                          fontSize: 'var(--ui-text-13)',
-                          whiteSpace: 'pre-wrap',
-                          fontFamily: 'inherit'
-                        }}
-                      >
-                        {updateResult.releaseNotes}
-                      </pre>
+                      <div className="about-release-notes">
+                        <MarkdownView content={updateResult.releaseNotes} />
+                      </div>
                     )}
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                       {updateResult.asset && (

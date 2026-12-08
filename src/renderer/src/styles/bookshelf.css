@@ -557,6 +557,13 @@
   background: linear-gradient(155deg, #7496be, #284e7a 70%);
 }
 
+.book-cover[data-format='epub'].is-placeholder {
+  --cover-wave: linear-gradient(135deg, #b96a45, #7d3f22);
+  padding-top: clamp(25px, 4.5vw, 68px);
+  color: #fdf3e7;
+  background: linear-gradient(155deg, #c98a5e, #8a4b2a 72%);
+}
+
 .book-cover[data-format='txt'].is-placeholder {
   --cover-wave: linear-gradient(145deg, #f9efe2, #f0ddc4);
   padding-top: clamp(25px, 4.5vw, 68px);
@@ -615,6 +622,7 @@
 }
 
 .book-cover[data-format='docx'] .book-cover-title,
+.book-cover[data-format='epub'] .book-cover-title,
 .book-cover[data-format='txt'] .book-cover-title {
   font-family: 'Noto Serif SC', SimSun, var(--font-serif);
 }

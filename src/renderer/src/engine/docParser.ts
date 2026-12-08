@@ -29,6 +29,7 @@ interface MathToken {
   placeholder: string
   tex: string
   displayMode: boolean
+  raw: string
 }
 
 function escapeHtml(text: string): string {
@@ -95,6 +96,11 @@ export function sanitizeElementTree(root: Element): void {
   })
 }
 
+// A stray closing tag in the source closes the wrapper early; pull whatever spilled out back inside it.
+function adoptSpilledSiblings(root: Element): void {
+  while (root.nextSibling) root.appendChild(root.nextSibling)
+}
+
 export function sanitizeHtml(rawHtml: string): string {
   if (!rawHtml) return ''
   if (typeof DOMParser !== 'undefined') {
@@ -102,6 +108,7 @@ export function sanitizeHtml(rawHtml: string): string {
     const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html')
     const root = doc.body.firstElementChild
     if (!root) return ''
+    adoptSpilledSiblings(root)
     sanitizeElementTree(root)
     return root.innerHTML
   }
@@ -347,6 +354,68 @@ const markdownEngine = new Marked({
   }
 })
 
+const FENCE_OPEN_RE = /^([ \t]*(?:>[ \t]?)*[ \t]*)(`{3,}|~{3,})(.*)$/
+const INDENTED_CODE_RE = /^(?: {4,}|\t)\s*\S/
+const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s/
+
+function startsIndentedCode(lines: string[], index: number): boolean {
+  if (!INDENTED_CODE_RE.test(lines[index])) return false
+  if (index > 0 && lines[index - 1].trim() !== '') return false
+  let prev = index - 1
+  while (prev >= 0 && lines[prev].trim() === '') prev--
+  // Indented text after a list belongs to the list item, so only plain top-level blocks count.
+  for (; prev >= 0 && lines[prev].trim() !== ''; prev--) {
+    if (/^\s/.test(lines[prev]) || LIST_ITEM_RE.test(lines[prev])) return false
+  }
+  return true
+}
+
+/**
+ * Replaces fenced code blocks (also when nested in lists or blockquotes) and top-level indented
+ * code blocks with placeholders so later text passes cannot rewrite their contents.
+ */
+function protectMarkdownCodeBlocks(source: string, protect: (raw: string) => string): string {
+  const lines = source.split('\n')
+  const out: string[] = []
+  let inDisplayMath: '$$' | '\\[' | null = null
+  for (let i = 0; i < lines.length;) {
+    const bare = lines[i].replace(/`[^`]*`/g, '')
+    if (inDisplayMath === '$$') {
+      if (((bare.match(/(?<!\\)\$\$/g) ?? []).length % 2) === 1) inDisplayMath = null
+      out.push(lines[i++])
+      continue
+    }
+    if (inDisplayMath === '\\[') {
+      if (/(?<!\\)\\\]/.test(bare)) inDisplayMath = null
+      out.push(lines[i++])
+      continue
+    }
+    const open = FENCE_OPEN_RE.exec(lines[i])
+    if (open && !(open[2][0] === '`' && open[3].includes('`'))) {
+      const close = new RegExp(`^[ \\t]*(?:>[ \\t]?)*[ \\t]*${open[2][0]}{${open[2].length},}[ \\t]*$`)
+      let end = i + 1
+      while (end < lines.length && !close.test(lines[end])) end++
+      const last = Math.min(end, lines.length - 1)
+      out.push(protect(lines.slice(i, last + 1).join('\n')))
+      i = last + 1
+    } else if (startsIndentedCode(lines, i)) {
+      let end = i
+      while (end + 1 < lines.length && (INDENTED_CODE_RE.test(lines[end + 1]) ||
+        (lines[end + 1].trim() === '' && end + 2 < lines.length && INDENTED_CODE_RE.test(lines[end + 2])))) end++
+      out.push(protect(lines.slice(i, end + 1).join('\n')))
+      i = end + 1
+    } else {
+      if (((bare.match(/(?<!\\)\$\$/g) ?? []).length % 2) === 1) {
+        inDisplayMath = '$$'
+      } else if (bare.lastIndexOf('\\[') > bare.lastIndexOf('\\]')) {
+        inDisplayMath = '\\['
+      }
+      out.push(lines[i++])
+    }
+  }
+  return out.join('\n')
+}
+
 /**
  * Protects fenced code blocks, inline code, and LaTeX math ($...$, $$...$$, \(...\), \[...\])
  * before passing Markdown to `marked`, ensuring underscores or asterisks in math are untouched.
@@ -372,10 +441,10 @@ export function renderMarkdownWithMath(
   let text = preProcessed.replace(/\r\n/g, '\n')
 
   // 1. Protect fenced code blocks
-  text = text.replace(/(^|\n)(```[\s\S]*?\n```|~~~[\s\S]*?\n~~~)/g, (_m, lead, block) => {
+  text = protectMarkdownCodeBlocks(text, (raw) => {
     const placeholder = `@@BANDU_CODE_${codeTokens.length}@@`
-    codeTokens.push({ placeholder, raw: block })
-    return `${lead}${placeholder}`
+    codeTokens.push({ placeholder, raw })
+    return placeholder
   })
 
   // 2. Protect inline code
@@ -386,26 +455,26 @@ export function renderMarkdownWithMath(
   })
 
   // 3. Protect display math: $$...$$ and \[...\]
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex) => {
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (raw, tex) => {
     const placeholder = `@@BANDU_MATH_${mathTokens.length}@@`
-    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: true })
+    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: true, raw })
     return `\n\n${placeholder}\n\n`
   })
-  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_m, tex) => {
+  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (raw, tex) => {
     const placeholder = `@@BANDU_MATH_${mathTokens.length}@@`
-    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: true })
+    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: true, raw })
     return `\n\n${placeholder}\n\n`
   })
 
   // 4. Protect inline math: \(...\) and $...$
-  text = text.replace(/\\\((.+?)\\\)/g, (_m, tex) => {
+  text = text.replace(/\\\((.+?)\\\)/g, (raw, tex) => {
     const placeholder = `@@BANDU_MATH_${mathTokens.length}@@`
-    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: false })
+    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: false, raw })
     return placeholder
   })
-  text = text.replace(/(?<!\\)\$(?!\s)([^\n$]+?)(?<!\s)\$/g, (_m, tex) => {
+  text = text.replace(/(?<!\\)\$(?!\s)([^\n$]+?)(?<!\s)\$/g, (raw, tex) => {
     const placeholder = `@@BANDU_MATH_${mathTokens.length}@@`
-    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: false })
+    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: false, raw })
     return placeholder
   })
 
@@ -453,6 +522,16 @@ export function renderMarkdownWithMath(
     html = markdownEngine.parse(text) as string
   }
 
+  // Any math placeholder that landed inside HTML <pre>/<code> belongs to literal code, not KaTeX.
+  if (mathTokens.length > 0) {
+    html = html.replace(/<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>/gi, (segment) =>
+      segment.replace(/@@BANDU_MATH_(\d+)@@/g, (full, idx) => {
+        const token = mathTokens[Number(idx)]
+        return token ? escapeHtml(token.raw) : full
+      })
+    )
+  }
+
   // 6. Replace math placeholders with KaTeX rendered HTML
   for (const token of mathTokens) {
     let rendered = ''
@@ -492,11 +571,12 @@ export function renderMarkdownWithMath(
  * Post-processes parsed HTML via DOMParser to sanitize unsafe tags, inject heading IDs,
  * stamp `data-block-index`, extract TOC items, and group into ~650-char semantic chunks.
  */
-function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
+function postProcessHtmlAndExtractChunks(rawHtml: string, externalToc?: TocItem[]): ParsedFlowDocument {
   const parser = new DOMParser()
   const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html')
   const root = doc.body.firstElementChild as HTMLElement
 
+  adoptSpilledSiblings(root)
   sanitizeElementTree(root)
 
   const toc: TocItem[] = []
@@ -516,21 +596,26 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
         processNodeList(child)
         continue
       }
-      if (!child.matches(blockSelectors) && child.children.length > 0 && tag === 'div') {
+      if (
+        !child.matches(blockSelectors) &&
+        child.children.length > 0 &&
+        (tag === 'div' || tag === 'section' || tag === 'article' || tag === 'main' || tag === 'header' || tag === 'figure') &&
+        child.querySelector('h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote, pre, table, div, section, article, figure, hr')
+      ) {
         processNodeList(child)
         continue
       }
 
       const el = child as HTMLElement
       const text = (el.textContent || '').replace(/\s+/g, ' ').trim()
-      if (!text && !el.querySelector('img')) continue
+      if (!text && !el.querySelector('img, svg')) continue
 
       const blockIndex = blockCounter++
       el.setAttribute('data-block-index', String(blockIndex))
 
       if (/^h[1-4]$/.test(tag)) {
         const level = Number(tag.slice(1))
-        const headingId = `h-${++headingCounter}`
+        const headingId = el.id && el.id.startsWith('epub-ch-') ? el.id : `h-${++headingCounter}`
         el.id = headingId
         toc.push({ id: headingId, title: text, level })
 
@@ -564,7 +649,11 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
       anchorEl.getAttribute('data-heading-target') ??
       anchorEl.getAttribute('href')?.slice(1) ??
       ''
-    const resolvedId = resolveTocHeadingId(rawTarget, exactHeadingMap, compactHeadingMap, toc)
+    let resolvedId = resolveTocHeadingId(rawTarget, exactHeadingMap, compactHeadingMap, toc)
+    if (!resolvedId && rawTarget.startsWith('epub-ch-')) {
+      const targetEl = root.querySelector(`#${CSS.escape(rawTarget)}`)
+      if (targetEl) resolvedId = rawTarget
+    }
     anchorEl.classList.add('mb-internal-link')
     if (resolvedId) {
       anchorEl.setAttribute('data-toc-id', resolvedId)
@@ -657,8 +746,11 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
       if (el.matches('h1[id], h2[id], h3[id], h4[id]') && el.id) {
         headingIds.push(el.id)
       }
-      el.querySelectorAll('h1[id], h2[id], h3[id], h4[id]').forEach((h) => {
-        if (h.id) headingIds.push(h.id)
+      if (el.id && el.id.startsWith('epub-ch-') && !headingIds.includes(el.id)) {
+        headingIds.push(el.id)
+      }
+      el.querySelectorAll('h1[id], h2[id], h3[id], h4[id], [id^="epub-ch-"]').forEach((h) => {
+        if (h.id && !headingIds.includes(h.id)) headingIds.push(h.id)
       })
       htmlParts.push(el.outerHTML)
     }
@@ -703,51 +795,139 @@ function postProcessHtmlAndExtractChunks(rawHtml: string): ParsedFlowDocument {
       tag === 'img' ||
       el.classList.contains('bandu-math-block') ||
       el.classList.contains('mb-mermaid-block') ||
-      el.querySelector('pre, table, img, .bandu-math-block, .mb-mermaid-block') !== null
+      el.querySelector('pre, table, img, svg, .bandu-math-block, .mb-mermaid-block') !== null
     ) {
       batchHeavy = true
     }
   }
   flushBatch()
 
+  let finalToc = toc
+  if (externalToc && externalToc.length > 0) {
+    const validExternal = externalToc.filter((item) =>
+      Boolean(item.id) && root.querySelector(`#${CSS.escape(item.id)}`) !== null
+    )
+    if (validExternal.length > 0) {
+      finalToc = validExternal
+    }
+  }
+
   return {
     html: root.innerHTML,
     sections,
-    toc,
+    toc: finalToc,
     chunks,
     plainTextLength: totalChars
   }
 }
 
-function parsePlainTextToHtml(rawText: string): string {
-  const normalized = rawText.replace(/\r\n/g, '\n')
-  const rawParagraphs = normalized.split(/\n{2,}/)
-  const headingPattern =
-    /^(第[一二三四五六七八九十百千0-9]+[章节篇部讲]\s*.*|(\d+\.){1,3}\d*\s+\S+|[一二三四五六七八九十]+[、.]\s*\S+|Chapter\s+\d+.*|Section\s+\d+.*)$/i
+const TXT_HEADING_RE =
+  /^(第[一二三四五六七八九十百千零〇两0-9]+[章节篇部讲](?:$|[\s:：、—\-·《「『（(].*)|(\d+\.){1,3}\d*\s+\S+|[一二三四五六七八九十]+[、.]\s*\S+|Chapter\s+\d+(?:$|[\s:：—\-·].*)|Section\s+\d+(?:$|[\s:：—\-·].*))$/i
+// Inside a larger block only unmistakable chapter markers count, so numbered list lines stay text.
+const TXT_CHAPTER_RE =
+  /^(第[一二三四五六七八九十百千零〇两0-9]+[章节篇部讲回卷集](?:$|[\s:：、—\-·《「『（(].*)|Chapter\s+\d+(?:$|[\s:：—\-·].*)|Section\s+\d+(?:$|[\s:：—\-·].*)|序章|序言|楔子|引子|前言|后记|尾声)$/i
+const TXT_LIST_LINE_RE = /^(?:[-*•·]|\d+[.)、]|[一二三四五六七八九十]+[、.)])\s*\S/
+const TXT_INDENT_RE = /^(?:[\t\u3000]+| {2,})\S/
+const TXT_SENTENCE_END_RE = /[。，；,.;]$/
+const WIDE_CHAR_RE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/
+
+function txtHeadingHtml(line: string): string {
+  const isSub = /^\d+\.\d+/.test(line) || /^第.+节/.test(line)
+  return isSub ? `<h3>${escapeHtml(line)}</h3>` : `<h2>${escapeHtml(line)}</h2>`
+}
+
+function displayWidth(line: string): number {
+  let width = 0
+  for (const ch of line) width += WIDE_CHAR_RE.test(ch) ? 2 : 1
+  return width
+}
+
+// Hard-wrapped prose fills a common column; anything else is one paragraph per line.
+function isHardWrappedBlock(rawLines: string[]): boolean {
+  if (rawLines.slice(1).some((line) => TXT_INDENT_RE.test(line))) return false
+  const widths = rawLines.map((line) => displayWidth(line.trim()))
+  const max = Math.max(...widths)
+  if (max > 120) return false
+  const body = widths.slice(0, -1)
+  return body.filter((width) => width >= max * 0.6).length / body.length >= 0.7
+}
+
+export function parsePlainTextToHtml(rawText: string): string {
+  const blocks = rawText.replace(/\r\n?/g, '\n').split(/\n(?:[ \t\u3000\u00A0]*\n)+/)
+  const isHeading = (line: string, pattern: RegExp): boolean =>
+    line.length <= 64 && !TXT_SENTENCE_END_RE.test(line) && pattern.test(line)
 
   const parts: string[] = []
-  for (const rawBlock of rawParagraphs) {
-    const lines = rawBlock
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
+  for (const rawBlock of blocks) {
+    const rawLines = rawBlock.split('\n').filter((line) => line.trim())
+    const lines = rawLines.map((line) => line.trim())
     if (lines.length === 0) continue
 
-    if (lines.length === 1 && lines[0].length <= 64 && headingPattern.test(lines[0])) {
-      const isSub = /^\d+\.\d+/.test(lines[0]) || /^第.+节/.test(lines[0])
-      parts.push(isSub ? `<h3>${escapeHtml(lines[0])}</h3>` : `<h2>${escapeHtml(lines[0])}</h2>`)
+    if (lines.length === 1) {
+      const heading = isHeading(lines[0], TXT_HEADING_RE) || isHeading(lines[0], TXT_CHAPTER_RE)
+      parts.push(heading ? txtHeadingHtml(lines[0]) : `<p>${escapeHtml(lines[0])}</p>`)
+      continue
+    }
+
+    if (rawLines.some((line) => TXT_INDENT_RE.test(line))) {
+      let current: string[] = []
+      const flush = (): void => {
+        if (current.length > 0) {
+          parts.push(`<p>${current.map(escapeHtml).join('<br />')}</p>`)
+          current = []
+        }
+      }
+      for (let i = 0; i < rawLines.length; i++) {
+        const line = lines[i]
+        const heading = i === 0
+          ? isHeading(line, TXT_HEADING_RE) || isHeading(line, TXT_CHAPTER_RE)
+          : isHeading(line, TXT_CHAPTER_RE)
+        if (heading) {
+          flush()
+          parts.push(txtHeadingHtml(line))
+        } else {
+          if (TXT_INDENT_RE.test(rawLines[i])) flush()
+          current.push(line)
+        }
+      }
+      flush()
+      continue
+    }
+
+    const maxWidth = Math.max(...lines.map(displayWidth))
+    const isListBlock =
+      lines.slice(1).filter((line) => TXT_LIST_LINE_RE.test(line)).length >= Math.ceil((lines.length - 1) / 2)
+    const hasInnerChapter = lines.slice(1).some((line) => isHeading(line, TXT_CHAPTER_RE))
+    if (!hasInnerChapter && maxWidth <= 120 && (lines.length <= 3 || isListBlock || isHardWrappedBlock(rawLines))) {
+      const headed = isHeading(lines[0], TXT_HEADING_RE) || isHeading(lines[0], TXT_CHAPTER_RE)
+      if (headed) parts.push(txtHeadingHtml(lines[0]))
+      const rest = lines.slice(headed ? 1 : 0)
+      if (rest.length > 0) parts.push(`<p>${rest.map(escapeHtml).join('<br />')}</p>`)
     } else {
-      // Check if first line is a heading followed by body lines
-      if (lines.length > 1 && lines[0].length <= 64 && headingPattern.test(lines[0])) {
-        const isSub = /^\d+\.\d+/.test(lines[0]) || /^第.+节/.test(lines[0])
-        parts.push(isSub ? `<h3>${escapeHtml(lines[0])}</h3>` : `<h2>${escapeHtml(lines[0])}</h2>`)
-        parts.push(`<p>${lines.slice(1).map(escapeHtml).join('<br />')}</p>`)
-      } else {
-        parts.push(`<p>${lines.map(escapeHtml).join('<br />')}</p>`)
+      for (let i = 0; i < lines.length; i++) {
+        const heading = i === 0
+          ? isHeading(lines[i], TXT_HEADING_RE) || isHeading(lines[i], TXT_CHAPTER_RE)
+          : isHeading(lines[i], TXT_CHAPTER_RE)
+        parts.push(heading ? txtHeadingHtml(lines[i]) : `<p>${escapeHtml(lines[i])}</p>`)
       }
     }
   }
   return parts.join('\n')
+}
+
+const HTML_VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'
+])
+
+/**
+ * EPUB chapters are XHTML, where `<a id="x"/>` is a complete element. The HTML parser ignores the
+ * slash and would nest everything that follows inside it, so expand such tags first.
+ */
+export function normalizeXhtmlSelfClosingTags(html: string): string {
+  return html.replace(
+    /<([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)\s*\/>/g,
+    (full, tag: string, attrs: string) => HTML_VOID_TAGS.has(tag.toLowerCase()) ? full : `<${tag}${attrs}></${tag}>`
+  )
 }
 
 export async function parseFlowDocument(
@@ -769,6 +949,15 @@ export async function parseFlowDocument(
     const arrayBuffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
     const res = await mammoth.convertToHtml({ arrayBuffer })
     return postProcessHtmlAndExtractChunks(res.value)
+  }
+
+  if (format === 'epub') {
+    const jsonText = new TextDecoder('utf-8').decode(bytes)
+    const payload = JSON.parse(jsonText) as {
+      html?: string
+      toc?: Array<{ id: string; title: string; level: number }>
+    }
+    return postProcessHtmlAndExtractChunks(normalizeXhtmlSelfClosingTags(payload.html ?? ''), payload.toc ?? [])
   }
 
   // txt

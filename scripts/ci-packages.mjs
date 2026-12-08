@@ -6,7 +6,8 @@ const extensions = {
   'windows-x64': ['exe'],
   'macos-arm64': ['dmg', 'zip'],
   'macos-x64': ['dmg', 'zip'],
-  'linux-amd64': ['deb']
+  'linux-amd64': ['deb'],
+  android: ['apk']
 }
 
 export function packageNames(target, version, commit = '') {

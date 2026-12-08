@@ -493,7 +493,7 @@ export const PluginMarketplaceModal: React.FC<PluginMarketplaceModalProps> = ({
               <button type="button" className="preset-chip" aria-pressed={!platformFilter} onClick={() => setPlatformFilter('')}>全部平台</button>
               {(Object.keys(PLUGIN_PLATFORMS) as PluginPlatform[]).map((platform) => {
                 const Icon = pluginPlatformIcons[platform]
-                const label = platform === 'android' ? 'Android（开发中）' : PLUGIN_PLATFORMS[platform]
+                const label = PLUGIN_PLATFORMS[platform]
                 return (
                   <button type="button" className="preset-chip" key={platform} title={label} aria-label={label}
                     aria-pressed={platformFilter === platform} onClick={() => setPlatformFilter(platformFilter === platform ? '' : platform)}>

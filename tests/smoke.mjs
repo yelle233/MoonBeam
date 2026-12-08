@@ -1247,13 +1247,17 @@ test('CI names daily packages with the commit hash and release packages with the
     'MoonBeam-1.2.3-macos-x64.zip'
   ])
   assert.deepEqual(packageNames('linux-amd64', '1.2.3'), ['MoonBeam-1.2.3-linux-amd64.deb'])
+  assert.deepEqual(packageNames('android', '1.2.3', sha), [
+    'MoonBeam-1.2.3-android-0123456789ab.apk'
+  ])
+  assert.deepEqual(packageNames('android', '1.2.3'), ['MoonBeam-1.2.3-android.apk'])
   assert.throws(() => packageNames('linux-arm64', '1.2.3'), /Unknown package target/)
 })
 
 test('Release validation rejects a mismatched tag and missing or unexpected installers', async () => {
   const { packageNames, verifyReleasePackages } = await import('../scripts/ci-packages.mjs')
   const version = '1.2.3'
-  const names = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+  const names = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64', 'android']
     .flatMap((target) => packageNames(target, version))
   assert.doesNotThrow(() => verifyReleasePackages(names, version, 'v1.2.3'))
   assert.throws(() => verifyReleasePackages(names, version, 'v1.2.4'), /package\.json version/)
@@ -1265,7 +1269,7 @@ test('Release retries reject extra, empty, or incompletely uploaded remote asset
   const { packageNames, verifyReleaseInventory } = await import('../scripts/ci-packages.mjs')
   const version = '1.2.3'
   const tag = 'v1.2.3'
-  const assets = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+  const assets = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64', 'android']
     .flatMap((target) => packageNames(target, version))
     .map((name) => ({ name, size: 123, state: 'uploaded' }))
   assert.doesNotThrow(() => verifyReleaseInventory(assets, version, tag))
@@ -2275,7 +2279,7 @@ test('Update checker reads the release page before requesting optional tag-speci
     const { checkLatestRelease } = await server.ssrLoadModule('/src/main/updater.ts')
     const version = '1.2.3', tag = `v${version}`, repo = 'yelle233/MoonBeam'
     const base = `https://github.com/${repo}/releases`
-    const installers = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+    const installers = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64', 'android']
       .flatMap(target => packageNames(target, version))
       .map(name => ({ name, size: 123, state: 'uploaded' }))
     const release = { tagName: tag, name: 'MoonBeam 1.2.3', body: '修复阅读进度', assets: installers }
@@ -2303,7 +2307,8 @@ test('Update checker reads the release page before requesting optional tag-speci
     }
     for (const [platform, arch, suffix] of [
       ['win32', 'x64', 'windows-x64.exe'], ['darwin', 'arm64', 'macos-arm64.dmg'],
-      ['darwin', 'x64', 'macos-x64.dmg'], ['linux', 'x64', 'linux-amd64.deb']
+      ['darwin', 'x64', 'macos-x64.dmg'], ['linux', 'x64', 'linux-amd64.deb'],
+      ['android', 'arm64', 'android.apk']
     ]) {
       const res = await check({ platform, arch }, Response.json(manifest))
       assert.equal(res.status, 'update-available')
@@ -3275,4 +3280,1236 @@ test('Main-process systemFetch routes remote requests through Electron net (syst
     assert.ok(src.includes('systemFetch'), `${file} should import/use systemFetch`)
     assert.ok(!src.includes('await fetch('), `${file} should have zero bare await fetch( calls`)
   }
+})
+
+test('#69 startup update check has no multi-hour cooldown and stays silent on errors', () => {
+  const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
+  assert.ok(!ipcSrc.includes('UPDATE_COOLDOWN_MS'), 'ipc.ts should not suppress startup checks for 6 hours (#69)')
+  const checkHandler = ipcSrc.match(/app:check-updates[\s\S]*?\n  \}\)/)?.[0] ?? ''
+  assert.ok(checkHandler.includes('autoCheckUpdates'), 'startup check should respect autoCheckUpdates setting')
+  assert.ok(!checkHandler.includes('lastUpdateCheckAt <'), 'startup check should not compare lastUpdateCheckAt cooldown')
+
+  const appSrc = fs.readFileSync(path.resolve('src/renderer/src/App.tsx'), 'utf8')
+  assert.ok(appSrc.includes("res.status !== 'error'"), 'App.tsx startup check must ignore error responses silently (#69)')
+  assert.ok(appSrc.includes('}, 3000)'), 'App.tsx startup check should be delayed so rendering is never blocked')
+  const topBarSrc = fs.readFileSync(path.resolve('src/renderer/src/components/TopBar.tsx'), 'utf8')
+  assert.ok(topBarSrc.includes('update-pill-btn'), 'TopBar should render the update pill button')
+  assert.ok(
+    topBarSrc.includes('availableUpdateVersion && onOpenUpdateNotice'),
+    'update pill should render only when availableUpdateVersion is non-null'
+  )
+  assert.ok(
+    appSrc.includes("setSettingsInitialTab('about')") && appSrc.includes('onOpenUpdateNotice'),
+    'clicking the update pill should open SettingsModal on the about tab'
+  )
+})
+
+test('#70 release notes render as Markdown in about tab', () => {
+  const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+  assert.ok(settingsSrc.includes("import { MarkdownView } from './MarkdownView'"), 'SettingsModal should import MarkdownView (#70)')
+  assert.ok(settingsSrc.includes('about-release-notes'), 'SettingsModal should use the about-release-notes container (#70)')
+  assert.ok(settingsSrc.includes('<MarkdownView content={updateResult.releaseNotes}'), 'release notes must render via MarkdownView (#70)')
+  assert.ok(!/<pre[\s\S]{0,400}updateResult\.releaseNotes/.test(settingsSrc), 'release notes must not render inside a raw <pre> (#70)')
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  assert.ok(css.includes('.about-release-notes h1'), 'global.css should style release-notes markdown typography (#70)')
+})
+
+test('#71 zoom anchor math pins the exact viewport pixel in PDF and flow readers', async () => {
+  const { computePdfZoomAnchor, computePdfZoomScroll, computeFlowZoomAnchor, computeFlowZoomScroll } =
+    await importTypeScript('../src/renderer/src/engine/zoomAnchor.ts')
+
+  // --- PDF, viewport center, zoom in ---
+  const stageRect = { left: 0, top: 0, width: 800, height: 600 }
+  const oldPages = [
+    { pageNumber: 2, rect: { left: 100, top: -1200, width: 600, height: 800 } },
+    { pageNumber: 3, rect: { left: 100, top: -400, width: 600, height: 800 } },
+    { pageNumber: 4, rect: { left: 100, top: 400, width: 600, height: 800 } }
+  ]
+  const centerAnchor = computePdfZoomAnchor(stageRect, oldPages, null)
+  assert.equal(centerAnchor.pageNumber, 3)
+  assert.equal(centerAnchor.viewportX, 400)
+  assert.equal(centerAnchor.viewportY, 300)
+  assert.ok(Math.abs(centerAnchor.relY - 0.875) < 1e-9)
+  assert.ok(Math.abs(centerAnchor.relX - 0.5) < 1e-9)
+
+  // after zoom-in the page is 1.3x larger; DOM rect observed post-reflow
+  const newPageRect = { left: 70, top: -550, width: 780, height: 1040 }
+  const currentScroll = { scrollTop: 1000, scrollLeft: 0, scrollHeight: 5200, scrollWidth: 1000 }
+  const restored = computePdfZoomScroll(centerAnchor, stageRect, newPageRect, currentScroll)
+  // verify: fraction (relX, relY) of the new page lands exactly on (viewportX, viewportY)
+  const anchorContentY = newPageRect.top - stageRect.top + currentScroll.scrollTop + centerAnchor.relY * newPageRect.height
+  const anchorContentX = newPageRect.left - stageRect.left + currentScroll.scrollLeft + centerAnchor.relX * newPageRect.width
+  assert.ok(Math.abs(anchorContentY - restored.scrollTop - centerAnchor.viewportY) < 1e-9, 'zoom-in: vertical pixel drift must be zero')
+  assert.ok(Math.abs(anchorContentX - restored.scrollLeft - centerAnchor.viewportX) < 1e-9, 'zoom-in: horizontal pixel drift must be zero')
+
+  // --- PDF, cursor focal point, zoom out ---
+  const focalAnchor = computePdfZoomAnchor(stageRect, oldPages, { clientX: 200, clientY: 100 })
+  assert.equal(focalAnchor.pageNumber, 3)
+  assert.equal(focalAnchor.viewportX, 200)
+  assert.equal(focalAnchor.viewportY, 100)
+  assert.ok(Math.abs(focalAnchor.relY - 0.625) < 1e-9)
+  const zoomedOutPageRect = { left: 130, top: -310, width: 462, height: 616 }
+  const outScroll = { scrollTop: 1000, scrollLeft: 0, scrollHeight: 3100, scrollWidth: 900 }
+  const restoredOut = computePdfZoomScroll(focalAnchor, stageRect, zoomedOutPageRect, outScroll)
+  const outContentY = zoomedOutPageRect.top - stageRect.top + outScroll.scrollTop + focalAnchor.relY * zoomedOutPageRect.height
+  const outContentX = zoomedOutPageRect.left - stageRect.left + outScroll.scrollLeft + focalAnchor.relX * zoomedOutPageRect.width
+  assert.ok(Math.abs(outContentY - restoredOut.scrollTop - focalAnchor.viewportY) < 1e-9, 'zoom-out focal: vertical pixel drift must be zero')
+  assert.ok(Math.abs(outContentX - restoredOut.scrollLeft - focalAnchor.viewportX) < 1e-9, 'zoom-out focal: horizontal pixel drift must be zero')
+
+  // --- focal outside the stage is clamped inside the viewport ---
+  const clampedAnchor = computePdfZoomAnchor(stageRect, oldPages, { clientX: 5000, clientY: -40 })
+  assert.equal(clampedAnchor.viewportX, 800)
+  assert.equal(clampedAnchor.viewportY, 0)
+
+  // --- Flow, eye-line (no focal) ---
+  const flowStage = { left: 0, top: 0, width: 800, height: 600 }
+  const flowBlocks = [
+    { blockIndex: 10, sectionIndex: 2, top: -260, height: 140 },
+    { blockIndex: 11, sectionIndex: 2, top: -120, height: 340 },
+    { blockIndex: 12, sectionIndex: 3, top: 180, height: 200 }
+  ]
+  const flowAnchor = computeFlowZoomAnchor(flowStage, flowBlocks, null)
+  assert.equal(flowAnchor.viewportY, 210) // 35% eye-line
+  assert.equal(flowAnchor.blockIndex, 11)
+  assert.equal(flowAnchor.sectionIndex, 2)
+  // absoluteY = 210; block 11 spans -120..180; closest is block 11 (distance 30) vs block 12 (distance 0 at 180? no: 210-180=30 vs 210-(-120)=330)
+  // verify fracY math is consistent with whichever block was chosen
+  assert.ok(flowAnchor.fracY >= 0 && flowAnchor.fracY <= 1)
+
+  const newBlockTop = -80
+  const newBlockHeight = 360
+  const flowTarget = computeFlowZoomScroll(flowAnchor, 0, newBlockTop, newBlockHeight, 500, 9000)
+  const flowContentY = newBlockTop - 0 + 500 + flowAnchor.fracY * newBlockHeight
+  assert.ok(Math.abs(flowContentY - flowTarget - flowAnchor.viewportY) < 1e-9, 'flow zoom: reading line drift must be zero')
+
+  // --- Flow, focalY variant (virtualized section-anchored) ---
+  const focalFlowAnchor = computeFlowZoomAnchor(flowStage, flowBlocks, 400)
+  assert.equal(focalFlowAnchor.viewportY, 400)
+  assert.equal(focalFlowAnchor.blockIndex, 12)
+  assert.equal(focalFlowAnchor.sectionIndex, 3)
+  const flowTarget2 = computeFlowZoomScroll(focalFlowAnchor, 0, 100, 240, 500, 9000)
+  const flowContentY2 = 100 + 500 + focalFlowAnchor.fracY * 240
+  assert.ok(Math.abs(flowContentY2 - flowTarget2 - focalFlowAnchor.viewportY) < 1e-9, 'flow focal zoom: reading line drift must be zero')
+
+  // clamping: never negative, never past maxScrollTop
+  const clamped = computeFlowZoomScroll(flowAnchor, 0, -100000, 200, 0, 300)
+  assert.ok(clamped >= 0 && clamped <= 300)
+})
+
+test('Desktop renderer has zero native select elements and SelectMenu is unified', () => {
+  const componentsDir = path.resolve('src/renderer/src/components')
+  for (const file of fs.readdirSync(componentsDir)) {
+    if (!file.endsWith('.tsx')) continue
+    const src = fs.readFileSync(path.join(componentsDir, file), 'utf8')
+    assert.ok(!src.includes('<select'), `${file} must not use native <select>`)
+  }
+  const selectMenuSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SelectMenu.tsx'), 'utf8')
+  assert.ok(selectMenuSrc.includes("variant?: 'compact' | 'form'"), 'SelectMenu should support variant="form"')
+  assert.ok(selectMenuSrc.includes('className?: string'), 'SelectMenu should accept className')
+  assert.ok(selectMenuSrc.includes('is-up') && selectMenuSrc.includes('setOpenUp'), 'SelectMenu should flip upward when space below is tight')
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  assert.ok(css.includes('.select-menu-list.is-up'), 'global.css should style upward-flipping dropdowns')
+  assert.ok(css.includes('.select-menu.is-form .select-menu-trigger'), 'global.css should style the form variant')
+  assert.ok(css.includes('.select-menu.encoding-select-menu'), 'global.css should style the encoding picker')
+  const settingsSrc = fs.readFileSync(path.resolve('src/renderer/src/components/SettingsModal.tsx'), 'utf8')
+  assert.ok((settingsSrc.match(/<SelectMenu/g) ?? []).length >= 2, 'SettingsModal should use SelectMenu for search provider and close behavior')
+  const topBarSrc = fs.readFileSync(path.resolve('src/renderer/src/components/TopBar.tsx'), 'utf8')
+  assert.ok(topBarSrc.includes('encoding-select-menu'), 'TopBar encoding picker should use SelectMenu')
+})
+
+// --- EPUB (#68) helpers: minimal in-memory ZIP writer (store + deflate) ---
+function crc32(buf) {
+  let table = crc32.table
+  if (!table) {
+    table = crc32.table = new Int32Array(256)
+    for (let n = 0; n < 256; n++) {
+      let c = n
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+      table[n] = c
+    }
+  }
+  let crc = -1
+  for (let i = 0; i < buf.length; i++) crc = (crc >>> 8) ^ table[(crc ^ buf[i]) & 0xff]
+  return (crc ^ -1) >>> 0
+}
+
+function buildZip(entries) {
+  // entries: Array<{ name: string, data: Buffer, deflate?: boolean }>
+  const localParts = []
+  const centralParts = []
+  let offset = 0
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8')
+    const method = entry.deflate ? 8 : 0
+    const compressed = entry.deflate ? zlib.deflateRawSync(entry.data) : entry.data
+    const crc = crc32(entry.data)
+
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0, 6)
+    local.writeUInt16LE(method, 8)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(compressed.length, 18)
+    local.writeUInt32LE(entry.data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    local.writeUInt16LE(0, 28)
+    localParts.push(local, nameBuf, compressed)
+
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(0, 8)
+    central.writeUInt16LE(method, 10)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(compressed.length, 20)
+    central.writeUInt32LE(entry.data.length, 24)
+    central.writeUInt16LE(nameBuf.length, 28)
+    central.writeUInt32LE(offset, 42)
+    centralParts.push(central, nameBuf)
+
+    offset += 30 + nameBuf.length + compressed.length
+  }
+  const cdStart = offset
+  const cdBuf = Buffer.concat(centralParts)
+  const eocd = Buffer.alloc(22)
+  eocd.writeUInt32LE(0x06054b50, 0)
+  eocd.writeUInt16LE(entries.length, 8)
+  eocd.writeUInt16LE(entries.length, 10)
+  eocd.writeUInt32LE(cdBuf.length, 12)
+  eocd.writeUInt32LE(cdStart, 16)
+  return Buffer.concat([...localParts, cdBuf, eocd])
+}
+
+function tinyPng() {
+  // 1x1 transparent PNG
+  return Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+    'base64'
+  )
+}
+
+function makeSyntheticEpub({ withNav = true } = {}) {
+  const png = tinyPng()
+  const entries = [
+    { name: 'mimetype', data: Buffer.from('application/epub+zip') },
+    {
+      name: 'META-INF/container.xml',
+      data: Buffer.from(`<?xml version="1.0"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`, 'utf8')
+    },
+    {
+      name: 'OEBPS/content.opf',
+      data: Buffer.from(`<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>合成测试电子书 &amp; 月光</dc:title>
+    <dc:creator>Tester</dc:creator>
+    <meta name="cover" content="cover-img"/>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+    <item id="cover-img" href="images/cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="fig1" href="images/fig1.png" media-type="image/png"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`, 'utf8'),
+      deflate: true
+    },
+    {
+      name: 'OEBPS/nav.xhtml',
+      data: Buffer.from(`<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<body>
+<nav epub:type="toc">
+  <ol>
+    <li><a href="ch1.xhtml">第一章 开始</a>
+      <ol>
+        <li><a href="ch1.xhtml#sec-1">第一节 基础</a></li>
+      </ol>
+    </li>
+    <li><a href="ch2.xhtml#sec-2">第二章 进阶</a></li>
+  </ol>
+</nav>
+</body>
+</html>`, 'utf8'),
+      deflate: true
+    },
+    {
+      name: 'OEBPS/toc.ncx',
+      data: Buffer.from(`<?xml version="1.0"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+<navMap>
+  <navPoint id="np1"><navLabel><text>第一章 开始</text></navLabel><content src="ch1.xhtml"/>
+    <navPoint id="np2"><navLabel><text>第一节 基础</text></navLabel><content src="ch1.xhtml#sec-1"/></navPoint>
+  </navPoint>
+  <navPoint id="np3"><navLabel><text>第二章 进阶</text></navLabel><content src="ch2.xhtml#sec-2"/></navPoint>
+</navMap>
+</ncx>`, 'utf8'),
+      deflate: true
+    },
+    { name: 'OEBPS/images/cover.png', data: png },
+    { name: 'OEBPS/images/fig1.png', data: png },
+    {
+      name: 'OEBPS/ch1.xhtml',
+      data: Buffer.from(`<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head><title>ch1</title><script>alert('evil')</script></head>
+<body>
+<section>
+  <h1 id="chapter-1">第一章 开始</h1>
+  <p>这是第一章的第一段。</p>
+  <h2 id="sec-1">第一节 基础</h2>
+  <p>参见<a href="ch2.xhtml#sec-2">第二章第二节</a>的内容。</p>
+  <div class="formula">E = mc^2</div>
+  <p><img src="images/fig1.png" alt="图1"/></p>
+  <svg viewBox="0 0 10 10"><rect x="0" y="0" width="10" height="10"/></svg>
+  <script>alert('body-evil')</script>
+</section>
+</body>
+</html>`, 'utf8'),
+      deflate: true
+    },
+    {
+      name: 'OEBPS/ch2.xhtml',
+      data: Buffer.from(`<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<body>
+<section>
+  <h1 id="chapter-2">第二章 进阶</h1>
+  <h2 id="sec-2">第二节 深入</h2>
+  <p>第二章内容，回到<a href="ch1.xhtml#sec-1">第一节</a>。</p>
+  <svg xmlns="http://www.w3.org/2000/svg"><image xlink:href="images/cover.png" width="10" height="10"/></svg>
+</section>
+</body>
+</html>`, 'utf8'),
+      deflate: true
+    }
+  ]
+  if (!withNav) {
+    // EPUB2-style: drop the nav document entirely
+    const filtered = entries.filter((e) => e.name !== 'OEBPS/nav.xhtml')
+    // strip properties="nav" from manifest so only NCX remains
+    const opfIdx = filtered.findIndex((e) => e.name === 'OEBPS/content.opf')
+    filtered[opfIdx] = {
+      ...filtered[opfIdx],
+      data: Buffer.from(filtered[opfIdx].data.toString('utf8').replace(' properties="nav"', '').replace(/<item id="nav"[^/]*\/>/g, ''), 'utf8')
+    }
+    return buildZip(filtered)
+  }
+  return buildZip(entries)
+}
+
+test('EPUB import archives book, extracts cover/images/OPF metadata, builds hierarchical Nav/NCX TOC, and parses into FlowReader chunks (#68)', async () => {
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron' : null },
+      load(id) {
+        return id === '\0test-electron'
+          ? 'export const app = { getVersion: () => "1.0.6", getPath: () => "" }; export const BrowserWindow = class {}; export const dialog = {}; export const ipcMain = { handle() {} }; export const nativeImage = {}; export const shell = {}; export const safeStorage = { isEncryptionAvailable: () => false }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-epub-'))
+  const filesDir = path.join(root, 'data', 'files')
+  fs.mkdirSync(filesDir, { recursive: true })
+  for (const d of ['captures', 'exports', 'plugins']) fs.mkdirSync(path.join(root, 'data', d), { recursive: true })
+
+  let db
+  try {
+    const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+    const { importLocalFiles } = await server.ssrLoadModule('/src/main/ipc.ts')
+
+    const epubPath = path.join(root, 'synthetic.epub')
+    fs.writeFileSync(epubPath, makeSyntheticEpub())
+
+    db = new LibraryDatabase(path.join(root, 'data', 'library.db'), path.join(root, 'data'))
+    const pathsObj = {
+      rootDir: path.join(root, 'data'),
+      filesDir,
+      capturesDir: path.join(root, 'data', 'captures'),
+      exportsDir: path.join(root, 'data', 'exports'),
+      pluginsDir: path.join(root, 'data', 'plugins'),
+      dbPath: path.join(root, 'data', 'library.db'),
+      settingsPath: path.join(root, 'data', 'settings.json')
+    }
+    const result = importLocalFiles([epubPath], db, pathsObj)
+    assert.equal(result.skipped.length, 0, `import should not skip: ${JSON.stringify(result.skipped)}`)
+    assert.equal(result.imported.length, 1)
+    const doc = db.getDocument(result.imported[0].id) ?? result.imported[0]
+    assert.equal(doc.format, 'epub')
+    assert.equal(doc.title, '合成测试电子书 & 月光', 'title must come from <dc:title>, not filename')
+
+    // Cover extracted and stored as PNG
+    assert.ok(doc.coverId, 'coverId should be set')
+    const coverPng = db.readDocumentCover(doc.id, doc.coverId)
+    assert.ok(coverPng, 'cover bytes should be readable')
+    assert.equal(coverPng[0], 0x89)
+    assert.equal(coverPng[1], 0x50, 'cover must be PNG')
+
+    // Archive files exist on disk
+    assert.ok(fs.existsSync(path.join(filesDir, `${doc.id}.epub`)), 'original epub must be archived')
+    const assetsDir = path.join(filesDir, `${doc.id}-assets`)
+    const bookJsonPath = path.join(assetsDir, 'book.json')
+    assert.ok(fs.existsSync(bookJsonPath), 'book.json must exist')
+    const book = JSON.parse(fs.readFileSync(bookJsonPath, 'utf8'))
+    assert.equal(book.title, '合成测试电子书 & 月光')
+
+    // image extraction
+    const assetFiles = fs.readdirSync(assetsDir).filter((f) => f.endsWith('.png'))
+    assert.ok(assetFiles.length >= 2, `chapter images should be extracted, got: ${assetFiles}`)
+
+    // HTML assembly assertions
+    assert.ok(book.html.includes('moonbeam-asset://files/'), 'img src must be rewritten to moonbeam-asset URLs')
+    assert.ok(!book.html.includes('<script'), 'script tags must be stripped')
+    assert.ok(!book.html.includes('evil'), 'script content must be stripped')
+    assert.ok(book.html.includes('<rect'), 'genuine inline svg diagrams must be preserved')
+    assert.ok(book.html.includes('mb-epub-cover-wrap'), 'single-image svg wrapper must become a cover-wrap img')
+    assert.ok(book.html.includes('id="epub-ch-0"'), 'chapter anchor epub-ch-0 must exist')
+    assert.ok(book.html.includes('id="epub-ch-1"'), 'chapter anchor epub-ch-1 must exist')
+    assert.ok(book.html.includes('is-chapter-break'), 'chapter 2 anchor must carry is-chapter-break')
+    assert.ok(book.html.includes('href="#epub-ch-1--sec-2"'), 'cross-chapter link must map to sanitized epub anchor')
+    assert.ok(book.html.includes('href="#epub-ch-0--sec-1"'), 'backward cross-chapter link must resolve too')
+    assert.ok(book.html.includes('id="epub-ch-0--sec-1"'), 'element ids must be namespaced per chapter')
+
+    // Hierarchical TOC from nav.xhtml
+    assert.equal(book.toc.length, 3)
+    assert.deepEqual(
+      book.toc.map((t) => [t.id, t.title, t.level]),
+      [
+        ['epub-ch-0', '第一章 开始', 1],
+        ['epub-ch-0--sec-1', '第一节 基础', 2],
+        ['epub-ch-1--sec-2', '第二章 进阶', 1]
+      ]
+    )
+
+    // EPUB2 NCX-only fallback
+    const epub2Path = path.join(root, 'legacy.epub')
+    fs.writeFileSync(epub2Path, makeSyntheticEpub({ withNav: false }))
+    const result2 = importLocalFiles([epub2Path], db, pathsObj)
+    assert.equal(result2.imported.length, 1)
+    const doc2 = result2.imported[0]
+    const book2 = JSON.parse(fs.readFileSync(path.join(filesDir, `${doc2.id}-assets`, 'book.json'), 'utf8'))
+    assert.equal(book2.toc.length, 3, 'NCX fallback must produce the same hierarchical TOC')
+    assert.equal(book2.toc[1].level, 2)
+    assert.equal(book2.toc[1].id, 'epub-ch-0--sec-1')
+
+    // deleteDocument cleans both archive and assets
+    db.deleteDocument(doc.id)
+    assert.ok(!fs.existsSync(path.join(filesDir, `${doc.id}.epub`)), 'delete must remove archived epub')
+    assert.ok(!fs.existsSync(assetsDir), 'delete must remove epub assets dir')
+  } finally {
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('#71 flow zoom lock rescales measured heights and pins the anchor across renders', async () => {
+  const { scaleMeasuredHeights } = await importTypeScript('../src/renderer/src/engine/zoomAnchor.ts')
+
+  // zoom-in: font 16 -> 20, same width => scale = 1.25
+  const measured = new Map([[0, 200], [1, 480], [2, 120]])
+  scaleMeasuredHeights(measured, { fontSize: 16, contentWidth: 640 }, { fontSize: 20, contentWidth: 640 })
+  assert.equal(measured.get(0), 250)
+  assert.equal(measured.get(1), 600)
+  assert.equal(measured.get(2), 150)
+  assert.equal(measured.size, 3, 'all keys must be preserved')
+
+  // zoom-out decreases heights smoothly
+  scaleMeasuredHeights(measured, { fontSize: 20, contentWidth: 640 }, { fontSize: 16, contentWidth: 640 })
+  assert.equal(measured.get(0), 200)
+  assert.equal(measured.get(1), 480)
+
+  // narrower width (more line wraps) increases height even at same font size
+  const m2 = new Map([[0, 300]])
+  scaleMeasuredHeights(m2, { fontSize: 16, contentWidth: 800 }, { fontSize: 16, contentWidth: 400 })
+  assert.ok(m2.get(0) > 300, 'narrower content width should increase estimated heights')
+
+  // clamping: extreme zoom never exceeds factor 2.0 / 0.5, never below 48px
+  const m3 = new Map([[0, 100], [1, 2000]])
+  scaleMeasuredHeights(m3, { fontSize: 10, contentWidth: 640 }, { fontSize: 40, contentWidth: 640 })
+  assert.equal(m3.get(1), 4000, 'scale clamped at 2.0')
+  scaleMeasuredHeights(m3, { fontSize: 40, contentWidth: 640 }, { fontSize: 10, contentWidth: 640 })
+  assert.ok(m3.get(0) >= 48, 'heights never drop below 48px floor')
+
+  const flowSrc = fs.readFileSync(path.resolve('src/renderer/src/components/FlowReader.tsx'), 'utf8')
+  assert.ok(flowSrc.includes('zoomLockRef'), 'FlowReader must use the persistent zoomLockRef session')
+  assert.ok(flowSrc.includes('scaleMeasuredHeights(measuredHeightsRef.current'), 'FlowReader must rescale measured heights instead of clearing them')
+  assert.ok(flowSrc.includes('applyZoomAnchorLock'), 'FlowReader must implement applyZoomAnchorLock')
+  assert.ok(flowSrc.includes('scheduleZoomLockRelease'), 'FlowReader must keep the lock alive across re-measure renders')
+  // measuredHeightsRef.clear() is only legitimate on docId switch, never on zoom layout change
+  const clearCalls = flowSrc.match(/measuredHeightsRef\.current\.clear\(\)/g) ?? []
+  assert.ok(clearCalls.length <= 1, 'measuredHeightsRef must not be cleared on zoom layout change')
+  assert.ok(!flowSrc.includes('pendingFlowAnchorRef'), 'old one-shot pendingFlowAnchorRef must be gone')
+  assert.ok(
+    flowSrc.includes("stage.addEventListener('wheel'") && flowSrc.includes("stage.addEventListener('pointerdown'"),
+    'zoom lock must release on real user wheel/pointer interaction'
+  )
+  assert.ok(
+    flowSrc.includes('pinnedSectionIndex: zoomLockRef.current?.anchor.sectionIndex ?? pinnedSectionIndex'),
+    'zoom-locked section must stay pinned into the visible range'
+  )
+
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  assert.ok(css.includes('.prose-paper .mb-epub-chapter-anchor'), 'EPUB chapter break CSS must target .prose-paper')
+  assert.ok(!css.includes('.prose .mb-epub-chapter-anchor'), 'EPUB CSS must not target bare .prose')
+  assert.ok(css.includes('.prose-paper .formula') && css.includes('.prose-paper svg'), 'EPUB formula/svg CSS must target .prose-paper')
+})
+
+// ---------------------------------------------------------------------------
+// fix/bug regression tests
+// ---------------------------------------------------------------------------
+
+function makeStoredZip(files) {
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+    const nameBuf = Buffer.from(name, 'utf8')
+    const crc = zlib.crc32(data)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    locals.push(local, nameBuf, data)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(data.length, 20)
+    central.writeUInt32LE(data.length, 24)
+    central.writeUInt16LE(nameBuf.length, 28)
+    central.writeUInt32LE(offset, 42)
+    centrals.push(central, nameBuf)
+    offset += 30 + nameBuf.length + data.length
+  }
+  const directory = Buffer.concat(centrals)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(Object.keys(files).length, 8)
+  end.writeUInt16LE(Object.keys(files).length, 10)
+  end.writeUInt32LE(directory.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, directory, end])
+}
+
+const count = (text, pattern) => (text.match(pattern) ?? []).length
+
+test('TXT paragraphs split on single newlines and whitespace-only lines, and chapter lines become headings', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { parsePlainTextToHtml } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const lines = []
+    for (let chapter = 1; chapter <= 3; chapter++) {
+      lines.push(`第${chapter}章 试炼之路`)
+      for (let p = 1; p <= 5; p++) lines.push(`　　这是第${chapter}章的第${p}段正文，讲述主角在山门之外苦修的经过，文字足够长以模拟真实小说段落。`)
+    }
+    for (const separator of ['\n', '\r\n', '\n　　\n', '\n \t\n', '\n\n']) {
+      const html = parsePlainTextToHtml(lines.join(separator))
+      assert.equal(count(html, /<h2>/g), 3, `chapters for separator ${JSON.stringify(separator)}`)
+      assert.equal(count(html, /<p>/g), 15, `paragraphs for separator ${JSON.stringify(separator)}`)
+      assert.ok(!html.includes('<br'), 'one-paragraph-per-line text is not glued together with <br>')
+    }
+
+    const dialogue = ['“你来了。”', '他点了点头，没有说话，只是把手里的那封信递了过去，目光落在窗外很远很远的地方。', '“嗯。”', '她接过信，沉默了很久。', '雨还在下。']
+    assert.equal(count(parsePlainTextToHtml(dialogue.join('\n')), /<p>/g), 5, 'unindented lines of uneven length are separate paragraphs')
+
+    const wrapped = [
+      'The quick brown fox jumps over the lazy dog and keeps running through',
+      'the forest until the sun goes down behind the hills, when it finally',
+      'stops to rest.',
+      '',
+      'A second paragraph follows after a blank line and is also wrapped at',
+      'roughly seventy columns like most plain-text books are.'
+    ].join('\n')
+    const wrappedHtml = parsePlainTextToHtml(wrapped)
+    assert.equal(count(wrappedHtml, /<p>/g), 2, 'hard-wrapped blocks stay one paragraph each')
+    assert.equal(count(wrappedHtml, /<br/g), 3)
+    assert.match(parsePlainTextToHtml('1. 总则\n\n正文。'), /<h[23]>1\. 总则<\/h[23]>/, 'isolated numbered headings still work')
+    assert.doesNotMatch(parsePlainTextToHtml('　　买了三样东西：\n　　1. 苹果\n　　2. 香蕉'), /<h[23]>/, 'numbered lines inside a block are not headings')
+    assert.equal(parsePlainTextToHtml('论语\n孔子'), '<p>论语<br />孔子</p>', 'short title/author blocks stay one paragraph')
+    assert.equal(
+      count(parsePlainTextToHtml('购物清单：\n- 牛奶\n- 面包很新鲜\n- 鸡蛋\n- 黄油'), /<p>/g),
+      1,
+      'short unindented bullet lists stay grouped'
+    )
+    const bbs = parsePlainTextToHtml('　　第一段第一行被折行了\n第一段第二行没有缩进。\n　　第二段另起一段。')
+    assert.equal(bbs, '<p>第一段第一行被折行了<br />第一段第二行没有缩进。</p>\n<p>第二段另起一段。</p>')
+    assert.doesNotMatch(parsePlainTextToHtml('第三章我们已经讨论过这个问题。'), /<h[23]>/, 'sentences starting with 第X章 are not headings')
+    assert.doesNotMatch(parsePlainTextToHtml('Chapter 3 introduces the architecture.'), /<h[23]>/, 'English sentences starting with Chapter N are not headings')
+  } finally {
+    await server.close()
+  }
+})
+
+test('EPUB XHTML self-closing tags are expanded so the HTML parser cannot swallow following content', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { normalizeXhtmlSelfClosingTags } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    assert.equal(
+      normalizeXhtmlSelfClosingTags('<p><a id="p1"/>正文</p><div class="pb"/><br/><img src="a.png"/><hr />'),
+      '<p><a id="p1"></a>正文</p><div class="pb"></div><br/><img src="a.png"/><hr />'
+    )
+    assert.equal(normalizeXhtmlSelfClosingTags('甲<i/>乙<span title="a/b" class=\'x\' />丙'), '甲<i></i>乙<span title="a/b" class=\'x\'></span>丙')
+    assert.equal(normalizeXhtmlSelfClosingTags('<pre>&lt;div/&gt; 5 / 2 > 1</pre>'), '<pre>&lt;div/&gt; 5 / 2 > 1</pre>')
+  } finally {
+    await server.close()
+  }
+})
+
+test('EPUB id namespacing only touches real tags and versioned archives are re-extracted', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-epub-ids-'))
+  try {
+    const { extractAndArchiveEpub, isEpubArchiveCurrent } = await server.ssrLoadModule('/src/main/epubArchive.ts')
+    const epub = makeStoredZip({
+      mimetype: 'application/epub+zip',
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+      'OEBPS/content.opf': '<package><metadata><dc:title>Vue</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>',
+      'OEBPS/c1.xhtml': '<html><body><h1 id="ch1" title="a > b">挂载</h1><pre><code>&lt;div id="app"&gt;&lt;/div&gt;</code></pre><p>文本 id=\'x\' 也算。</p></body></html>'
+    })
+    const parsed = extractAndArchiveEpub({ epubBuffer: epub, docId: 'book', filesDir: root })
+    assert.ok(parsed.html.includes('&lt;div id="app"&gt;'), 'code sample text keeps its id attribute')
+    assert.ok(parsed.html.includes("文本 id='x' 也算。"), 'prose text is untouched')
+    assert.ok(parsed.html.includes('<h1 id="epub-ch-0--ch1" title="a > b">'), 'element ids are still namespaced')
+
+    const bookJson = path.join(root, 'book-assets', 'book.json')
+    assert.equal(isEpubArchiveCurrent(bookJson), true)
+    assert.equal(JSON.parse(fs.readFileSync(bookJson, 'utf8')).html, parsed.html)
+    fs.writeFileSync(bookJson, JSON.stringify({ title: 'Vue', html: '<p>old</p>', toc: [] }))
+    assert.equal(isEpubArchiveCurrent(bookJson), false, 'archives written by older versions are re-extracted')
+    assert.equal(isEpubArchiveCurrent(path.join(root, 'missing.json')), false)
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Markdown math protection leaves dollar signs inside nested and indented code blocks alone', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const samples = {
+      'fence inside a list item': '1. 配置环境变量：\n\n   ```bash\n   export PATH="$HOME/bin:$PATH"\n   ```\n',
+      'fence inside a blockquote': '> ```sh\n> echo "$USER@$HOST"\n> ```\n',
+      'indented code block': '示例：\n\n    echo "$USER@$HOST"\n',
+      'top-level fence': '```bash\nexport PATH="$HOME/bin:$PATH"\n```\n',
+      'unclosed fence': '```bash\necho "$A:$B"\n'
+    }
+    for (const [label, markdown] of Object.entries(samples)) {
+      const html = renderMarkdownWithMath(markdown)
+      assert.ok(!html.includes('katex'), `${label} must not be rendered as math`)
+      assert.ok(html.includes('$'), `${label} keeps its dollar signs`)
+    }
+    const mixed = renderMarkdownWithMath('行内 $a_b$ 公式。\n\n- 步骤：\n\n  ```sh\n  echo "$X:$Y"\n  ```\n')
+    assert.equal(count(mixed, /class="katex"/g), 1, 'math outside code is still rendered')
+    assert.ok(mixed.includes('echo &quot;$X:$Y&quot;'))
+
+    const displayWithBlankIndent = renderMarkdownWithMath('$$\n\n    x_1 + y_1 = z_1\n$$\n')
+    assert.ok(displayWithBlankIndent.includes('bandu-math-block') && !displayWithBlankIndent.includes('BANDU_CODE'),
+      'indented lines after a blank line inside $$...$$ stay math instead of becoming an indented code block')
+    const rawCodeTag = renderMarkdownWithMath('内联 HTML <code>$HOME/$USER</code> 与公式 $k_1$。')
+    assert.equal(count(rawCodeTag, /class="katex"/g), 1, 'raw HTML <code> keeps literal dollar signs')
+    assert.ok(rawCodeTag.includes('<code>$HOME/$USER</code>'))
+  } finally {
+    await server.close()
+  }
+})
+
+test('Exported note screenshots stay linked when the export file name contains spaces or brackets', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-export-link-'))
+  try {
+    const { writeNotesExportFile } = await server.ssrLoadModule('/src/main/exporter.ts')
+    fs.mkdirSync(path.join(root, 'captures'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'captures', 'abc.png'), Buffer.from([137, 80, 78, 71]))
+    const doc = { id: 'd', title: 'Attention (v2) 论文', format: 'pdf', outlineMd: null }
+    const note = {
+      id: 'n', docId: 'd', anchor: null, quoteText: null, imagePath: 'captures/abc.png',
+      highlightColor: 'amber', markStyle: 'highlight', contentMd: '公式', createdAt: 1, updatedAt: 1
+    }
+    const target = path.join(root, 'out', 'Attention (v2) 论文-MoonBeam-notes.md')
+    writeNotesExportFile(target, root, doc, [note])
+    const line = fs.readFileSync(target, 'utf8').split('\n').find((item) => item.includes('截图'))
+    const src = /<img src="([^"]+)"/.exec(marked.parse(line))?.[1]
+    assert.ok(src, `image link must be valid Markdown: ${line}`)
+    assert.equal(decodeURIComponent(src), './Attention (v2) 论文-MoonBeam-notes_assets/abc.png')
+    assert.ok(line.includes('论文'), 'non-ASCII path segments stay readable')
+    assert.ok(fs.existsSync(path.join(root, 'out', 'Attention (v2) 论文-MoonBeam-notes_assets', 'abc.png')))
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('DuckDuckGo result links are decoded exactly once', async () => {
+  const server = await createSettingsTestServer()
+  const originalFetch = globalThis.fetch
+  try {
+    const { performWebSearch } = await server.ssrLoadModule('/src/main/search.ts')
+    const targets = ['https://example.com/search?q=C%2B%2B%20%26%20Rust&lang=zh', 'https://example.com/report/100%25-coverage', 'https://example.com/a%2Fb/c']
+    globalThis.fetch = async () => new Response(targets.map((target) =>
+      `<a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent(target)}&amp;rut=1">T</a><a class="result__snippet" href="x">s</a>`).join('\n'))
+    const results = await performWebSearch('q', { provider: 'duckduckgo' })
+    assert.deepEqual(results.map((item) => item.url), targets)
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+  }
+})
+
+test('Legacy text encodings other than GBK are recognised without disturbing GBK detection', async () => {
+  const { decodeTextBytes } = await importTypeScript('../src/shared/textEncoding.ts')
+  const cases = [
+    ['big5', 'b36fac4fa440add3c163c5e9a4a4a4e5b4fab8d5a4e5a5f3a141a5cea8d3c5e7c3d2bd73bd58a6dbb0cac3d1a74fac4fa75fafe0b0f7a5bfbd54a4c0bfeba46aa4adbd58bb50b0eabcd0bd58aabaae74b2a7a143a7daadcca662b36fb8cca668bc67b458a579b8dca141c5fdb160a5cea672aababcc6b671a8acb0f7a668a143', '這是一個繁體中文測試文件'],
+    ['gb18030', 'd5e2cac7d2bbb8f6bcf2cce5d6d0cec4b2e2cad4cec4bcfea3acd3c3c0b4d1e9d6a4b1e0c2ebd7d4b6afcab6b1f0b2bbbbe1b0d1b9fab1eac2ebcef3c5d0b3c9c6e4cbfbb1e0c2eba1a3ced2c3c7d4dad5e2c0efb6e0d0b4bcb8bee4bbb0a3acc8c3b3a3d3c3d7d6b5c4cafdc1bfd7e3b9bbb6e0a1a3', '这是一个简体中文测试文件'],
+    ['shift_jis', '82b182ea82cd93fa967b8cea82cc8365834c8358836782c582b7814295b68e9a8352815b836882cc8ea993ae94bb95ca82aa90b382b582ad93ae82ad82a982c782a482a982f083658358836782b582dc82b7814282e082a48fad82b595b68fcd82f08f9182a282c482a882ab82dc82b78142', 'これは日本語のテキストです'],
+    ['euc-kr', 'c0ccb0cdc0ba20c7d1b1b9beee20c5d8bdbac6aec0d4b4cfb4d92e20b9aec0da20c0cec4dab5f920c0dab5bf20b0a8c1f6b0a120bfc3b9d9b8a3b0d420b5bfc0dbc7cfb4c2c1f620c5d7bdbac6aec7d5b4cfb4d92e20b9aec0e5c0bb20c1b6b1dd20b4f520c0fbbeee20b5d3b4cfb4d92e', '이것은 한국어 텍스트입니다'],
+    ['gb18030', 'd0feccfad6d8bda3c6d7', '玄铁重剑谱']
+  ]
+  for (const [encoding, hex, prefix] of cases) {
+    const decoded = decodeTextBytes(new Uint8Array(Buffer.from(hex, 'hex')))
+    assert.equal(decoded.encoding, encoding, `${prefix} should be detected as ${encoding}`)
+    assert.ok(decoded.text.startsWith(prefix), `${encoding} text decodes correctly: ${decoded.text.slice(0, 12)}`)
+  }
+})
+
+test('Case-insensitive find keeps offsets aligned when lower-casing changes string length', async () => {
+  const { findAllTextMatches } = await importTypeScript('../src/renderer/src/engine/findInDocument.ts')
+  const text = 'İstanbul İzmir: Reading NOTES and notes'
+  const hits = findAllTextMatches(text, 'notes')
+  assert.deepEqual(hits.map((hit) => text.slice(hit.start, hit.end)), ['NOTES', 'notes'])
+  assert.deepEqual(findAllTextMatches(text, 'NOTES', true).map((hit) => text.slice(hit.start, hit.end)), ['NOTES'])
+  assert.deepEqual(findAllTextMatches('aXbxc', 'x').map((hit) => hit.start), [1, 3])
+})
+
+test('PDF page text joins CJK runs across line breaks so wrapped phrases stay searchable', async () => {
+  const { joinPdfTextItems, searchPdfPageTexts } = await importTypeScript('../src/renderer/src/engine/findInDocument.ts')
+  const page = joinPdfTextItems(['机器', '学习是人工智能', 'machine', 'learning', '的分支，', '', '  应用广泛。 '])
+  assert.equal(page, '机器学习是人工智能 machine learning 的分支，应用广泛。')
+  assert.equal(searchPdfPageTexts([page], '机器学习').length, 1)
+  assert.equal(joinPdfTextItems(['Hello', 'world']), 'Hello world')
+})
+
+test('Long-document outline segments are sampled evenly and report truncation', async () => {
+  const server = await createSettingsTestServer()
+  const { sampleOutlineSegment } = await server.ssrLoadModule('/src/renderer/src/engine/prompts.ts')
+  await server.close()
+  const small = [{ headingPath: '一', content: '短文。' }, { headingPath: null, content: '结尾。' }]
+  assert.deepEqual(sampleOutlineSegment(small, 9000), { text: '[一]\n短文。\n\n结尾。', truncated: false })
+  const chunks = Array.from({ length: 120 }, (_, i) => ({ headingPath: null, content: `【块${i}】` + '字'.repeat(495) }))
+  const sampled = sampleOutlineSegment(chunks, 9000)
+  assert.equal(sampled.truncated, true)
+  assert.ok(sampled.text.length <= 9000)
+  assert.ok(sampled.text.includes('【块0】'), 'keeps the beginning')
+  assert.ok(/【块(5\d|6\d)】/.test(sampled.text), 'covers the middle')
+  assert.ok(/【块1(0\d|1\d)】/.test(sampled.text), 'covers the end')
+})
+
+test('Reasoning models are called without temperature and with max_completion_tokens', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-reasoning-'))
+  const originalFetch = globalThis.fetch
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const store = new SettingsStore(path.join(root, 'settings.json'))
+    const gateway = new LlmGateway(store, root)
+    const bodies = []
+    const sse = () => new Response('data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { status: 200 })
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      return sse()
+    }
+    const run = async (requestId) => {
+      const events = []
+      await gateway.streamChat({ requestId, messages: [{ role: 'user', content: 'hi' }] }, (event) => events.push(event))
+      return events
+    }
+
+    store.saveSettings({ apiKey: 'k', model: 'gpt-4o' })
+    await run('a')
+    assert.equal(bodies.at(-1).temperature, 0.35)
+
+    for (const model of ['o3-mini', 'openai/o4-mini', 'gpt-5', 'GPT-5-mini']) {
+      store.saveSettings({ model, maxTokens: null })
+      await run(`plain-${model}`)
+      assert.ok(!('temperature' in bodies.at(-1)), `${model} must not receive temperature`)
+      assert.ok(!('max_tokens' in bodies.at(-1)) && !('max_completion_tokens' in bodies.at(-1)))
+      store.saveSettings({ maxTokens: 512 })
+      await run(`capped-${model}`)
+      assert.equal(bodies.at(-1).max_completion_tokens, 512)
+      assert.ok(!('max_tokens' in bodies.at(-1)))
+    }
+    assert.equal((await gateway.testConnection({ model: 'o3-mini' })).ok, true)
+    assert.ok(!('max_tokens' in bodies.at(-1)) && !('temperature' in bodies.at(-1)))
+
+    store.saveSettings({ model: 'some-new-reasoner', maxTokens: 256 })
+    bodies.length = 0
+    let calls = 0
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      calls += 1
+      return calls === 1
+        ? new Response('{"error":{"message":"Unsupported parameter: \'max_tokens\' is not supported with this model. Use \'max_completion_tokens\' instead."}}', { status: 400 })
+        : sse()
+    }
+    const events = await run('fallback')
+    assert.equal(events.at(-1).type, 'done', 'an unsupported-parameter 400 is retried once')
+    assert.equal(bodies.length, 2)
+    assert.equal(bodies[0].max_tokens, 256)
+    assert.equal(bodies[1].max_completion_tokens, 256)
+    assert.ok(!('temperature' in bodies[1]) && !('max_tokens' in bodies[1]))
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor history only attaches the selection to the user turn that asked about it', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { buildTutorContext } = await server.ssrLoadModule('/src/main/tutorContext.ts')
+    const message = (id, role, content) => ({
+      id, sessionId: 's', docId: 'd', role, content, quoteText: '熵是无序程度的度量', imagePath: null,
+      sources: [], evidence: [], usage: null, createdAt: 1
+    })
+    const { messages } = buildTutorContext({
+      title: 'T', instruction: 'i', chunks: [], includeFullText: false, inputBudget: 40000,
+      history: [message('u', 'user', '什么意思？'), message('a', 'assistant', '这是回答。')],
+      checkpoint: { summary: '', throughId: null }, question: '继续', retrieve: () => []
+    })
+    assert.equal(messages.find((item) => item.role === 'assistant').content, '这是回答。')
+    assert.equal(messages.find((item) => item.role === 'user').content, '选区：熵是无序程度的度量\n什么意思？')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Stopping a tutor answer keeps the text generated so far', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-stop-'))
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'doc', title: 'T', format: 'md', filePath: 'files/doc.md', fileHash: 'h' })
+    db.replaceChunks('doc', [{ chunkIndex: 0, pageNumber: null, headingPath: null, content: '熵是系统无序程度的度量。' }])
+    const settings = {
+      getRuntimeConfig: () => ({ baseUrl: 'http://x/v1', model: 'gpt-4o', maxTokens: null }),
+      getPublicSettings: () => ({ customPrompts: { ask: '' } })
+    }
+    const pending = new Map()
+    const deltas = { r1: ['熵越大，', '系统越无序'], r2: ['不该保留'], r3: [] }
+    const llm = {
+      abort(requestId) { pending.get(requestId)?.() },
+      streamChat(req, emit, onPrepared) {
+        onPrepared(req.messages)
+        for (const delta of deltas[req.requestId]) emit({ requestId: req.requestId, type: 'delta', delta })
+        return new Promise((resolve) => pending.set(req.requestId, resolve))
+      }
+    }
+    const tutor = new TutorChat(db, llm, settings)
+    const ask = (requestId) => {
+      const session = db.createChatSession('doc')
+      void tutor.start({ requestId, sessionId: session.id, question: '熵是什么？', includeFullText: true, enableWebSearch: false }, () => {})
+      return session.id
+    }
+    const roles = (sessionId) => db.listChatMessages(sessionId).map((item) => item.role)
+
+    const kept = ask('r1')
+    const saved = tutor.abort('r1')
+    assert.equal(saved?.role, 'assistant')
+    assert.equal(saved.content, '熵越大，系统越无序')
+    assert.deepEqual(roles(kept), ['user', 'assistant'])
+    assert.equal(db.getTutorReplay(kept)?.messages.at(-1).content, '熵越大，系统越无序', 'the stopped turn joins the next request')
+    assert.equal(tutor.abort('r1'), null, 'stopping twice saves nothing more')
+
+    const deleted = ask('r2')
+    tutor.abortSession(deleted, false)
+    assert.deepEqual(roles(deleted), ['user'], 'a session being deleted does not get a partial answer')
+
+    const silent = ask('r3')
+    assert.equal(tutor.abort('r3'), null, 'nothing is saved before the first token')
+    assert.deepEqual(roles(silent), ['user'])
+    db.close()
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor drawer shows selections on user bubbles only, keeps stopped answers and follows output only at the bottom', () => {
+  const drawer = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
+  assert.ok(drawer.includes("msg.role === 'user' && msg.quoteText") && drawer.includes("msg.role === 'user' && msg.imagePath"))
+  assert.ok(/abortLlmStream\(requestId\)\s*\.then\(/.test(drawer), 'stop shows the answer the main process saved')
+  assert.ok(drawer.includes('stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <'))
+  assert.ok(!drawer.includes("scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })"))
+})
+
+test('Reader UI guards document deletion, finishes selections outside the text, waits for PDF find highlights, labels sampled outlines and damps pinch zoom', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const left = read('src/renderer/src/components/LeftDrawer.tsx')
+  assert.ok(left.includes('confirmDeleteId !== doc.id') && left.includes('确认删除'), 'reader document list asks before deleting')
+  const flow = read('src/renderer/src/components/FlowReader.tsx')
+  assert.ok(flow.includes("window.addEventListener('mouseup', finishSelection)") && !flow.includes('onMouseUp={handleMouseUp}'))
+  const pdf = read('src/renderer/src/components/PdfReader.tsx')
+  assert.ok(pdf.includes("window.addEventListener('mouseup', finishSelection)") && !pdf.includes('onMouseUp={() => void finishMarqueeOrSelection()}'))
+  assert.ok(pdf.includes('timer = window.setTimeout(centerOnMatch, 80)') && !pdf.includes('}, 120)'), 'find waits for the highlight to exist')
+  assert.equal((pdf.match(/joinPdfTextItems\(/g) ?? []).length, 3, 'page text for selection, indexing and find shares one joiner')
+  assert.ok(!pdf.includes(".join(' ')"))
+  const outline = read('src/renderer/src/components/ReaderOutline.tsx')
+  assert.ok(outline.includes('sampleOutlineSegment(slice)') && outline.includes('OUTLINE_SAMPLED_NOTICE'))
+  const app = read('src/renderer/src/App.tsx')
+  assert.ok(app.includes('wheelZoomRef') && app.includes('Math.abs(wheel.acc) < 40'))
+})
+
+test('Mobile reader keeps stopped answers, follows chat output only at the bottom and shares PDF text joining', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const reader = read('src/mobile/components/MobileReader.tsx')
+  assert.ok(/abortLlmStream\(requestId\)\s*\.then\(/.test(reader), 'stop shows the answer the native side saved')
+  assert.ok(reader.includes('chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <'))
+  assert.ok(!reader.includes("scrollIntoView({ behavior: 'smooth', block: 'end' })"))
+  assert.ok(reader.includes('sampleOutlineSegment(slice)') && reader.includes('OUTLINE_SAMPLED_NOTICE'))
+  const flow = read('src/mobile/components/MobileFlowReader.tsx')
+  assert.ok(flow.includes('resolveFlowNotesForSections(sections, notes)') && flow.includes('resolveFlowAnchorForSections(sections, jumpTarget.anchor)'))
+  const pdf = read('src/mobile/components/MobilePdfReader.tsx')
+  assert.equal((pdf.match(/joinPdfTextItems\(/g) ?? []).length, 2, 'indexing and find share the desktop text joiner')
+  assert.ok(!pdf.includes(".join(' ')"))
+})
+
+test('Flow notes saved against older block layouts re-anchor to the new blocks in memory', async () => {
+  const { reanchorFlowNotes } = await importTypeScript('../src/renderer/src/engine/noteReanchor.ts')
+  const blocks = [
+    { blockIndex: 0, text: '第一章 试炼之路' },
+    { blockIndex: 1, text: '第一段：山门之外风雪交加。' },
+    { blockIndex: 2, text: '第二段：玄铁重剑，重剑无锋，大巧不工。' },
+    { blockIndex: 3, text: '第三段：重剑无锋四个字刻在剑柄上。' }
+  ]
+  const mkNote = (id, anchor) => ({
+    id, docId: 'd', anchor, quoteText: anchor.quote, imagePath: null,
+    highlightColor: 'amber', markStyle: 'highlight', contentMd: 'n', createdAt: 1, updatedAt: 1
+  })
+  const unchanged = mkNote('ok', { kind: 'flow', blockIndex: 1, startOffset: 4, endOffset: 12, quote: '山门之外风雪交加' })
+  const shiftedSingle = mkNote('s1', {
+    kind: 'flow', blockIndex: 0, startOffset: 24, endOffset: 28,
+    quote: '重剑无锋', prefix: '玄铁重剑，', suffix: '，大巧不工'
+  })
+  const shiftedSecond = mkNote('s2', {
+    kind: 'flow', blockIndex: 0, startOffset: 40, endOffset: 44,
+    quote: '重剑无锋', prefix: '第三段：', suffix: '四个字刻'
+  })
+  const splitAcrossBlocks = mkNote('span', {
+    kind: 'flow', blockIndex: 0, startOffset: 10, endOffset: 24,
+    quote: '风雪交加。\n第二段：玄铁重剑', prefix: '山门之外', suffix: '，重剑无锋'
+  })
+  const resolved = reanchorFlowNotes(blocks, [unchanged, shiftedSingle, shiftedSecond, splitAcrossBlocks])
+  assert.strictEqual(resolved[0], unchanged, 'matching note reference is preserved')
+  assert.equal(resolved[1].anchor.blockIndex, 2)
+  assert.equal(blocks[2].text.slice(resolved[1].anchor.startOffset, resolved[1].anchor.endOffset), '重剑无锋')
+  assert.equal(resolved[2].anchor.blockIndex, 3)
+  assert.equal(blocks[3].text.slice(resolved[2].anchor.startOffset, resolved[2].anchor.endOffset), '重剑无锋')
+  assert.equal(resolved[3].anchor.blockIndex, 1)
+  assert.equal(resolved[3].anchor.endBlockIndex, 2)
+  assert.equal(blocks[1].text.slice(resolved[3].anchor.startOffset), '风雪交加。')
+  assert.equal(blocks[2].text.slice(0, resolved[3].anchor.endBlockOffset), '第二段：玄铁重剑')
+})
+
+test('Custom AI search omits temperature when configured with a reasoning model', async () => {
+  const server = await createSettingsTestServer()
+  const originalFetch = globalThis.fetch
+  try {
+    const { performWebSearch } = await server.ssrLoadModule('/src/main/search.ts')
+    const bodies = []
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      return new Response(JSON.stringify({ choices: [{ message: { content: '[Ref](https://example.com/a)' } }] }), { status: 200 })
+    }
+    await performWebSearch('q', { provider: 'custom-ai', aiSearchBaseUrl: 'https://api.openai.com/v1', aiSearchModel: 'o4-mini', aiSearchApiKey: 'k' })
+    assert.ok(!('temperature' in bodies.at(-1)))
+    await performWebSearch('q', { provider: 'custom-ai', aiSearchBaseUrl: 'https://api.openai.com/v1', aiSearchModel: 'gpt-4o-mini', aiSearchApiKey: 'k' })
+    assert.equal(bodies.at(-1).temperature, 0.2)
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+  }
+})
+
+test('SSE streaming flushes an unterminated final line and keeps non-empty answers when [DONE] is omitted', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sse-eof-'))
+  const originalFetch = globalThis.fetch
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const store = new SettingsStore(path.join(root, 'settings.json'))
+    store.saveSettings({ apiKey: 'k', model: 'gpt-4o' })
+    const gateway = new LlmGateway(store, root)
+    const collect = async (sseText) => {
+      globalThis.fetch = async () => new Response(sseText, { status: 200 })
+      const events = []
+      await gateway.streamChat(
+        { requestId: `sse-${Math.random()}`, usageRequested: true, messages: [{ role: 'user', content: 'hi' }] },
+        (ev) => events.push(ev)
+      )
+      return events
+    }
+
+    const noDone = await collect('data: {"choices":[{"delta":{"content":"完整回答"},"finish_reason":null}]}')
+    assert.equal(noDone.at(-1).type, 'done', 'EOF without [DONE] or trailing newline still completes when text arrived')
+    assert.equal(noDone.at(-1).fullText, '完整回答')
+
+    const trailingUsage = await collect(
+      'data: {"choices":[{"delta":{"content":"答案"},"finish_reason":"stop"}]}\n' +
+      'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}}'
+    )
+    assert.equal(trailingUsage.at(-1).type, 'done')
+    assert.equal(trailingUsage.at(-1).usage?.inputTokens, 12)
+
+    const emptyDrop = await collect('data: {"choices":[{"delta":{},"finish_reason":null}]}\n\n')
+    assert.equal(emptyDrop.at(-1).type, 'error', 'empty stream without finish_reason still reports interruption')
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Chinese long-sentence RAG search recalls tail technical terms instead of truncating at 13 chars', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-cjk-rag-'))
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'd', title: 'DL', format: 'md', filePath: 'files/d.md', fileHash: 'h' })
+    db.replaceChunks('d', [
+      { chunkIndex: 0, pageNumber: 1, headingPath: '引言', content: '这篇文章主要总结了深度学习的发展历程与基本背景。' },
+      { chunkIndex: 1, pageNumber: 2, headingPath: '背景', content: '早期神经网络训练困难，计算资源有限。' },
+      { chunkIndex: 2, pageNumber: 8, headingPath: '方法', content: '链式法则用于推导反向传播算法的核心公式与梯度更新。' }
+    ])
+    const hits = db.searchChunks('d', '请帮我详细总结一下这篇文章中关于反向传播算法的核心公式', 2)
+    assert.equal(hits[0]?.chunkIndex, 2, 'tail domain terms outrank filler words in the opening')
+    db.close()
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor replay key refreshes once incremental PDF indexing completes or outline changes', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-pdf-replay-'))
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'p', title: 'PDF', format: 'pdf', filePath: 'files/p.pdf', fileHash: 'hp' })
+    db.appendPdfIndexBatch('p', 1, ['第一页内容', '第二页内容'], 4)
+    const session = db.createChatSession('p')
+    const settings = {
+      getRuntimeConfig: () => ({ baseUrl: 'http://x/v1', model: 'gpt-4o', maxTokens: null }),
+      getPublicSettings: () => ({ customPrompts: { ask: '' } })
+    }
+    const fakeLlm = {
+      abort() {},
+      async streamChat(req, emit, onPrepared) {
+        onPrepared(req.messages)
+        emit({ requestId: req.requestId, type: 'done', fullText: '答复', sources: [] })
+      }
+    }
+    const tutor = new TutorChat(db, fakeLlm, settings)
+    await tutor.start({ requestId: 'q1', sessionId: session.id, question: '第一页讲了什么？', includeFullText: true, enableWebSearch: false }, () => {})
+    assert.equal(db.getTutorReplay(session.id)?.mode, 'retrieval', 'partial PDF index uses retrieval mode')
+
+    db.appendPdfIndexBatch('p', 3, ['第三页内容', '第四页内容'], 4)
+    await tutor.start({ requestId: 'q2', sessionId: session.id, question: '第四页讲了什么？', includeFullText: true, enableWebSearch: false }, () => {})
+    assert.equal(db.getTutorReplay(session.id)?.mode, 'full', 'once PDF indexing finishes, session upgrades to full mode')
+    db.close()
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('PluginRuntimeManager rolls back styles and hooks on onload failure and guards concurrent reloads', async () => {
+  const server = await createSettingsTestServer()
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  try {
+    const { PluginRuntimeManager } = await server.ssrLoadModule('/src/renderer/src/engine/pluginRuntime.ts')
+    const appendedStyles = []
+    globalThis.document = {
+      createElement: () => {
+        const el = {
+          attrs: {},
+          textContent: '',
+          parentNode: null,
+          setAttribute(k, v) { this.attrs[k] = v },
+          remove() { if (this.parentNode) this.parentNode.removeChild(this) }
+        }
+        return el
+      },
+      head: {
+        appendChild(el) { el.parentNode = this; appendedStyles.push(el) },
+        removeChild(el) {
+          el.parentNode = null
+          const idx = appendedStyles.indexOf(el)
+          if (idx >= 0) appendedStyles.splice(idx, 1)
+        }
+      }
+    }
+    let resolveSlow
+    globalThis.window = {
+      api: {
+        listPlugins: async () => [
+          {
+            enabled: true,
+            source: 'local',
+            installedAt: 1,
+            manifest: { id: 'broken', name: 'Broken', version: '1.0.0', permissions: ['ui:styles', 'ui:popover'] }
+          },
+          {
+            enabled: true,
+            source: 'local',
+            installedAt: 2,
+            manifest: { id: 'good', name: 'Good', version: '1.0.0', permissions: ['ui:styles', 'ui:popover'] }
+          }
+        ],
+        readPluginBundle: async (id) => {
+          if (id === 'broken') {
+            return {
+              stylesCss: '.broken { color: red; }',
+              mainCode: `module.exports = async (ctx) => {
+                ctx.registerPopoverAction({ id: 'leak', label: 'Leak', onTrigger: () => 'x' });
+                throw new Error('onload boom');
+              }`
+            }
+          }
+          if (resolveSlow) await new Promise((r) => { resolveSlow = r })
+          return {
+            stylesCss: '.good { color: green; }',
+            mainCode: `module.exports = (ctx) => { ctx.registerPopoverAction({ id: 'ok', label: 'OK', onTrigger: () => 'ok' }) }`
+          }
+        }
+      }
+    }
+
+    const mgr = new PluginRuntimeManager()
+    const snap = await mgr.reload({ safeMode: false, showToast: () => {} })
+    assert.ok(snap.errors.broken?.includes('onload boom'))
+    assert.deepEqual(snap.popoverActions.map((a) => a.id), ['good:ok'], 'failed plugin hooks are rolled back')
+    assert.equal(appendedStyles.length, 1, 'failed plugin <style> is removed from document.head')
+    assert.equal(appendedStyles[0].attrs['data-moonbeam-plugin-style'], 'good')
+
+    resolveSlow = true
+    const first = mgr.reload({ safeMode: false, showToast: () => {} })
+    await new Promise((r) => setTimeout(r, 10))
+    const releaseFirst = resolveSlow
+    resolveSlow = null
+    const second = await mgr.reload({ safeMode: true, showToast: () => {} })
+    if (typeof releaseFirst === 'function') releaseFirst()
+    await first
+    assert.equal(mgr.getSnapshot().safeMode, true, 'newer reload wins over an earlier in-flight reload')
+    assert.equal(second.popoverActions.length, 0)
+    assert.equal(appendedStyles.length, 0, 'stale concurrent reload leaves no orphan <style>')
+  } finally {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+    await server.close()
+  }
+})
+
+test('Desktop settings clear legacy pluginSafeMode, SelectionPopover locks before async retrieval, and main process cleans up corrupt EPUB imports', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-misc-dev-'))
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const settingsPath = path.join(root, 'settings.json')
+    fs.writeFileSync(settingsPath, JSON.stringify({ pluginSafeMode: true }), 'utf8')
+    const store = new SettingsStore(settingsPath)
+    assert.equal(store.getPublicSettings().pluginSafeMode, false, 'legacy pluginSafeMode: true no longer locks plugins')
+
+    const popover = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
+    const lockPos = popover.indexOf('const requestId = `pop-ask-')
+    const searchPos = popover.indexOf('window.api.searchDocChunks(')
+    assert.ok(lockPos > 0 && lockPos < searchPos, 'SelectionPopover locks activeReqRef before awaiting searchDocChunks')
+    assert.ok(popover.includes('activeReqRef.current !== requestId'), 'SelectionPopover aborts stale follow-ups after await')
+
+    const mainSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8').replace(/\r\n/g, '\n')
+    assert.ok(!mainSrc.includes("if ((permission as string) === 'local-fonts') return true\n      return true"),
+      'permission check handler only grants local-fonts')
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Android audit fixes cover plugin permission prompts, cover bounds, PDF outline context, settings drafts, PDF find cleanup and bookshelf sort', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const pluginsSheet = read('src/mobile/components/MobilePluginsSheet.tsx')
+  const permPos = pluginsSheet.indexOf('{renderPermConfirm()}')
+  const detailPos = pluginsSheet.indexOf('{detailEntry ? (')
+  assert.ok(permPos > 0 && permPos < detailPos, 'permission confirmation card renders above detail view too')
+  assert.ok(pluginsSheet.includes('skippedPermCount'), 'update-all reports plugins skipped due to new permissions')
+
+  const pluginStoreKt = read('android/app/src/main/java/com/moonbeam/reader/PluginStore.kt')
+  assert.ok(pluginStoreKt.includes('if (!isPublicPluginAssetHost(url)) return null'))
+  assert.ok(pluginStoreKt.includes('var overflow = false') && pluginStoreKt.includes('if (overflow) null'))
+
+  const mobileReader = read('src/mobile/components/MobileReader.tsx')
+  assert.ok(mobileReader.includes('window.api.getPdfOutlineContext(doc.id)'))
+  assert.ok(mobileReader.includes('if (settings.pdfFitWidth && pdfFitZoom) setPdfZoom('))
+
+  const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
+  assert.ok(mobileSettings.includes('p.apiKeyInput.trim().length > 0'))
+  assert.ok(mobileSettings.includes('pluginRegistryUrl: registryUrlDraft.trim()'))
+
+  const mobilePdf = read('src/mobile/components/MobilePdfReader.tsx')
+  const clearQueryPos = mobilePdf.indexOf('if (!findQuery.trim()) {\n      setFindRects([])')
+  const emptyLayerPos = mobilePdf.indexOf('if (!textLayerEl || !shell || textLayerEl.childNodes.length === 0) return')
+  assert.ok(clearQueryPos > 0 && clearQueryPos < emptyLayerPos, 'clearing findQuery clears offscreen findRects first')
+
+  const mobileShelf = read('src/mobile/components/MobileBookshelf.tsx')
+  assert.ok(mobileShelf.includes('getOpenedTimestamp('), 'recent sort ranks unopened books behind opened ones')
+})
+
+test('Four-platform CI, typecheck, and Android Gradle config include mobile and APK verification', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const pkg = JSON.parse(read('package.json'))
+  assert.ok(pkg.scripts.typecheck.includes('tsconfig.mobile.json'), 'npm run typecheck must check src/mobile')
+  assert.ok(pkg.scripts['build:mobile'] && pkg.scripts['build:android'], 'package.json must expose build:mobile and build:android')
+  assert.ok(fs.existsSync(path.resolve('tsconfig.mobile.json')))
+  assert.ok(fs.existsSync(path.resolve('scripts/build-android.mjs')))
+
+  const workflow = read('.github/workflows/build.yml')
+  assert.ok(workflow.includes('target: android') && workflow.includes('script: build:android'))
+  assert.ok(workflow.includes("if: matrix.target == 'linux-amd64'"), 'Linux .deb Docker test must not run on the Android matrix leg')
+  assert.ok(workflow.includes('apksigner') && workflow.includes('assets/www/index.html'), 'CI must verify APK signature and WebView bundle')
+
+  const appGradle = read('android/app/build.gradle.kts')
+  assert.ok(appGradle.includes('../package.json'), 'Android versionName/versionCode must stay synced with package.json')
+  assert.ok(appGradle.includes('signingConfigs.getByName("debug")'), 'CI builds without release secrets must still emit an installable signed APK')
 })

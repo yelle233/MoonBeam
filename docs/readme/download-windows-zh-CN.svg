@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="56" viewBox="0 0 200 56" role="img" aria-label="下载 MoonBeam Windows 版：x64 安装程序">
+  <rect x=".5" y=".5" width="199" height="55" rx="12" fill="#fbfaf6" stroke="#2f5e4e" stroke-opacity=".35"/>
+  <rect x="1" y="1" width="198" height="54" rx="11.5" fill="none" stroke="#fff" stroke-opacity=".6"/>
+  <g fill="#2f5e4e" transform="translate(20 17) scale(.55)">
+    <path d="M0 5.6 16.5 3.3v16H0zM18.5 3 40 0v19.3H18.5zM0 21.3h16.5v16L0 35zM18.5 21.3H40V41l-21.5-3z"/>
+  </g>
+  <text x="53" y="25" font-family="-apple-system,BlinkMacSystemFont,&quot;SF Pro Text&quot;,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei UI&quot;,&quot;Noto Sans CJK SC&quot;,Helvetica,Arial,sans-serif" font-size="15" font-weight="600" fill="#23221e">Windows</text>
+  <text x="53" y="42" font-family="-apple-system,BlinkMacSystemFont,&quot;SF Pro Text&quot;,&quot;Segoe UI&quot;,&quot;PingFang SC&quot;,&quot;Microsoft YaHei UI&quot;,&quot;Noto Sans CJK SC&quot;,Helvetica,Arial,sans-serif" font-size="10.5" fill="#5c594f">x64 · 安装程序</text>
+  <path d="M181 21v13m-4.5-4.5 4.5 4.5 4.5-4.5" fill="none" stroke="#2f5e4e" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

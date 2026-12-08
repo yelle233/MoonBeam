@@ -1,0 +1,458 @@
+import { DEFAULT_APPEARANCE } from '../shared/appearance'
+import { DEFAULT_PROMPTS } from '../shared/defaultPrompts'
+import { BUILTIN_MODEL_PROVIDERS } from '../shared/modelProviders'
+import type {
+  AppSettings,
+  BanduApi,
+  DocumentRecord,
+  LlmStreamEvent
+} from '../shared/types'
+
+interface AndroidNativeBridge {
+  invoke: (callId: string, method: string, argsJson: string) => void
+  syncSystemBars?: (isDark: boolean, bgColor: string) => void
+  showNativeToast?: (message: string) => void
+}
+
+declare global {
+  interface Window {
+    __MOONBEAM_ANDROID__?: AndroidNativeBridge
+    __onMoonbeamNativeResponse?: (callId: string, ok: boolean, payloadJson: string) => void
+    __onMoonbeamNativeEvent?: (channel: string, payloadJson: string) => void
+    __onMoonbeamInsets?: (topPx: number, bottomPx: number, leftPx?: number, rightPx?: number) => void
+    __MOONBEAM_HANDLE_BACK__?: () => boolean
+  }
+}
+
+type PendingCall = {
+  resolve: (value: unknown) => void
+  reject: (err: Error) => void
+}
+
+const pendingCalls = new Map<string, PendingCall>()
+let callSeq = 0
+
+const llmListeners = new Set<(ev: LlmStreamEvent) => void>()
+const openDocListeners = new Set<(doc: DocumentRecord) => void>()
+
+interface MobileBackEntry {
+  handler: () => boolean
+  priority: number
+  seq: number
+}
+
+const backHandlers: MobileBackEntry[] = []
+let backHandlerSeq = 0
+
+export function registerMobileBackHandler(handler: () => boolean, priority = 0): () => void {
+  const entry: MobileBackEntry = { handler, priority, seq: ++backHandlerSeq }
+  backHandlers.push(entry)
+  return () => {
+    const idx = backHandlers.lastIndexOf(entry)
+    if (idx >= 0) backHandlers.splice(idx, 1)
+  }
+}
+
+export function syncMobileSystemBars(isDark: boolean, bgColor: string): void {
+  window.__MOONBEAM_ANDROID__?.syncSystemBars?.(isDark, bgColor)
+  const meta = document.querySelector('meta[name="theme-color"]')
+  if (meta) meta.setAttribute('content', bgColor)
+}
+
+export interface MobileFontItem {
+  name: string
+  fileName: string
+  url: string
+  source: 'system' | 'custom'
+}
+
+export interface MobileFontInventory {
+  fonts: MobileFontItem[]
+  defaultSerifUrl: string | null
+  defaultMonoUrl: string | null
+}
+
+export function listMobileFonts(): Promise<MobileFontInventory> {
+  if (!isAndroidNativeEnv()) {
+    return Promise.resolve({ fonts: [], defaultSerifUrl: null, defaultMonoUrl: null })
+  }
+  return invokeNative<MobileFontInventory>('font:list')
+}
+
+export function importMobileFont(): Promise<MobileFontItem | null> {
+  if (!isAndroidNativeEnv()) return Promise.resolve(null)
+  return invokeNative<MobileFontItem | null>('font:import')
+}
+
+export function isAndroidNativeEnv(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.__MOONBEAM_ANDROID__)
+}
+
+export function resolveMobileAssetUrl(imagePath: string): string {
+  if (!imagePath) return ''
+  if (/^(?:https?:|data:|blob:)/i.test(imagePath)) return imagePath
+  const cleaned = imagePath.replace(/^moonbeam-asset:\/\//i, '').replace(/^\/+/, '')
+  if (isAndroidNativeEnv()) {
+    return `https://appassets.androidplatform.net/moonbeam-asset/${cleaned}`
+  }
+  return `moonbeam-asset://${cleaned}`
+}
+
+function invokeNative<T>(method: string, args: unknown[] = []): Promise<T> {
+  const bridge = window.__MOONBEAM_ANDROID__
+  if (!bridge) {
+    return Promise.reject(new Error(`Android native bridge unavailable for ${method}`))
+  }
+  const callId = `m-${++callSeq}-${Date.now()}`
+  return new Promise<T>((resolve, reject) => {
+    pendingCalls.set(callId, {
+      resolve: resolve as (value: unknown) => void,
+      reject
+    })
+    try {
+      bridge.invoke(callId, method, JSON.stringify(args))
+    } catch (err) {
+      pendingCalls.delete(callId)
+      reject(err instanceof Error ? err : new Error(String(err)))
+    }
+  })
+}
+
+function createDefaultBrowserSettings(): AppSettings {
+  return {
+    activeProviderId: 'openai',
+    modelProviders: BUILTIN_MODEL_PROVIDERS.map((p) => ({
+      ...p,
+      hasApiKey: false,
+      apiKeyPreview: '',
+      builtin: true
+    })),
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o',
+    fastModel: 'gpt-4o-mini',
+    hasApiKey: false,
+    apiKeyPreview: '',
+    customModelPresets: [],
+    theme: 'light',
+    searchProvider: 'duckduckgo',
+    hasSearchApiKey: false,
+    searchApiKeyPreview: '',
+    searxngUrl: 'http://localhost:8080',
+    aiSearchBaseUrl: '',
+    aiSearchModel: '',
+    hasAiSearchApiKey: false,
+    aiSearchApiKeyPreview: '',
+    aiSearchExtraBody: '',
+    ...DEFAULT_APPEARANCE,
+    fontSize: 16.5,
+    paperMarginX: 18,
+    pdfFitWidth: true,
+    customPrompts: { ...DEFAULT_PROMPTS },
+    temperature: 0.35,
+    maxTokens: null,
+    closeBehavior: 'quit',
+    pdfLayoutMode: 'scroll',
+    visionProviderId: '',
+    visionModel: '',
+    autoCheckUpdates: true,
+    ignoredUpdateVersion: '',
+    lastUpdateCheckAt: 0,
+    pluginSafeMode: false,
+    pluginRegistryUrl: 'https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json'
+  }
+}
+
+/**
+ * Exports a UTF-8 text file on mobile: prefers navigator.share when the file
+ * can be handed to the system sheet, otherwise falls back to a blob download.
+ */
+export function setMobileCaptureMode(active: boolean): void {
+  try {
+    ;(window as unknown as { __MOONBEAM_ANDROID__?: { setCaptureMode?: (active: boolean) => void } })
+      .__MOONBEAM_ANDROID__?.setCaptureMode?.(active)
+  } catch {
+    // browser preview: no-op
+  }
+}
+
+export async function saveMobileTextFile(filename: string, content: string): Promise<void> {
+  const safeName = filename.replace(/[\\/:*?"<>|]/g, '_') || 'export.txt'
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' })
+  const nav = typeof navigator !== 'undefined' ? navigator : null
+  if (nav && 'canShare' in nav && typeof File !== 'undefined') {
+    try {
+      const file = new File([blob], safeName, { type: 'text/plain' })
+      const shareData = { files: [file], title: safeName }
+      if ((nav as { canShare?: (d: unknown) => boolean }).canShare?.(shareData)) {
+        await (nav as unknown as { share: (d: unknown) => Promise<void> }).share(shareData)
+        return
+      }
+    } catch {
+      // fall through to blob download
+    }
+  }
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = safeName
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  window.setTimeout(() => URL.revokeObjectURL(url), 4000)
+}
+
+export function installMobileApi(): void {
+  window.__onMoonbeamNativeResponse = (callId, ok, payloadJson) => {
+    const entry = pendingCalls.get(callId)
+    if (!entry) return
+    pendingCalls.delete(callId)
+    try {
+      const parsed = payloadJson ? JSON.parse(payloadJson) : undefined
+      if (ok) {
+        entry.resolve(parsed)
+      } else {
+        const msg =
+          typeof parsed === 'string'
+            ? parsed
+            : typeof parsed?.message === 'string'
+              ? parsed.message
+              : '操作失败'
+        entry.reject(new Error(msg))
+      }
+    } catch (err) {
+      entry.reject(err instanceof Error ? err : new Error(String(err)))
+    }
+  }
+
+  window.__onMoonbeamNativeEvent = (channel, payloadJson) => {
+    try {
+      const payload = payloadJson ? JSON.parse(payloadJson) : undefined
+      if (channel === 'llm:stream-event' && payload) {
+        for (const fn of llmListeners) fn(payload as LlmStreamEvent)
+      } else if (channel === 'app:open-document' && payload) {
+        for (const fn of openDocListeners) fn(payload as DocumentRecord)
+      }
+    } catch {
+      // ignore malformed native event
+    }
+  }
+
+  window.__onMoonbeamInsets = (topPx, bottomPx, leftPx = 0, rightPx = 0) => {
+    const root = document.documentElement
+    root.style.setProperty('--android-safe-top', `${Math.max(0, Math.round(topPx))}px`)
+    root.style.setProperty('--android-safe-bottom', `${Math.max(0, Math.round(bottomPx))}px`)
+    root.style.setProperty('--android-safe-left', `${Math.max(0, Math.round(leftPx))}px`)
+    root.style.setProperty('--android-safe-right', `${Math.max(0, Math.round(rightPx))}px`)
+  }
+
+  window.__MOONBEAM_HANDLE_BACK__ = () => {
+    const ordered = [...backHandlers].sort((a, b) => (b.priority - a.priority) || (b.seq - a.seq))
+    for (const entry of ordered) {
+      if (entry.handler()) return true
+    }
+    return false
+  }
+
+  if (typeof window.api !== 'undefined') return
+
+  const nativeAvailable = isAndroidNativeEnv()
+
+  const api: BanduApi = {
+    listDocuments: () =>
+      nativeAvailable ? invokeNative('doc:list') : Promise.resolve([]),
+    openFileDialog: () =>
+      nativeAvailable
+        ? invokeNative('doc:open-dialog')
+        : Promise.resolve({ imported: [], skipped: [] }),
+    importPaths: (paths) =>
+      nativeAvailable
+        ? invokeNative('doc:import-paths', [paths])
+        : Promise.resolve({ imported: [], skipped: [] }),
+    importSampleDocument: () =>
+      invokeNative('doc:import-sample'),
+    readDocumentBytes: async (docId) => {
+      if (!nativeAvailable) return new Uint8Array()
+      const resp = await fetch(
+        `https://appassets.androidplatform.net/docfile/${encodeURIComponent(docId)}`
+      )
+      if (!resp.ok) {
+        throw new Error(`无法读取本地文档 (${resp.status})`)
+      }
+      return new Uint8Array(await resp.arrayBuffer())
+    },
+    readDocumentCover: (docId, coverId) =>
+      nativeAvailable
+        ? invokeNative('doc:read-cover', [docId, coverId])
+        : Promise.resolve(null),
+    chooseDocumentCover: (docId) =>
+      nativeAvailable
+        ? invokeNative('doc:choose-cover', [docId])
+        : Promise.resolve(null),
+    resetDocumentCover: (docId) =>
+      nativeAvailable ? invokeNative('doc:reset-cover', [docId]) : Promise.resolve(),
+    setDocumentFavorite: (docId, isFavorite) =>
+      nativeAvailable
+        ? invokeNative('doc:set-favorite', [docId, isFavorite])
+        : Promise.resolve(),
+    renameDocument: (docId, title) =>
+      nativeAvailable ? invokeNative('doc:rename', [docId, title]) : Promise.resolve(title),
+    markDocumentOpened: (docId) =>
+      nativeAvailable
+        ? invokeNative('doc:mark-opened', [docId])
+        : Promise.resolve(Date.now()),
+    recordReadingInterval: (docId, start, end) =>
+      nativeAvailable
+        ? invokeNative('reading:record-interval', [docId, start, end])
+        : Promise.resolve(),
+    listReadingDays: (month) =>
+      nativeAvailable
+        ? invokeNative('reading:list-days', [month])
+        : Promise.resolve([]),
+    getDocChunks: (docId) =>
+      nativeAvailable
+        ? invokeNative('doc:get-chunks', [docId])
+        : Promise.resolve([]),
+    saveDocChunks: (docId, chunks) =>
+      nativeAvailable
+        ? invokeNative('doc:save-chunks', [docId, chunks])
+        : Promise.resolve(),
+    searchDocChunks: (docId, query, limit) =>
+      nativeAvailable
+        ? invokeNative('doc:search-chunks', [docId, query, limit ?? 5])
+        : Promise.resolve([]),
+    getPdfIndexNextPage: (docId) =>
+      nativeAvailable ? invokeNative('doc:pdf-index-next-page', [docId]) : Promise.resolve(1),
+    appendPdfIndexBatch: (docId, firstPage, pages, totalPages) =>
+      nativeAvailable
+        ? invokeNative('doc:pdf-index-append', [docId, firstPage, pages, totalPages])
+        : Promise.resolve(false),
+    getPdfOutlineContext: (docId) =>
+      nativeAvailable
+        ? invokeNative('doc:pdf-outline-context', [docId])
+        : Promise.resolve({ chunks: [], allowFullText: false }),
+    updateScrollPos: (docId, scrollPos, pdfPage, readingPercent) =>
+      nativeAvailable
+        ? invokeNative('doc:update-scroll', [docId, scrollPos, pdfPage ?? null, readingPercent ?? null])
+        : Promise.resolve(),
+    updateOutline: (docId, outlineMd) =>
+      nativeAvailable
+        ? invokeNative('doc:update-outline', [docId, outlineMd])
+        : Promise.resolve(),
+    deleteDocument: (docId) =>
+      nativeAvailable ? invokeNative('doc:delete', [docId]) : Promise.resolve(),
+
+    saveCapture: (dataUrl) => invokeNative('capture:save', [dataUrl]),
+    capturePageRegion: (rect) => invokeNative('capture:page-region', [rect]),
+
+    listNotes: (docId) =>
+      nativeAvailable ? invokeNative('note:list', [docId]) : Promise.resolve([]),
+    createNote: (input) => invokeNative('note:create', [input]),
+    updateNote: (input) => invokeNative('note:update', [input]),
+    deleteNote: (noteId) => invokeNative('note:delete', [noteId]),
+    exportNotes: (docId) => invokeNative('note:export', [docId]),
+
+    listChatSessions: (docId) =>
+      nativeAvailable ? invokeNative('chat:sessions', [docId]) : Promise.resolve([]),
+    createChatSession: (docId) => invokeNative('chat:create', [docId]),
+    setChatSessionArchived: (sessionId, archived) =>
+      invokeNative('chat:archive', [sessionId, archived]),
+    deleteChatSession: (sessionId) => invokeNative('chat:delete', [sessionId]),
+    listChatMessages: (sessionId) =>
+      nativeAvailable ? invokeNative('chat:list', [sessionId]) : Promise.resolve([]),
+    startTutorChat: (req) => invokeNative('chat:start', [req]),
+
+    platform: 'android',
+    getSettings: () =>
+      nativeAvailable
+        ? invokeNative('settings:get')
+        : Promise.resolve(createDefaultBrowserSettings()),
+    saveSettings: (patch) => invokeNative('settings:save', [patch]),
+    testLlmConnection: (override) => invokeNative('settings:test-llm', [override ?? {}]),
+    fetchLlmModels: (override) => invokeNative('settings:fetch-llm-models', [override ?? {}]),
+    getDataDir: () =>
+      nativeAvailable ? invokeNative('settings:get-data-dir') : Promise.resolve(''),
+    openDataDir: () => Promise.resolve(),
+    getAppVersion: () =>
+      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.7'),
+    checkForUpdates: (force?: boolean) =>
+      nativeAvailable
+        ? invokeNative('app:check-updates', [Boolean(force)])
+        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.7', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
+    getContributors: () =>
+      nativeAvailable ? invokeNative('app:get-contributors') : Promise.resolve([]),
+    openExternal: (url) => {
+      if (!nativeAvailable) return Promise.resolve()
+      try {
+        const parsed = new URL(url, window.location.href)
+        if (parsed.hostname.toLowerCase() === 'appassets.androidplatform.net') return Promise.resolve()
+        if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol)) return Promise.resolve()
+        return invokeNative('shell:open-external', [url])
+      } catch {
+        return Promise.resolve()
+      }
+    },
+    toggleFullscreen: () => Promise.resolve(false),
+    minimizeWindow: () => Promise.resolve(),
+    toggleMaximizeWindow: () => Promise.resolve(false),
+    closeWindow: () => Promise.resolve(),
+    isWindowMaximized: () => Promise.resolve(false),
+    getPathForFile: () => '',
+
+    // Plugins
+    listPlugins: () =>
+      nativeAvailable ? invokeNative('plugin:list') : Promise.resolve([]),
+    readPluginBundle: (pluginId) =>
+      nativeAvailable ? invokeNative('plugin:read-bundle', [pluginId]) : Promise.resolve(null),
+    readPluginCover: (pluginId, marketplace) =>
+      nativeAvailable
+        ? invokeNative<string | null>('plugin:read-cover', [pluginId, Boolean(marketplace)])
+        : Promise.resolve(null),
+    fetchPluginMarketplace: () =>
+      nativeAvailable
+        ? invokeNative('plugin:marketplace-index')
+        : Promise.resolve({ entries: [], fromFallback: true, error: '当前环境不支持插件市场' }),
+    installMarketplacePlugin: (entry) => invokeNative('plugin:install-marketplace', [entry]),
+    installGithubPlugin: (repoInput) => invokeNative('plugin:install-github', [repoInput]),
+    installLocalPluginDialog: () =>
+      nativeAvailable ? invokeNative('plugin:install-local-dialog') : Promise.resolve(null),
+    setPluginEnabled: (pluginId, enabled) =>
+      invokeNative('plugin:set-enabled', [pluginId, enabled]),
+    uninstallPlugin: (pluginId) => invokeNative('plugin:uninstall', [pluginId]),
+    getPluginConfig: (pluginId) =>
+      nativeAvailable ? invokeNative('plugin:get-config', [pluginId]) : Promise.resolve({}),
+    savePluginConfig: (pluginId, data) => invokeNative('plugin:save-config', [pluginId, data]),
+    pluginHttpFetch: (pluginId, url, init) =>
+      invokeNative('plugin:http-fetch', [pluginId, url, init ?? null]),
+    pluginAiComplete: (pluginId, prompt, options) =>
+      invokeNative('plugin:ai-complete', [pluginId, prompt, options ?? null]),
+    checkPluginUpdates: (pluginId) =>
+      nativeAvailable
+        ? invokeNative('plugin:check-updates', [pluginId ?? null])
+        : Promise.resolve({ checkedAt: Date.now(), items: {}, marketplaceFromFallback: true }),
+    updatePlugin: (pluginId) => invokeNative('plugin:update', [pluginId]),
+
+    startLlmStream: (req) => invokeNative('llm:stream-start', [req]),
+    abortLlmStream: (requestId) => invokeNative('llm:stream-abort', [requestId]),
+    onLlmEvent: (callback) => {
+      llmListeners.add(callback)
+      return () => {
+        llmListeners.delete(callback)
+      }
+    },
+
+    notifyRendererReady: () =>
+      nativeAvailable ? invokeNative('app:renderer-ready') : Promise.resolve(),
+    onOpenDocumentFromOS: (callback) => {
+      openDocListeners.add(callback)
+      return () => {
+        openDocListeners.delete(callback)
+      }
+    },
+    onFullscreenChanged: () => () => undefined,
+    onMaximizeChanged: () => () => undefined,
+    onTriggerImport: () => () => undefined,
+    onOpenSettings: () => () => undefined
+  }
+
+  window.api = api
+}

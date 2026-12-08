@@ -70,6 +70,32 @@ function countCjkChars(text: string): number {
   return matches ? matches.length : 0
 }
 
+const COMMON_HAN = new Set(
+  '的一是不了人我在有他这为之大来以个中上们到说国和地也子时道出而要于就下得可你年生自会那后能对着事其里所去行过家十用发天如然作方成者多日都三小军二无同么经法当起与好看学进种将还分此心前面又定见只主没公从' +
+  '這為來個們說國時於會後對著裡過發無麼經當與學進種將還見沒從開關長問現實點業書頭機東電話體題應樣動兩員間門愛讓給聽覺認難邊變寫讀歲買賣車馬'
+)
+
+// Share of non-ASCII characters that are typical for the script a legacy encoding is used for.
+function scriptPlausibility(encoding: DetectedTextEncoding, text: string): number {
+  let total = 0
+  let common = 0
+  let kana = 0
+  let hangul = 0
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code < 0x80) continue
+    total++
+    if (COMMON_HAN.has(ch)) common++
+    else if (code >= 0x3040 && code <= 0x30ff) kana++
+    else if (code >= 0xac00 && code <= 0xd7a3) hangul++
+  }
+  if (total < 12) return 0
+  if (encoding === 'shift_jis') return kana / total >= 0.15 ? kana / total : 0
+  if (encoding === 'euc-kr') return hangul / total >= 0.85 ? hangul / total : 0
+  if (encoding === 'gb18030' || encoding === 'big5') return common / total >= 0.08 ? common / total : 0
+  return 0
+}
+
 /**
  * Decodes raw text bytes with BOM inspection, strict UTF-8 validation, and fallback
  * probing across GB18030/GBK, UTF-16, Big5, Shift_JIS, EUC-KR, and Windows-1252.
@@ -140,9 +166,12 @@ export function decodeTextBytes(
     }
   }
   if (validCandidates.length > 0) {
-    // Prefer GB18030 (superset of GBK/GB2312) unless another CJK candidate produced
-    // meaningfully valid output when GB18030 threw or was not valid.
-    const best = validCandidates[0]
+    // GB18030 accepts almost any double-byte text, so it only wins outright when the result reads
+    // like Chinese; otherwise the first candidate whose own script dominates is used.
+    const best =
+      validCandidates.find((item) => item.encoding === 'gb18030' && scriptPlausibility(item.encoding, item.text) > 0) ??
+      validCandidates.find((item) => scriptPlausibility(item.encoding, item.text) > 0) ??
+      validCandidates[0]
     return { text: best.text, encoding: best.encoding, bomDetected: false }
   }
 

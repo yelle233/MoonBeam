@@ -29,7 +29,7 @@ export type {
   PluginUpdateStatus
 }
 
-export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt'
+export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'epub'
 
 export type AppPlatform = 'darwin' | 'win32' | 'linux' | (string & {})
 
@@ -535,7 +535,7 @@ export interface BanduApi {
 
   // LLM Streaming
   startLlmStream: (req: LlmStreamRequest) => Promise<void>
-  abortLlmStream: (requestId: string) => Promise<void>
+  abortLlmStream: (requestId: string) => Promise<ChatMessage | null>
   onLlmEvent: (callback: (ev: LlmStreamEvent) => void) => () => void
 
   // App Events

@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dist-release/
+ci-packages/
 out/
 *.tsbuildinfo
 *.log

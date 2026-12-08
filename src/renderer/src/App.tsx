@@ -30,6 +30,7 @@ import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
 import type { BookshelfFilters } from './components/BookshelfControls'
 import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
+import type { ZoomFocalPoint } from './engine/zoomAnchor'
 import { LeftDrawer } from './components/LeftDrawer'
 import { NoteHoverCard } from './components/NoteHoverCard'
 import { PdfReader } from './components/PdfReader'
@@ -615,16 +616,18 @@ export const App: React.FC = () => {
       setSettingsOpen(true)
     })
 
+    // #69: silent delayed startup check — never blocks rendering, never surfaces
+    // offline/error noise, and never touches state when already up-to-date with fresher info.
     const updateTimer = window.setTimeout(() => {
       void window.api
         .checkForUpdates(false)
         .then((res) => {
-          if (!cancelled && !res.skippedByCooldown) {
+          if (!cancelled && !res.skippedByCooldown && res.status !== 'error') {
             setUpdateCheckResult(previous => previous && previous.checkedAt > res.checkedAt ? previous : res)
           }
         })
         .catch(() => undefined)
-    }, 4000)
+    }, 3000)
 
     return () => {
       cancelled = true
@@ -920,6 +923,11 @@ export const App: React.FC = () => {
     saveQuickAppearance({ pdfFitWidth: next })
   }
 
+  // #71: focal point for anchor-preserving zoom. Ctrl+wheel records the cursor
+  // position; TopBar +/- buttons null it so readers anchor to viewport center.
+  const zoomFocalPointRef = useRef<ZoomFocalPoint | null>(null)
+  const wheelZoomRef = useRef({ acc: 0, at: 0 })
+
   const applyZoom = useCallback(
     (next: number) => {
       if (activeDoc?.format === 'pdf') {
@@ -946,6 +954,14 @@ export const App: React.FC = () => {
     const onWheel = (e: WheelEvent): void => {
       if (!(e.ctrlKey || e.metaKey) || e.deltaY === 0) return
       e.preventDefault()
+      // A trackpad pinch arrives as a stream of small deltas; step once per wheel-notch-sized amount.
+      const wheel = wheelZoomRef.current
+      const now = performance.now()
+      if (now - wheel.at > 250 || Math.sign(wheel.acc) !== Math.sign(e.deltaY)) wheel.acc = 0
+      wheel.at = now
+      wheel.acc += e.deltaMode === 0 ? e.deltaY : e.deltaY * 40
+      if (Math.abs(wheel.acc) < 40) return
+      wheel.acc = 0
       const currentZoom = isPdfDoc
         ? effectiveSettings.pdfFitWidth && pdfFitZoom !== null
           ? pdfFitZoom
@@ -953,6 +969,7 @@ export const App: React.FC = () => {
         : flowZoom
       const direction = e.deltaY < 0 ? 1 : -1
       const next = Math.min(maxZoom, Math.max(minZoom, Number((currentZoom + direction * step).toFixed(2))))
+      zoomFocalPointRef.current = { clientX: e.clientX, clientY: e.clientY, nonce: Date.now() }
       applyZoom(next)
     }
 
@@ -1160,7 +1177,10 @@ export const App: React.FC = () => {
             setSettingsOpen(true)
           }}
           onToggleFullscreen={() => void window.api.toggleFullscreen()}
-          onZoomChange={applyZoom}
+          onZoomChange={(next) => {
+            zoomFocalPointRef.current = null
+            applyZoom(next)
+          }}
           onTogglePdfFitWidth={handleTogglePdfFitWidth}
           onPdfJumpPage={(page) => setPdfPageJump({ page, nonce: Date.now() })}
           onToggleCaptureMode={() => setCaptureMode((v) => !v)}
@@ -1270,6 +1290,7 @@ export const App: React.FC = () => {
             {activeDoc.format === 'pdf' ? (
               <PdfReader
                 key={activeDoc.id}
+                zoomFocalPointRef={zoomFocalPointRef}
                 docId={activeDoc.id}
                 zoom={pdfZoom}
                 fitWidth={effectiveSettings.pdfFitWidth}
@@ -1318,6 +1339,7 @@ export const App: React.FC = () => {
             ) : (
               <FlowReader
                 key={activeDoc.id}
+                zoomFocalPointRef={zoomFocalPointRef}
                 docId={activeDoc.id}
                 format={activeDoc.format}
                 zoom={flowZoom}
@@ -1508,9 +1530,6 @@ export const App: React.FC = () => {
           <strong style={{ fontSize: 'var(--ui-text-18)', color: 'var(--accent)' }}>
             {activeDoc ? '松开鼠标以打开文档' : '松开鼠标以添加到书架'}
           </strong>
-          <span style={{ fontSize: 'var(--ui-text-13-5)', color: 'var(--text-secondary)' }}>
-            支持 PDF、Markdown、Word 与 TXT 文件
-          </span>
         </div>
       )}
 

@@ -168,6 +168,9 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   useEffect(() => { clearAttachmentRef.current = onClearAttachedContext }, [onClearAttachedContext])
   const mountedRef = useRef(false)
   const sessionOpRef = useRef(false)
+  const sessionIdRef = useRef(sessionId)
+  sessionIdRef.current = sessionId
+  const stickToBottomRef = useRef(true)
 
   useEffect(() => {
     mountedRef.current = true
@@ -236,7 +239,8 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
 
   useEffect(() => {
     const scroller = chatEndRef.current?.closest('.drawer-content') as HTMLElement | null
-    if (scroller) scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })
+    // Follow new output only while the reader is at the bottom, so scrolling up to re-read sticks.
+    if (scroller && stickToBottomRef.current) scroller.scrollTop = scroller.scrollHeight
   }, [chatMessages, streamingText])
 
   function resetStream(): void {
@@ -273,12 +277,19 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   }), [])
 
   function handleStop(): void {
-    if (activeReqRef.current) void window.api.abortLlmStream(activeReqRef.current)
+    const requestId = activeReqRef.current
     resetStream()
+    if (!requestId) return
+    // The main process saves what was generated so far; show it once it is stored.
+    void window.api.abortLlmStream(requestId).then((saved) => {
+      if (!saved || !mountedRef.current || saved.sessionId !== sessionIdRef.current) return
+      setChatMessages((prev) => prev.some((item) => item.id === saved.id) ? prev : [...prev, saved])
+    }).catch(() => undefined)
   }
 
   function selectSession(id: string, alreadyLoaded = false): void {
     if (id === sessionId) return
+    stickToBottomRef.current = true
     handleStop()
     setChatError(null)
     setChatMessages([])
@@ -331,6 +342,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     const question = input.trim()
     if (!activeDoc || !question || activeReqRef.current || sessionOpRef.current || !chatReady || readOnly) return
     const requestId = `tutor-${crypto.randomUUID()}`
+    stickToBottomRef.current = true
     activeReqRef.current = requestId
     setIsStreaming(true)
     setChatError(null)
@@ -688,7 +700,14 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
           </div>
 
           {/* Messages */}
-          <div className="drawer-content" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div
+            className="drawer-content"
+            style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+            onScroll={(e) => {
+              const el = e.currentTarget
+              stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+            }}
+          >
             {!activeDoc ? (
               <div style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)' }}>
                 打开文档后即可提问
@@ -710,7 +729,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                     padding: '9px 11px'
                   }}
                 >
-                  {msg.quoteText && (
+                  {msg.role === 'user' && msg.quoteText && (
                     <div
                       style={{
                         fontSize: 'var(--ui-text-12)',
@@ -726,7 +745,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
                     </div>
                   )}
 
-                  {msg.imagePath && (
+                  {msg.role === 'user' && msg.imagePath && (
                     <img
                       src={`moonbeam-asset://${msg.imagePath}`}
                       alt="截图上下文"

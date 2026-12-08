@@ -85,6 +85,10 @@ export function selectPlatformReleaseAsset(
     )
   }
 
+  if (platform === 'android') {
+    return valid.find((a) => /\.apk$/i.test(a.name)) ?? null
+  }
+
   return null
 }
 
