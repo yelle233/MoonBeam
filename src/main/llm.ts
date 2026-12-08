@@ -11,6 +11,7 @@ import type {
   SearchSource,
   TestConnectionResult
 } from '../shared/types'
+import { isReasoningModel } from '../shared/modelProviders'
 import { performWebSearch } from './search'
 import type { SettingsStore } from './settings'
 import { clipTokens, estimateMessageTokens } from './tutorContext'
@@ -84,11 +85,6 @@ function isUnsupportedStreamOptionsError(status: number, bodyText: string): bool
     lower.includes('unknown field') ||
     lower.includes('unrecognized')
   )
-}
-
-// OpenAI reasoning models reject sampling parameters and the legacy max_tokens field.
-function isReasoningModel(model: string): boolean {
-  return /^(?:o[1-9](?:-|$)|gpt-5)/.test(model.trim().toLowerCase().replace(/^[^/]+\//, ''))
 }
 
 function isUnsupportedSamplingParamError(status: number, bodyText: string): boolean {

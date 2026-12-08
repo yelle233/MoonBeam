@@ -1,3 +1,4 @@
+import { isReasoningModel } from '../shared/modelProviders'
 import type { SearchProvider, SearchSource } from '../shared/types'
 import { systemFetch } from './netFetch'
 
@@ -203,7 +204,7 @@ async function searchCustomAi(query: string, opts: SearchOptions): Promise<Searc
       ...extraBody,
       model,
       stream: false,
-      temperature: 0.2,
+      ...(isReasoningModel(model) ? {} : { temperature: 0.2 }),
       messages: [
         {
           role: 'system',
