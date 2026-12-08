@@ -780,6 +780,16 @@ export class PluginManager {
     const mainCode = await fetchText(entry.mainUrl)
     const stylesCss = entry.stylesUrl ? await fetchText(entry.stylesUrl) : ''
     const cover = await downloadPluginAsset(manifestCoverUrl(validated.manifest.cover, entry.manifestUrl), fetchImpl)
+    const profileBuffers = new Map<string, Buffer>()
+    for (const rel of validated.manifest.siteProfiles ?? []) {
+      const profileUrl = new URL(rel.replace(/^\/+/, ''), entry.manifestUrl).href
+      const profileText = await fetchText(profileUrl)
+      profileBuffers.set(rel, Buffer.from(profileText, 'utf8'))
+    }
+    const profileAssets = validateProfileAssets(
+      validated.manifest.siteProfiles,
+      (rel) => profileBuffers.get(rel) ?? null
+    )
 
     const targetDir = path.join(this.pluginsDir, validated.manifest.id)
     fs.mkdirSync(targetDir, { recursive: true })
@@ -797,6 +807,7 @@ export class PluginManager {
       fs.mkdirSync(path.dirname(destStyles), { recursive: true })
       fs.writeFileSync(destStyles, stylesCss, 'utf8')
     }
+    writeProfileAssets(targetDir, profileAssets)
 
     const metaMap = this.readMetaMap()
     const now = Date.now()
