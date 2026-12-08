@@ -5,7 +5,7 @@ const ROOT = path.resolve(import.meta.dirname, '..')
 const CONTENT_DIR = path.join(ROOT, 'content')
 const DOCS_DIR = path.join(ROOT, 'docs')
 const SEARCH_INDEX_PATH = path.join(ROOT, 'assets', 'search-index.json')
-const ASSET_VERSION = '20261208a'
+const ASSET_VERSION = '20261208b'
 const SITE_ORIGIN = 'https://moonbeamapp.app'
 
 const CHAPTERS = [
@@ -23,7 +23,7 @@ const CHAPTERS = [
     num: '02',
     category: '核心功能',
     title: '书架与阅读',
-    summary: '书架、四种格式、查找与阅读日历'
+    summary: '书架、五种格式、查找与阅读日历'
   },
   {
     file: '03-markdown-syntax.md',

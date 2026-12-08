@@ -602,10 +602,11 @@
     });
   }
 
-  // Desktop OS recommendation and release hydration
+  // OS recommendation and release hydration
   function detectDesktopOs() {
     const platform = (navigator.platform || '').toLowerCase();
     const ua = navigator.userAgent || '';
+    if (/android/i.test(ua)) return 'android';
     if (platform.includes('win') || /windows/i.test(ua)) return 'win';
     if (platform.includes('mac') || /macintosh/i.test(ua)) return 'mac';
     if (platform.includes('linux') || /linux/i.test(ua)) return 'linux';
@@ -617,7 +618,7 @@
 
   const heroDlBtn = document.getElementById('heroDownloadBtn');
   const downloadVersion = document.getElementById('downloadVersionTag');
-  const RELEASE_CACHE_KEY = 'moonbeam-latest-release-v1';
+  const RELEASE_CACHE_KEY = 'moonbeam-latest-release-v2';
   const RELEASE_CACHE_TTL = 10 * 60 * 1000;
   const JSDELIVR_PACKAGE_API = 'https://data.jsdelivr.com/v1/packages/gh/yelle233/MoonBeam';
   const JSDELIVR_PACKAGE_JSON = 'https://cdn.jsdelivr.net/gh/yelle233/MoonBeam@main/package.json';
@@ -648,18 +649,22 @@
     const macArmUrl = links && links.macArm ? links.macArm : LATEST_RELEASE_PAGE;
     const macX64Url = links && links.macX64 ? links.macX64 : LATEST_RELEASE_PAGE;
     const linuxUrl = links && links.linux ? links.linux : LATEST_RELEASE_PAGE;
+    const androidUrl = links && links.android ? links.android : LATEST_RELEASE_PAGE;
 
     const winCard = document.getElementById('dlWin');
     const macArmLink = document.getElementById('dlMacArm');
     const macX64Link = document.getElementById('dlMacX64');
     const linuxCard = document.getElementById('dlLinux');
+    const androidCard = document.getElementById('dlAndroid');
     if (winCard) winCard.setAttribute('href', winUrl);
     if (macArmLink) macArmLink.setAttribute('href', macArmUrl);
     if (macX64Link) macX64Link.setAttribute('href', macX64Url);
     if (linuxCard) linuxCard.setAttribute('href', linuxUrl);
+    if (androidCard) androidCard.setAttribute('href', androidUrl);
 
     if (heroDlBtn) {
-      if (desktopOs === 'win') heroDlBtn.setAttribute('href', winUrl);
+      if (desktopOs === 'android') heroDlBtn.setAttribute('href', androidUrl);
+      else if (desktopOs === 'win') heroDlBtn.setAttribute('href', winUrl);
       else if (desktopOs === 'mac') heroDlBtn.setAttribute('href', macArmUrl);
       else heroDlBtn.setAttribute('href', linuxUrl);
     }
@@ -712,7 +717,8 @@
       linux:
         findUrl((name) => /\.deb$/i.test(name)) ||
         findUrl((name) => /\.AppImage$/i.test(name)) ||
-        LATEST_RELEASE_PAGE
+        LATEST_RELEASE_PAGE,
+      android: findUrl((name) => /\.apk$/i.test(name)) || LATEST_RELEASE_PAGE
     };
   }
 

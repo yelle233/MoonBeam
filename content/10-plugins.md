@@ -71,9 +71,9 @@ my-plugin/
 | Windows | `windows` |
 | macOS | `macos` |
 | Linux | `linux` |
-| Android（开发中） | `android` |
+| Android | `android` |
 
-按插件的实际兼容范围填写平台。`android` 已预留为分类，客户端功能仍在开发中。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。
+按插件的实际兼容范围填写平台，支持桌面端与 Android 客户端。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。
 
 在 `cover` 中填写插件包内的相对路径，例如 `cover.webp`，同时把图片放入 ZIP 包。支持 PNG、JPEG、WebP，单张最大 512 KiB。推荐使用 16:9 图片，将主要内容放在中间。市场会从清单读取封面，也支持索引中的 `coverUrl`，可填写来自 GitHub Raw 或 jsDelivr 的公开 HTTPS 图片地址。没有有效图片时，客户端会使用对应分类的默认图标。
 

@@ -5,15 +5,15 @@
     "section": "",
     "url": "docs/quick-start",
     "summary": "安装、导入与接入模型",
-    "text": " 本地优先的 AI 精读工作空间。阅读、批注与导出全部离线可用，AI 功能按需接入。 MoonBeam 阅读界面 下载安装 前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 安装包 Windows 10 / 11 `x64` `.exe` macOS Apple Silicon `arm64` `.dmg` / `.zip` macOS Intel `x64` `.dmg` / `.zip` Ubuntu 22.04 / 24.04 / 26.04 `amd64` `.deb` Android — 开发中 macOS 提示「已损坏」 先在「系统设置 → 隐私与安全性」点击「仍要打开」，无效时执行： xattr -cr /Applications/MoonBeam.app Ubuntu 安装与卸载 sudo apt install ./MoonBeam-*-linux-amd64.deb # 安装 sudo apt purge moonbeam # 卸载，保留个人数据 三步上手 导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search)。"
+    "text": " 本地优先的 AI 精读工作空间。阅读、批注与导出全部离线可用，AI 功能按需接入。 MoonBeam 阅读界面 下载安装 前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 / 系统要求 安装包 Windows `x64` `.exe` macOS Apple Silicon `arm64` `.dmg` / `.zip` macOS Intel `x64` `.dmg` / `.zip` Ubuntu 22.04 / 24.04 / 26.04 `amd64` `.deb` Android Android 8.0+ `.apk` macOS 提示「已损坏」 先在「系统设置 → 隐私与安全性」点击「仍要打开」，无效时执行： xattr -cr /Applications/MoonBeam.app Ubuntu 安装与卸载 sudo apt install ./MoonBeam-*-linux-amd64.deb # 安装 sudo apt purge moonbeam # 卸载，保留个人数据 Android 安装 下载 `MoonBeam-*-android.apk` 直接安装（支持 Android 8.0 及以上），除本地文件选择器导入外，也可在系统文件管理或其他应用中通过「分享」直接将文档发送到 MoonBeam。 三步上手 导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT、EPUB 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search)。"
   },
   {
     "title": "快速开始",
     "category": "01 · 开始使用",
     "section": "下载安装",
     "url": "docs/quick-start#下载安装",
-    "summary": "前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 安装包 Windows 10 / 11 `x64` `.exe` macO",
-    "text": "前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 安装包 Windows 10 / 11 `x64` `.exe` macOS Apple Silicon `arm64` `.dmg` / `.zip` macOS Intel `x64` `.dmg` / `.zip` Ubuntu 22.04 / 24.04 / 26.04 `amd64` `.deb` Android — 开发中"
+    "summary": "前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 / 系统要求 安装包 Windows `x64` `.exe` macOS",
+    "text": "前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 / 系统要求 安装包 Windows `x64` `.exe` macOS Apple Silicon `arm64` `.dmg` / `.zip` macOS Intel `x64` `.dmg` / `.zip` Ubuntu 22.04 / 24.04 / 26.04 `amd64` `.deb` Android Android 8.0+ `.apk`"
   },
   {
     "title": "快速开始",
@@ -34,18 +34,26 @@
   {
     "title": "快速开始",
     "category": "01 · 开始使用",
+    "section": "Android 安装",
+    "url": "docs/quick-start#android-安装",
+    "summary": "下载 `MoonBeam-*-android.apk` 直接安装（支持 Android 8.0 及以上），除本地文件选择器导入外，也可在系统文件管理或其他应用中通过「分享」直接将文档发送到 MoonBeam。",
+    "text": "下载 `MoonBeam-*-android.apk` 直接安装（支持 Android 8.0 及以上），除本地文件选择器导入外，也可在系统文件管理或其他应用中通过「分享」直接将文档发送到 MoonBeam。"
+  },
+  {
+    "title": "快速开始",
+    "category": "01 · 开始使用",
     "section": "三步上手",
     "url": "docs/quick-start#三步上手",
-    "summary": "导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key",
-    "text": "导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search)。"
+    "summary": "导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT、EPUB 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 AP",
+    "text": "导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT、EPUB 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search)。"
   },
   {
     "title": "书架与阅读",
     "category": "02 · 核心功能",
     "section": "",
     "url": "docs/reading",
-    "summary": "书架、四种格式、查找与阅读日历",
-    "text": " MoonBeam 书架 书架 继续阅读 一键回到上次位置与进度 封面与收藏 自定义封面，星标常读资料 筛选排序 按格式、收藏、标题与时间筛选 干净删除 同步清理副本、图片与截图 导入即归档 文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔记与对话。 支持格式 格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成目录 纯文本 `.txt` 自动识别 UTF-8、UTF-16、GBK 等编码 PDF 阅读 **视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮 **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑 长文档 Markdown、DOCX、TXT 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。 文档内查找 按 Ctrl+F 查找全文，高亮全部匹配并显示计数，支持上下跳转，Esc 关闭。 目录与阅读日历 **目录树**：按标题层级折叠展开 **AI 脉络**：一键生成全文导读，超长文档分段汇总 **阅读日历**：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停 阅读日历"
+    "summary": "书架、五种格式、查找与阅读日历",
+    "text": " MoonBeam 书架 书架 继续阅读 一键回到上次位置与进度 封面与收藏 自定义封面，星标常读资料 筛选排序 按格式、收藏、标题与时间筛选 干净删除 同步清理副本、图片与截图 导入即归档 文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔记与对话。 支持格式 格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成目录 纯文本 `.txt` 自动识别 UTF-8、UTF-16、GBK/GB18030、Big5、Shift_JIS 等编码 EPUB `.epub` 自动提取封面、内嵌插图与多级 Nav/NCX 目录 PDF 阅读 **视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮（锚定光标/视口位置不跳跃） **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑 长文档 Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。 文档内查找 按 Ctrl+F 查找全文，高亮全部匹配并显示计数，支持上下跳转，Esc 关闭。 目录与阅读日历 **目录树**：按标题层级折叠展开 **AI 脉络**：一键生成全文导读，超长文档分段汇总 **阅读日历**：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停 阅读日历"
   },
   {
     "title": "书架与阅读",
@@ -61,23 +69,23 @@
     "section": "支持格式",
     "url": "docs/reading#支持格式",
     "summary": "格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成",
-    "text": "格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成目录 纯文本 `.txt` 自动识别 UTF-8、UTF-16、GBK 等编码"
+    "text": "格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成目录 纯文本 `.txt` 自动识别 UTF-8、UTF-16、GBK/GB18030、Big5、Shift_JIS 等编码 EPUB `.epub` 自动提取封面、内嵌插图与多级 Nav/NCX 目录"
   },
   {
     "title": "书架与阅读",
     "category": "02 · 核心功能",
     "section": "PDF 阅读",
     "url": "docs/reading#pdf-阅读",
-    "summary": "**视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮 **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑",
-    "text": "**视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮 **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑"
+    "summary": "**视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮（锚定光标/视口位置不跳跃） **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑",
+    "text": "**视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮（锚定光标/视口位置不跳跃） **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑"
   },
   {
     "title": "书架与阅读",
     "category": "02 · 核心功能",
     "section": "长文档",
     "url": "docs/reading#长文档",
-    "summary": "Markdown、DOCX、TXT 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。",
-    "text": "Markdown、DOCX、TXT 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。"
+    "summary": "Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。",
+    "text": "Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。"
   },
   {
     "title": "书架与阅读",
@@ -413,7 +421,7 @@
     "section": "",
     "url": "docs/plugins",
     "summary": "Manifest、权限、API 与发布流程",
-    "text": " 插件由 `manifest.json`、`main.js` 与可选的样式和封面组成，打包为 `.zip` 即可分发。 最小权限 只能调用已声明的能力 密钥隔离 无法读取 API Key，AI 请求由宿主代理 免跨域请求 网络请求经宿主转发 HTML 净化 插件输出的 HTML 自动过滤脚本 目录结构 my-plugin/ ├── manifest.json # 元数据与权限 ├── main.js # 入口脚本 ├── styles.css # 可选样式 └── cover.webp # 可选封面 manifest.json { \"id\": \"my-vocab-helper\", \"name\": \"生词速查\", \"version\": \"1.0.0\", \"description\": \"划词生成释义与例句卡片\", \"author\": \"your-github-id\", \"minAppVersion\": \"1.0.4\", \"categories\": [\"functionality\", \"productivity\"], \"platforms\": [\"windows\", \"macos\", \"linux\"], \"cover\": \"cover.webp\", \"main\": \"main.js\", \"styles\": \"styles.css\", \"permissions\": [\"ui:popover\", \"ui:styles\", \"ai:chat\"] } 字段 必填 说明 `id` 是 唯一标识，2–63 位小写字母、数字、`.` `_` `-` `name` 是 显示名称 `version` 是 语义化版本 `description` 是 简短描述 `author` 是 作者或 GitHub 用户名 `permissions` 是 权限数组 `minAppVersion` 否 最低兼容版本 `categories` 否 用途分类数组 `platforms` 否 已适配的平台数组 `cover` 否 插件包内封面图片相对路径 `isDesktopOnly` 否 旧版桌面兼容性标记。新插件使用 `platforms` `main` 否 入口路径，默认 `main.js` `styles` 否 样式文件路径 `homepage` 否 主页或仓库地址 市场分类与封面 插件市场可以组合筛选用途和平台。在 `manifest.json` 中使用 `categories` 和 `platforms` 声明，两个字段均可多选。 用途 标识 示例 功能拓展 `functionality` 增加阅读、标注或导出功能 外观样式 `appearance` 修改主题、配色或排版 休闲娱乐 `entertainment` 小游戏、阅读间隙放松 效率提升 `productivity` 提供快捷操作、批处理或自动化 平台 标识 Windows `windows` macOS `macos` Linux `linux` Android（开发中） `android` 按插件的实际兼容范围填写平台。`android` 已预留为分类，客户端功能仍在开发中。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。 在 `cover` 中填写插件包内的相对路径，例如 `cover.webp`，同时把图片放入 ZIP 包。支持 PNG、JPEG、WebP，单张最大 512 KiB。推荐使用 16:9 图片，将主要内容放在中间。市场会从清单读取封面，也支持索引中的 `coverUrl`，可填写来自 GitHub Raw 或 jsDelivr 的公开 HTTPS 图片地址。没有有效图片时，客户端会使用对应分类的默认图标。 权限 权限 能力 `ui:popover` 划词与框选浮窗按钮 `ui:panel` 右侧栏或设置面板 `ui:styles` 注入 `styles.css` `ui:commands` 注册命令 `markdown:transform` Markdown 预处理、代码块渲染、HTML 后处理 `notes:export` 自定义笔记导出格式 `network:fetch` 宿主代理网络请求 `ai:chat` 宿主代理模型补全 API `main.js` 导出 `onload(ctx)` 与可选的 `onunload()`。 扩展点 方法 权限 参数 `ctx.registerPopoverAction(def)` `ui:popover` `id` `label` `badge` `when` `onTrigger` `ctx.registerPanel(def)` `ui:panel` `id` `title` `placement` `render` `ctx.registerMarkdownPreprocessor(fn)` `markdown:transform` `(markdown) => string` `ctx.registerCodeBlockRenderer(def)` `markdown:transform` `lang` `render` `ctx.registerHtmlPostprocessor(fn)` `markdown:transform` `(html) => string` `ctx.registerNoteExporter(def)` `notes:export` `id` `label` `extension` `format` `ctx.registerCommand(def)` `ui:commands` `id` `title` `run` `onTrigger(input)` 接收 `{ kind, quote, docId, docTitle, surroundingText }`，返回字符串或 `{ title, markdown }`。`render(container, host)` 中的 `host` 提供 `getActiveDoc()`、`getNotes()`、`showToast(msg)`。 宿主能力 方法 权限 返回 `ctx.storage.get()` / `ctx.storage.set(data)` — 插件私有配置 `ctx.http.fetch(url, init)` `network:fetch` `{ ok, status, body, error }` `ctx.ai.complete(prompt, options)` `ai:chat` `{ ok, text, error }` `ctx.ui.showToast(msg)` — 轻提示 `ctx.utils.escapeHtml(text)` — 转义后的字符串 `ctx.ai.complete` 的 `options` 支持 `systemPrompt` 与 `useFastModel`。 主题变量 **背景**：`--bg-app` `--bg-paper` `--bg-elevated` `--bg-muted` `--bg-hover` **文字**：`--text-primary` `--text-secondary` `--text-muted` **强调与边框**：`--accent` `--accent-soft` `--accent-ring` `--accent-text` `--border-subtle` `--border-strong` `--danger` 示例 module.exports = { onload(ctx) { ctx.registerPopoverAction({ id: 'lookup', label: '速查', badge: '查', when: (input) => input.kind === 'text' && input.quote.length <= 80, async onTrigger(input) { const res = await ctx.ai.complete( `请给出「${input.quote}」的中文释义、常见搭配及 1 个双语例句。`, { useFastModel: true } ) return res.ok ? { title: '生词卡片', markdown: res.text || '' } : { title: '查询失败', markdown: res.error || '请检查模型设置' } } }) } } 完整示例见 [reading-companion-plugin](https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin)。 为插件添加设置界面 在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示设置图标。点击图标即可在独立弹窗中修改插件参数。 在 `manifest.json` 的 `permissions` 中加入 `ui:panel`。下面的生词速查示例仍需要 `ui:popover` 和 `ai:chat`。 在 `onload(ctx)` 中调用 `ctx.registerPanel()`，将 `placement` 设为 `settings`。在 `render(container, host)` 中把表单控件插入 `container`。 用 `ctx.storage.get()` 读取当前插件的配置，用 `ctx.storage.set(data)` 保存整份配置。修改单个字段时，合并原配置，以保留其他字段。 下面的 `main.js` 为生词速查插件增加「使用快速模型」选项。首次使用时默认开启，保存后下一次速查会使用新的设置。 module.exports = { async onload(ctx) { let config = await ctx.storage.get() ctx.registerPanel({ id: 'lookup-settings', title: '速查设置', placement: 'settings', render(container, host) { const checkbox = document.createElement('input') checkbox.type = 'checkbox' checkbox.checked = config.useFastModel !== false const label = document.createElement('label') label.append(checkbox, ' 使用快速模型') const save = document.createElement('button') save.type = 'button' save.className = 'btn-secondary btn-sm' save.textContent = '保存插件设置' const saveConfig = async () => { save.disabled = true checkbox.disabled = true const nextConfig = { ...config, useFastModel: checkbox.checked } try { await ctx.storage.set(nextConfig) config = nextConfig host.showToast('已保存插件设置') } catch { host.showToast('保存失败，请重试') } finally { save.disabled = false checkbox.disabled = false } } save.addEventListener('click', saveConfig) container.append(label, ' ', save) return () => save.removeEventListener('click', saveConfig) } }) ctx.registerPopoverAction({ id: 'lookup', label: '速查', when: (input) => input.kind === 'text' && input.quote.length <= 80, async onTrigger(input) { const result = await ctx.ai.complete( `请解释「${input.quote}」，并给出一条例句。`, { useFastModel: config.useFastModel !== false } ) return result.ok ? result.text || '' : result.error || '请检查模型设置' } }) } } `render` 可以返回清理函数。设置弹窗关闭时，宿主会调用它，便于移除监听器或取消定时器。 安装并启用插件后，打开它的「设置」，取消勾选「使用快速模型」并保存。重启 MoonBeam 后再次打开同一面板，确认选项仍为关闭。也可以参考已接入设置面板的 [月光伴读增强示例](https://github.com/yelle233/MoonBeam/tree/dev/examples/reading-companion-plugin)。 安装调试 打包 将 `manifest.json`、`main.js` 和使用的样式、封面一起压缩为 `.zip` 安装 「设置 → 插件」中点击文件夹图标「本地安装 ZIP 插件」，选择压缩包 启用 打开插件开关；如有设置面板，可点击条目上的设置图标 发布到插件市场 索引仓库：[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)，无需向主仓库提交代码。 社区插件可能存在稳定性或安全风险。即使经过官方审核，MoonBeam 也无法保证插件始终稳定运行或完全安全。安装前请查看来源和权限。 发布仓库 推送到公开 GitHub 仓库，推荐在 Releases 附带 `.zip` 直装自测 在「社区插件市场」点击 GitHub 图标，输入 `owner/repo` 后点击「仓库安装」 提交收录 点击 **提交插件**，填写仓库地址 自动上架 校验通过后自动发起 PR，合并后每 6 小时同步版本与下载地址"
+    "text": " 插件由 `manifest.json`、`main.js` 与可选的样式和封面组成，打包为 `.zip` 即可分发。 最小权限 只能调用已声明的能力 密钥隔离 无法读取 API Key，AI 请求由宿主代理 免跨域请求 网络请求经宿主转发 HTML 净化 插件输出的 HTML 自动过滤脚本 目录结构 my-plugin/ ├── manifest.json # 元数据与权限 ├── main.js # 入口脚本 ├── styles.css # 可选样式 └── cover.webp # 可选封面 manifest.json { \"id\": \"my-vocab-helper\", \"name\": \"生词速查\", \"version\": \"1.0.0\", \"description\": \"划词生成释义与例句卡片\", \"author\": \"your-github-id\", \"minAppVersion\": \"1.0.4\", \"categories\": [\"functionality\", \"productivity\"], \"platforms\": [\"windows\", \"macos\", \"linux\"], \"cover\": \"cover.webp\", \"main\": \"main.js\", \"styles\": \"styles.css\", \"permissions\": [\"ui:popover\", \"ui:styles\", \"ai:chat\"] } 字段 必填 说明 `id` 是 唯一标识，2–63 位小写字母、数字、`.` `_` `-` `name` 是 显示名称 `version` 是 语义化版本 `description` 是 简短描述 `author` 是 作者或 GitHub 用户名 `permissions` 是 权限数组 `minAppVersion` 否 最低兼容版本 `categories` 否 用途分类数组 `platforms` 否 已适配的平台数组 `cover` 否 插件包内封面图片相对路径 `isDesktopOnly` 否 旧版桌面兼容性标记。新插件使用 `platforms` `main` 否 入口路径，默认 `main.js` `styles` 否 样式文件路径 `homepage` 否 主页或仓库地址 市场分类与封面 插件市场可以组合筛选用途和平台。在 `manifest.json` 中使用 `categories` 和 `platforms` 声明，两个字段均可多选。 用途 标识 示例 功能拓展 `functionality` 增加阅读、标注或导出功能 外观样式 `appearance` 修改主题、配色或排版 休闲娱乐 `entertainment` 小游戏、阅读间隙放松 效率提升 `productivity` 提供快捷操作、批处理或自动化 平台 标识 Windows `windows` macOS `macos` Linux `linux` Android `android` 按插件的实际兼容范围填写平台，支持桌面端与 Android 客户端。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。 在 `cover` 中填写插件包内的相对路径，例如 `cover.webp`，同时把图片放入 ZIP 包。支持 PNG、JPEG、WebP，单张最大 512 KiB。推荐使用 16:9 图片，将主要内容放在中间。市场会从清单读取封面，也支持索引中的 `coverUrl`，可填写来自 GitHub Raw 或 jsDelivr 的公开 HTTPS 图片地址。没有有效图片时，客户端会使用对应分类的默认图标。 权限 权限 能力 `ui:popover` 划词与框选浮窗按钮 `ui:panel` 右侧栏或设置面板 `ui:styles` 注入 `styles.css` `ui:commands` 注册命令 `markdown:transform` Markdown 预处理、代码块渲染、HTML 后处理 `notes:export` 自定义笔记导出格式 `network:fetch` 宿主代理网络请求 `ai:chat` 宿主代理模型补全 API `main.js` 导出 `onload(ctx)` 与可选的 `onunload()`。 扩展点 方法 权限 参数 `ctx.registerPopoverAction(def)` `ui:popover` `id` `label` `badge` `when` `onTrigger` `ctx.registerPanel(def)` `ui:panel` `id` `title` `placement` `render` `ctx.registerMarkdownPreprocessor(fn)` `markdown:transform` `(markdown) => string` `ctx.registerCodeBlockRenderer(def)` `markdown:transform` `lang` `render` `ctx.registerHtmlPostprocessor(fn)` `markdown:transform` `(html) => string` `ctx.registerNoteExporter(def)` `notes:export` `id` `label` `extension` `format` `ctx.registerCommand(def)` `ui:commands` `id` `title` `run` `onTrigger(input)` 接收 `{ kind, quote, docId, docTitle, surroundingText }`，返回字符串或 `{ title, markdown }`。`render(container, host)` 中的 `host` 提供 `getActiveDoc()`、`getNotes()`、`showToast(msg)`。 宿主能力 方法 权限 返回 `ctx.storage.get()` / `ctx.storage.set(data)` — 插件私有配置 `ctx.http.fetch(url, init)` `network:fetch` `{ ok, status, body, error }` `ctx.ai.complete(prompt, options)` `ai:chat` `{ ok, text, error }` `ctx.ui.showToast(msg)` — 轻提示 `ctx.utils.escapeHtml(text)` — 转义后的字符串 `ctx.ai.complete` 的 `options` 支持 `systemPrompt` 与 `useFastModel`。 主题变量 **背景**：`--bg-app` `--bg-paper` `--bg-elevated` `--bg-muted` `--bg-hover` **文字**：`--text-primary` `--text-secondary` `--text-muted` **强调与边框**：`--accent` `--accent-soft` `--accent-ring` `--accent-text` `--border-subtle` `--border-strong` `--danger` 示例 module.exports = { onload(ctx) { ctx.registerPopoverAction({ id: 'lookup', label: '速查', badge: '查', when: (input) => input.kind === 'text' && input.quote.length <= 80, async onTrigger(input) { const res = await ctx.ai.complete( `请给出「${input.quote}」的中文释义、常见搭配及 1 个双语例句。`, { useFastModel: true } ) return res.ok ? { title: '生词卡片', markdown: res.text || '' } : { title: '查询失败', markdown: res.error || '请检查模型设置' } } }) } } 完整示例见 [reading-companion-plugin](https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin)。 为插件添加设置界面 在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示设置图标。点击图标即可在独立弹窗中修改插件参数。 在 `manifest.json` 的 `permissions` 中加入 `ui:panel`。下面的生词速查示例仍需要 `ui:popover` 和 `ai:chat`。 在 `onload(ctx)` 中调用 `ctx.registerPanel()`，将 `placement` 设为 `settings`。在 `render(container, host)` 中把表单控件插入 `container`。 用 `ctx.storage.get()` 读取当前插件的配置，用 `ctx.storage.set(data)` 保存整份配置。修改单个字段时，合并原配置，以保留其他字段。 下面的 `main.js` 为生词速查插件增加「使用快速模型」选项。首次使用时默认开启，保存后下一次速查会使用新的设置。 module.exports = { async onload(ctx) { let config = await ctx.storage.get() ctx.registerPanel({ id: 'lookup-settings', title: '速查设置', placement: 'settings', render(container, host) { const checkbox = document.createElement('input') checkbox.type = 'checkbox' checkbox.checked = config.useFastModel !== false const label = document.createElement('label') label.append(checkbox, ' 使用快速模型') const save = document.createElement('button') save.type = 'button' save.className = 'btn-secondary btn-sm' save.textContent = '保存插件设置' const saveConfig = async () => { save.disabled = true checkbox.disabled = true const nextConfig = { ...config, useFastModel: checkbox.checked } try { await ctx.storage.set(nextConfig) config = nextConfig host.showToast('已保存插件设置') } catch { host.showToast('保存失败，请重试') } finally { save.disabled = false checkbox.disabled = false } } save.addEventListener('click', saveConfig) container.append(label, ' ', save) return () => save.removeEventListener('click', saveConfig) } }) ctx.registerPopoverAction({ id: 'lookup', label: '速查', when: (input) => input.kind === 'text' && input.quote.length <= 80, async onTrigger(input) { const result = await ctx.ai.complete( `请解释「${input.quote}」，并给出一条例句。`, { useFastModel: config.useFastModel !== false } ) return result.ok ? result.text || '' : result.error || '请检查模型设置' } }) } } `render` 可以返回清理函数。设置弹窗关闭时，宿主会调用它，便于移除监听器或取消定时器。 安装并启用插件后，打开它的「设置」，取消勾选「使用快速模型」并保存。重启 MoonBeam 后再次打开同一面板，确认选项仍为关闭。也可以参考已接入设置面板的 [月光伴读增强示例](https://github.com/yelle233/MoonBeam/tree/dev/examples/reading-companion-plugin)。 安装调试 打包 将 `manifest.json`、`main.js` 和使用的样式、封面一起压缩为 `.zip` 安装 「设置 → 插件」中点击文件夹图标「本地安装 ZIP 插件」，选择压缩包 启用 打开插件开关；如有设置面板，可点击条目上的设置图标 发布到插件市场 索引仓库：[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)，无需向主仓库提交代码。 社区插件可能存在稳定性或安全风险。即使经过官方审核，MoonBeam 也无法保证插件始终稳定运行或完全安全。安装前请查看来源和权限。 发布仓库 推送到公开 GitHub 仓库，推荐在 Releases 附带 `.zip` 直装自测 在「社区插件市场」点击 GitHub 图标，输入 `owner/repo` 后点击「仓库安装」 提交收录 点击 **提交插件**，填写仓库地址 自动上架 校验通过后自动发起 PR，合并后每 6 小时同步版本与下载地址"
   },
   {
     "title": "插件开发",
@@ -437,7 +445,7 @@
     "section": "市场分类与封面",
     "url": "docs/plugins#市场分类与封面",
     "summary": "插件市场可以组合筛选用途和平台。在 `manifest.json` 中使用 `categories` 和 `platforms` 声明，两个字段均可多选。 用途 标识 示例 功能拓展 `functionality` 增加阅读、标注或导出功能",
-    "text": "插件市场可以组合筛选用途和平台。在 `manifest.json` 中使用 `categories` 和 `platforms` 声明，两个字段均可多选。 用途 标识 示例 功能拓展 `functionality` 增加阅读、标注或导出功能 外观样式 `appearance` 修改主题、配色或排版 休闲娱乐 `entertainment` 小游戏、阅读间隙放松 效率提升 `productivity` 提供快捷操作、批处理或自动化 平台 标识 Windows `windows` macOS `macos` Linux `linux` Android（开发中） `android` 按插件的实际兼容范围填写平台。`android` 已预留为分类，客户端功能仍在开发中。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。 在 `cover` 中填写插件包内的相对路径，例如 `cover.webp`，同时把图片放入 ZIP 包。支持 PNG、JPEG、WebP，单张最大 512 KiB。推荐使用 16:9 图片，将主要内容放在中间。市场会从清单读取封面，也支持索引中的 `coverUrl`，可填写来自 GitHub Raw 或 jsDelivr 的公开 HTTPS 图片地址。没有有效图片时，客户端会使用对应分类的默认图标。"
+    "text": "插件市场可以组合筛选用途和平台。在 `manifest.json` 中使用 `categories` 和 `platforms` 声明，两个字段均可多选。 用途 标识 示例 功能拓展 `functionality` 增加阅读、标注或导出功能 外观样式 `appearance` 修改主题、配色或排版 休闲娱乐 `entertainment` 小游戏、阅读间隙放松 效率提升 `productivity` 提供快捷操作、批处理或自动化 平台 标识 Windows `windows` macOS `macos` Linux `linux` Android `android` 按插件的实际兼容范围填写平台，支持桌面端与 Android 客户端。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。 在 `cover` 中填写插件包内的相对路径，例如 `cover.webp`，同时把图片放入 ZIP 包。支持 PNG、JPEG、WebP，单张最大 512 KiB。推荐使用 16:9 图片，将主要内容放在中间。市场会从清单读取封面，也支持索引中的 `coverUrl`，可填写来自 GitHub Raw 或 jsDelivr 的公开 HTTPS 图片地址。没有有效图片时，客户端会使用对应分类的默认图标。"
   },
   {
     "title": "插件开发",
@@ -517,39 +525,39 @@
     "section": "",
     "url": "docs/development",
     "summary": "技术栈、构建命令与贡献流程",
-    "text": "技术栈 层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 25 前端 React 19 · TypeScript · Vite 6 渲染 pdfjs-dist · marked · KaTeX · Mermaid · mammoth 数据 node:sqlite · FTS5 · safeStorage 本地开发 需要 Node.js 22+。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm ci npm run dev 测试与打包 npm run typecheck # 类型检查 npm test # 冒烟与回归测试 npm run build # 生产构建 npm run build:win # Windows x64 .exe npm run build:mac:apple # macOS arm64 .dmg / .zip npm run build:mac:intel # macOS x64 .dmg / .zip npm run build:linux # Ubuntu amd64 .deb 目录结构 MoonBeam/ ├── src/ │ ├── main/ # 主进程：数据库、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 共享类型与预设 │ └── renderer/ # React 界面与阅读引擎 ├── examples/ # 官方示例插件 ├── tests/ # 自动化测试 └── .github/ # CI 与发布流水线 参与贡献 反馈 在 [Issues](https://github.com/yelle233/MoonBeam/issues) 提交问题或建议 开发 Fork 后基于 `dev` 分支新建特性分支 自测 通过 `npm run typecheck` 与 `npm test` 提交 PR CI 自动完成四平台构建验证"
+    "text": "技术栈 层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 26 移动 Kotlin · Android WebView · Gradle（Android 8.0+） 前端 React 19 · TypeScript · Vite 6 渲染 pdfjs-dist · marked · KaTeX · Mermaid · mammoth 数据 node:sqlite / Android SQLite · FTS5 · safeStorage 本地开发 需要 Node.js 22+（构建 Android 另需 JDK 17 与 Android SDK）。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm ci npm run dev 测试与打包 npm run typecheck # 桌面与移动端类型检查 npm test # 冒烟与回归测试 npm run build # 桌面生产构建 npm run build:win # Windows x64 .exe npm run build:mac:apple # macOS arm64 .dmg / .zip npm run build:mac:intel # macOS x64 .dmg / .zip npm run build:linux # Ubuntu amd64 .deb npm run build:android # Android .apk 目录结构 MoonBeam/ ├── src/ │ ├── main/ # 桌面主进程：数据库、EPUB 解析、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 桌面与移动共享类型与预设 │ ├── renderer/ # 桌面 React 界面与阅读引擎 │ └── mobile/ # Android 移动端 React 界面与原生桥接 ├── android/ # Kotlin 原生壳、SQLite 存储与 Gradle 工程 ├── examples/ # 官方示例插件 ├── tests/ # 自动化测试 └── .github/ # 五端 CI 与发布流水线 参与贡献 反馈 在 [Issues](https://github.com/yelle233/MoonBeam/issues) 提交问题或建议 开发 Fork 后基于 `dev` 分支新建特性分支 自测 通过 `npm run typecheck` 与 `npm test` 提交 PR CI 自动完成五端构建验证"
   },
   {
     "title": "源码构建",
     "category": "10 · 开发",
     "section": "技术栈",
     "url": "docs/development#技术栈",
-    "summary": "层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 25 前端 React 19 · TypeScript · Vite 6 渲染 pdfjs-dist · marked · ",
-    "text": "层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 25 前端 React 19 · TypeScript · Vite 6 渲染 pdfjs-dist · marked · KaTeX · Mermaid · mammoth 数据 node:sqlite · FTS5 · safeStorage"
+    "summary": "层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 26 移动 Kotlin · Android WebView · Gradle（Android 8.0+） 前端 React",
+    "text": "层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 26 移动 Kotlin · Android WebView · Gradle（Android 8.0+） 前端 React 19 · TypeScript · Vite 6 渲染 pdfjs-dist · marked · KaTeX · Mermaid · mammoth 数据 node:sqlite / Android SQLite · FTS5 · safeStorage"
   },
   {
     "title": "源码构建",
     "category": "10 · 开发",
     "section": "本地开发",
     "url": "docs/development#本地开发",
-    "summary": "需要 Node.js 22+。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm ci npm run dev",
-    "text": "需要 Node.js 22+。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm ci npm run dev"
+    "summary": "需要 Node.js 22+（构建 Android 另需 JDK 17 与 Android SDK）。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm c",
+    "text": "需要 Node.js 22+（构建 Android 另需 JDK 17 与 Android SDK）。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm ci npm run dev"
   },
   {
     "title": "源码构建",
     "category": "10 · 开发",
     "section": "测试与打包",
     "url": "docs/development#测试与打包",
-    "summary": "npm run typecheck # 类型检查 npm test # 冒烟与回归测试 npm run build # 生产构建 npm run build:win # Windows x64 .exe npm run build:mac:",
-    "text": "npm run typecheck # 类型检查 npm test # 冒烟与回归测试 npm run build # 生产构建 npm run build:win # Windows x64 .exe npm run build:mac:apple # macOS arm64 .dmg / .zip npm run build:mac:intel # macOS x64 .dmg / .zip npm run build:linux # Ubuntu amd64 .deb"
+    "summary": "npm run typecheck # 桌面与移动端类型检查 npm test # 冒烟与回归测试 npm run build # 桌面生产构建 npm run build:win # Windows x64 .exe npm run bu",
+    "text": "npm run typecheck # 桌面与移动端类型检查 npm test # 冒烟与回归测试 npm run build # 桌面生产构建 npm run build:win # Windows x64 .exe npm run build:mac:apple # macOS arm64 .dmg / .zip npm run build:mac:intel # macOS x64 .dmg / .zip npm run build:linux # Ubuntu amd64 .deb npm run build:android # Android .apk"
   },
   {
     "title": "源码构建",
     "category": "10 · 开发",
     "section": "目录结构",
     "url": "docs/development#目录结构",
-    "summary": "MoonBeam/ ├── src/ │ ├── main/ # 主进程：数据库、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 共享类型与预设 │ └── r",
-    "text": "MoonBeam/ ├── src/ │ ├── main/ # 主进程：数据库、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 共享类型与预设 │ └── renderer/ # React 界面与阅读引擎 ├── examples/ # 官方示例插件 ├── tests/ # 自动化测试 └── .github/ # CI 与发布流水线"
+    "summary": "MoonBeam/ ├── src/ │ ├── main/ # 桌面主进程：数据库、EPUB 解析、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 桌面与移动",
+    "text": "MoonBeam/ ├── src/ │ ├── main/ # 桌面主进程：数据库、EPUB 解析、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 桌面与移动共享类型与预设 │ ├── renderer/ # 桌面 React 界面与阅读引擎 │ └── mobile/ # Android 移动端 React 界面与原生桥接 ├── android/ # Kotlin 原生壳、SQLite 存储与 Gradle 工程 ├── examples/ # 官方示例插件 ├── tests/ # 自动化测试 └── .github/ # 五端 CI 与发布流水线"
   },
   {
     "title": "源码构建",
@@ -557,6 +565,6 @@
     "section": "参与贡献",
     "url": "docs/development#参与贡献",
     "summary": "反馈 在 [Issues](https://github.com/yelle233/MoonBeam/issues) 提交问题或建议 开发 Fork 后基于 `dev` 分支新建特性分支 自测 通过 `npm run typecheck` ",
-    "text": "反馈 在 [Issues](https://github.com/yelle233/MoonBeam/issues) 提交问题或建议 开发 Fork 后基于 `dev` 分支新建特性分支 自测 通过 `npm run typecheck` 与 `npm test` 提交 PR CI 自动完成四平台构建验证"
+    "text": "反馈 在 [Issues](https://github.com/yelle233/MoonBeam/issues) 提交问题或建议 开发 Fork 后基于 `dev` 分支新建特性分支 自测 通过 `npm run typecheck` 与 `npm test` 提交 PR CI 自动完成五端构建验证"
   }
 ]

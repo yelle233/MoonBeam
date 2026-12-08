@@ -8,7 +8,7 @@
     <title>源码构建 — MoonBeam 月光使用文档</title>
     <link rel="canonical" href="https://moonbeamapp.app/docs/development" />
     <link rel="icon" type="image/png" href="../assets/icon.png" />
-    <link rel="stylesheet" href="../assets/site.css?v=20261208a" />
+    <link rel="stylesheet" href="../assets/site.css?v=20261208b" />
   </head>
   <body>
     <header class="topbar">
@@ -121,34 +121,37 @@
           </div>
           <h1>源码构建</h1>
 <h2 id="技术栈">技术栈<a class="heading-anchor" href="#技术栈" aria-label="锚点链接">#</a></h2>
-<div class="table-wrap"><table><thead><tr><th>层级</th><th>选型</th></tr></thead><tbody><tr><td>桌面</td><td>Electron 35 · electron-vite 3 · electron-builder 25</td></tr><tr><td>前端</td><td>React 19 · TypeScript · Vite 6</td></tr><tr><td>渲染</td><td>pdfjs-dist · marked · KaTeX · Mermaid · mammoth</td></tr><tr><td>数据</td><td>node:sqlite · FTS5 · safeStorage</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>层级</th><th>选型</th></tr></thead><tbody><tr><td>桌面</td><td>Electron 35 · electron-vite 3 · electron-builder 26</td></tr><tr><td>移动</td><td>Kotlin · Android WebView · Gradle（Android 8.0+）</td></tr><tr><td>前端</td><td>React 19 · TypeScript · Vite 6</td></tr><tr><td>渲染</td><td>pdfjs-dist · marked · KaTeX · Mermaid · mammoth</td></tr><tr><td>数据</td><td>node:sqlite / Android SQLite · FTS5 · safeStorage</td></tr></tbody></table></div>
 <h2 id="本地开发">本地开发<a class="heading-anchor" href="#本地开发" aria-label="锚点链接">#</a></h2>
-<p>需要 Node.js 22+。</p>
+<p>需要 Node.js 22+（构建 Android 另需 JDK 17 与 Android SDK）。</p>
 <div class="code-block"><div class="code-header"><span>bash</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>git clone https://github.com/yelle233/MoonBeam.git
 cd MoonBeam
 npm ci
 npm run dev</code></pre></div>
 <h2 id="测试与打包">测试与打包<a class="heading-anchor" href="#测试与打包" aria-label="锚点链接">#</a></h2>
-<div class="code-block"><div class="code-header"><span>bash</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>npm run typecheck         # 类型检查
+<div class="code-block"><div class="code-header"><span>bash</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>npm run typecheck         # 桌面与移动端类型检查
 npm test                  # 冒烟与回归测试
-npm run build             # 生产构建
+npm run build             # 桌面生产构建
 
 npm run build:win         # Windows x64 .exe
 npm run build:mac:apple   # macOS arm64 .dmg / .zip
 npm run build:mac:intel   # macOS x64 .dmg / .zip
-npm run build:linux       # Ubuntu amd64 .deb</code></pre></div>
+npm run build:linux       # Ubuntu amd64 .deb
+npm run build:android     # Android .apk</code></pre></div>
 <h2 id="目录结构">目录结构<a class="heading-anchor" href="#目录结构" aria-label="锚点链接">#</a></h2>
 <div class="code-block"><div class="code-header"><span>text</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>MoonBeam/
 ├── src/
-│   ├── main/        # 主进程：数据库、AI 网关、搜索、插件、设置
+│   ├── main/        # 桌面主进程：数据库、EPUB 解析、AI 网关、搜索、插件、设置
 │   ├── preload/     # window.api 安全桥接
-│   ├── shared/      # 共享类型与预设
-│   └── renderer/    # React 界面与阅读引擎
+│   ├── shared/      # 桌面与移动共享类型与预设
+│   ├── renderer/    # 桌面 React 界面与阅读引擎
+│   └── mobile/      # Android 移动端 React 界面与原生桥接
+├── android/         # Kotlin 原生壳、SQLite 存储与 Gradle 工程
 ├── examples/        # 官方示例插件
 ├── tests/           # 自动化测试
-└── .github/         # CI 与发布流水线</code></pre></div>
+└── .github/         # 五端 CI 与发布流水线</code></pre></div>
 <h2 id="参与贡献">参与贡献<a class="heading-anchor" href="#参与贡献" aria-label="锚点链接">#</a></h2>
-<ol class="steps"><li class="step-item"><div class="step-title">反馈</div><p>在 <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">Issues</a> 提交问题或建议</p></li><li class="step-item"><div class="step-title">开发</div><p>Fork 后基于 <code>dev</code> 分支新建特性分支</p></li><li class="step-item"><div class="step-title">自测</div><p>通过 <code>npm run typecheck</code> 与 <code>npm test</code></p></li><li class="step-item"><div class="step-title">提交 PR</div><p>CI 自动完成四平台构建验证</p></li></ol>
+<ol class="steps"><li class="step-item"><div class="step-title">反馈</div><p>在 <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">Issues</a> 提交问题或建议</p></li><li class="step-item"><div class="step-title">开发</div><p>Fork 后基于 <code>dev</code> 分支新建特性分支</p></li><li class="step-item"><div class="step-title">自测</div><p>通过 <code>npm run typecheck</code> 与 <code>npm test</code></p></li><li class="step-item"><div class="step-title">提交 PR</div><p>CI 自动完成五端构建验证</p></li></ol>
           <nav class="pager" aria-label="章节翻页">
           <a class="pager-link" href="./plugins"><span class="pager-label">← 上一章</span><span class="pager-title">09 · 插件开发</span></a>
           
@@ -186,6 +189,6 @@ npm run build:linux       # Ubuntu amd64 .deb</code></pre></div>
     <div id="searchResults" class="search-results"></div>
   </div>
 </div>
-    <script src="../assets/site.js?v=20261208a"></script>
+    <script src="../assets/site.js?v=20261208b"></script>
   </body>
 </html>

@@ -8,7 +8,7 @@
     <title>插件开发 — MoonBeam 月光使用文档</title>
     <link rel="canonical" href="https://moonbeamapp.app/docs/plugins" />
     <link rel="icon" type="image/png" href="../assets/icon.png" />
-    <link rel="stylesheet" href="../assets/site.css?v=20261208a" />
+    <link rel="stylesheet" href="../assets/site.css?v=20261208b" />
   </head>
   <body>
     <header class="topbar">
@@ -147,8 +147,8 @@
 <h2 id="市场分类与封面">市场分类与封面<a class="heading-anchor" href="#市场分类与封面" aria-label="锚点链接">#</a></h2>
 <p>插件市场可以组合筛选用途和平台。在 <code>manifest.json</code> 中使用 <code>categories</code> 和 <code>platforms</code> 声明，两个字段均可多选。</p>
 <div class="table-wrap"><table><thead><tr><th>用途</th><th>标识</th><th>示例</th></tr></thead><tbody><tr><td>功能拓展</td><td><code>functionality</code></td><td>增加阅读、标注或导出功能</td></tr><tr><td>外观样式</td><td><code>appearance</code></td><td>修改主题、配色或排版</td></tr><tr><td>休闲娱乐</td><td><code>entertainment</code></td><td>小游戏、阅读间隙放松</td></tr><tr><td>效率提升</td><td><code>productivity</code></td><td>提供快捷操作、批处理或自动化</td></tr></tbody></table></div>
-<div class="table-wrap"><table><thead><tr><th>平台</th><th>标识</th></tr></thead><tbody><tr><td>Windows</td><td><code>windows</code></td></tr><tr><td>macOS</td><td><code>macos</code></td></tr><tr><td>Linux</td><td><code>linux</code></td></tr><tr><td>Android（开发中）</td><td><code>android</code></td></tr></tbody></table></div>
-<p>按插件的实际兼容范围填写平台。<code>android</code> 已预留为分类，客户端功能仍在开发中。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。</p>
+<div class="table-wrap"><table><thead><tr><th>平台</th><th>标识</th></tr></thead><tbody><tr><td>Windows</td><td><code>windows</code></td></tr><tr><td>macOS</td><td><code>macos</code></td></tr><tr><td>Linux</td><td><code>linux</code></td></tr><tr><td>Android</td><td><code>android</code></td></tr></tbody></table></div>
+<p>按插件的实际兼容范围填写平台，支持桌面端与 Android 客户端。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。</p>
 <p>在 <code>cover</code> 中填写插件包内的相对路径，例如 <code>cover.webp</code>，同时把图片放入 ZIP 包。支持 PNG、JPEG、WebP，单张最大 512 KiB。推荐使用 16:9 图片，将主要内容放在中间。市场会从清单读取封面，也支持索引中的 <code>coverUrl</code>，可填写来自 GitHub Raw 或 jsDelivr 的公开 HTTPS 图片地址。没有有效图片时，客户端会使用对应分类的默认图标。</p>
 <h2 id="权限">权限<a class="heading-anchor" href="#权限" aria-label="锚点链接">#</a></h2>
 <div class="table-wrap"><table><thead><tr><th>权限</th><th>能力</th></tr></thead><tbody><tr><td><code>ui:popover</code></td><td>划词与框选浮窗按钮</td></tr><tr><td><code>ui:panel</code></td><td>右侧栏或设置面板</td></tr><tr><td><code>ui:styles</code></td><td>注入 <code>styles.css</code></td></tr><tr><td><code>ui:commands</code></td><td>注册命令</td></tr><tr><td><code>markdown:transform</code></td><td>Markdown 预处理、代码块渲染、HTML 后处理</td></tr><tr><td><code>notes:export</code></td><td>自定义笔记导出格式</td></tr><tr><td><code>network:fetch</code></td><td>宿主代理网络请求</td></tr><tr><td><code>ai:chat</code></td><td>宿主代理模型补全</td></tr></tbody></table></div>
@@ -295,6 +295,6 @@
     <div id="searchResults" class="search-results"></div>
   </div>
 </div>
-    <script src="../assets/site.js?v=20261208a"></script>
+    <script src="../assets/site.js?v=20261208b"></script>
   </body>
 </html>
