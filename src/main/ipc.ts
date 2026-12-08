@@ -22,7 +22,7 @@ import { decodeTextBytes } from '../shared/textEncoding'
 import type { LibraryDatabase } from './db'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
-import { extractAndArchiveEpub } from './epubArchive'
+import { extractAndArchiveEpub, isEpubArchiveCurrent } from './epubArchive'
 import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markdownAssets'
 import type { AppPaths } from './paths'
 import { PluginManager } from './pluginManager'
@@ -93,13 +93,18 @@ function convertEpubCoverToPng(coverBytes: Buffer): Uint8Array | null {
 
 function ensureEpubArchiveExtracted(docId: string, epubAbsPath: string, filesDir: string): void {
   const bookJsonPath = path.join(filesDir, `${docId}-assets`, 'book.json')
-  if (fs.existsSync(bookJsonPath)) return
+  if (isEpubArchiveCurrent(bookJsonPath)) return
   if (!fs.existsSync(epubAbsPath)) return
-  extractAndArchiveEpub({
-    epubBuffer: fs.readFileSync(epubAbsPath),
-    docId,
-    filesDir
-  })
+  try {
+    extractAndArchiveEpub({
+      epubBuffer: fs.readFileSync(epubAbsPath),
+      docId,
+      filesDir
+    })
+  } catch (error) {
+    // An archive from an older version stays readable when re-extraction fails.
+    if (!fs.existsSync(bookJsonPath)) throw error
+  }
 }
 
 function collectFilesRecursively(inputPaths: string[]): string[] {
@@ -247,33 +252,40 @@ export function importLocalFiles(
       fs.writeFileSync(absArchivePath, buf)
     }
 
-    let title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
-    let epubCoverBytes: Buffer | null = null
-    if (format === 'epub') {
-      const parsed = extractAndArchiveEpub({
-        epubBuffer: buf,
-        docId,
-        filesDir: paths.filesDir
+    let record: DocumentRecord
+    try {
+      let title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
+      let epubCoverBytes: Buffer | null = null
+      if (format === 'epub') {
+        const parsed = extractAndArchiveEpub({
+          epubBuffer: buf,
+          docId,
+          filesDir: paths.filesDir
+        })
+        if (parsed.title) title = parsed.title
+        epubCoverBytes = parsed.coverBytes
+      }
+      record = db.insertDocument({
+        id: docId,
+        title,
+        format,
+        filePath: relArchivePath,
+        fileHash
       })
-      if (parsed.title) title = parsed.title
-      epubCoverBytes = parsed.coverBytes
-    }
-    const record = db.insertDocument({
-      id: docId,
-      title,
-      format,
-      filePath: relArchivePath,
-      fileHash
-    })
-    if (epubCoverBytes) {
-      const coverPng = convertEpubCoverToPng(epubCoverBytes)
-      if (coverPng) {
-        try {
-          db.setDocumentCover(docId, coverPng)
-        } catch {
-          // cover extraction is best-effort
+      if (epubCoverBytes) {
+        const coverPng = convertEpubCoverToPng(epubCoverBytes)
+        if (coverPng) {
+          try {
+            db.setDocumentCover(docId, coverPng)
+          } catch {
+            // cover extraction is best-effort
+          }
         }
       }
+    } catch (err) {
+      fs.rmSync(absArchivePath, { force: true })
+      fs.rmSync(path.join(paths.filesDir, `${docId}-assets`), { recursive: true, force: true })
+      throw err
     }
     return record
   }
@@ -541,7 +553,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     db.setChatSessionArchived(sessionId, archived)
   })
   ipcMain.handle('chat:delete', (_e, sessionId: string) => {
-    tutor.abortSession(sessionId)
+    tutor.abortSession(sessionId, false)
     db.deleteChatSession(sessionId)
   })
   ipcMain.handle('chat:list', (_e, sessionId: string) => db.listChatMessages(sessionId))
@@ -695,8 +707,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   ipcMain.handle('llm:stream-abort', (_e, requestId: string) => {
-    tutor.abort(requestId)
+    const saved = tutor.abort(requestId)
     llm.abort(requestId)
+    return saved
   })
 
   ipcMain.handle('shell:open-external', async (_e, rawUrl: string) => {

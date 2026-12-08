@@ -38,20 +38,58 @@ export function findAllTextMatches(
   const query = rawQuery
   if (!query || !text) return []
 
-  const haystack = caseSensitive ? text : text.toLowerCase()
+  let haystack = caseSensitive ? text : text.toLowerCase()
   const needle = caseSensitive ? query : query.toLowerCase()
   if (!needle) return []
+
+  // Lower-casing can change the length (İ becomes two code units), so map offsets back.
+  let starts: number[] | null = null
+  let ends: number[] | null = null
+  if (haystack.length !== text.length) {
+    haystack = ''
+    starts = []
+    ends = []
+    let pos = 0
+    for (const ch of text) {
+      const lower = ch.toLowerCase()
+      for (let i = 0; i < lower.length; i++) {
+        starts.push(pos)
+        ends.push(pos + ch.length)
+      }
+      haystack += lower
+      pos += ch.length
+    }
+  }
 
   const matches: TextRangeMatch[] = []
   let cursor = 0
   while (cursor <= haystack.length - needle.length) {
     const idx = haystack.indexOf(needle, cursor)
     if (idx < 0) break
-    const end = Math.min(text.length, idx + needle.length)
-    matches.push({ start: idx, end })
+    const last = idx + needle.length
+    matches.push(starts && ends
+      ? { start: starts[idx], end: ends[last - 1] }
+      : { start: idx, end: Math.min(text.length, last) })
     cursor = idx + Math.max(1, needle.length)
   }
   return matches
+}
+
+const CJK_EDGE_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/
+
+/**
+ * Joins the text runs of a PDF page. Runs are separated by a space, except between CJK
+ * characters, where a line break is not a word boundary and a space would split phrases.
+ */
+export function joinPdfTextItems(items: readonly string[]): string {
+  let out = ''
+  for (const raw of items) {
+    const item = raw.replace(/\s+/g, ' ').trim()
+    if (!item) continue
+    if (out && !(CJK_EDGE_RE.test(out[out.length - 1]) && CJK_EDGE_RE.test(item[0]))) out += ' '
+    out += item
+  }
+  return out
 }
 
 function getVisibleTextNodes(block: Element): Array<{ node: Text; start: number; end: number }> {
@@ -244,7 +282,8 @@ export function computePdfFindRects(
     const t = cur as Text
     const content = t.data
     if (!content) continue
-    if (fullText.length > 0 && !/\s/.test(prevChar) && !/^\s/.test(content)) {
+    if (fullText.length > 0 && !/\s/.test(prevChar) && !/^\s/.test(content) &&
+        !(CJK_EDGE_RE.test(prevChar) && CJK_EDGE_RE.test(content[0]))) {
       fullText += ' '
     }
     const normalized = content.replace(/\s+/g, ' ')

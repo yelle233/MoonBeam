@@ -17,6 +17,26 @@ interface ZipEntry {
   data: Buffer
 }
 
+// Bumped whenever extraction output changes so existing books are re-extracted on next open.
+export const EPUB_ARCHIVE_VERSION = 2
+const START_TAG_RE = /<[a-zA-Z][\w:.-]*(?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*\s*\/?>/g
+
+export function isEpubArchiveCurrent(bookJsonPath: string): boolean {
+  const expected = `{"v":${EPUB_ARCHIVE_VERSION},`
+  try {
+    const fd = fs.openSync(bookJsonPath, 'r')
+    try {
+      const head = Buffer.alloc(Buffer.byteLength(expected))
+      fs.readSync(fd, head, 0, head.length, 0)
+      return head.toString('utf8') === expected
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return false
+  }
+}
+
 const MAX_ENTRY_BYTES = 25 * 1024 * 1024
 const MAX_TOTAL_BYTES = 150 * 1024 * 1024
 const MAX_ENTRIES = 4000
@@ -383,13 +403,15 @@ export function extractAndArchiveEpub(params: {
 
     // Rewrite element ids, tracking the original sanitized ids seen in this chapter
     const idsInChapter = new Set<string>()
-    content = content.replace(/\sid\s*=\s*("([^"]*)"|'([^']*)')/gi, (match, _q, d, s) => {
-      const original = d ?? s ?? ''
-      if (!original) return match
-      const sanitized = sanitizeAnchorId(original)
-      if (sanitized) idsInChapter.add(sanitized)
-      return ` id="epub-ch-${i}--${sanitized}"`
-    })
+    // Only attributes of real tags are rewritten; `id="..."` in prose or code samples is text.
+    content = content.replace(START_TAG_RE, (tag) =>
+      tag.replace(/\sid\s*=\s*("([^"]*)"|'([^']*)')/i, (match, _q, d, s) => {
+        const original = d ?? s ?? ''
+        if (!original) return match
+        const sanitized = sanitizeAnchorId(original)
+        if (sanitized) idsInChapter.add(sanitized)
+        return ` id="epub-ch-${i}--${sanitized}"`
+      }))
     chapterIdsSeen.push(idsInChapter)
 
     // Replace <svg> wrappers that only contain a single <image> with a plain <img>
@@ -638,6 +660,7 @@ export function extractAndArchiveEpub(params: {
   }
 
   const payload = {
+    v: EPUB_ARCHIVE_VERSION,
     title,
     html: finalParts.join('\n'),
     toc

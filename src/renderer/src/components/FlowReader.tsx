@@ -10,7 +10,13 @@ import type {
   ReadingPosition,
   TocItem
 } from '../../../shared/types'
-import { applyFlowHighlights, buildFlowAnchor, jumpToFlowAnchor } from '../engine/anchorUtils'
+import {
+  applyFlowHighlights,
+  buildFlowAnchor,
+  jumpToFlowAnchor,
+  resolveFlowAnchorForSections,
+  resolveFlowNotesForSections
+} from '../engine/anchorUtils'
 import {
   extractSurroundingContext,
   parseFlowDocument,
@@ -231,6 +237,8 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     expectedRange: FlowVisibleRange
   } | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
+  const selectionUpCleanupRef = useRef<(() => void) | null>(null)
+  const handleMouseUpRef = useRef<() => void>(() => undefined)
   const pendingFindGlobalIndexRef = useRef<number | null>(null)
   const pendingJumpRef = useRef<
     | { kind: 'toc'; headingId: string; secIdx: number; nonce: number }
@@ -245,10 +253,15 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     | null
   >(null)
 
+  const effectiveNotes = useMemo(
+    () => resolveFlowNotesForSections(sections, notes),
+    [sections, notes]
+  )
+
   initialScrollPosRef.current = initialScrollPos
   initialReadingPercentRef.current = initialReadingPercent
   saveScrollRef.current = saveScroll
-  notesRef.current = notes
+  notesRef.current = effectiveNotes
   sectionsRef.current = sections
   visibleRangeRef.current = visibleRange
 
@@ -389,6 +402,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     return () => {
       observer.disconnect()
       marqueeCleanupRef.current?.()
+      selectionUpCleanupRef.current?.()
       if (measureRafRef.current !== null) cancelAnimationFrame(measureRafRef.current)
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
     }
@@ -533,11 +547,11 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     const el = proseRef.current
     if (!el || loading || loadError || !html || isVirtualized) return
     clearFindHighlights(el)
-    applyFlowHighlights(el, notes)
+    applyFlowHighlights(el, effectiveNotes)
     if (findMatches.length > 0) {
       applyFindHighlights(el, findMatches, activeFindGlobalIndex)
     }
-  }, [html, notes, findMatches, activeFindGlobalIndex, loading, loadError, isVirtualized])
+  }, [html, effectiveNotes, findMatches, activeFindGlobalIndex, loading, loadError, isVirtualized])
 
   // Non-virtualized path: render Mermaid diagrams lazily and re-theme on Light/Dark switch
   useEffect(() => {
@@ -897,11 +911,11 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   useEffect(() => {
     if (!jumpTarget || jumpTarget.anchor.kind !== 'flow' || !proseRef.current) return
     const prose = proseRef.current
+    const anchor = resolveFlowAnchorForSections(sections, jumpTarget.anchor)
     if (!isVirtualized) {
-      jumpToFlowAnchor(prose, jumpTarget.anchor, jumpTarget.noteId, stageRef.current)
+      jumpToFlowAnchor(prose, anchor, jumpTarget.noteId, stageRef.current)
       return
     }
-    const anchor = jumpTarget.anchor
     const existingMark = jumpTarget.noteId
       ? prose.querySelector(`mark[data-note-id="${jumpTarget.noteId}"]`)
       : null
@@ -1195,6 +1209,23 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     })
   }
 
+  handleMouseUpRef.current = handleMouseUp
+
+  // A drag selection often ends in the page margin, so finish it wherever the button is released.
+  const handleProseMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
+    if (e.button !== 0) return
+    selectionUpCleanupRef.current?.()
+    const finishSelection = (): void => {
+      selectionUpCleanupRef.current?.()
+      handleMouseUpRef.current()
+    }
+    selectionUpCleanupRef.current = () => {
+      window.removeEventListener('mouseup', finishSelection)
+      selectionUpCleanupRef.current = null
+    }
+    window.addEventListener('mouseup', finishSelection)
+  }
+
   const handleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (captureMode || altHeld) return
     const target = e.target as HTMLElement
@@ -1278,8 +1309,8 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
 
   const notesBySection = useMemo(() => {
     const map = new Map<number, NoteRecord[]>()
-    if (!isVirtualized || sections.length === 0 || notes.length === 0) return map
-    for (const note of notes) {
+    if (!isVirtualized || sections.length === 0 || effectiveNotes.length === 0) return map
+    for (const note of effectiveNotes) {
       if (note.anchor?.kind !== 'flow') continue
       const startBlock = note.anchor.blockIndex
       const endBlock = note.anchor.endBlockIndex ?? startBlock
@@ -1296,7 +1327,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       }
     }
     return map
-  }, [isVirtualized, sections, notes])
+  }, [isVirtualized, sections, effectiveNotes])
 
   return (
     <div
@@ -1327,7 +1358,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
             ref={proseRef}
             className="prose-paper"
             style={{ fontSize: fontSize * zoom, fontFamily: readerFontFamily }}
-            onMouseUp={handleMouseUp}
+            onMouseDown={handleProseMouseDown}
             onClick={handleClick}
             onMouseMove={handleMouseMove}
             onMouseLeave={handleMouseLeave}

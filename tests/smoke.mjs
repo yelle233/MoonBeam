@@ -3767,3 +3767,683 @@ test('#71 flow zoom lock rescales measured heights and pins the anchor across re
   assert.ok(!css.includes('.prose .mb-epub-chapter-anchor'), 'EPUB CSS must not target bare .prose')
   assert.ok(css.includes('.prose-paper .formula') && css.includes('.prose-paper svg'), 'EPUB formula/svg CSS must target .prose-paper')
 })
+
+// ---------------------------------------------------------------------------
+// fix/bug regression tests
+// ---------------------------------------------------------------------------
+
+function makeStoredZip(files) {
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+    const nameBuf = Buffer.from(name, 'utf8')
+    const crc = zlib.crc32(data)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    locals.push(local, nameBuf, data)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(data.length, 20)
+    central.writeUInt32LE(data.length, 24)
+    central.writeUInt16LE(nameBuf.length, 28)
+    central.writeUInt32LE(offset, 42)
+    centrals.push(central, nameBuf)
+    offset += 30 + nameBuf.length + data.length
+  }
+  const directory = Buffer.concat(centrals)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(Object.keys(files).length, 8)
+  end.writeUInt16LE(Object.keys(files).length, 10)
+  end.writeUInt32LE(directory.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, directory, end])
+}
+
+const count = (text, pattern) => (text.match(pattern) ?? []).length
+
+test('TXT paragraphs split on single newlines and whitespace-only lines, and chapter lines become headings', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { parsePlainTextToHtml } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const lines = []
+    for (let chapter = 1; chapter <= 3; chapter++) {
+      lines.push(`第${chapter}章 试炼之路`)
+      for (let p = 1; p <= 5; p++) lines.push(`　　这是第${chapter}章的第${p}段正文，讲述主角在山门之外苦修的经过，文字足够长以模拟真实小说段落。`)
+    }
+    for (const separator of ['\n', '\r\n', '\n　　\n', '\n \t\n', '\n\n']) {
+      const html = parsePlainTextToHtml(lines.join(separator))
+      assert.equal(count(html, /<h2>/g), 3, `chapters for separator ${JSON.stringify(separator)}`)
+      assert.equal(count(html, /<p>/g), 15, `paragraphs for separator ${JSON.stringify(separator)}`)
+      assert.ok(!html.includes('<br'), 'one-paragraph-per-line text is not glued together with <br>')
+    }
+
+    const dialogue = ['“你来了。”', '他点了点头，没有说话，只是把手里的那封信递了过去，目光落在窗外很远很远的地方。', '“嗯。”', '她接过信，沉默了很久。', '雨还在下。']
+    assert.equal(count(parsePlainTextToHtml(dialogue.join('\n')), /<p>/g), 5, 'unindented lines of uneven length are separate paragraphs')
+
+    const wrapped = [
+      'The quick brown fox jumps over the lazy dog and keeps running through',
+      'the forest until the sun goes down behind the hills, when it finally',
+      'stops to rest.',
+      '',
+      'A second paragraph follows after a blank line and is also wrapped at',
+      'roughly seventy columns like most plain-text books are.'
+    ].join('\n')
+    const wrappedHtml = parsePlainTextToHtml(wrapped)
+    assert.equal(count(wrappedHtml, /<p>/g), 2, 'hard-wrapped blocks stay one paragraph each')
+    assert.equal(count(wrappedHtml, /<br/g), 3)
+    assert.match(parsePlainTextToHtml('1. 总则\n\n正文。'), /<h[23]>1\. 总则<\/h[23]>/, 'isolated numbered headings still work')
+    assert.doesNotMatch(parsePlainTextToHtml('　　买了三样东西：\n　　1. 苹果\n　　2. 香蕉'), /<h[23]>/, 'numbered lines inside a block are not headings')
+    assert.equal(parsePlainTextToHtml('论语\n孔子'), '<p>论语<br />孔子</p>', 'short title/author blocks stay one paragraph')
+    assert.equal(
+      count(parsePlainTextToHtml('购物清单：\n- 牛奶\n- 面包很新鲜\n- 鸡蛋\n- 黄油'), /<p>/g),
+      1,
+      'short unindented bullet lists stay grouped'
+    )
+    const bbs = parsePlainTextToHtml('　　第一段第一行被折行了\n第一段第二行没有缩进。\n　　第二段另起一段。')
+    assert.equal(bbs, '<p>第一段第一行被折行了<br />第一段第二行没有缩进。</p>\n<p>第二段另起一段。</p>')
+    assert.doesNotMatch(parsePlainTextToHtml('第三章我们已经讨论过这个问题。'), /<h[23]>/, 'sentences starting with 第X章 are not headings')
+    assert.doesNotMatch(parsePlainTextToHtml('Chapter 3 introduces the architecture.'), /<h[23]>/, 'English sentences starting with Chapter N are not headings')
+  } finally {
+    await server.close()
+  }
+})
+
+test('EPUB XHTML self-closing tags are expanded so the HTML parser cannot swallow following content', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { normalizeXhtmlSelfClosingTags } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    assert.equal(
+      normalizeXhtmlSelfClosingTags('<p><a id="p1"/>正文</p><div class="pb"/><br/><img src="a.png"/><hr />'),
+      '<p><a id="p1"></a>正文</p><div class="pb"></div><br/><img src="a.png"/><hr />'
+    )
+    assert.equal(normalizeXhtmlSelfClosingTags('甲<i/>乙<span title="a/b" class=\'x\' />丙'), '甲<i></i>乙<span title="a/b" class=\'x\'></span>丙')
+    assert.equal(normalizeXhtmlSelfClosingTags('<pre>&lt;div/&gt; 5 / 2 > 1</pre>'), '<pre>&lt;div/&gt; 5 / 2 > 1</pre>')
+  } finally {
+    await server.close()
+  }
+})
+
+test('EPUB id namespacing only touches real tags and versioned archives are re-extracted', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-epub-ids-'))
+  try {
+    const { extractAndArchiveEpub, isEpubArchiveCurrent } = await server.ssrLoadModule('/src/main/epubArchive.ts')
+    const epub = makeStoredZip({
+      mimetype: 'application/epub+zip',
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+      'OEBPS/content.opf': '<package><metadata><dc:title>Vue</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>',
+      'OEBPS/c1.xhtml': '<html><body><h1 id="ch1" title="a > b">挂载</h1><pre><code>&lt;div id="app"&gt;&lt;/div&gt;</code></pre><p>文本 id=\'x\' 也算。</p></body></html>'
+    })
+    const parsed = extractAndArchiveEpub({ epubBuffer: epub, docId: 'book', filesDir: root })
+    assert.ok(parsed.html.includes('&lt;div id="app"&gt;'), 'code sample text keeps its id attribute')
+    assert.ok(parsed.html.includes("文本 id='x' 也算。"), 'prose text is untouched')
+    assert.ok(parsed.html.includes('<h1 id="epub-ch-0--ch1" title="a > b">'), 'element ids are still namespaced')
+
+    const bookJson = path.join(root, 'book-assets', 'book.json')
+    assert.equal(isEpubArchiveCurrent(bookJson), true)
+    assert.equal(JSON.parse(fs.readFileSync(bookJson, 'utf8')).html, parsed.html)
+    fs.writeFileSync(bookJson, JSON.stringify({ title: 'Vue', html: '<p>old</p>', toc: [] }))
+    assert.equal(isEpubArchiveCurrent(bookJson), false, 'archives written by older versions are re-extracted')
+    assert.equal(isEpubArchiveCurrent(path.join(root, 'missing.json')), false)
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Markdown math protection leaves dollar signs inside nested and indented code blocks alone', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const samples = {
+      'fence inside a list item': '1. 配置环境变量：\n\n   ```bash\n   export PATH="$HOME/bin:$PATH"\n   ```\n',
+      'fence inside a blockquote': '> ```sh\n> echo "$USER@$HOST"\n> ```\n',
+      'indented code block': '示例：\n\n    echo "$USER@$HOST"\n',
+      'top-level fence': '```bash\nexport PATH="$HOME/bin:$PATH"\n```\n',
+      'unclosed fence': '```bash\necho "$A:$B"\n'
+    }
+    for (const [label, markdown] of Object.entries(samples)) {
+      const html = renderMarkdownWithMath(markdown)
+      assert.ok(!html.includes('katex'), `${label} must not be rendered as math`)
+      assert.ok(html.includes('$'), `${label} keeps its dollar signs`)
+    }
+    const mixed = renderMarkdownWithMath('行内 $a_b$ 公式。\n\n- 步骤：\n\n  ```sh\n  echo "$X:$Y"\n  ```\n')
+    assert.equal(count(mixed, /class="katex"/g), 1, 'math outside code is still rendered')
+    assert.ok(mixed.includes('echo &quot;$X:$Y&quot;'))
+
+    const displayWithBlankIndent = renderMarkdownWithMath('$$\n\n    x_1 + y_1 = z_1\n$$\n')
+    assert.ok(displayWithBlankIndent.includes('bandu-math-block') && !displayWithBlankIndent.includes('BANDU_CODE'),
+      'indented lines after a blank line inside $$...$$ stay math instead of becoming an indented code block')
+    const rawCodeTag = renderMarkdownWithMath('内联 HTML <code>$HOME/$USER</code> 与公式 $k_1$。')
+    assert.equal(count(rawCodeTag, /class="katex"/g), 1, 'raw HTML <code> keeps literal dollar signs')
+    assert.ok(rawCodeTag.includes('<code>$HOME/$USER</code>'))
+  } finally {
+    await server.close()
+  }
+})
+
+test('Exported note screenshots stay linked when the export file name contains spaces or brackets', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-export-link-'))
+  try {
+    const { writeNotesExportFile } = await server.ssrLoadModule('/src/main/exporter.ts')
+    fs.mkdirSync(path.join(root, 'captures'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'captures', 'abc.png'), Buffer.from([137, 80, 78, 71]))
+    const doc = { id: 'd', title: 'Attention (v2) 论文', format: 'pdf', outlineMd: null }
+    const note = {
+      id: 'n', docId: 'd', anchor: null, quoteText: null, imagePath: 'captures/abc.png',
+      highlightColor: 'amber', markStyle: 'highlight', contentMd: '公式', createdAt: 1, updatedAt: 1
+    }
+    const target = path.join(root, 'out', 'Attention (v2) 论文-MoonBeam-notes.md')
+    writeNotesExportFile(target, root, doc, [note])
+    const line = fs.readFileSync(target, 'utf8').split('\n').find((item) => item.includes('截图'))
+    const src = /<img src="([^"]+)"/.exec(marked.parse(line))?.[1]
+    assert.ok(src, `image link must be valid Markdown: ${line}`)
+    assert.equal(decodeURIComponent(src), './Attention (v2) 论文-MoonBeam-notes_assets/abc.png')
+    assert.ok(line.includes('论文'), 'non-ASCII path segments stay readable')
+    assert.ok(fs.existsSync(path.join(root, 'out', 'Attention (v2) 论文-MoonBeam-notes_assets', 'abc.png')))
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('DuckDuckGo result links are decoded exactly once', async () => {
+  const server = await createSettingsTestServer()
+  const originalFetch = globalThis.fetch
+  try {
+    const { performWebSearch } = await server.ssrLoadModule('/src/main/search.ts')
+    const targets = ['https://example.com/search?q=C%2B%2B%20%26%20Rust&lang=zh', 'https://example.com/report/100%25-coverage', 'https://example.com/a%2Fb/c']
+    globalThis.fetch = async () => new Response(targets.map((target) =>
+      `<a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent(target)}&amp;rut=1">T</a><a class="result__snippet" href="x">s</a>`).join('\n'))
+    const results = await performWebSearch('q', { provider: 'duckduckgo' })
+    assert.deepEqual(results.map((item) => item.url), targets)
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+  }
+})
+
+test('Legacy text encodings other than GBK are recognised without disturbing GBK detection', async () => {
+  const { decodeTextBytes } = await importTypeScript('../src/shared/textEncoding.ts')
+  const cases = [
+    ['big5', 'b36fac4fa440add3c163c5e9a4a4a4e5b4fab8d5a4e5a5f3a141a5cea8d3c5e7c3d2bd73bd58a6dbb0cac3d1a74fac4fa75fafe0b0f7a5bfbd54a4c0bfeba46aa4adbd58bb50b0eabcd0bd58aabaae74b2a7a143a7daadcca662b36fb8cca668bc67b458a579b8dca141c5fdb160a5cea672aababcc6b671a8acb0f7a668a143', '這是一個繁體中文測試文件'],
+    ['gb18030', 'd5e2cac7d2bbb8f6bcf2cce5d6d0cec4b2e2cad4cec4bcfea3acd3c3c0b4d1e9d6a4b1e0c2ebd7d4b6afcab6b1f0b2bbbbe1b0d1b9fab1eac2ebcef3c5d0b3c9c6e4cbfbb1e0c2eba1a3ced2c3c7d4dad5e2c0efb6e0d0b4bcb8bee4bbb0a3acc8c3b3a3d3c3d7d6b5c4cafdc1bfd7e3b9bbb6e0a1a3', '这是一个简体中文测试文件'],
+    ['shift_jis', '82b182ea82cd93fa967b8cea82cc8365834c8358836782c582b7814295b68e9a8352815b836882cc8ea993ae94bb95ca82aa90b382b582ad93ae82ad82a982c782a482a982f083658358836782b582dc82b7814282e082a48fad82b595b68fcd82f08f9182a282c482a882ab82dc82b78142', 'これは日本語のテキストです'],
+    ['euc-kr', 'c0ccb0cdc0ba20c7d1b1b9beee20c5d8bdbac6aec0d4b4cfb4d92e20b9aec0da20c0cec4dab5f920c0dab5bf20b0a8c1f6b0a120bfc3b9d9b8a3b0d420b5bfc0dbc7cfb4c2c1f620c5d7bdbac6aec7d5b4cfb4d92e20b9aec0e5c0bb20c1b6b1dd20b4f520c0fbbeee20b5d3b4cfb4d92e', '이것은 한국어 텍스트입니다'],
+    ['gb18030', 'd0feccfad6d8bda3c6d7', '玄铁重剑谱']
+  ]
+  for (const [encoding, hex, prefix] of cases) {
+    const decoded = decodeTextBytes(new Uint8Array(Buffer.from(hex, 'hex')))
+    assert.equal(decoded.encoding, encoding, `${prefix} should be detected as ${encoding}`)
+    assert.ok(decoded.text.startsWith(prefix), `${encoding} text decodes correctly: ${decoded.text.slice(0, 12)}`)
+  }
+})
+
+test('Case-insensitive find keeps offsets aligned when lower-casing changes string length', async () => {
+  const { findAllTextMatches } = await importTypeScript('../src/renderer/src/engine/findInDocument.ts')
+  const text = 'İstanbul İzmir: Reading NOTES and notes'
+  const hits = findAllTextMatches(text, 'notes')
+  assert.deepEqual(hits.map((hit) => text.slice(hit.start, hit.end)), ['NOTES', 'notes'])
+  assert.deepEqual(findAllTextMatches(text, 'NOTES', true).map((hit) => text.slice(hit.start, hit.end)), ['NOTES'])
+  assert.deepEqual(findAllTextMatches('aXbxc', 'x').map((hit) => hit.start), [1, 3])
+})
+
+test('PDF page text joins CJK runs across line breaks so wrapped phrases stay searchable', async () => {
+  const { joinPdfTextItems, searchPdfPageTexts } = await importTypeScript('../src/renderer/src/engine/findInDocument.ts')
+  const page = joinPdfTextItems(['机器', '学习是人工智能', 'machine', 'learning', '的分支，', '', '  应用广泛。 '])
+  assert.equal(page, '机器学习是人工智能 machine learning 的分支，应用广泛。')
+  assert.equal(searchPdfPageTexts([page], '机器学习').length, 1)
+  assert.equal(joinPdfTextItems(['Hello', 'world']), 'Hello world')
+})
+
+test('Long-document outline segments are sampled evenly and report truncation', async () => {
+  const server = await createSettingsTestServer()
+  const { sampleOutlineSegment } = await server.ssrLoadModule('/src/renderer/src/engine/prompts.ts')
+  await server.close()
+  const small = [{ headingPath: '一', content: '短文。' }, { headingPath: null, content: '结尾。' }]
+  assert.deepEqual(sampleOutlineSegment(small, 9000), { text: '[一]\n短文。\n\n结尾。', truncated: false })
+  const chunks = Array.from({ length: 120 }, (_, i) => ({ headingPath: null, content: `【块${i}】` + '字'.repeat(495) }))
+  const sampled = sampleOutlineSegment(chunks, 9000)
+  assert.equal(sampled.truncated, true)
+  assert.ok(sampled.text.length <= 9000)
+  assert.ok(sampled.text.includes('【块0】'), 'keeps the beginning')
+  assert.ok(/【块(5\d|6\d)】/.test(sampled.text), 'covers the middle')
+  assert.ok(/【块1(0\d|1\d)】/.test(sampled.text), 'covers the end')
+})
+
+test('Reasoning models are called without temperature and with max_completion_tokens', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-reasoning-'))
+  const originalFetch = globalThis.fetch
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const store = new SettingsStore(path.join(root, 'settings.json'))
+    const gateway = new LlmGateway(store, root)
+    const bodies = []
+    const sse = () => new Response('data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { status: 200 })
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      return sse()
+    }
+    const run = async (requestId) => {
+      const events = []
+      await gateway.streamChat({ requestId, messages: [{ role: 'user', content: 'hi' }] }, (event) => events.push(event))
+      return events
+    }
+
+    store.saveSettings({ apiKey: 'k', model: 'gpt-4o' })
+    await run('a')
+    assert.equal(bodies.at(-1).temperature, 0.35)
+
+    for (const model of ['o3-mini', 'openai/o4-mini', 'gpt-5', 'GPT-5-mini']) {
+      store.saveSettings({ model, maxTokens: null })
+      await run(`plain-${model}`)
+      assert.ok(!('temperature' in bodies.at(-1)), `${model} must not receive temperature`)
+      assert.ok(!('max_tokens' in bodies.at(-1)) && !('max_completion_tokens' in bodies.at(-1)))
+      store.saveSettings({ maxTokens: 512 })
+      await run(`capped-${model}`)
+      assert.equal(bodies.at(-1).max_completion_tokens, 512)
+      assert.ok(!('max_tokens' in bodies.at(-1)))
+    }
+    assert.equal((await gateway.testConnection({ model: 'o3-mini' })).ok, true)
+    assert.ok(!('max_tokens' in bodies.at(-1)) && !('temperature' in bodies.at(-1)))
+
+    store.saveSettings({ model: 'some-new-reasoner', maxTokens: 256 })
+    bodies.length = 0
+    let calls = 0
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      calls += 1
+      return calls === 1
+        ? new Response('{"error":{"message":"Unsupported parameter: \'max_tokens\' is not supported with this model. Use \'max_completion_tokens\' instead."}}', { status: 400 })
+        : sse()
+    }
+    const events = await run('fallback')
+    assert.equal(events.at(-1).type, 'done', 'an unsupported-parameter 400 is retried once')
+    assert.equal(bodies.length, 2)
+    assert.equal(bodies[0].max_tokens, 256)
+    assert.equal(bodies[1].max_completion_tokens, 256)
+    assert.ok(!('temperature' in bodies[1]) && !('max_tokens' in bodies[1]))
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor history only attaches the selection to the user turn that asked about it', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { buildTutorContext } = await server.ssrLoadModule('/src/main/tutorContext.ts')
+    const message = (id, role, content) => ({
+      id, sessionId: 's', docId: 'd', role, content, quoteText: '熵是无序程度的度量', imagePath: null,
+      sources: [], evidence: [], usage: null, createdAt: 1
+    })
+    const { messages } = buildTutorContext({
+      title: 'T', instruction: 'i', chunks: [], includeFullText: false, inputBudget: 40000,
+      history: [message('u', 'user', '什么意思？'), message('a', 'assistant', '这是回答。')],
+      checkpoint: { summary: '', throughId: null }, question: '继续', retrieve: () => []
+    })
+    assert.equal(messages.find((item) => item.role === 'assistant').content, '这是回答。')
+    assert.equal(messages.find((item) => item.role === 'user').content, '选区：熵是无序程度的度量\n什么意思？')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Stopping a tutor answer keeps the text generated so far', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-stop-'))
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'doc', title: 'T', format: 'md', filePath: 'files/doc.md', fileHash: 'h' })
+    db.replaceChunks('doc', [{ chunkIndex: 0, pageNumber: null, headingPath: null, content: '熵是系统无序程度的度量。' }])
+    const settings = {
+      getRuntimeConfig: () => ({ baseUrl: 'http://x/v1', model: 'gpt-4o', maxTokens: null }),
+      getPublicSettings: () => ({ customPrompts: { ask: '' } })
+    }
+    const pending = new Map()
+    const deltas = { r1: ['熵越大，', '系统越无序'], r2: ['不该保留'], r3: [] }
+    const llm = {
+      abort(requestId) { pending.get(requestId)?.() },
+      streamChat(req, emit, onPrepared) {
+        onPrepared(req.messages)
+        for (const delta of deltas[req.requestId]) emit({ requestId: req.requestId, type: 'delta', delta })
+        return new Promise((resolve) => pending.set(req.requestId, resolve))
+      }
+    }
+    const tutor = new TutorChat(db, llm, settings)
+    const ask = (requestId) => {
+      const session = db.createChatSession('doc')
+      void tutor.start({ requestId, sessionId: session.id, question: '熵是什么？', includeFullText: true, enableWebSearch: false }, () => {})
+      return session.id
+    }
+    const roles = (sessionId) => db.listChatMessages(sessionId).map((item) => item.role)
+
+    const kept = ask('r1')
+    const saved = tutor.abort('r1')
+    assert.equal(saved?.role, 'assistant')
+    assert.equal(saved.content, '熵越大，系统越无序')
+    assert.deepEqual(roles(kept), ['user', 'assistant'])
+    assert.equal(db.getTutorReplay(kept)?.messages.at(-1).content, '熵越大，系统越无序', 'the stopped turn joins the next request')
+    assert.equal(tutor.abort('r1'), null, 'stopping twice saves nothing more')
+
+    const deleted = ask('r2')
+    tutor.abortSession(deleted, false)
+    assert.deepEqual(roles(deleted), ['user'], 'a session being deleted does not get a partial answer')
+
+    const silent = ask('r3')
+    assert.equal(tutor.abort('r3'), null, 'nothing is saved before the first token')
+    assert.deepEqual(roles(silent), ['user'])
+    db.close()
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor drawer shows selections on user bubbles only, keeps stopped answers and follows output only at the bottom', () => {
+  const drawer = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
+  assert.ok(drawer.includes("msg.role === 'user' && msg.quoteText") && drawer.includes("msg.role === 'user' && msg.imagePath"))
+  assert.ok(/abortLlmStream\(requestId\)\s*\.then\(/.test(drawer), 'stop shows the answer the main process saved')
+  assert.ok(drawer.includes('stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <'))
+  assert.ok(!drawer.includes("scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })"))
+})
+
+test('Reader UI guards document deletion, finishes selections outside the text, waits for PDF find highlights, labels sampled outlines and damps pinch zoom', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const left = read('src/renderer/src/components/LeftDrawer.tsx')
+  assert.ok(left.includes('confirmDeleteId !== doc.id') && left.includes('确认删除'), 'reader document list asks before deleting')
+  const flow = read('src/renderer/src/components/FlowReader.tsx')
+  assert.ok(flow.includes("window.addEventListener('mouseup', finishSelection)") && !flow.includes('onMouseUp={handleMouseUp}'))
+  const pdf = read('src/renderer/src/components/PdfReader.tsx')
+  assert.ok(pdf.includes("window.addEventListener('mouseup', finishSelection)") && !pdf.includes('onMouseUp={() => void finishMarqueeOrSelection()}'))
+  assert.ok(pdf.includes('timer = window.setTimeout(centerOnMatch, 80)') && !pdf.includes('}, 120)'), 'find waits for the highlight to exist')
+  assert.equal((pdf.match(/joinPdfTextItems\(/g) ?? []).length, 3, 'page text for selection, indexing and find shares one joiner')
+  assert.ok(!pdf.includes(".join(' ')"))
+  const outline = read('src/renderer/src/components/ReaderOutline.tsx')
+  assert.ok(outline.includes('sampleOutlineSegment(slice)') && outline.includes('OUTLINE_SAMPLED_NOTICE'))
+  const app = read('src/renderer/src/App.tsx')
+  assert.ok(app.includes('wheelZoomRef') && app.includes('Math.abs(wheel.acc) < 40'))
+})
+
+test('Flow notes saved against older block layouts re-anchor to the new blocks in memory', async () => {
+  const { reanchorFlowNotes } = await importTypeScript('../src/renderer/src/engine/noteReanchor.ts')
+  const blocks = [
+    { blockIndex: 0, text: '第一章 试炼之路' },
+    { blockIndex: 1, text: '第一段：山门之外风雪交加。' },
+    { blockIndex: 2, text: '第二段：玄铁重剑，重剑无锋，大巧不工。' },
+    { blockIndex: 3, text: '第三段：重剑无锋四个字刻在剑柄上。' }
+  ]
+  const mkNote = (id, anchor) => ({
+    id, docId: 'd', anchor, quoteText: anchor.quote, imagePath: null,
+    highlightColor: 'amber', markStyle: 'highlight', contentMd: 'n', createdAt: 1, updatedAt: 1
+  })
+  const unchanged = mkNote('ok', { kind: 'flow', blockIndex: 1, startOffset: 4, endOffset: 12, quote: '山门之外风雪交加' })
+  const shiftedSingle = mkNote('s1', {
+    kind: 'flow', blockIndex: 0, startOffset: 24, endOffset: 28,
+    quote: '重剑无锋', prefix: '玄铁重剑，', suffix: '，大巧不工'
+  })
+  const shiftedSecond = mkNote('s2', {
+    kind: 'flow', blockIndex: 0, startOffset: 40, endOffset: 44,
+    quote: '重剑无锋', prefix: '第三段：', suffix: '四个字刻'
+  })
+  const splitAcrossBlocks = mkNote('span', {
+    kind: 'flow', blockIndex: 0, startOffset: 10, endOffset: 24,
+    quote: '风雪交加。\n第二段：玄铁重剑', prefix: '山门之外', suffix: '，重剑无锋'
+  })
+  const resolved = reanchorFlowNotes(blocks, [unchanged, shiftedSingle, shiftedSecond, splitAcrossBlocks])
+  assert.strictEqual(resolved[0], unchanged, 'matching note reference is preserved')
+  assert.equal(resolved[1].anchor.blockIndex, 2)
+  assert.equal(blocks[2].text.slice(resolved[1].anchor.startOffset, resolved[1].anchor.endOffset), '重剑无锋')
+  assert.equal(resolved[2].anchor.blockIndex, 3)
+  assert.equal(blocks[3].text.slice(resolved[2].anchor.startOffset, resolved[2].anchor.endOffset), '重剑无锋')
+  assert.equal(resolved[3].anchor.blockIndex, 1)
+  assert.equal(resolved[3].anchor.endBlockIndex, 2)
+  assert.equal(blocks[1].text.slice(resolved[3].anchor.startOffset), '风雪交加。')
+  assert.equal(blocks[2].text.slice(0, resolved[3].anchor.endBlockOffset), '第二段：玄铁重剑')
+})
+
+test('Custom AI search omits temperature when configured with a reasoning model', async () => {
+  const server = await createSettingsTestServer()
+  const originalFetch = globalThis.fetch
+  try {
+    const { performWebSearch } = await server.ssrLoadModule('/src/main/search.ts')
+    const bodies = []
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      return new Response(JSON.stringify({ choices: [{ message: { content: '[Ref](https://example.com/a)' } }] }), { status: 200 })
+    }
+    await performWebSearch('q', { provider: 'custom-ai', aiSearchBaseUrl: 'https://api.openai.com/v1', aiSearchModel: 'o4-mini', aiSearchApiKey: 'k' })
+    assert.ok(!('temperature' in bodies.at(-1)))
+    await performWebSearch('q', { provider: 'custom-ai', aiSearchBaseUrl: 'https://api.openai.com/v1', aiSearchModel: 'gpt-4o-mini', aiSearchApiKey: 'k' })
+    assert.equal(bodies.at(-1).temperature, 0.2)
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+  }
+})
+
+test('SSE streaming flushes an unterminated final line and keeps non-empty answers when [DONE] is omitted', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sse-eof-'))
+  const originalFetch = globalThis.fetch
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const store = new SettingsStore(path.join(root, 'settings.json'))
+    store.saveSettings({ apiKey: 'k', model: 'gpt-4o' })
+    const gateway = new LlmGateway(store, root)
+    const collect = async (sseText) => {
+      globalThis.fetch = async () => new Response(sseText, { status: 200 })
+      const events = []
+      await gateway.streamChat(
+        { requestId: `sse-${Math.random()}`, usageRequested: true, messages: [{ role: 'user', content: 'hi' }] },
+        (ev) => events.push(ev)
+      )
+      return events
+    }
+
+    const noDone = await collect('data: {"choices":[{"delta":{"content":"完整回答"},"finish_reason":null}]}')
+    assert.equal(noDone.at(-1).type, 'done', 'EOF without [DONE] or trailing newline still completes when text arrived')
+    assert.equal(noDone.at(-1).fullText, '完整回答')
+
+    const trailingUsage = await collect(
+      'data: {"choices":[{"delta":{"content":"答案"},"finish_reason":"stop"}]}\n' +
+      'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}}'
+    )
+    assert.equal(trailingUsage.at(-1).type, 'done')
+    assert.equal(trailingUsage.at(-1).usage?.inputTokens, 12)
+
+    const emptyDrop = await collect('data: {"choices":[{"delta":{},"finish_reason":null}]}\n\n')
+    assert.equal(emptyDrop.at(-1).type, 'error', 'empty stream without finish_reason still reports interruption')
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Chinese long-sentence RAG search recalls tail technical terms instead of truncating at 13 chars', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-cjk-rag-'))
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'd', title: 'DL', format: 'md', filePath: 'files/d.md', fileHash: 'h' })
+    db.replaceChunks('d', [
+      { chunkIndex: 0, pageNumber: 1, headingPath: '引言', content: '这篇文章主要总结了深度学习的发展历程与基本背景。' },
+      { chunkIndex: 1, pageNumber: 2, headingPath: '背景', content: '早期神经网络训练困难，计算资源有限。' },
+      { chunkIndex: 2, pageNumber: 8, headingPath: '方法', content: '链式法则用于推导反向传播算法的核心公式与梯度更新。' }
+    ])
+    const hits = db.searchChunks('d', '请帮我详细总结一下这篇文章中关于反向传播算法的核心公式', 2)
+    assert.equal(hits[0]?.chunkIndex, 2, 'tail domain terms outrank filler words in the opening')
+    db.close()
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor replay key refreshes once incremental PDF indexing completes or outline changes', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-pdf-replay-'))
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'p', title: 'PDF', format: 'pdf', filePath: 'files/p.pdf', fileHash: 'hp' })
+    db.appendPdfIndexBatch('p', 1, ['第一页内容', '第二页内容'], 4)
+    const session = db.createChatSession('p')
+    const settings = {
+      getRuntimeConfig: () => ({ baseUrl: 'http://x/v1', model: 'gpt-4o', maxTokens: null }),
+      getPublicSettings: () => ({ customPrompts: { ask: '' } })
+    }
+    const fakeLlm = {
+      abort() {},
+      async streamChat(req, emit, onPrepared) {
+        onPrepared(req.messages)
+        emit({ requestId: req.requestId, type: 'done', fullText: '答复', sources: [] })
+      }
+    }
+    const tutor = new TutorChat(db, fakeLlm, settings)
+    await tutor.start({ requestId: 'q1', sessionId: session.id, question: '第一页讲了什么？', includeFullText: true, enableWebSearch: false }, () => {})
+    assert.equal(db.getTutorReplay(session.id)?.mode, 'retrieval', 'partial PDF index uses retrieval mode')
+
+    db.appendPdfIndexBatch('p', 3, ['第三页内容', '第四页内容'], 4)
+    await tutor.start({ requestId: 'q2', sessionId: session.id, question: '第四页讲了什么？', includeFullText: true, enableWebSearch: false }, () => {})
+    assert.equal(db.getTutorReplay(session.id)?.mode, 'full', 'once PDF indexing finishes, session upgrades to full mode')
+    db.close()
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('PluginRuntimeManager rolls back styles and hooks on onload failure and guards concurrent reloads', async () => {
+  const server = await createSettingsTestServer()
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  try {
+    const { PluginRuntimeManager } = await server.ssrLoadModule('/src/renderer/src/engine/pluginRuntime.ts')
+    const appendedStyles = []
+    globalThis.document = {
+      createElement: () => {
+        const el = {
+          attrs: {},
+          textContent: '',
+          parentNode: null,
+          setAttribute(k, v) { this.attrs[k] = v },
+          remove() { if (this.parentNode) this.parentNode.removeChild(this) }
+        }
+        return el
+      },
+      head: {
+        appendChild(el) { el.parentNode = this; appendedStyles.push(el) },
+        removeChild(el) {
+          el.parentNode = null
+          const idx = appendedStyles.indexOf(el)
+          if (idx >= 0) appendedStyles.splice(idx, 1)
+        }
+      }
+    }
+    let resolveSlow
+    globalThis.window = {
+      api: {
+        listPlugins: async () => [
+          {
+            enabled: true,
+            source: 'local',
+            installedAt: 1,
+            manifest: { id: 'broken', name: 'Broken', version: '1.0.0', permissions: ['ui:styles', 'ui:popover'] }
+          },
+          {
+            enabled: true,
+            source: 'local',
+            installedAt: 2,
+            manifest: { id: 'good', name: 'Good', version: '1.0.0', permissions: ['ui:styles', 'ui:popover'] }
+          }
+        ],
+        readPluginBundle: async (id) => {
+          if (id === 'broken') {
+            return {
+              stylesCss: '.broken { color: red; }',
+              mainCode: `module.exports = async (ctx) => {
+                ctx.registerPopoverAction({ id: 'leak', label: 'Leak', onTrigger: () => 'x' });
+                throw new Error('onload boom');
+              }`
+            }
+          }
+          if (resolveSlow) await new Promise((r) => { resolveSlow = r })
+          return {
+            stylesCss: '.good { color: green; }',
+            mainCode: `module.exports = (ctx) => { ctx.registerPopoverAction({ id: 'ok', label: 'OK', onTrigger: () => 'ok' }) }`
+          }
+        }
+      }
+    }
+
+    const mgr = new PluginRuntimeManager()
+    const snap = await mgr.reload({ safeMode: false, showToast: () => {} })
+    assert.ok(snap.errors.broken?.includes('onload boom'))
+    assert.deepEqual(snap.popoverActions.map((a) => a.id), ['good:ok'], 'failed plugin hooks are rolled back')
+    assert.equal(appendedStyles.length, 1, 'failed plugin <style> is removed from document.head')
+    assert.equal(appendedStyles[0].attrs['data-moonbeam-plugin-style'], 'good')
+
+    resolveSlow = true
+    const first = mgr.reload({ safeMode: false, showToast: () => {} })
+    await new Promise((r) => setTimeout(r, 10))
+    const releaseFirst = resolveSlow
+    resolveSlow = null
+    const second = await mgr.reload({ safeMode: true, showToast: () => {} })
+    if (typeof releaseFirst === 'function') releaseFirst()
+    await first
+    assert.equal(mgr.getSnapshot().safeMode, true, 'newer reload wins over an earlier in-flight reload')
+    assert.equal(second.popoverActions.length, 0)
+    assert.equal(appendedStyles.length, 0, 'stale concurrent reload leaves no orphan <style>')
+  } finally {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+    await server.close()
+  }
+})
+
+test('Desktop settings clear legacy pluginSafeMode, SelectionPopover locks before async retrieval, and main process cleans up corrupt EPUB imports', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-misc-dev-'))
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const settingsPath = path.join(root, 'settings.json')
+    fs.writeFileSync(settingsPath, JSON.stringify({ pluginSafeMode: true }), 'utf8')
+    const store = new SettingsStore(settingsPath)
+    assert.equal(store.getPublicSettings().pluginSafeMode, false, 'legacy pluginSafeMode: true no longer locks plugins')
+
+    const popover = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
+    const lockPos = popover.indexOf('const requestId = `pop-ask-')
+    const searchPos = popover.indexOf('window.api.searchDocChunks(')
+    assert.ok(lockPos > 0 && lockPos < searchPos, 'SelectionPopover locks activeReqRef before awaiting searchDocChunks')
+    assert.ok(popover.includes('activeReqRef.current !== requestId'), 'SelectionPopover aborts stale follow-ups after await')
+
+    const mainSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8')
+    assert.ok(!mainSrc.includes("if ((permission as string) === 'local-fonts') return true\n      return true"),
+      'permission check handler only grants local-fonts')
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

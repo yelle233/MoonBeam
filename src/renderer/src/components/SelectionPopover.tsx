@@ -332,7 +332,13 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
 
   const handleSendFollowUp = async (): Promise<void> => {
     const question = followUpInput.trim()
-    if (!question || isStreaming) return
+    if (!question || isStreaming || activeReqRef.current) return
+
+    const requestId = `pop-ask-${crypto.randomUUID()}`
+    activeReqRef.current = requestId
+    streamingAccRef.current = ''
+    setStreamingReply('')
+    setIsStreaming(true)
 
     const priorTurns = [...turns]
     setFollowUpInput('')
@@ -342,6 +348,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
 
     const querySeed = `${question} ${selection.quote}`.trim()
     const retrievedChunks = await window.api.searchDocChunks(docId, querySeed, 3).catch(() => [])
+    if (activeReqRef.current !== requestId) return
 
     const messages = buildPopoverFollowupMessages({
       docTitle,
@@ -354,12 +361,6 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       userQuestion: question,
       customPrompts
     })
-
-    const requestId = `pop-ask-${crypto.randomUUID()}`
-    activeReqRef.current = requestId
-    streamingAccRef.current = ''
-    setStreamingReply('')
-    setIsStreaming(true)
 
     await window.api.startLlmStream({
       requestId,

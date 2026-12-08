@@ -11,6 +11,7 @@ import type {
   SearchSource,
   TestConnectionResult
 } from '../shared/types'
+import { isReasoningModel } from '../shared/modelProviders'
 import { performWebSearch } from './search'
 import type { SettingsStore } from './settings'
 import { clipTokens, estimateMessageTokens } from './tutorContext'
@@ -86,6 +87,13 @@ function isUnsupportedStreamOptionsError(status: number, bodyText: string): bool
   )
 }
 
+function isUnsupportedSamplingParamError(status: number, bodyText: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const lower = bodyText.toLowerCase()
+  return (lower.includes('temperature') || lower.includes('max_tokens')) &&
+    (lower.includes('unsupported') || lower.includes('not supported') || lower.includes('max_completion_tokens'))
+}
+
 function parseUsage(value: unknown): LlmUsage | undefined {
   if (typeof value !== 'object' || value == null) return undefined
   const raw = value as Record<string, unknown>
@@ -105,6 +113,7 @@ export class LlmGateway {
   private rootDir: string
   private activeRequests = new Map<string, AbortController>()
   private unsupportedStreamOptionsUrls = new Set<string>()
+  private strictParamModels = new Set<string>()
 
   constructor(settingsStore: SettingsStore, rootDir: string) {
     this.settingsStore = settingsStore
@@ -279,41 +288,38 @@ export class LlmGateway {
       }
 
       const effectiveMaxTokens = req.maxTokens ?? cfg.maxTokens ?? undefined
-      const makeBody = (withStreamOptions: boolean) => JSON.stringify({
-        model: targetModel,
-        messages: openAiMessages,
-        stream: true,
-        ...(withStreamOptions ? { stream_options: { include_usage: true } } : {}),
-        temperature: req.temperature ?? cfg.temperature ?? 0.35,
-        ...(effectiveMaxTokens ? { max_tokens: effectiveMaxTokens } : {})
-      })
-      const includeStreamOptions = Boolean(req.usageRequested) && !this.unsupportedStreamOptionsUrls.has(url)
-      let resp = await systemFetch(url, {
-        method: 'POST',
-        headers,
-        body: makeBody(includeStreamOptions),
-        signal: controller.signal
-      })
-
-      if (!resp.ok) {
-        let errText = await resp.text().catch(() => '')
-        if (includeStreamOptions && isUnsupportedStreamOptionsError(resp.status, errText)) {
+      const reasoning = isReasoningModel(targetModel)
+      const strictKey = `${url}|${targetModel}`
+      const makeBody = (withStreamOptions: boolean, strictParams: boolean) => {
+        // Hidden reasoning counts against the cap, so a reasoning model only gets the user's explicit limit.
+        const maxTokens = reasoning ? cfg.maxTokens ?? undefined : effectiveMaxTokens
+        return JSON.stringify({
+          model: targetModel,
+          messages: openAiMessages,
+          stream: true,
+          ...(withStreamOptions ? { stream_options: { include_usage: true } } : {}),
+          ...(strictParams ? {} : { temperature: req.temperature ?? cfg.temperature ?? 0.35 }),
+          ...(maxTokens ? { [strictParams ? 'max_completion_tokens' : 'max_tokens']: maxTokens } : {})
+        })
+      }
+      let includeStreamOptions = Boolean(req.usageRequested) && !this.unsupportedStreamOptionsUrls.has(url)
+      let strictParams = reasoning || this.strictParamModels.has(strictKey)
+      let resp: Response
+      for (let retries = 0; ; retries++) {
+        resp = await systemFetch(url, {
+          method: 'POST',
+          headers,
+          body: makeBody(includeStreamOptions, strictParams),
+          signal: controller.signal
+        })
+        if (resp.ok) break
+        const errText = await resp.text().catch(() => '')
+        if (retries < 2 && !strictParams && isUnsupportedSamplingParamError(resp.status, errText)) {
+          this.strictParamModels.add(strictKey)
+          strictParams = true
+        } else if (retries < 2 && includeStreamOptions && isUnsupportedStreamOptionsError(resp.status, errText)) {
           this.unsupportedStreamOptionsUrls.add(url)
-          resp = await systemFetch(url, {
-            method: 'POST',
-            headers,
-            body: makeBody(false),
-            signal: controller.signal
-          })
-          if (!resp.ok) {
-            errText = await resp.text().catch(() => '')
-            emit({
-              requestId: req.requestId,
-              type: 'error',
-              error: formatHttpError(resp.status, errText, hasImage, isDedicatedVision)
-            })
-            return
-          }
+          includeStreamOptions = false
         } else {
           emit({
             requestId: req.requestId,
@@ -340,55 +346,61 @@ export class LlmGateway {
       let usage: LlmUsage | undefined
       let receivedFinish = false
 
+      const processLine = (rawLine: string): 'done' | 'error' | 'continue' => {
+        const line = rawLine.trim()
+        if (!line || line.startsWith(':') || !line.startsWith('data:')) return 'continue'
+        const dataStr = line.slice(5).trim()
+        if (dataStr === '[DONE]') {
+          emit({ requestId: req.requestId, type: 'done', fullText, sources, usage })
+          return 'done'
+        }
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            choices?: Array<{
+              delta?: { content?: string; reasoning_content?: string }
+              message?: { content?: string }
+              finish_reason?: string | null
+            }>
+            error?: { message?: string }
+            usage?: unknown
+          }
+          usage = parseUsage(parsed.usage) ?? usage
+          if (parsed.choices?.[0]?.finish_reason) receivedFinish = true
+          if (parsed.error?.message) {
+            emit({ requestId: req.requestId, type: 'error', error: parsed.error.message })
+            return 'error'
+          }
+          const delta =
+            parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? ''
+          if (delta) {
+            fullText += delta
+            emit({ requestId: req.requestId, type: 'delta', delta })
+          }
+        } catch {
+          // Ignore partial JSON lines across chunks
+        }
+        return 'continue'
+      }
+
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          buffer += decoder.decode()
+          if (buffer.trim() && processLine(buffer) !== 'continue') return
+          break
+        }
         buffer += decoder.decode(value, { stream: true })
 
         const lines = buffer.split(/\r?\n/)
         buffer = lines.pop() ?? ''
 
         for (const rawLine of lines) {
-          const line = rawLine.trim()
-          if (!line || line.startsWith(':')) continue
-          if (!line.startsWith('data:')) continue
-
-          const dataStr = line.slice(5).trim()
-          if (dataStr === '[DONE]') {
-            emit({ requestId: req.requestId, type: 'done', fullText, sources, usage })
-            return
-          }
-
-          try {
-            const parsed = JSON.parse(dataStr) as {
-              choices?: Array<{
-                delta?: { content?: string; reasoning_content?: string }
-                message?: { content?: string }
-                finish_reason?: string | null
-              }>
-              error?: { message?: string }
-              usage?: unknown
-            }
-            usage = parseUsage(parsed.usage) ?? usage
-            if (parsed.choices?.[0]?.finish_reason) receivedFinish = true
-            if (parsed.error?.message) {
-              emit({ requestId: req.requestId, type: 'error', error: parsed.error.message })
-              return
-            }
-            const delta =
-              parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? ''
-            if (delta) {
-              fullText += delta
-              emit({ requestId: req.requestId, type: 'delta', delta })
-            }
-          } catch {
-            // Ignore partial JSON lines across chunks
-          }
+          if (processLine(rawLine) !== 'continue') return
         }
       }
 
       if (controller.signal.aborted) return
-      if (req.usageRequested && !receivedFinish) {
+      if (req.usageRequested && !receivedFinish && !fullText.trim()) {
         emit({ requestId: req.requestId, type: 'error', error: '回答在完成前中断，请重试。' })
         return
       }
@@ -430,21 +442,26 @@ export class LlmGateway {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' }
       if (apiKey) headers.Authorization = `Bearer ${apiKey}`
 
-      const resp = await systemFetch(buildCompletionsUrl(baseUrl), {
+      const post = (withMaxTokens: boolean): Promise<Response> => systemFetch(buildCompletionsUrl(baseUrl), {
         method: 'POST',
         headers,
         body: JSON.stringify({
           model,
           messages: [{ role: 'user', content: 'Reply with OK' }],
-          max_tokens: 5,
+          ...(withMaxTokens ? { max_tokens: 5 } : {}),
           stream: false
         }),
         signal: controller.signal
       })
+      let resp = await post(!isReasoningModel(model))
+      let body = resp.ok ? '' : await resp.text().catch(() => '')
+      if (!resp.ok && isUnsupportedSamplingParamError(resp.status, body)) {
+        resp = await post(false)
+        body = resp.ok ? '' : await resp.text().catch(() => '')
+      }
 
       const latencyMs = Date.now() - started
       if (!resp.ok) {
-        const body = await resp.text().catch(() => '')
         return {
           ok: false,
           latencyMs,

@@ -327,3 +327,11 @@ export function resolveActiveProvider(
   const hit = activeProviderId ? providers.find((p) => p.id === activeProviderId) : undefined
   return hit ?? providers[0] ?? { ...BUILTIN_MODEL_PROVIDERS[0], builtin: true }
 }
+
+/**
+ * OpenAI reasoning models (o-series and gpt-5) reject sampling parameters like `temperature`
+ * and require `max_completion_tokens` instead of `max_tokens`.
+ */
+export function isReasoningModel(model: string): boolean {
+  return /^(?:o[1-9](?:-|$)|gpt-5)/.test(model.trim().toLowerCase().replace(/^[^/]+\//, ''))
+}
