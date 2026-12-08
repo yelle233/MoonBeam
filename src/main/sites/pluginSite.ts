@@ -209,30 +209,53 @@ export async function readPluginSite(
   let entryDoc = home;
   let entryResource = homeResource;
 
-  // Follow landing-page CTA into the actual docs entry when the landing page has no doc body.
-  if (!entryDoc.querySelector(profile.body) && profile.landingLinkSelector) {
+  // Follow landing-page CTA into the actual docs entry when the landing page lacks a doc body or sidebar tree.
+  const hasDocBody = (doc: Document) =>
+    Boolean(doc.querySelector(profile.body)?.textContent?.trim());
+  const hasDocTree = (doc: Document) =>
+    !profile.tree || Boolean(doc.querySelector(profile.tree));
+  if (
+    profile.landingLinkSelector &&
+    (!hasDocBody(entryDoc) || !hasDocTree(entryDoc))
+  ) {
     const landingBase = entryResource.basePath ?? "index.html";
+    const seenLanding = new Set<string>([pageKey(landingBase)]);
+    let bodyOnlyFallback: { doc: Document; res: Resource } | null = null;
+    let tried = 0;
     for (const a of Array.from(entryDoc.querySelectorAll(profile.landingLinkSelector))) {
+      if (tried >= 8) break;
       const href = a.getAttribute("href")?.trim();
       if (!href || href.startsWith("#")) continue;
       const target = source.resolve(landingBase, href);
       if (!target) continue;
       const key = pageKey(target.relative);
-      if (key === pageKey(landingBase) || assetLikePath.test(key)) continue;
+      if (seenLanding.has(key) || assetLikePath.test(key)) continue;
+      seenLanding.add(key);
+      tried++;
       try {
         checkCancel?.();
         const nextRes = await readPluginRoute(source, remote, key, target.relative);
         if (nextRes.bytes) {
           const nextDoc = parseHTML(nextRes.bytes.toString("utf8")).document;
-          if (nextDoc.querySelector(profile.body)) {
-            entryDoc = nextDoc;
-            entryResource = nextRes;
-            break;
+          if (hasDocBody(nextDoc)) {
+            if (hasDocTree(nextDoc)) {
+              entryDoc = nextDoc;
+              entryResource = nextRes;
+              bodyOnlyFallback = null;
+              break;
+            }
+            if (!bodyOnlyFallback && !hasDocBody(entryDoc)) {
+              bodyOnlyFallback = { doc: nextDoc, res: nextRes };
+            }
           }
         }
       } catch {
         checkCancel?.();
       }
+    }
+    if (bodyOnlyFallback) {
+      entryDoc = bodyOnlyFallback.doc;
+      entryResource = bodyOnlyFallback.res;
     }
   }
 
@@ -245,7 +268,7 @@ export async function readPluginSite(
     !alreadyRendered &&
     (browserMode === "render" ||
       ((browserMode === "structure" || browserMode === "auto") &&
-        (!entryDoc.querySelector(profile.body) || hasRenderLinks)));
+        (!entryDoc.querySelector(profile.body)?.textContent?.trim() || hasRenderLinks)));
 
   if (needsEntryRender && renderPage) {
     checkCancel?.();
