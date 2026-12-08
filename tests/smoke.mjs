@@ -4171,7 +4171,7 @@ test('Tutor drawer shows selections on user bubbles only, keeps stopped answers 
 })
 
 test('Reader UI guards document deletion, finishes selections outside the text, waits for PDF find highlights, labels sampled outlines and damps pinch zoom', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const left = read('src/renderer/src/components/LeftDrawer.tsx')
   assert.ok(left.includes('confirmDeleteId !== doc.id') && left.includes('确认删除'), 'reader document list asks before deleting')
   const flow = read('src/renderer/src/components/FlowReader.tsx')
@@ -4188,7 +4188,7 @@ test('Reader UI guards document deletion, finishes selections outside the text, 
 })
 
 test('Mobile reader keeps stopped answers, follows chat output only at the bottom and shares PDF text joining', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const reader = read('src/mobile/components/MobileReader.tsx')
   assert.ok(/abortLlmStream\(requestId\)\s*\.then\(/.test(reader), 'stop shows the answer the native side saved')
   assert.ok(reader.includes('chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <'))
@@ -4458,7 +4458,7 @@ test('Desktop settings clear legacy pluginSafeMode, SelectionPopover locks befor
     assert.ok(lockPos > 0 && lockPos < searchPos, 'SelectionPopover locks activeReqRef before awaiting searchDocChunks')
     assert.ok(popover.includes('activeReqRef.current !== requestId'), 'SelectionPopover aborts stale follow-ups after await')
 
-    const mainSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8')
+    const mainSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8').replace(/\r\n/g, '\n')
     assert.ok(!mainSrc.includes("if ((permission as string) === 'local-fonts') return true\n      return true"),
       'permission check handler only grants local-fonts')
   } finally {
@@ -4468,7 +4468,7 @@ test('Desktop settings clear legacy pluginSafeMode, SelectionPopover locks befor
 })
 
 test('Android audit fixes cover plugin permission prompts, cover bounds, PDF outline context, settings drafts, PDF find cleanup and bookshelf sort', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const pluginsSheet = read('src/mobile/components/MobilePluginsSheet.tsx')
   const permPos = pluginsSheet.indexOf('{renderPermConfirm()}')
   const detailPos = pluginsSheet.indexOf('{detailEntry ? (')
@@ -4497,7 +4497,7 @@ test('Android audit fixes cover plugin permission prompts, cover bounds, PDF out
 })
 
 test('Four-platform CI, typecheck, and Android Gradle config include mobile and APK verification', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const pkg = JSON.parse(read('package.json'))
   assert.ok(pkg.scripts.typecheck.includes('tsconfig.mobile.json'), 'npm run typecheck must check src/mobile')
   assert.ok(pkg.scripts['build:mobile'] && pkg.scripts['build:android'], 'package.json must expose build:mobile and build:android')
