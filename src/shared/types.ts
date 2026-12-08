@@ -535,7 +535,7 @@ export interface BanduApi {
 
   // LLM Streaming
   startLlmStream: (req: LlmStreamRequest) => Promise<void>
-  abortLlmStream: (requestId: string) => Promise<void>
+  abortLlmStream: (requestId: string) => Promise<ChatMessage | null>
   onLlmEvent: (callback: (ev: LlmStreamEvent) => void) => () => void
 
   // App Events

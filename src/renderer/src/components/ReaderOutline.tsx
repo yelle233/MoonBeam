@@ -6,10 +6,12 @@ import type { OutlineNode } from '../engine/outlineTree'
 import {
   buildMapOutlineSegmentMessages,
   buildReduceOutlineMessages,
-  buildSinglePassOutlineMessages
+  buildSinglePassOutlineMessages,
+  sampleOutlineSegment
 } from '../engine/prompts'
 import { MarkdownView } from './MarkdownView'
 
+const SAMPLED_FLOW_NOTICE = '**覆盖范围：** 文档较长，导读依据各部分的抽样段落生成，不代表全文。'
 const SAMPLED_PDF_NOTICE = '**覆盖范围：** 仅依据当前索引中的部分页面，不代表全文。'
 
 interface ReaderOutlineProps {
@@ -166,15 +168,17 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
         const segmentCount = Math.min(5, Math.max(3, Math.ceil(totalChars / 9000)))
         const perSeg = Math.ceil(chunks.length / segmentCount)
         const segmentSummaries: string[] = []
+        let sampled = false
+        const withNotice = (text: string): string => sampled ? `${SAMPLED_FLOW_NOTICE}\n\n${text}` : text
 
         for (let i = 0; i < segmentCount; i++) {
           if (epoch !== runEpochRef.current || controller.signal.aborted) return
           const slice = chunks.slice(i * perSeg, (i + 1) * perSeg)
           if (slice.length === 0) continue
           setProgressLabel(`长文档分段摘要中 (${i + 1}/${segmentCount})…`)
-          const segText = slice
-            .map((c) => (c.headingPath ? `[${c.headingPath}]\n${c.content}` : c.content))
-            .join('\n\n')
+          const segment = sampleOutlineSegment(slice)
+          sampled = sampled || segment.truncated
+          const segText = segment.text
           const segReq = `outline-map-${i}-${crypto.randomUUID()}`
           const segSummary = await runLlmOnce(
             segReq,
@@ -195,13 +199,14 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
           false,
           controller.signal,
           (text) => {
-            if (epoch === runEpochRef.current) setStreamingOutline(text)
+            if (epoch === runEpochRef.current) setStreamingOutline(withNotice(text))
           }
         )
         if (epoch !== runEpochRef.current || controller.signal.aborted) return
-        await window.api.updateOutline(targetDocId, finalOutline)
+        const outline = withNotice(finalOutline)
+        await window.api.updateOutline(targetDocId, outline)
         if (epoch !== runEpochRef.current || controller.signal.aborted) return
-        onOutlineSaved(targetDocId, finalOutline)
+        onOutlineSaved(targetDocId, outline)
       }
     } catch (err) {
       if (controller.signal.aborted || epoch !== runEpochRef.current) return

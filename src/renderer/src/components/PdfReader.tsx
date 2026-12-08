@@ -12,6 +12,7 @@ import type {
 import { extractSurroundingContext } from '../engine/docParser'
 import {
   computePdfFindRects,
+  joinPdfTextItems,
   searchPdfPageTexts,
   type PdfFindHighlightRect,
   type PdfFindMatch
@@ -140,6 +141,8 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   const [marquee, setMarquee] = useState<MarqueeRect | null>(null)
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
   const marqueeCleanupRef = useRef<(() => void) | null>(null)
+  const selectionUpCleanupRef = useRef<(() => void) | null>(null)
+  const finishSelectionRef = useRef<() => Promise<void>>(async () => undefined)
   const hoveredNoteIdRef = useRef<string | null>(null)
 
   const displayWidth = Math.round(meta.width * zoom)
@@ -148,6 +151,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
   useEffect(() => {
     return () => {
       marqueeCleanupRef.current?.()
+      selectionUpCleanupRef.current?.()
     }
   }, [])
 
@@ -222,7 +226,7 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
         const textContent = await page.getTextContent()
         if (cancelled) return
 
-        pageTextRef.current = textContent.items.map((item) => ('str' in item ? item.str : '')).join(' ').replace(/\s+/g, ' ')
+        pageTextRef.current = joinPdfTextItems(textContent.items.map((item) => ('str' in item ? item.str : '')))
         textLayerInstance = new TextLayer({
           textContentSource: textContent,
           container: curTextLayerEl,
@@ -326,7 +330,20 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (panActive || e.button !== 0) return
-    if (!captureMode && !e.altKey) return
+    if (!captureMode && !e.altKey) {
+      // A text selection may end in the gap between pages, so finish it wherever the button is released.
+      selectionUpCleanupRef.current?.()
+      const finishSelection = (): void => {
+        selectionUpCleanupRef.current?.()
+        void finishSelectionRef.current()
+      }
+      selectionUpCleanupRef.current = () => {
+        window.removeEventListener('mouseup', finishSelection)
+        selectionUpCleanupRef.current = null
+      }
+      window.addEventListener('mouseup', finishSelection)
+      return
+    }
 
     e.preventDefault()
     e.stopPropagation()
@@ -488,6 +505,8 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
     })
   }
 
+  finishSelectionRef.current = finishMarqueeOrSelection
+
   return (
     <div
       ref={shellRef}
@@ -498,7 +517,6 @@ const PdfPageView: React.FC<PdfPageViewProps> = React.memo(({
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onClick={handleShellClick}
-      onMouseUp={() => void finishMarqueeOrSelection()}
     >
       <canvas ref={canvasRef} className="pdf-page-canvas" />
 
@@ -1023,7 +1041,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
             if (cancelled) return
             const page = await pdfDoc.getPage(p)
             const text = await page.getTextContent()
-            pages.push(text.items.map((item) => ('str' in item ? item.str : '')).join(' ').replace(/\s+/g, ' ').trim())
+            pages.push(joinPdfTextItems(text.items.map((item) => ('str' in item ? item.str : ''))))
           }
           if (cancelled) return
           if (await window.api.appendPdfIndexBatch(docId, first, pages, pdfDoc.numPages)) {
@@ -1159,11 +1177,7 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
         if (cancelled) return
         const page = await pdfDoc.getPage(p)
         const textContent = await page.getTextContent()
-        const text = textContent.items
-          .map((item) => ('str' in item ? item.str : ''))
-          .join(' ')
-          .replace(/\s+/g, ' ')
-          .trim()
+        const text = joinPdfTextItems(textContent.items.map((item) => ('str' in item ? item.str : '')))
         next[p - 1] = text
         if (p % 10 === 0 || p === pdfDoc.numPages) {
           pageTextsCacheRef.current = next
@@ -1204,7 +1218,10 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
     const targetPage = activePdfFindMatch.pageNumber
     goToPageRef.current(targetPage)
 
-    const timer = window.setTimeout(() => {
+    // The target page may still be rendering its text layer, so wait for the highlight to exist.
+    let attempts = 0
+    let timer = 0
+    const centerOnMatch = (): void => {
       const shell = pageShellsRef.current.get(targetPage)
       const stage = stageRef.current
       const currentBox = shell?.querySelector('.pdf-find-box.is-current') as HTMLElement | null
@@ -1216,8 +1233,11 @@ export const PdfReader: React.FC<PdfReaderProps> = ({
           boxRect.top - stageRect.top + stage.scrollTop - stage.clientHeight * 0.42
         )
         stage.scrollTo({ top: desiredTop, behavior: 'smooth' })
+      } else if (++attempts < 20) {
+        timer = window.setTimeout(centerOnMatch, 80)
       }
-    }, 120)
+    }
+    timer = window.setTimeout(centerOnMatch, 80)
     return () => window.clearTimeout(timer)
   }, [pagesReady, activePdfFindMatch, findState?.navNonce])
 
