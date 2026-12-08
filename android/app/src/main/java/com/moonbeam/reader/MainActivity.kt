@@ -856,27 +856,35 @@ class MainActivity : AppCompatActivity() {
 
     private fun captureWebViewRegion(callId: String, rect: JSONObject) {
         runOnUiThread {
+            var full: Bitmap? = null
+            var cropped: Bitmap? = null
+            var handedOff = false
             try {
                 val density = resources.displayMetrics.density
                 val vw = webView.width
                 val vh = webView.height
                 if (vw <= 0 || vh <= 0) throw IllegalStateException("页面不可用，无法截取画面")
-                val full = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
-                val canvas = Canvas(full)
+                val rawFull = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                full = rawFull
+                val canvas = Canvas(rawFull)
                 webView.draw(canvas)
 
                 val px = (rect.optDouble("x", 0.0) * density).roundToInt().coerceIn(0, vw - 1)
                 val py = (rect.optDouble("y", 0.0) * density).roundToInt().coerceIn(0, vh - 1)
                 val pw = (rect.optDouble("width", 1.0) * density).roundToInt().coerceIn(1, vw - px)
                 val ph = (rect.optDouble("height", 1.0) * density).roundToInt().coerceIn(1, vh - py)
-                val cropped = Bitmap.createBitmap(full, px, py, pw, ph)
-                full.recycle()
+                val rawCropped = Bitmap.createBitmap(rawFull, px, py, pw, ph)
+                cropped = rawCropped
+                if (rawCropped !== rawFull) {
+                    rawFull.recycle()
+                    full = null
+                }
 
+                handedOff = true
                 ioExecutor.execute {
                     try {
                         val out = ByteArrayOutputStream()
-                        cropped.compress(Bitmap.CompressFormat.PNG, 100, out)
-                        cropped.recycle()
+                        rawCropped.compress(Bitmap.CompressFormat.PNG, 100, out)
                         val pngBytes = out.toByteArray()
                         val id = UUID.randomUUID().toString()
                         val rel = "captures/$id.png"
@@ -893,11 +901,26 @@ class MainActivity : AppCompatActivity() {
                     } catch (e: Exception) {
                         val err = JSONObject().apply { put("message", e.message ?: "截图保存失败") }
                         sendNativeResponse(callId, false, err.toString())
+                    } catch (_: OutOfMemoryError) {
+                        val err = JSONObject().apply { put("message", "内存不足，无法保存截图") }
+                        sendNativeResponse(callId, false, err.toString())
+                    } finally {
+                        if (!rawCropped.isRecycled) rawCropped.recycle()
                     }
                 }
             } catch (e: Exception) {
                 val err = JSONObject().apply { put("message", e.message ?: "截取画面失败") }
                 sendNativeResponse(callId, false, err.toString())
+            } catch (_: OutOfMemoryError) {
+                val err = JSONObject().apply { put("message", "内存不足，无法截取画面") }
+                sendNativeResponse(callId, false, err.toString())
+            } finally {
+                val f = full
+                if (f != null && !f.isRecycled) f.recycle()
+                if (!handedOff) {
+                    val c = cropped
+                    if (c != null && !c.isRecycled) c.recycle()
+                }
             }
         }
     }

@@ -4461,3 +4461,32 @@ test('Desktop settings clear legacy pluginSafeMode, SelectionPopover locks befor
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Android audit fixes cover plugin permission prompts, cover bounds, PDF outline context, settings drafts, PDF find cleanup and bookshelf sort', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const pluginsSheet = read('src/mobile/components/MobilePluginsSheet.tsx')
+  const permPos = pluginsSheet.indexOf('{renderPermConfirm()}')
+  const detailPos = pluginsSheet.indexOf('{detailEntry ? (')
+  assert.ok(permPos > 0 && permPos < detailPos, 'permission confirmation card renders above detail view too')
+  assert.ok(pluginsSheet.includes('skippedPermCount'), 'update-all reports plugins skipped due to new permissions')
+
+  const pluginStoreKt = read('android/app/src/main/java/com/moonbeam/reader/PluginStore.kt')
+  assert.ok(pluginStoreKt.includes('if (!isPublicPluginAssetHost(url)) return null'))
+  assert.ok(pluginStoreKt.includes('var overflow = false') && pluginStoreKt.includes('if (overflow) null'))
+
+  const mobileReader = read('src/mobile/components/MobileReader.tsx')
+  assert.ok(mobileReader.includes('window.api.getPdfOutlineContext(doc.id)'))
+  assert.ok(mobileReader.includes('if (settings.pdfFitWidth && pdfFitZoom) setPdfZoom('))
+
+  const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
+  assert.ok(mobileSettings.includes('p.apiKeyInput.trim().length > 0'))
+  assert.ok(mobileSettings.includes('pluginRegistryUrl: registryUrlDraft.trim()'))
+
+  const mobilePdf = read('src/mobile/components/MobilePdfReader.tsx')
+  const clearQueryPos = mobilePdf.indexOf('if (!findQuery.trim()) {\n      setFindRects([])')
+  const emptyLayerPos = mobilePdf.indexOf('if (!textLayerEl || !shell || textLayerEl.childNodes.length === 0) return')
+  assert.ok(clearQueryPos > 0 && clearQueryPos < emptyLayerPos, 'clearing findQuery clears offscreen findRects first')
+
+  const mobileShelf = read('src/mobile/components/MobileBookshelf.tsx')
+  assert.ok(mobileShelf.includes('getOpenedTimestamp('), 'recent sort ranks unopened books behind opened ones')
+})

@@ -983,15 +983,48 @@ class LibraryDatabase(
         }
     }
 
+    fun isPdfIndexComplete(docId: String): Boolean {
+        readableDatabase.rawQuery(
+            "SELECT next_page, total_pages FROM pdf_index_progress WHERE doc_id = ?",
+            arrayOf(docId)
+        ).use { c ->
+            if (!c.moveToFirst()) return true
+            val nextPage = c.getInt(0)
+            val totalPages = c.getInt(1)
+            return totalPages > 0 && nextPage > totalPages
+        }
+    }
+
     fun getPdfOutlineContext(docId: String): JSONObject {
         val chunks = getChunks(docId)
         var totalChars = 0
         for (i in 0 until chunks.length()) {
             totalChars += chunks.getJSONObject(i).optString("content", "").length
         }
+        val complete = isPdfIndexComplete(docId)
+        if (complete && chunks.length() <= 120 && totalChars <= 24000) {
+            return JSONObject().apply {
+                put("chunks", chunks)
+                put("allowFullText", true)
+            }
+        }
+        val sampled = JSONArray()
+        val total = chunks.length()
+        if (total > 0) {
+            val take = minOf(total, 14)
+            val seen = LinkedHashSet<Int>()
+            for (i in 0 until take) {
+                val idx = if (take == 1) 0 else Math.round(i * (total - 1).toDouble() / (take - 1)).toInt()
+                if (!seen.add(idx)) continue
+                val orig = chunks.getJSONObject(idx)
+                val copy = JSONObject(orig.toString())
+                copy.put("content", orig.optString("content", "").take(1800))
+                sampled.put(copy)
+            }
+        }
         return JSONObject().apply {
-            put("chunks", chunks)
-            put("allowFullText", totalChars <= 48000)
+            put("chunks", sampled)
+            put("allowFullText", false)
         }
     }
 

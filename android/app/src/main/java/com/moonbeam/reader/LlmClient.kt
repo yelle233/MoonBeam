@@ -1074,13 +1074,15 @@ class LlmClient(
                 val retrievedInTurn = mutableSetOf<Int>()
                 var mode = "retrieval"
                 var broadSampling = false
-                if (includeFullText && totalChars in 1..48000) {
+                val indexComplete = doc.optString("format", "") != "pdf" || db.isPdfIndexComplete(docId)
+                val maxFullChars = 24000
+                if (includeFullText && indexComplete && totalChars in 1..maxFullChars) {
                     mode = "full"
                     var fullChars = 0
                     for (i in 0 until chunks.length()) {
                         val chunk = chunks.getJSONObject(i)
                         val content = chunk.optString("content", "")
-                        if (fullChars + content.length > 48000) break
+                        if (fullChars + content.length > maxFullChars) break
                         fullChars += content.length
                         evidence.put(addEvidence(chunk, content))
                     }

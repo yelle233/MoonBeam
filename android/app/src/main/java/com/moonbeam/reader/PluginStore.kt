@@ -1031,9 +1031,7 @@ class PluginStore(
     private val remoteCoverCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun fetchRemoteCover(url: String): String? {
-        if (!url.startsWith("https://raw.githubusercontent.com") && !url.startsWith("https://cdn.jsdelivr.net")) {
-            return null
-        }
+        if (!isPublicPluginAssetHost(url)) return null
         if (remoteCoverCache.containsKey(url)) return remoteCoverCache[url]
         val result = try {
             var conn: HttpURLConnection? = null
@@ -1047,6 +1045,7 @@ class PluginStore(
                 }
                 if (conn.responseCode !in 200..299) null
                 else {
+                    var overflow = false
                     val bytes = conn.inputStream.use { stream ->
                         val out = ByteArrayOutputStream()
                         val buf = ByteArray(16 * 1024)
@@ -1055,12 +1054,15 @@ class PluginStore(
                             val read = stream.read(buf)
                             if (read < 0) break
                             total += read
-                            if (total > MAX_PLUGIN_ASSET_BYTES) break
+                            if (total > MAX_PLUGIN_ASSET_BYTES) {
+                                overflow = true
+                                break
+                            }
                             out.write(buf, 0, read)
                         }
                         out.toByteArray()
                     }
-                    if (bytes.size > MAX_PLUGIN_ASSET_BYTES) null else coverDataUrl(bytes)
+                    if (overflow) null else coverDataUrl(bytes)
                 }
             } finally {
                 try { conn?.disconnect() } catch (_: Exception) {}

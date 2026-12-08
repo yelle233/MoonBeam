@@ -380,6 +380,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         clearAiSearchApiKey,
         aiSearchExtraBody: aiSearchExtraBody.trim(),
         pluginSafeMode: false,
+        pluginRegistryUrl: registryUrlDraft.trim(),
         customPrompts: prompts,
         temperature,
         maxTokens: parsedMaxTokens && Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? Math.round(parsedMaxTokens) : null
@@ -456,7 +457,13 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 options={[
                   { value: '', label: '沿用主力模型', subtitle: '使用当前主力模型的视觉能力' },
                   ...providers
-                    .filter((p) => p.hasApiKey || isLocalModelEndpoint(p.baseUrl))
+                    .filter(
+                      (p) =>
+                        (p.hasApiKey && !p.clearApiKey) ||
+                        p.apiKeyInput.trim().length > 0 ||
+                        isLocalModelEndpoint(p.baseUrl) ||
+                        p.id === visionProviderId
+                    )
                     .map((p) => ({
                       value: p.id,
                       label: p.label,

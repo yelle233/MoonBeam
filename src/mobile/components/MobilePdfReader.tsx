@@ -151,6 +151,7 @@ const MobilePdfPageView: React.FC<{
       if (textLayerEl && textLayerEl.childNodes.length > 0) {
         textLayerEl.innerHTML = ''
       }
+      if (!findQueryRef.current.trim()) setFindRects([])
       return
     }
 
@@ -213,13 +214,13 @@ const MobilePdfPageView: React.FC<{
 
   // Re-compute highlight rects when query changes without needing a full re-render
   useEffect(() => {
-    const textLayerEl = textLayerRef.current
-    const shell = shellRef.current
-    if (!textLayerEl || !shell || textLayerEl.childNodes.length === 0) return
     if (!findQuery.trim()) {
       setFindRects([])
       return
     }
+    const textLayerEl = textLayerRef.current
+    const shell = shellRef.current
+    if (!textLayerEl || !shell || textLayerEl.childNodes.length === 0) return
     setFindRects(computePdfFindRects(textLayerEl, shell, findQuery, findCaseSensitive))
   }, [findQuery, findCaseSensitive])
 
@@ -404,10 +405,18 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
           : stage.clientWidth * 0.5
       const focalYRatio = focalY / stage.clientHeight
       const focalXRatio = focalX / stage.clientWidth
-      const xRatio =
-        stage.scrollWidth > stage.clientWidth
-          ? Math.min(1, Math.max(0, (stage.scrollLeft + focalX) / stage.scrollWidth))
-          : 0.5
+      const resolveShellXRatio = (shellEl: HTMLDivElement | null | undefined): number => {
+        if (stage.scrollWidth > stage.clientWidth) {
+          return Math.min(1, Math.max(0, (stage.scrollLeft + focalX) / stage.scrollWidth))
+        }
+        if (shellEl) {
+          const shRect = shellEl.getBoundingClientRect()
+          if (shRect.width > 0) {
+            return Math.min(1, Math.max(0, ((focalClientX ?? sr.left + focalX) - shRect.left) / shRect.width))
+          }
+        }
+        return 0.5
+      }
 
       if (layoutMode === 'paged') {
         const shell = pageShellsRef.current.get(currentPageRef.current)
@@ -418,7 +427,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
         zoomAnchorRef.current = {
           page: currentPageRef.current,
           pageOffsetRatio,
-          xRatio,
+          xRatio: resolveShellXRatio(shell),
           focalYRatio,
           focalXRatio
         }
@@ -452,7 +461,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
       zoomAnchorRef.current = {
         page: bestPage,
         pageOffsetRatio,
-        xRatio,
+        xRatio: resolveShellXRatio(bestShell),
         focalYRatio,
         focalXRatio
       }

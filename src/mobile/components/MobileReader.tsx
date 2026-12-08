@@ -776,10 +776,6 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
 
   const handleGenerateOutline = async (): Promise<void> => {
     if (outlineGenerating) return
-    if (chunks.length === 0) {
-      setOutlineError('文档正在解析中，请稍候。')
-      return
-    }
     outlineAbortRef.current?.abort()
     const controller = new AbortController()
     outlineAbortRef.current = controller
@@ -788,7 +784,45 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
     setOutlineStream('')
 
     try {
-      const totalChars = chunks.reduce((s, c) => s + c.content.length, 0)
+      const pdfCtx = doc.format === 'pdf' ? await window.api.getPdfOutlineContext(doc.id) : null
+      if (controller.signal.aborted) return
+      const outlineChunks = pdfCtx?.chunks ?? chunks
+      if (outlineChunks.length === 0) {
+        setOutlineError(
+          doc.format === 'pdf'
+            ? '暂未索引到文本，请稍候；扫描版 PDF 可能没有可提取文字。'
+            : '文档正在解析中，请稍候。'
+        )
+        return
+      }
+      if (pdfCtx) {
+        const sampled = !pdfCtx.allowFullText
+        const pdfNotice = '**覆盖范围：** 仅依据当前索引中的部分页面，不代表全文。'
+        const withPdfNotice = (t: string): string => (sampled ? `${pdfNotice}\n\n${t}` : t)
+        const limitedToc = toc.slice(0, 16).map((item) => ({ ...item, title: item.title.slice(0, 40) }))
+        const evidence = sampled
+          ? outlineChunks.map((c) => ({ ...c, content: c.content.slice(0, 140) }))
+          : outlineChunks
+        const messages = buildSinglePassOutlineMessages(doc.title.slice(0, 80), limitedToc, evidence, settings.customPrompts)
+        if (sampled) {
+          messages[0].content += '\n只根据抽样原文写导读，不能声称覆盖全文或推断未提供页面。'
+        }
+        setOutlineProgress(sampled ? '正在生成抽样导读…' : '正在生成 PDF 导读…')
+        const raw = await runLlmOnce(
+          `moutline-${crypto.randomUUID()}`,
+          messages,
+          false,
+          controller.signal,
+          (t) => setOutlineStream(withPdfNotice(t))
+        )
+        if (controller.signal.aborted) return
+        const result = withPdfNotice(raw)
+        await window.api.updateOutline(doc.id, result)
+        onOutlineSaved(doc.id, result)
+        return
+      }
+
+      const totalChars = outlineChunks.reduce((s, c) => s + c.content.length, 0)
       let result = ''
       if (totalChars <= 14000) {
         setOutlineProgress('正在提炼全文架构导读…')
@@ -2025,7 +2059,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                   type="button"
                   className={`m-btn m-btn-sm ${settings.pdfFitWidth ? 'm-btn-primary' : 'm-btn-secondary'}`}
                   style={{ flex: 1 }}
-                  onClick={() => onQuickAppearance({ pdfFitWidth: !settings.pdfFitWidth })}
+                  onClick={() => {
+                    if (settings.pdfFitWidth && pdfFitZoom) setPdfZoom(Number(pdfFitZoom.toFixed(2)))
+                    onQuickAppearance({ pdfFitWidth: !settings.pdfFitWidth })
+                  }}
                 >
                   适应宽度
                 </button>

@@ -49,6 +49,10 @@ function hasBeenOpened(d: DocumentRecord): boolean {
   return d.lastOpenedAt !== null || d.lastScrollPos > 0 || d.lastPdfPage > 1
 }
 
+function getOpenedTimestamp(d: DocumentRecord): number {
+  return d.lastOpenedAt ?? (d.lastScrollPos > 0 || d.lastPdfPage > 1 ? d.updatedAt : -1)
+}
+
 const SORT_CHOICES: Array<{ value: SortOption; label: string }> = [
   { value: 'recent', label: '最近阅读' },
   { value: 'added', label: '最近导入' },
@@ -292,14 +296,19 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     } else if (sortBy === 'added') {
       list.sort((a, b) => b.createdAt - a.createdAt)
     } else {
-      list.sort((a, b) => (b.lastOpenedAt ?? b.updatedAt) - (a.lastOpenedAt ?? a.updatedAt))
+      list.sort(
+        (a, b) =>
+          getOpenedTimestamp(b) - getOpenedTimestamp(a) ||
+          b.updatedAt - a.updatedAt ||
+          b.createdAt - a.createdAt
+      )
     }
     return list
   }, [docs, scope, formatFilter, sortBy, query])
 
   const continueDoc = useMemo(() => {
     if (scope !== 'all' || query.trim() || formatFilter !== 'all') return null
-    return docs.filter(hasBeenOpened).sort((a, b) => (b.lastOpenedAt ?? b.updatedAt) - (a.lastOpenedAt ?? a.updatedAt))[0] ?? null
+    return docs.filter(hasBeenOpened).sort((a, b) => getOpenedTimestamp(b) - getOpenedTimestamp(a))[0] ?? null
   }, [docs, scope, query, formatFilter])
 
   return (

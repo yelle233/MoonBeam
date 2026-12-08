@@ -307,10 +307,14 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
     if (updatingAll || updatableIds.length === 0) return
     setUpdatingAll(true)
     let updatedCount = 0
+    let skippedPermCount = 0
     try {
       for (const id of updatableIds) {
         const item = updateMap[id]
-        if (item?.newPermissions && item.newPermissions.length > 0) continue
+        if (item?.newPermissions && item.newPermissions.length > 0) {
+          skippedPermCount += 1
+          continue
+        }
         const ok = await doUpdate(id)
         if (ok) {
           updatedCount += 1
@@ -322,8 +326,14 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
         }
       }
       if (updatedCount > 0) {
-        onNotice(`已更新 ${updatedCount} 个插件`)
+        onNotice(
+          skippedPermCount > 0
+            ? `已更新 ${updatedCount} 个插件，另有 ${skippedPermCount} 个含新增权限需单独确认`
+            : `已更新 ${updatedCount} 个插件`
+        )
         onPluginsChanged()
+      } else if (skippedPermCount > 0) {
+        onNotice(`有 ${skippedPermCount} 个插件包含新增权限，请单独点击更新确认`)
       }
     } finally {
       if (updatedCount > 0) await reloadInstalled()
@@ -985,6 +995,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
       </div>
 
       <div className="m-plugins-body">
+        {renderPermConfirm()}
         {detailEntry ? (
           renderDetail()
         ) : view === 'installed' ? (
@@ -1023,7 +1034,6 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               )}
             </div>
             {renderUpdateSummary()}
-            {renderPermConfirm()}
             {opMsg && (
               <div
                 style={{
