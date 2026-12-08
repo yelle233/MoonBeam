@@ -1,0 +1,1332 @@
+package com.moonbeam.reader
+
+import android.content.Context
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
+
+/**
+ * Native Android equivalent of desktop src/main/pluginManager.ts:
+ * safe plugin install/update/permission-proxying for the WebView plugin runtime.
+ */
+class PluginStore(
+    private val context: Context,
+    rootDir: File,
+    private val settingsStore: SettingsStore
+) {
+    private fun JSONObject.optStr(key: String, fallback: String = ""): String =
+        if (!has(key) || isNull(key)) fallback else (opt(key) as? String ?: fallback)
+
+    private val pluginsDir: File = File(rootDir, "plugins").apply { mkdirs() }
+    private val lastMarketEntries = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+    private val configDir: File = File(pluginsDir, "configs").apply { mkdirs() }
+    private val registryFile: File = File(pluginsDir, "installed.json")
+
+    companion object {
+        private const val MAX_PLUGIN_ASSET_BYTES = 512 * 1024
+        private const val MAX_PLUGIN_ZIP_BYTES = 2 * 1024 * 1024
+        private const val MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 2 * 1024 * 1024
+        private const val MAX_PROXY_RESPONSE_BYTES = 1024 * 1024
+        private const val DEFAULT_REGISTRY_URL =
+            "https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json"
+        private const val CDN_REGISTRY_URL =
+            "https://cdn.jsdelivr.net/gh/yelle233/MoonBeam-Plugins@main/registry.json"
+
+        private val ALLOWED_PERMISSIONS = setOf(
+            "ui:popover", "ui:panel", "ui:styles", "ui:commands",
+            "markdown:transform", "notes:export", "network:fetch", "ai:chat"
+        )
+    }
+
+    // ---------- helpers ----------
+
+    private fun isInsideDir(target: File, base: File): Boolean {
+        val basePath = base.canonicalFile.toPath()
+        val targetPath = target.canonicalFile.toPath()
+        return targetPath != basePath && targetPath.startsWith(basePath)
+    }
+
+    private fun isSafeRelativeAsset(path: String): Boolean {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty() || trimmed.startsWith("/") || trimmed.startsWith("\\")) return false
+        if (Regex("^[a-zA-Z]:").containsMatchIn(trimmed)) return false
+        val parts = trimmed.split(Regex("[/\\\\]+"))
+        return parts.all { it.isNotEmpty() && it != "." && it != ".." }
+    }
+
+    private fun validateManifest(raw: JSONObject): JSONObject {
+        val id = raw.optStr("id", "").trim()
+        if (!Regex("^[a-z0-9][a-z0-9._-]{1,62}$").matches(id)) {
+            throw IllegalArgumentException("插件 id 必须由 2-63 位小写字母、数字或 ._- 组成")
+        }
+        val name = raw.optStr("name", "").trim()
+        if (name.isEmpty() || name.length > 80) {
+            throw IllegalArgumentException("插件 name 不能为空且不超过 80 个字符")
+        }
+        val version = raw.optStr("version", "").trim()
+        if (!Regex("^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$").matches(version)) {
+            throw IllegalArgumentException("插件 version 必须符合语义化版本格式（如 1.0.0）")
+        }
+        val main = raw.optStr("main", "main.js").ifBlank { "main.js" }
+            .replace('\\', '/').replace(Regex("^(?:\\./)+"), "")
+        if (!isSafeRelativeAsset(main)) throw IllegalArgumentException("manifest.main 必须是安全的相对路径")
+        val styles = raw.optStr("styles", "").trim()
+            .replace('\\', '/').replace(Regex("^(?:\\./)+"), "")
+        if (styles.isNotEmpty() && !isSafeRelativeAsset(styles)) {
+            throw IllegalArgumentException("manifest.styles 必须是安全的相对路径")
+        }
+        val cover = raw.optStr("cover", "").trim()
+            .replace('\\', '/').replace(Regex("^(?:\\./)+"), "")
+        if (cover.isNotEmpty() && !isSafeRelativeAsset(cover)) {
+            throw IllegalArgumentException("manifest.cover 必须是安全的相对路径")
+        }
+        val perms = JSONArray()
+        val rawPerms = raw.optJSONArray("permissions") ?: JSONArray()
+        val seen = mutableSetOf<String>()
+        for (i in 0 until rawPerms.length()) {
+            val perm = rawPerms.optString(i, "")
+            if (perm !in ALLOWED_PERMISSIONS) {
+                throw IllegalArgumentException("未知或不受支持的权限声明: $perm")
+            }
+            if (perm !in seen) {
+                seen.add(perm)
+                perms.put(perm)
+            }
+        }
+        val homepage = raw.optStr("homepage", "").trim()
+        return JSONObject().apply {
+            put("id", id)
+            put("name", name)
+            put("version", version)
+            put("description", raw.optStr("description", "").trim())
+            put("author", raw.optStr("author", "").trim().ifBlank { "Community" })
+            if (raw.optStr("minAppVersion", "").isNotBlank()) put("minAppVersion", raw.optStr("minAppVersion").trim())
+            put("isDesktopOnly", raw.optBoolean("isDesktopOnly", false))
+            put("main", main)
+            if (styles.isNotEmpty()) put("styles", styles)
+            if (cover.isNotEmpty()) put("cover", cover)
+            val categories = raw.optJSONArray("categories")
+            if (categories != null && categories.length() > 0) put("categories", categories)
+            val platforms = raw.optJSONArray("platforms")
+            if (platforms != null && platforms.length() > 0) put("platforms", platforms)
+            put("permissions", perms)
+            if (Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(homepage)) put("homepage", homepage)
+        }
+    }
+
+    private fun compareSemver(a: String, b: String): Int {
+        fun parse(raw: String): Pair<List<Int>, String?> {
+            val cleaned = raw.trim().removePrefix("v").removePrefix("V")
+            val corePart = cleaned.split('-', limit = 2)
+            val core = corePart[0].split('.').map { it.toIntOrNull() ?: 0 }.toMutableList()
+            while (core.size < 3) core.add(0)
+            val pre = if (corePart.size > 1 && corePart[1].isNotEmpty()) corePart[1] else null
+            return core to pre
+        }
+        val (ca, pa) = parse(a)
+        val (cb, pb) = parse(b)
+        for (i in 0 until 3) {
+            if (ca[i] != cb[i]) return if (ca[i] > cb[i]) 1 else -1
+        }
+        if (pa == null && pb == null) return 0
+        if (pa == null) return 1
+        if (pb == null) return -1
+        if (pa == pb) return 0
+        return if (pa > pb) 1 else -1
+    }
+
+    private fun normalizeGithubRepoInput(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        var text = raw.trim()
+        text = text.replace(Regex("^https?://(www\\.)?github\\.com/", RegexOption.IGNORE_CASE), "")
+        text = text.replace(Regex("\\.git$", RegexOption.IGNORE_CASE), "").replace(Regex("/+$"), "")
+        val parts = text.split('/').filter { it.isNotEmpty() }
+        if (parts.size < 2) return null
+        val owner = parts[0]
+        val repo = parts[1]
+        val valid = Regex("^[A-Za-z0-9_.-]+$")
+        if (!valid.matches(owner) || !valid.matches(repo)) return null
+        return "$owner/$repo"
+    }
+
+    private fun extractGithubRepoFromUrl(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank()) return null
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) return null
+        return try {
+            val url = URL(trimmed)
+            val host = url.host.lowercase()
+            if (host != "github.com" && host != "www.github.com") return null
+            val segments = url.path.split('/').filter { it.isNotEmpty() }
+            if (segments.size < 2) return null
+            if (segments.getOrNull(2) == "tree" || segments.getOrNull(2) == "blob") return null
+            val repo = segments[1].replace(Regex("\\.git$", RegexOption.IGNORE_CASE), "")
+            val valid = Regex("^[A-Za-z0-9_.-]+$")
+            if (!valid.matches(segments[0]) || !valid.matches(repo)) return null
+            "${segments[0]}/$repo"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveHomepageUrl(homepage: String?, repo: String?): String? {
+        val h = homepage?.trim().orEmpty()
+        if (Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(h)) return h
+        val r = repo?.trim().orEmpty()
+        if (Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").matches(r)) return "https://github.com/$r"
+        return null
+    }
+
+    private fun readMetaMap(): JSONObject {
+        if (!registryFile.exists()) return JSONObject()
+        return try {
+            JSONObject(registryFile.readText(Charsets.UTF_8))
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    private fun writeMetaMap(meta: JSONObject) {
+        registryFile.writeText(meta.toString(2), Charsets.UTF_8)
+    }
+
+    private fun httpGet(url: String, timeoutMs: Int = 8000, headers: Map<String, String> = emptyMap()): Pair<Int, ByteArray> {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                for ((k, v) in headers) setRequestProperty(k, v)
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bytes = stream?.use { it.readBytes() } ?: ByteArray(0)
+            code to bytes
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    private fun manifestPermissionsList(manifest: JSONObject): List<String> {
+        val arr = manifest.optJSONArray("permissions") ?: return emptyList()
+        val out = mutableListOf<String>()
+        for (i in 0 until arr.length()) out.add(arr.optString(i, ""))
+        return out
+    }
+
+    // ---------- registry / install ----------
+
+    fun listInstalled(): JSONArray {
+        val metaMap = readMetaMap()
+        val records = JSONArray()
+        val dirs = pluginsDir.listFiles()?.filter {
+            it.isDirectory && it.name != "configs" && !it.name.startsWith(".")
+        } ?: emptyList()
+        for (dir in dirs) {
+            val manifestFile = File(dir, "manifest.json")
+            if (!manifestFile.exists()) continue
+            try {
+                val validated = validateManifest(JSONObject(manifestFile.readText(Charsets.UTF_8)))
+                val meta = metaMap.optJSONObject(validated.optStr("id"))
+                val repo = meta?.optStr("repo", "")?.ifBlank { null }
+                val manifestHomepage = validated.optStr("homepage", "")
+                val metaHomepage = meta?.optStr("homepage", "") ?: ""
+                records.put(JSONObject().apply {
+                    put("manifest", validated)
+                    put("enabled", meta?.optBoolean("enabled", true) ?: true)
+                    put("installSource", meta?.optStr("installSource", "local") ?: "local")
+                    put("installedAt", meta?.optLong("installedAt", System.currentTimeMillis()) ?: System.currentTimeMillis())
+                    put("updatedAt", meta?.optLong("updatedAt", System.currentTimeMillis()) ?: System.currentTimeMillis())
+                    put("dirName", dir.name)
+                    if (repo != null) put("repo", repo)
+                    val resolved = resolveHomepageUrl(manifestHomepage.ifBlank { metaHomepage }, repo)
+                    if (resolved != null) put("homepage", resolved)
+                    val metaCoverUrl = meta?.optStr("coverUrl", "") ?: ""
+                    if (metaCoverUrl.isNotBlank()) put("coverUrl", metaCoverUrl)
+                })
+            } catch (_: Exception) {
+                // ignore broken plugin folder
+            }
+        }
+        // sort by updatedAt desc
+        val list = (0 until records.length()).map { records.getJSONObject(it) }
+            .sortedByDescending { it.optLong("updatedAt", 0L) }
+        return JSONArray().apply { list.forEach { put(it) } }
+    }
+
+    fun readBundle(pluginId: String): JSONObject? {
+        val arr = listInstalled()
+        var rec: JSONObject? = null
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            if (item.getJSONObject("manifest").optStr("id") == pluginId) {
+                rec = item
+                break
+            }
+        }
+        if (rec == null) return null
+        val manifest = rec.getJSONObject("manifest")
+        val pluginRoot = File(pluginsDir, rec.optStr("dirName"))
+        val mainFile = File(pluginRoot, manifest.optStr("main", "main.js")).canonicalFile
+        if (!isInsideDir(mainFile, pluginRoot) || !mainFile.exists()) return null
+        val mainCode = mainFile.readText(Charsets.UTF_8)
+        var stylesCss = ""
+        val stylesRel = manifest.optStr("styles", "")
+        if (stylesRel.isNotEmpty()) {
+            val stylesFile = File(pluginRoot, stylesRel).canonicalFile
+            if (isInsideDir(stylesFile, pluginRoot) && stylesFile.exists()) {
+                stylesCss = stylesFile.readText(Charsets.UTF_8)
+            }
+        }
+        return JSONObject().apply {
+            put("manifest", manifest)
+            put("mainCode", mainCode)
+            put("stylesCss", stylesCss)
+        }
+    }
+
+    private fun writePluginFiles(manifest: JSONObject, files: Map<String, ByteArray>, installSource: String, repo: String?, homepage: String?, coverUrl: String? = null): JSONObject {
+        if (manifest.optBoolean("isDesktopOnly", false)) {
+            throw IllegalArgumentException("该插件仅支持桌面端（isDesktopOnly: true），暂不支持在手机端安装")
+        }
+        val id = manifest.getString("id")
+        val targetDir = File(pluginsDir, id)
+        if (!isInsideDir(targetDir, pluginsDir)) throw IllegalArgumentException("非法的插件安装目录")
+        targetDir.mkdirs()
+        File(targetDir, "manifest.json").writeText(manifest.toString(2), Charsets.UTF_8)
+
+        val mainRel = manifest.optStr("main", "main.js").replace('\\', '/')
+        val mainBytes = files[mainRel] ?: throw IllegalArgumentException("插件缺少入口文件 $mainRel")
+        val destMain = File(targetDir, mainRel).canonicalFile
+        if (!isInsideDir(destMain, targetDir)) throw IllegalArgumentException("非法的入口文件路径 $mainRel")
+        destMain.parentFile?.mkdirs()
+        destMain.writeBytes(mainBytes)
+
+        val stylesRel = manifest.optStr("styles", "").replace('\\', '/')
+        if (stylesRel.isNotEmpty()) {
+            val stylesBytes = files[stylesRel]
+            if (stylesBytes != null) {
+                val destStyles = File(targetDir, stylesRel).canonicalFile
+                if (!isInsideDir(destStyles, targetDir)) throw IllegalArgumentException("非法的样式文件路径 $stylesRel")
+                destStyles.parentFile?.mkdirs()
+                destStyles.writeBytes(stylesBytes)
+            }
+        }
+
+        val coverRel = manifest.optStr("cover", "").replace('\\', '/')
+        if (coverRel.isNotEmpty()) {
+            val coverBytes = files[coverRel]
+            if (coverBytes != null) {
+                val destCover = File(targetDir, coverRel).canonicalFile
+                if (!isInsideDir(destCover, targetDir)) throw IllegalArgumentException("非法的封面文件路径 $coverRel")
+                destCover.parentFile?.mkdirs()
+                destCover.writeBytes(coverBytes)
+            }
+        }
+
+        val metaMap = readMetaMap()
+        val now = System.currentTimeMillis()
+        val prev = metaMap.optJSONObject(id)
+        val entry = JSONObject().apply {
+            put("enabled", prev?.optBoolean("enabled", true) ?: true)
+            put("installSource", installSource)
+            put("installedAt", prev?.optLong("installedAt", now) ?: now)
+            put("updatedAt", now)
+            put("dirName", id)
+            val finalRepo = repo ?: prev?.optStr("repo", "")?.ifBlank { null }
+            val finalHomepage = homepage ?: prev?.optStr("homepage", "")?.ifBlank { null }
+            if (finalRepo != null) put("repo", finalRepo)
+            if (finalHomepage != null) put("homepage", finalHomepage)
+            val finalCoverUrl = coverUrl ?: prev?.optStr("coverUrl", "")?.ifBlank { null }
+            if (finalCoverUrl != null) put("coverUrl", finalCoverUrl)
+        }
+        metaMap.put(id, entry)
+        writeMetaMap(metaMap)
+
+        val arr = listInstalled()
+        for (i in 0 until arr.length()) {
+            val rec = arr.getJSONObject(i)
+            if (rec.getJSONObject("manifest").optStr("id") == id) return rec
+        }
+        throw IllegalStateException("插件安装后未能读取 manifest")
+    }
+
+    fun installFromZipBytes(zipBytes: ByteArray, installSource: String, repo: String?, homepage: String?, coverUrl: String? = null): JSONObject {
+        if (zipBytes.size > MAX_PLUGIN_ZIP_BYTES) throw IllegalArgumentException("插件压缩包超过 2MB 安全限制")
+        val rawEntries = mutableMapOf<String, ByteArray>()
+        var totalUncompressed = 0
+        ZipInputStream(zipBytes.inputStream()).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val normalized = entry.name.replace('\\', '/')
+                if (!entry.isDirectory && normalized.isNotEmpty()) {
+                    val skip = normalized.startsWith("__MACOSX/") ||
+                        normalized.endsWith("/.DS_Store") || normalized == ".DS_Store" ||
+                        normalized.endsWith("/Thumbs.db") || normalized == "Thumbs.db"
+                    if (!skip) {
+                        if (normalized.startsWith("/") || Regex("^[a-zA-Z]:").containsMatchIn(normalized)) {
+                            throw IllegalArgumentException("压缩包包含非法绝对路径: $normalized")
+                        }
+                        val parts = normalized.split('/')
+                        if (parts.any { it.isEmpty() || it == "." || it == ".." }) {
+                            throw IllegalArgumentException("压缩包包含不安全的相对路径: $normalized")
+                        }
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(8192)
+                        var read: Int
+                        while (zis.read(buf).also { read = it } != -1) {
+                            out.write(buf, 0, read)
+                            if (out.size() > MAX_PLUGIN_ASSET_BYTES) {
+                                throw IllegalArgumentException("插件文件 $normalized 超过 512KB 限制")
+                            }
+                        }
+                        totalUncompressed += out.size()
+                        if (totalUncompressed > MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES) {
+                            throw IllegalArgumentException("插件解压后总大小超过 2MB 安全限制")
+                        }
+                        rawEntries[normalized] = out.toByteArray()
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        if (rawEntries.isEmpty()) throw IllegalArgumentException("ZIP 压缩包中未包含任何有效文件")
+
+        // Strip single wrapping root folder if manifest.json sits one level deep
+        var entries = rawEntries
+        if (!entries.containsKey("manifest.json")) {
+            val firstSegments = entries.keys.map { it.split('/')[0] }
+            val commonRoot = firstSegments.firstOrNull()
+            if (commonRoot != null && entries.keys.all { it.contains('/') && it.startsWith("$commonRoot/") }) {
+                val stripped = mutableMapOf<String, ByteArray>()
+                for ((k, v) in entries) stripped[k.substring(commonRoot.length + 1)] = v
+                entries = stripped
+            }
+        }
+
+        val manifestBytes = entries["manifest.json"] ?: throw IllegalArgumentException("插件压缩包缺少 manifest.json")
+        val manifest = validateManifest(JSONObject(String(manifestBytes, Charsets.UTF_8).removePrefix("﻿")))
+        return writePluginFiles(manifest, entries, installSource, repo, homepage, coverUrl)
+    }
+
+    fun installFromAssetsExample(exampleId: String, repo: String?, homepage: String?): JSONObject {
+        val safeId = exampleId.replace(Regex("[^a-zA-Z0-9._-]"), "")
+        val assetRoot = "examples/$safeId"
+        val files = mutableMapOf<String, ByteArray>()
+        val names = try {
+            context.assets.list(assetRoot)?.toList() ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (names.isEmpty()) throw IllegalArgumentException("未找到内置示例插件资源 $exampleId")
+        for (name in names) {
+            try {
+                context.assets.open("$assetRoot/$name").use { files[name] = it.readBytes() }
+            } catch (_: Exception) {
+                // skip unreadable asset entries
+            }
+        }
+        val manifestBytes = files["manifest.json"] ?: throw IllegalArgumentException("内置示例插件缺少 manifest.json")
+        val manifest = validateManifest(JSONObject(String(manifestBytes, Charsets.UTF_8)))
+        return writePluginFiles(manifest, files, "builtin", repo, homepage)
+    }
+
+    private fun builtinFallbackEntries(): JSONArray {
+        return JSONArray().apply {
+            put(JSONObject().apply {
+                put("id", "moonbeam-reading-companion")
+                put("name", "月光伴读增强示例")
+                put("version", "1.0.0")
+                put("description", "官方示例插件：展示划词浮窗词汇卡片、:::tip 自定义语法预处理、:::flashcard 代码块渲染、右栏阅读统计面板与 JSON/Anki 笔记导出扩展。")
+                put("author", "MoonBeam Team")
+                put("repo", "yelle233/MoonBeam")
+                put("minAppVersion", "1.0.5")
+                put("isDesktopOnly", false)
+                put("permissions", JSONArray().apply {
+                    for (perm in listOf("ui:popover", "ui:panel", "ui:styles", "ui:commands", "markdown:transform", "notes:export", "ai:chat")) put(perm)
+                })
+                put("cover", "cover.webp")
+                put("categories", JSONArray().apply {
+                    put("functionality"); put("productivity")
+                })
+                put("platforms", JSONArray().apply {
+                    put("windows"); put("macos"); put("linux"); put("android")
+                })
+                put("coverUrl", "https://raw.githubusercontent.com/yelle233/MoonBeam/main/examples/reading-companion-plugin/cover.webp")
+                put("homepage", "https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin")
+                put("bundledExampleId", "reading-companion-plugin")
+                put("tags", JSONArray().apply {
+                    put("官方示例"); put("SDK v1"); put("全扩展点")
+                })
+            })
+        }
+    }
+
+    private fun isPublicPluginAssetHost(url: String): Boolean {
+        return try {
+            val u = URL(url)
+            u.protocol.equals("https", ignoreCase = true) &&
+                (u.host.equals("raw.githubusercontent.com", ignoreCase = true) ||
+                    u.host.equals("cdn.jsdelivr.net", ignoreCase = true))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun manifestCoverUrl(cover: String, manifestUrl: String): String? {
+        if (cover.isBlank()) return null
+        val relative = cover.split('/').joinToString("/") { android.net.Uri.encode(it) }
+        return try {
+            val resolved = URL(URL(manifestUrl), relative).toString()
+            if (isPublicPluginAssetHost(resolved)) resolved else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // Mirrors desktop pluginManager.ts enrichMarketplaceEntries: best-effort fill of
+    // missing categories/platforms/coverUrl from each entry's public manifestUrl.
+    private fun enrichMarketplaceEntries(rawList: JSONArray): JSONArray {
+        data class PendingEnrichment(val index: Int, val entry: JSONObject, val manifestUrl: String)
+
+        val out = arrayOfNulls<Any>(rawList.length())
+        val pending = mutableListOf<PendingEnrichment>()
+        for (i in 0 until rawList.length()) {
+            val entry = try { rawList.getJSONObject(i) } catch (_: Exception) { null }
+            if (entry == null) {
+                out[i] = rawList.opt(i)
+                continue
+            }
+            val hasCategories = entry.optJSONArray("categories") != null
+            val hasPlatforms = entry.optJSONArray("platforms") != null
+            val hasCover = entry.optStr("coverUrl").isNotBlank()
+            val manifestUrl = entry.optStr("manifestUrl")
+            val bundledId = entry.optStr("bundledExampleId")
+            val enriched = entry
+            if (bundledId.isNotBlank() && (!hasCategories || !hasPlatforms)) {
+                try {
+                    val safeId = bundledId.replace(Regex("[^a-zA-Z0-9._-]"), "")
+                    context.assets.open("examples/$safeId/manifest.json").use { stream ->
+                        val manifest = JSONObject(String(stream.readBytes(), Charsets.UTF_8).removePrefix("﻿"))
+                        if (!hasCategories) {
+                            manifest.optJSONArray("categories")?.let { enriched.put("categories", it) }
+                        }
+                        if (!hasPlatforms) {
+                            manifest.optJSONArray("platforms")?.let { enriched.put("platforms", it) }
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+            val needsNetwork = bundledId.isBlank() &&
+                (((!hasCategories && enriched.optJSONArray("categories") == null) ||
+                    (!hasPlatforms && enriched.optJSONArray("platforms") == null) ||
+                    !hasCover) && isPublicPluginAssetHost(manifestUrl))
+            if (needsNetwork) pending.add(PendingEnrichment(i, enriched, manifestUrl)) else out[i] = enriched
+        }
+
+        if (pending.isNotEmpty()) {
+            val pool = Executors.newFixedThreadPool(minOf(6, pending.size))
+            try {
+                val futures = pending.map { item ->
+                    pool.submit<Pair<Int, JSONObject>> {
+                        try {
+                            val (code, bytes) = httpGet(item.manifestUrl, 3000)
+                            if (code in 200..299) {
+                                val manifest = JSONObject(String(bytes, Charsets.UTF_8).removePrefix("﻿"))
+                                if (manifest.optStr("id") == item.entry.optStr("id")) {
+                                    if (item.entry.optJSONArray("categories") == null) {
+                                        manifest.optJSONArray("categories")?.let { item.entry.put("categories", it) }
+                                    }
+                                    if (item.entry.optJSONArray("platforms") == null) {
+                                        manifest.optJSONArray("platforms")?.let { item.entry.put("platforms", it) }
+                                    }
+                                    if (item.entry.optStr("coverUrl").isBlank()) {
+                                        val coverUrl = manifestCoverUrl(manifest.optStr("cover"), item.manifestUrl)
+                                        if (!coverUrl.isNullOrBlank()) item.entry.put("coverUrl", coverUrl)
+                                    }
+                                }
+                            }
+                        } catch (_: Exception) {
+                            // entry stays available even when optional metadata cannot be loaded
+                        }
+                        item.index to item.entry
+                    }
+                }
+                for (future in futures) {
+                    val (index, entry) = future.get()
+                    out[index] = entry
+                }
+            } finally {
+                pool.shutdown()
+                try {
+                    pool.awaitTermination(2, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+            }
+        }
+
+        val result = JSONArray()
+        for (item in out) result.put(item ?: JSONObject.NULL)
+        return result
+    }
+
+    private fun cacheMarketEntries(list: JSONArray) {
+        lastMarketEntries.clear()
+        for (i in 0 until list.length()) {
+            val entry = list.optJSONObject(i) ?: continue
+            val id = entry.optStr("id")
+            if (id.isNotBlank()) lastMarketEntries[id] = entry
+        }
+    }
+
+    fun fetchMarketplaceIndex(): JSONObject {
+        val registryUrl = settingsStore.getPublicSettings().optStr("pluginRegistryUrl", DEFAULT_REGISTRY_URL)
+        if (registryUrl.isBlank() || !Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(registryUrl)) {
+            return JSONObject().apply {
+                put("entries", builtinFallbackEntries())
+                put("fromFallback", true)
+            }
+        }
+        val candidates = if (registryUrl == DEFAULT_REGISTRY_URL) listOf(registryUrl, CDN_REGISTRY_URL) else listOf(registryUrl)
+        var lastError = ""
+        for (url in candidates) {
+            try {
+                val (code, bytes) = httpGet(url, 8000)
+                if (code !in 200..299) {
+                    lastError = "远程插件索引返回 ($code)"
+                    continue
+                }
+                val text = String(bytes, Charsets.UTF_8)
+                val parsed = try { JSONObject(text) } catch (_: Exception) { null }
+                val rawList: JSONArray? = when {
+                    parsed?.optJSONArray("plugins") != null -> parsed.optJSONArray("plugins")
+                    else -> try { JSONArray(text) } catch (_: Exception) { null }
+                }
+                if (rawList != null && rawList.length() > 0) {
+                    val enriched = enrichMarketplaceEntries(rawList)
+                    cacheMarketEntries(enriched)
+                    return JSONObject().apply {
+                        put("entries", enriched)
+                        put("fromFallback", false)
+                    }
+                }
+                lastError = "远程插件索引为空"
+            } catch (e: Exception) {
+                lastError = e.message ?: e.javaClass.simpleName
+            }
+        }
+        val fallback = builtinFallbackEntries()
+        cacheMarketEntries(fallback)
+        return JSONObject().apply {
+            put("entries", fallback)
+            put("fromFallback", true)
+            put("error", "离线展示内置插件目录（${lastError.ifBlank { "无法连接索引仓库" }}）")
+        }
+    }
+
+    fun installFromMarketplace(
+        entry: JSONObject,
+        installSourceOverride: String? = null,
+        repoOverride: String? = null,
+        homepageOverride: String? = null
+    ): JSONObject {
+        val entryRepo = if (entry.has("repo") && !entry.isNull("repo")) normalizeGithubRepoInput(entry.optStr("repo")) else null
+        val resolvedRepo = repoOverride ?: entryRepo
+        val resolvedHomepage = resolveHomepageUrl(
+            homepageOverride ?: entry.optStr("homepage", ""),
+            resolvedRepo
+        )
+
+        val bundledId = entry.optStr("bundledExampleId", "")
+        if (bundledId.isNotBlank()) {
+            try {
+                return installFromAssetsExample(bundledId, resolvedRepo, resolvedHomepage)
+            } catch (_: Exception) {
+                // fall through to network install paths
+            }
+        }
+
+        val zipUrl = entry.optStr("zipUrl", "")
+        if (zipUrl.isNotBlank()) {
+            if (!zipUrl.startsWith("https://")) throw IllegalArgumentException("插件市场仅允许通过 HTTPS 下载扩展包")
+            try {
+                val (code, bytes) = httpGet(zipUrl, 15000)
+                if (code !in 200..299) throw IllegalArgumentException("下载插件压缩包失败 ($code)")
+                return installFromZipBytes(
+                    bytes,
+                    installSourceOverride ?: "marketplace",
+                    resolvedRepo,
+                    resolvedHomepage,
+                    entry.optStr("coverUrl").ifBlank { null }
+                )
+            } catch (e: Exception) {
+                if (entry.optStr("manifestUrl", "").isBlank() || entry.optStr("mainUrl", "").isBlank()) throw e
+            }
+        }
+
+        val manifestUrl = entry.optStr("manifestUrl", "")
+        val mainUrl = entry.optStr("mainUrl", "")
+        if (manifestUrl.isBlank() || mainUrl.isBlank()) {
+            throw IllegalArgumentException("该市场插件缺少有效的 zipUrl 或 manifestUrl/mainUrl 下载地址")
+        }
+        val fetchText = { url: String ->
+            if (!url.startsWith("https://")) throw IllegalArgumentException("插件市场仅允许通过 HTTPS 下载扩展文件")
+            val (code, bytes) = httpGet(url, 10000)
+            if (code !in 200..299) throw IllegalArgumentException("下载失败 ($code)")
+            if (bytes.size > MAX_PLUGIN_ASSET_BYTES) throw IllegalArgumentException("插件资源超过 512KB 安全限制")
+            bytes
+        }
+        val manifest = validateManifest(JSONObject(String(fetchText(manifestUrl), Charsets.UTF_8)))
+        val files = mutableMapOf<String, ByteArray>()
+        files["manifest.json"] = manifest.toString(2).toByteArray(Charsets.UTF_8)
+        files[manifest.optStr("main", "main.js")] = fetchText(mainUrl)
+        val coverRel = manifest.optStr("cover", "")
+        var entryCoverUrl = entry.optStr("coverUrl", "")
+        if (coverRel.isNotBlank()) {
+            if (entryCoverUrl.isBlank()) {
+                entryCoverUrl = manifestUrl.substringBeforeLast('/') + "/" +
+                    coverRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+            }
+            try {
+                files[coverRel] = fetchText(entryCoverUrl)
+            } catch (_: Exception) {
+                // cover is best-effort
+            }
+        }
+        val stylesUrl = entry.optStr("stylesUrl", "")
+        if (stylesUrl.isNotBlank() && manifest.optStr("styles", "").isNotBlank()) {
+            files[manifest.optStr("styles")] = fetchText(stylesUrl)
+        }
+        return writePluginFiles(
+            manifest, files, installSourceOverride ?: "marketplace", resolvedRepo, resolvedHomepage,
+            entryCoverUrl.ifBlank { null }
+        )
+    }
+
+    fun installFromGithubRepo(repoInput: String): JSONObject {
+        val repo = normalizeGithubRepoInput(repoInput)
+            ?: throw IllegalArgumentException("请输入有效的 GitHub 仓库（格式如 owner/repo 或完整仓库链接）")
+        val ghHeaders = mapOf(
+            "Accept" to "application/vnd.github+json",
+            "User-Agent" to "MoonBeam-Android"
+        )
+        val homepage = "https://github.com/$repo"
+
+        var branch = "main"
+        try {
+            val (code, bytes) = httpGet("https://api.github.com/repos/$repo", 8000, ghHeaders)
+            if (code in 200..299) {
+                val info = JSONObject(String(bytes, Charsets.UTF_8))
+                val db = info.optStr("default_branch", "")
+                if (db.isNotBlank()) branch = db
+            }
+        } catch (_: Exception) {}
+
+        // Prefer latest Release .zip asset
+        try {
+            val (code, bytes) = httpGet("https://api.github.com/repos/$repo/releases/latest", 8000, ghHeaders)
+            if (code in 200..299) {
+                val rel = JSONObject(String(bytes, Charsets.UTF_8))
+                val assets = rel.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.optJSONObject(i) ?: continue
+                        val name = a.optStr("name", "")
+                        val url = a.optStr("browser_download_url", "")
+                        if (name.lowercase().endsWith(".zip") && url.isNotBlank()) {
+                            return installFromMarketplace(
+                                JSONObject().apply {
+                                    put("zipUrl", url)
+                                    put("homepage", homepage)
+                                },
+                                "github",
+                                repo,
+                                homepage
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+
+        // Raw file fallback across candidate branches
+        val candidateBranches = listOf(branch, "main", "master").distinct()
+        var manifest: JSONObject? = null
+        var resolvedBranch = branch
+        for (candidate in candidateBranches) {
+            try {
+                val (code, bytes) = httpGet("https://raw.githubusercontent.com/$repo/$candidate/manifest.json", 8000)
+                if (code in 200..299) {
+                    manifest = validateManifest(JSONObject(String(bytes, Charsets.UTF_8)))
+                    resolvedBranch = candidate
+                    break
+                }
+            } catch (_: Exception) {}
+        }
+        if (manifest == null) {
+            throw IllegalArgumentException("未能在仓库 $repo 根目录找到 manifest.json（已检查分支：${candidateBranches.joinToString(", ")}）")
+        }
+
+        val mainRel = manifest.optStr("main", "main.js").removePrefix("/")
+        val files = mutableMapOf<String, ByteArray>()
+        files["manifest.json"] = manifest.toString(2).toByteArray(Charsets.UTF_8)
+        val (mainCode, mainBytes) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$mainRel", 10000)
+        if (mainCode !in 200..299) throw IllegalArgumentException("下载插件入口文件失败 ($mainCode)")
+        files[mainRel] = mainBytes
+        val stylesRel = manifest.optStr("styles", "")
+        if (stylesRel.isNotBlank()) {
+            val (sc, sb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/${stylesRel.removePrefix("/")}", 8000)
+            if (sc in 200..299) files[stylesRel] = sb
+        }
+        val coverRel = manifest.optStr("cover", "")
+        var coverUrl: String? = null
+        if (coverRel.isNotBlank()) {
+            val encoded = coverRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+            coverUrl = "https://raw.githubusercontent.com/$repo/$resolvedBranch/$encoded"
+            try {
+                val (cc, cb) = httpGet(coverUrl, 8000)
+                if (cc in 200..299 && cb.size <= MAX_PLUGIN_ASSET_BYTES) files[coverRel] = cb
+            } catch (_: Exception) {
+                // cover is best-effort
+            }
+        }
+        return writePluginFiles(manifest, files, "github", repo, homepage, coverUrl)
+    }
+
+    // ---------- update checking ----------
+
+    private fun checkGithubRepoLatest(repo: String): JSONObject {
+        val ghHeaders = mapOf(
+            "Accept" to "application/vnd.github+json",
+            "User-Agent" to "MoonBeam-Android"
+        )
+
+        val readRawManifest = { branches: List<String> ->
+            var found: JSONObject? = null
+            for (b in branches) {
+                try {
+                    val (code, bytes) = httpGet("https://raw.githubusercontent.com/$repo/$b/manifest.json", 8000)
+                    if (code in 200..299) {
+                        found = validateManifest(JSONObject(String(bytes, Charsets.UTF_8)))
+                        break
+                    }
+                } catch (_: Exception) {}
+            }
+            found
+        }
+
+        // Step 1: latest release with .zip asset
+        try {
+            val (code, bytes) = httpGet("https://api.github.com/repos/$repo/releases/latest", 8000, ghHeaders)
+            if (code in 200..299) {
+                val rel = JSONObject(String(bytes, Charsets.UTF_8))
+                val tag = rel.optStr("tag_name", "").trim().removePrefix("v").removePrefix("V")
+                var hasZip = false
+                val assets = rel.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.optJSONObject(i) ?: continue
+                        if (a.optStr("name", "").lowercase().endsWith(".zip") && a.optStr("browser_download_url", "").isNotBlank()) {
+                            hasZip = true
+                            break
+                        }
+                    }
+                }
+                if (Regex("^\\d+\\.\\d+\\.\\d+").containsMatchIn(tag) && hasZip) {
+                    val result = JSONObject().apply {
+                        put("latestVersion", tag)
+                        put("releaseUrl", rel.optStr("html_url", "").ifBlank { "https://github.com/$repo/releases" })
+                    }
+                    try {
+                        val rawManifest = readRawManifest(listOf("main", "master"))
+                        if (rawManifest != null) {
+                            result.put("permissions", rawManifest.optJSONArray("permissions") ?: JSONArray())
+                        }
+                    } catch (_: Exception) {}
+                    return result
+                }
+            }
+        } catch (_: Exception) {}
+
+        // Step 2: raw manifest probing
+        val branches = mutableListOf<String>()
+        try {
+            val (code, bytes) = httpGet("https://api.github.com/repos/$repo", 8000, ghHeaders)
+            if (code in 200..299) {
+                val db = JSONObject(String(bytes, Charsets.UTF_8)).optStr("default_branch", "")
+                if (db.isNotBlank()) branches.add(db)
+            }
+        } catch (_: Exception) {}
+        branches.add("main")
+        branches.add("master")
+        val rawManifest = readRawManifest(branches.distinct())
+        if (rawManifest != null) {
+            return JSONObject().apply {
+                put("latestVersion", rawManifest.optStr("version"))
+                put("releaseUrl", "https://github.com/$repo")
+                put("permissions", rawManifest.optJSONArray("permissions") ?: JSONArray())
+            }
+        }
+        throw IllegalStateException("无法从 GitHub 仓库 $repo 获取有效的插件版本信息")
+    }
+
+    fun checkPluginUpdates(pluginId: String?): JSONObject {
+        val marketIndex = fetchMarketplaceIndex()
+        val entries = marketIndex.optJSONArray("entries") ?: JSONArray()
+        val installed = listInstalled()
+        val items = JSONObject()
+
+        for (i in 0 until installed.length()) {
+            val p = installed.getJSONObject(i)
+            val manifest = p.getJSONObject("manifest")
+            val id = manifest.optStr("id")
+            if (pluginId != null && id != pluginId) continue
+
+            val homepageUrl = resolveHomepageUrl(
+                manifest.optStr("homepage", "").ifBlank { p.optStr("homepage", "") },
+                p.optStr("repo", "").ifBlank { null }
+            )
+
+            var marketEntry: JSONObject? = null
+            for (j in 0 until entries.length()) {
+                val e = entries.getJSONObject(j)
+                if (e.optStr("id") == id) {
+                    marketEntry = e
+                    break
+                }
+            }
+
+            if (marketEntry != null) {
+                val cmp = compareSemver(marketEntry.optStr("version", "0.0.0"), manifest.optStr("version", "0.0.0"))
+                val currentPerms = manifestPermissionsList(manifest)
+                val newPerms = JSONArray()
+                val entryPerms = marketEntry.optJSONArray("permissions") ?: JSONArray()
+                for (j in 0 until entryPerms.length()) {
+                    val perm = entryPerms.optString(j, "")
+                    if (perm !in currentPerms) newPerms.put(perm)
+                }
+                val resolvedHomepage = homepageUrl ?: resolveHomepageUrl(
+                    marketEntry.optStr("homepage", ""),
+                    marketEntry.optStr("repo", "").ifBlank { null }
+                )
+                items.put(id, JSONObject().apply {
+                    put("pluginId", id)
+                    put("currentVersion", manifest.optStr("version"))
+                    put("latestVersion", marketEntry.optStr("version"))
+                    put("status", if (cmp > 0) "update-available" else "up-to-date")
+                    put("source", "marketplace")
+                    if (resolvedHomepage != null) {
+                        put("homepageUrl", resolvedHomepage)
+                        put("releaseUrl", resolvedHomepage)
+                    }
+                    put("newPermissions", newPerms)
+                    put("marketEntry", marketEntry)
+                })
+                continue
+            }
+
+            val githubRepo = if (p.optStr("repo", "").isNotBlank()) {
+                normalizeGithubRepoInput(p.optStr("repo"))
+            } else {
+                extractGithubRepoFromUrl(homepageUrl)
+            }
+
+            if (githubRepo != null) {
+                try {
+                    val latest = checkGithubRepoLatest(githubRepo)
+                    val cmp = compareSemver(latest.optStr("latestVersion", "0.0.0"), manifest.optStr("version", "0.0.0"))
+                    val currentPerms = manifestPermissionsList(manifest)
+                    val newPerms = JSONArray()
+                    val latestPerms = latest.optJSONArray("permissions")
+                    if (latestPerms != null) {
+                        for (j in 0 until latestPerms.length()) {
+                            val perm = latestPerms.optString(j, "")
+                            if (perm !in currentPerms) newPerms.put(perm)
+                        }
+                    }
+                    items.put(id, JSONObject().apply {
+                        put("pluginId", id)
+                        put("currentVersion", manifest.optStr("version"))
+                        put("latestVersion", latest.optStr("latestVersion"))
+                        put("status", if (cmp > 0) "update-available" else "up-to-date")
+                        put("source", "github")
+                        put("githubRepo", githubRepo)
+                        put("homepageUrl", homepageUrl ?: "https://github.com/$githubRepo")
+                        put("releaseUrl", latest.optStr("releaseUrl"))
+                        put("newPermissions", newPerms)
+                    })
+                } catch (e: Exception) {
+                    items.put(id, JSONObject().apply {
+                        put("pluginId", id)
+                        put("currentVersion", manifest.optStr("version"))
+                        put("status", "error")
+                        put("source", "github")
+                        put("githubRepo", githubRepo)
+                        put("homepageUrl", homepageUrl ?: "https://github.com/$githubRepo")
+                        put("error", e.message ?: e.javaClass.simpleName)
+                    })
+                }
+            } else {
+                items.put(id, JSONObject().apply {
+                    put("pluginId", id)
+                    put("currentVersion", manifest.optStr("version"))
+                    put("status", "unsupported")
+                    if (homepageUrl != null) put("homepageUrl", homepageUrl)
+                })
+            }
+        }
+
+        return JSONObject().apply {
+            put("checkedAt", System.currentTimeMillis())
+            put("items", items)
+            put("marketplaceFromFallback", marketIndex.optBoolean("fromFallback", false))
+            if (marketIndex.has("error")) put("marketplaceError", marketIndex.optStr("error"))
+        }
+    }
+
+    fun updateInstalledPlugin(pluginId: String): JSONObject {
+        val result = checkPluginUpdates(pluginId)
+        val item = result.optJSONObject("items")?.optJSONObject(pluginId)
+            ?: throw IllegalArgumentException("未找到已安装插件：$pluginId")
+        when {
+            item.optStr("source") == "marketplace" && item.optJSONObject("marketEntry") != null -> {
+                return installFromMarketplace(item.getJSONObject("marketEntry"))
+            }
+            item.optStr("source") == "github" && item.optStr("githubRepo", "").isNotBlank() -> {
+                return installFromGithubRepo(item.optStr("githubRepo"))
+            }
+            else -> throw IllegalArgumentException("该插件暂不支持自动检查更新（未关联插件市场或 GitHub 仓库）")
+        }
+    }
+
+    // ---------- plugin cover artwork (#64) ----------
+
+    private fun coverDataUrl(bytes: ByteArray): String? {
+        if (bytes.isEmpty() || bytes.size > MAX_PLUGIN_ASSET_BYTES) return null
+        val mime = when {
+            bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() &&
+                bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "image/png"
+            bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "image/jpeg"
+            bytes.size >= 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() &&
+                bytes[2] == 'F'.code.toByte() && bytes[3] == 'F'.code.toByte() &&
+                bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
+                bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte() -> "image/webp"
+            bytes.size >= 6 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() -> "image/gif"
+            else -> return null
+        }
+        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        return "data:$mime;base64,$b64"
+    }
+
+    private val remoteCoverCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private fun fetchRemoteCover(url: String): String? {
+        if (!isPublicPluginAssetHost(url)) return null
+        if (remoteCoverCache.containsKey(url)) return remoteCoverCache[url]
+        val result = try {
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = false
+                    connectTimeout = 6000
+                    readTimeout = 6000
+                    setRequestProperty("User-Agent", "MoonBeam-Android")
+                }
+                if (conn.responseCode !in 200..299) null
+                else {
+                    var overflow = false
+                    val bytes = conn.inputStream.use { stream ->
+                        val out = ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val read = stream.read(buf)
+                            if (read < 0) break
+                            total += read
+                            if (total > MAX_PLUGIN_ASSET_BYTES) {
+                                overflow = true
+                                break
+                            }
+                            out.write(buf, 0, read)
+                        }
+                        out.toByteArray()
+                    }
+                    if (overflow) null else coverDataUrl(bytes)
+                }
+            } finally {
+                try { conn?.disconnect() } catch (_: Exception) {}
+            }
+        } catch (_: Exception) {
+            null
+        }
+        // Cache only successes — transient failures must be retried on the next read.
+        if (result != null) {
+            if (remoteCoverCache.size >= 64) {
+                remoteCoverCache.keys.firstOrNull()?.let { remoteCoverCache.remove(it) }
+            }
+            remoteCoverCache[url] = result
+        }
+        return result
+    }
+
+    private fun readBundledExampleCover(entry: JSONObject): String? {
+        val bundledId = entry.optStr("bundledExampleId", "")
+        if (bundledId.isBlank()) return null
+        val safeId = bundledId.replace(Regex("[^a-zA-Z0-9._-]"), "")
+        var coverRel = entry.optStr("cover", "")
+        try {
+            context.assets.open("examples/$safeId/manifest.json").use { stream ->
+                val manifest = JSONObject(String(stream.readBytes(), Charsets.UTF_8).removePrefix("﻿"))
+                val declared = manifest.optStr("cover", "")
+                if (declared.isNotBlank()) coverRel = declared
+            }
+        } catch (_: Exception) {}
+        coverRel = coverRel.replace('\\', '/').replace(Regex("^(?:\\./)+"), "").ifBlank { "cover.webp" }
+        val safeRel = coverRel.split('/')
+            .filter { it.matches(Regex("[a-zA-Z0-9._-]+")) && it != ".." }
+            .joinToString("/")
+        if (safeRel.isBlank()) return null
+        return try {
+            context.assets.open("examples/$safeId/$safeRel").use { stream ->
+                coverDataUrl(stream.readBytes())
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun findMarketEntry(pluginId: String): JSONObject? {
+        lastMarketEntries[pluginId]?.let { return it }
+        val fallback = builtinFallbackEntries()
+        for (i in 0 until fallback.length()) {
+            val entry = fallback.optJSONObject(i) ?: continue
+            if (entry.optStr("id") == pluginId) return entry
+        }
+        return try {
+            val entries = fetchMarketplaceIndex().optJSONArray("entries") ?: return null
+            for (i in 0 until entries.length()) {
+                val entry = entries.optJSONObject(i) ?: continue
+                if (entry.optStr("id") == pluginId) return entry
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun readPluginCover(pluginId: String, marketplace: Boolean): String? {
+        var installed: JSONObject? = null
+        if (!marketplace) {
+            val arr = listInstalled()
+            for (i in 0 until arr.length()) {
+                val candidate = arr.getJSONObject(i)
+                if (candidate.getJSONObject("manifest").optStr("id") == pluginId) {
+                    installed = candidate
+                    break
+                }
+            }
+            if (installed != null) {
+                val manifest = installed.getJSONObject("manifest")
+                val coverRel = manifest.optStr("cover", "").replace('\\', '/')
+                if (coverRel.isNotEmpty() && isSafeRelativeAsset(coverRel)) {
+                    val coverFile = File(File(pluginsDir, installed.optStr("dirName")), coverRel).canonicalFile
+                    val pluginRoot = File(pluginsDir, installed.optStr("dirName")).canonicalFile
+                    if (isInsideDir(coverFile, pluginRoot) && coverFile.exists() && coverFile.length() <= MAX_PLUGIN_ASSET_BYTES) {
+                        coverDataUrl(coverFile.readBytes())?.let { return it }
+                    }
+                }
+                val installedCoverUrl = installed.optStr("coverUrl", "")
+                if (installedCoverUrl.isNotBlank()) {
+                    fetchRemoteCover(installedCoverUrl)?.let { return it }
+                }
+            }
+        }
+
+        val entry = findMarketEntry(pluginId)
+        if (entry != null) {
+            readBundledExampleCover(entry)?.let { return it }
+        }
+        val entryCoverUrl = entry?.optStr("coverUrl", "").orEmpty()
+        if (entryCoverUrl.isNotBlank()) {
+            fetchRemoteCover(entryCoverUrl)?.let { return it }
+        }
+        return null
+    }
+
+    // ---------- lifecycle / config / proxy ----------
+
+    fun setEnabled(pluginId: String, enabled: Boolean): JSONArray {
+        val arr = listInstalled()
+        var existing: JSONObject? = null
+        for (i in 0 until arr.length()) {
+            val rec = arr.getJSONObject(i)
+            if (rec.getJSONObject("manifest").optStr("id") == pluginId) {
+                existing = rec
+                break
+            }
+        }
+        if (existing != null) {
+            val metaMap = readMetaMap()
+            val prevMeta = metaMap.optJSONObject(pluginId)
+            metaMap.put(pluginId, JSONObject().apply {
+                put("enabled", enabled)
+                put("installSource", existing.optStr("installSource", "local"))
+                put("installedAt", existing.optLong("installedAt", System.currentTimeMillis()))
+                // Toggling enabled must not reshuffle the plugin list order.
+                put("updatedAt", prevMeta?.optLong("updatedAt", existing.optLong("updatedAt", System.currentTimeMillis()))
+                    ?: existing.optLong("updatedAt", System.currentTimeMillis()))
+                put("dirName", existing.optStr("dirName"))
+                val repo = existing.optStr("repo", "").ifBlank { prevMeta?.optStr("repo", "") ?: "" }
+                if (repo.isNotBlank()) put("repo", repo)
+                val hp = prevMeta?.optStr("homepage", "") ?: ""
+                if (hp.isNotBlank()) put("homepage", hp)
+                val coverUrl = prevMeta?.optStr("coverUrl", "") ?: ""
+                if (coverUrl.isNotBlank()) put("coverUrl", coverUrl)
+            })
+            writeMetaMap(metaMap)
+        }
+        return listInstalled()
+    }
+
+    fun uninstall(pluginId: String): JSONArray {
+        val arr = listInstalled()
+        for (i in 0 until arr.length()) {
+            val rec = arr.getJSONObject(i)
+            if (rec.getJSONObject("manifest").optStr("id") == pluginId) {
+                val targetDir = File(pluginsDir, rec.optStr("dirName"))
+                if (isInsideDir(targetDir, pluginsDir) && targetDir.exists()) {
+                    targetDir.deleteRecursively()
+                }
+                break
+            }
+        }
+        val metaMap = readMetaMap()
+        metaMap.remove(pluginId)
+        writeMetaMap(metaMap)
+        return listInstalled()
+    }
+
+    private fun safeConfigFile(pluginId: String): File {
+        val safeId = pluginId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return File(configDir, "$safeId.json")
+    }
+
+    fun getConfig(pluginId: String): JSONObject {
+        val file = safeConfigFile(pluginId)
+        if (!isInsideDir(file, configDir) || !file.exists()) return JSONObject()
+        return try {
+            JSONObject(file.readText(Charsets.UTF_8))
+        } catch (_: Exception) {
+            JSONObject()
+        }
+    }
+
+    fun saveConfig(pluginId: String, data: JSONObject) {
+        val file = safeConfigFile(pluginId)
+        if (!isInsideDir(file, configDir)) return
+        file.writeText(data.toString(2), Charsets.UTF_8)
+    }
+
+    private fun assertPluginPermission(pluginId: String, permission: String): String? {
+        val arr = listInstalled()
+        for (i in 0 until arr.length()) {
+            val rec = arr.getJSONObject(i)
+            val manifest = rec.getJSONObject("manifest")
+            if (manifest.optStr("id") == pluginId) {
+                if (!rec.optBoolean("enabled", true)) return "插件未安装或未启用。"
+                if (permission !in manifestPermissionsList(manifest)) {
+                    return "插件未在 manifest.json 中声明权限「$permission」。"
+                }
+                return null
+            }
+        }
+        return "插件未安装或未启用。"
+    }
+
+    fun proxyFetch(pluginId: String, rawUrl: String, init: JSONObject?): JSONObject {
+        val denied = assertPluginPermission(pluginId, "network:fetch")
+        if (denied != null) {
+            return JSONObject().apply {
+                put("ok", false); put("status", 403); put("body", ""); put("error", denied)
+            }
+        }
+        val url = try { URL(rawUrl) } catch (_: Exception) { null }
+        if (url == null || (url.protocol != "http" && url.protocol != "https")) {
+            return JSONObject().apply {
+                put("ok", false); put("status", 400); put("body", ""); put("error", "仅允许 http/https 协议请求")
+            }
+        }
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = init?.optStr("method", "GET")?.ifBlank { "GET" } ?: "GET"
+                connectTimeout = 15000
+                readTimeout = 15000
+                val headers = init?.optJSONObject("headers")
+                if (headers != null) {
+                    val keys = headers.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        setRequestProperty(k, headers.optStr(k, ""))
+                    }
+                }
+                val body = init?.optStr("body", "")
+                if (!body.isNullOrBlank()) {
+                    doOutput = true
+                }
+            }
+            val bodyText = init?.optStr("body", "")
+            if (!bodyText.isNullOrBlank()) {
+                conn.outputStream.use { it.write(bodyText.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bytes = stream?.use {
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                var read: Int
+                var total = 0
+                while (it.read(buf).also { read = it } != -1 && total < MAX_PROXY_RESPONSE_BYTES) {
+                    out.write(buf, 0, read)
+                    total += read
+                }
+                out.toByteArray()
+            } ?: ByteArray(0)
+            JSONObject().apply {
+                put("ok", code in 200..299)
+                put("status", code)
+                put("body", String(bytes, Charsets.UTF_8).take(MAX_PROXY_RESPONSE_BYTES))
+            }
+        } catch (e: Exception) {
+            JSONObject().apply {
+                put("ok", false)
+                put("status", 0)
+                put("body", "")
+                put("error", e.message ?: e.javaClass.simpleName)
+            }
+        } finally {
+            try { conn?.disconnect() } catch (_: Exception) {}
+        }
+    }
+
+    fun proxyAiComplete(pluginId: String, prompt: String, options: JSONObject?, llmClient: LlmClient): JSONObject {
+        val denied = assertPluginPermission(pluginId, "ai:chat")
+        if (denied != null) {
+            return JSONObject().apply { put("ok", false); put("error", denied) }
+        }
+        val systemPrompt = options?.optStr("systemPrompt", "")?.ifBlank { null }
+        val useFast = options?.optBoolean("useFastModel", true) ?: true
+        return llmClient.completeOnce(prompt, systemPrompt, useFast)
+    }
+}

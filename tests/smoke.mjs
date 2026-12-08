@@ -4182,6 +4182,20 @@ test('Reader UI guards document deletion, finishes selections outside the text, 
   assert.ok(app.includes('wheelZoomRef') && app.includes('Math.abs(wheel.acc) < 40'))
 })
 
+test('Mobile reader keeps stopped answers, follows chat output only at the bottom and shares PDF text joining', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const reader = read('src/mobile/components/MobileReader.tsx')
+  assert.ok(/abortLlmStream\(requestId\)\s*\.then\(/.test(reader), 'stop shows the answer the native side saved')
+  assert.ok(reader.includes('chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <'))
+  assert.ok(!reader.includes("scrollIntoView({ behavior: 'smooth', block: 'end' })"))
+  assert.ok(reader.includes('sampleOutlineSegment(slice)') && reader.includes('OUTLINE_SAMPLED_NOTICE'))
+  const flow = read('src/mobile/components/MobileFlowReader.tsx')
+  assert.ok(flow.includes('resolveFlowNotesForSections(sections, notes)') && flow.includes('resolveFlowAnchorForSections(sections, jumpTarget.anchor)'))
+  const pdf = read('src/mobile/components/MobilePdfReader.tsx')
+  assert.equal((pdf.match(/joinPdfTextItems\(/g) ?? []).length, 2, 'indexing and find share the desktop text joiner')
+  assert.ok(!pdf.includes(".join(' ')"))
+})
+
 test('Flow notes saved against older block layouts re-anchor to the new blocks in memory', async () => {
   const { reanchorFlowNotes } = await importTypeScript('../src/renderer/src/engine/noteReanchor.ts')
   const blocks = [
@@ -4446,4 +4460,33 @@ test('Desktop settings clear legacy pluginSafeMode, SelectionPopover locks befor
     await server.close()
     fs.rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('Android audit fixes cover plugin permission prompts, cover bounds, PDF outline context, settings drafts, PDF find cleanup and bookshelf sort', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const pluginsSheet = read('src/mobile/components/MobilePluginsSheet.tsx')
+  const permPos = pluginsSheet.indexOf('{renderPermConfirm()}')
+  const detailPos = pluginsSheet.indexOf('{detailEntry ? (')
+  assert.ok(permPos > 0 && permPos < detailPos, 'permission confirmation card renders above detail view too')
+  assert.ok(pluginsSheet.includes('skippedPermCount'), 'update-all reports plugins skipped due to new permissions')
+
+  const pluginStoreKt = read('android/app/src/main/java/com/moonbeam/reader/PluginStore.kt')
+  assert.ok(pluginStoreKt.includes('if (!isPublicPluginAssetHost(url)) return null'))
+  assert.ok(pluginStoreKt.includes('var overflow = false') && pluginStoreKt.includes('if (overflow) null'))
+
+  const mobileReader = read('src/mobile/components/MobileReader.tsx')
+  assert.ok(mobileReader.includes('window.api.getPdfOutlineContext(doc.id)'))
+  assert.ok(mobileReader.includes('if (settings.pdfFitWidth && pdfFitZoom) setPdfZoom('))
+
+  const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
+  assert.ok(mobileSettings.includes('p.apiKeyInput.trim().length > 0'))
+  assert.ok(mobileSettings.includes('pluginRegistryUrl: registryUrlDraft.trim()'))
+
+  const mobilePdf = read('src/mobile/components/MobilePdfReader.tsx')
+  const clearQueryPos = mobilePdf.indexOf('if (!findQuery.trim()) {\n      setFindRects([])')
+  const emptyLayerPos = mobilePdf.indexOf('if (!textLayerEl || !shell || textLayerEl.childNodes.length === 0) return')
+  assert.ok(clearQueryPos > 0 && clearQueryPos < emptyLayerPos, 'clearing findQuery clears offscreen findRects first')
+
+  const mobileShelf = read('src/mobile/components/MobileBookshelf.tsx')
+  assert.ok(mobileShelf.includes('getOpenedTimestamp('), 'recent sort ranks unopened books behind opened ones')
 })
