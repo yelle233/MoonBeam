@@ -3844,6 +3844,16 @@ test('TXT paragraphs split on single newlines and whitespace-only lines, and cha
     assert.equal(count(wrappedHtml, /<br/g), 3)
     assert.match(parsePlainTextToHtml('1. 总则\n\n正文。'), /<h[23]>1\. 总则<\/h[23]>/, 'isolated numbered headings still work')
     assert.doesNotMatch(parsePlainTextToHtml('　　买了三样东西：\n　　1. 苹果\n　　2. 香蕉'), /<h[23]>/, 'numbered lines inside a block are not headings')
+    assert.equal(parsePlainTextToHtml('论语\n孔子'), '<p>论语<br />孔子</p>', 'short title/author blocks stay one paragraph')
+    assert.equal(
+      count(parsePlainTextToHtml('购物清单：\n- 牛奶\n- 面包很新鲜\n- 鸡蛋\n- 黄油'), /<p>/g),
+      1,
+      'short unindented bullet lists stay grouped'
+    )
+    const bbs = parsePlainTextToHtml('　　第一段第一行被折行了\n第一段第二行没有缩进。\n　　第二段另起一段。')
+    assert.equal(bbs, '<p>第一段第一行被折行了<br />第一段第二行没有缩进。</p>\n<p>第二段另起一段。</p>')
+    assert.doesNotMatch(parsePlainTextToHtml('第三章我们已经讨论过这个问题。'), /<h[23]>/, 'sentences starting with 第X章 are not headings')
+    assert.doesNotMatch(parsePlainTextToHtml('Chapter 3 introduces the architecture.'), /<h[23]>/, 'English sentences starting with Chapter N are not headings')
   } finally {
     await server.close()
   }
@@ -3911,6 +3921,13 @@ test('Markdown math protection leaves dollar signs inside nested and indented co
     const mixed = renderMarkdownWithMath('行内 $a_b$ 公式。\n\n- 步骤：\n\n  ```sh\n  echo "$X:$Y"\n  ```\n')
     assert.equal(count(mixed, /class="katex"/g), 1, 'math outside code is still rendered')
     assert.ok(mixed.includes('echo &quot;$X:$Y&quot;'))
+
+    const displayWithBlankIndent = renderMarkdownWithMath('$$\n\n    x_1 + y_1 = z_1\n$$\n')
+    assert.ok(displayWithBlankIndent.includes('bandu-math-block') && !displayWithBlankIndent.includes('BANDU_CODE'),
+      'indented lines after a blank line inside $$...$$ stay math instead of becoming an indented code block')
+    const rawCodeTag = renderMarkdownWithMath('内联 HTML <code>$HOME/$USER</code> 与公式 $k_1$。')
+    assert.equal(count(rawCodeTag, /class="katex"/g), 1, 'raw HTML <code> keeps literal dollar signs')
+    assert.ok(rawCodeTag.includes('<code>$HOME/$USER</code>'))
   } finally {
     await server.close()
   }
@@ -4160,7 +4177,7 @@ test('Reader UI guards document deletion, finishes selections outside the text, 
   assert.equal((pdf.match(/joinPdfTextItems\(/g) ?? []).length, 3, 'page text for selection, indexing and find shares one joiner')
   assert.ok(!pdf.includes(".join(' ')"))
   const outline = read('src/renderer/src/components/ReaderOutline.tsx')
-  assert.ok(outline.includes('sampleOutlineSegment(slice)') && outline.includes('SAMPLED_FLOW_NOTICE'))
+  assert.ok(outline.includes('sampleOutlineSegment(slice)') && outline.includes('OUTLINE_SAMPLED_NOTICE'))
   const app = read('src/renderer/src/App.tsx')
   assert.ok(app.includes('wheelZoomRef') && app.includes('Math.abs(wheel.acc) < 40'))
 })
@@ -4174,4 +4191,61 @@ test('Mobile reader keeps stopped answers, follows chat output only at the botto
   const pdf = read('src/mobile/components/MobilePdfReader.tsx')
   assert.equal((pdf.match(/joinPdfTextItems\(/g) ?? []).length, 2, 'indexing and find share the desktop text joiner')
   assert.ok(!pdf.includes(".join(' ')"))
+})
+
+test('Flow notes saved against older block layouts re-anchor to the new blocks in memory', async () => {
+  const { reanchorFlowNotes } = await importTypeScript('../src/renderer/src/engine/noteReanchor.ts')
+  const blocks = [
+    { blockIndex: 0, text: '第一章 试炼之路' },
+    { blockIndex: 1, text: '第一段：山门之外风雪交加。' },
+    { blockIndex: 2, text: '第二段：玄铁重剑，重剑无锋，大巧不工。' },
+    { blockIndex: 3, text: '第三段：重剑无锋四个字刻在剑柄上。' }
+  ]
+  const mkNote = (id, anchor) => ({
+    id, docId: 'd', anchor, quoteText: anchor.quote, imagePath: null,
+    highlightColor: 'amber', markStyle: 'highlight', contentMd: 'n', createdAt: 1, updatedAt: 1
+  })
+  const unchanged = mkNote('ok', { kind: 'flow', blockIndex: 1, startOffset: 4, endOffset: 12, quote: '山门之外风雪交加' })
+  const shiftedSingle = mkNote('s1', {
+    kind: 'flow', blockIndex: 0, startOffset: 24, endOffset: 28,
+    quote: '重剑无锋', prefix: '玄铁重剑，', suffix: '，大巧不工'
+  })
+  const shiftedSecond = mkNote('s2', {
+    kind: 'flow', blockIndex: 0, startOffset: 40, endOffset: 44,
+    quote: '重剑无锋', prefix: '第三段：', suffix: '四个字刻'
+  })
+  const splitAcrossBlocks = mkNote('span', {
+    kind: 'flow', blockIndex: 0, startOffset: 10, endOffset: 24,
+    quote: '风雪交加。\n第二段：玄铁重剑', prefix: '山门之外', suffix: '，重剑无锋'
+  })
+  const resolved = reanchorFlowNotes(blocks, [unchanged, shiftedSingle, shiftedSecond, splitAcrossBlocks])
+  assert.strictEqual(resolved[0], unchanged, 'matching note reference is preserved')
+  assert.equal(resolved[1].anchor.blockIndex, 2)
+  assert.equal(blocks[2].text.slice(resolved[1].anchor.startOffset, resolved[1].anchor.endOffset), '重剑无锋')
+  assert.equal(resolved[2].anchor.blockIndex, 3)
+  assert.equal(blocks[3].text.slice(resolved[2].anchor.startOffset, resolved[2].anchor.endOffset), '重剑无锋')
+  assert.equal(resolved[3].anchor.blockIndex, 1)
+  assert.equal(resolved[3].anchor.endBlockIndex, 2)
+  assert.equal(blocks[1].text.slice(resolved[3].anchor.startOffset), '风雪交加。')
+  assert.equal(blocks[2].text.slice(0, resolved[3].anchor.endBlockOffset), '第二段：玄铁重剑')
+})
+
+test('Custom AI search omits temperature when configured with a reasoning model', async () => {
+  const server = await createSettingsTestServer()
+  const originalFetch = globalThis.fetch
+  try {
+    const { performWebSearch } = await server.ssrLoadModule('/src/main/search.ts')
+    const bodies = []
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      return new Response(JSON.stringify({ choices: [{ message: { content: '[Ref](https://example.com/a)' } }] }), { status: 200 })
+    }
+    await performWebSearch('q', { provider: 'custom-ai', aiSearchBaseUrl: 'https://api.openai.com/v1', aiSearchModel: 'o4-mini', aiSearchApiKey: 'k' })
+    assert.ok(!('temperature' in bodies.at(-1)))
+    await performWebSearch('q', { provider: 'custom-ai', aiSearchBaseUrl: 'https://api.openai.com/v1', aiSearchModel: 'gpt-4o-mini', aiSearchApiKey: 'k' })
+    assert.equal(bodies.at(-1).temperature, 0.2)
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+  }
 })

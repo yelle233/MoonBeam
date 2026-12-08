@@ -7,11 +7,11 @@ import {
   buildMapOutlineSegmentMessages,
   buildReduceOutlineMessages,
   buildSinglePassOutlineMessages,
+  OUTLINE_SAMPLED_NOTICE,
   sampleOutlineSegment
 } from '../engine/prompts'
 import { MarkdownView } from './MarkdownView'
 
-const SAMPLED_FLOW_NOTICE = '**覆盖范围：** 文档较长，导读依据各部分的抽样段落生成，不代表全文。'
 const SAMPLED_PDF_NOTICE = '**覆盖范围：** 仅依据当前索引中的部分页面，不代表全文。'
 
 interface ReaderOutlineProps {
@@ -169,7 +169,7 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
         const perSeg = Math.ceil(chunks.length / segmentCount)
         const segmentSummaries: string[] = []
         let sampled = false
-        const withNotice = (text: string): string => sampled ? `${SAMPLED_FLOW_NOTICE}\n\n${text}` : text
+        const withNotice = (text: string): string => sampled ? `${OUTLINE_SAMPLED_NOTICE}\n\n${text}` : text
 
         for (let i = 0; i < segmentCount; i++) {
           if (epoch !== runEpochRef.current || controller.signal.aborted) return

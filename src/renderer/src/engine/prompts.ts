@@ -115,6 +115,8 @@ export function buildSinglePassOutlineMessages(
   ]
 }
 
+export const OUTLINE_SAMPLED_NOTICE = '**覆盖范围：** 文档较长，导读依据各部分的抽样段落生成，不代表全文。'
+
 /**
  * Renders one outline segment within `maxChars`. An oversized segment is sampled evenly across
  * its chunks instead of keeping only the opening, and reports that it was truncated.

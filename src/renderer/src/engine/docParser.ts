@@ -29,6 +29,7 @@ interface MathToken {
   placeholder: string
   tex: string
   displayMode: boolean
+  raw: string
 }
 
 function escapeHtml(text: string): string {
@@ -376,7 +377,19 @@ function startsIndentedCode(lines: string[], index: number): boolean {
 function protectMarkdownCodeBlocks(source: string, protect: (raw: string) => string): string {
   const lines = source.split('\n')
   const out: string[] = []
+  let inDisplayMath: '$$' | '\\[' | null = null
   for (let i = 0; i < lines.length;) {
+    const bare = lines[i].replace(/`[^`]*`/g, '')
+    if (inDisplayMath === '$$') {
+      if (((bare.match(/(?<!\\)\$\$/g) ?? []).length % 2) === 1) inDisplayMath = null
+      out.push(lines[i++])
+      continue
+    }
+    if (inDisplayMath === '\\[') {
+      if (/(?<!\\)\\\]/.test(bare)) inDisplayMath = null
+      out.push(lines[i++])
+      continue
+    }
     const open = FENCE_OPEN_RE.exec(lines[i])
     if (open && !(open[2][0] === '`' && open[3].includes('`'))) {
       const close = new RegExp(`^[ \\t]*(?:>[ \\t]?)*[ \\t]*${open[2][0]}{${open[2].length},}[ \\t]*$`)
@@ -392,6 +405,11 @@ function protectMarkdownCodeBlocks(source: string, protect: (raw: string) => str
       out.push(protect(lines.slice(i, end + 1).join('\n')))
       i = end + 1
     } else {
+      if (((bare.match(/(?<!\\)\$\$/g) ?? []).length % 2) === 1) {
+        inDisplayMath = '$$'
+      } else if (bare.lastIndexOf('\\[') > bare.lastIndexOf('\\]')) {
+        inDisplayMath = '\\['
+      }
       out.push(lines[i++])
     }
   }
@@ -437,26 +455,26 @@ export function renderMarkdownWithMath(
   })
 
   // 3. Protect display math: $$...$$ and \[...\]
-  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex) => {
+  text = text.replace(/\$\$([\s\S]+?)\$\$/g, (raw, tex) => {
     const placeholder = `@@BANDU_MATH_${mathTokens.length}@@`
-    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: true })
+    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: true, raw })
     return `\n\n${placeholder}\n\n`
   })
-  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_m, tex) => {
+  text = text.replace(/\\\[([\s\S]+?)\\\]/g, (raw, tex) => {
     const placeholder = `@@BANDU_MATH_${mathTokens.length}@@`
-    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: true })
+    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: true, raw })
     return `\n\n${placeholder}\n\n`
   })
 
   // 4. Protect inline math: \(...\) and $...$
-  text = text.replace(/\\\((.+?)\\\)/g, (_m, tex) => {
+  text = text.replace(/\\\((.+?)\\\)/g, (raw, tex) => {
     const placeholder = `@@BANDU_MATH_${mathTokens.length}@@`
-    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: false })
+    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: false, raw })
     return placeholder
   })
-  text = text.replace(/(?<!\\)\$(?!\s)([^\n$]+?)(?<!\s)\$/g, (_m, tex) => {
+  text = text.replace(/(?<!\\)\$(?!\s)([^\n$]+?)(?<!\s)\$/g, (raw, tex) => {
     const placeholder = `@@BANDU_MATH_${mathTokens.length}@@`
-    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: false })
+    mathTokens.push({ placeholder, tex: tex.trim(), displayMode: false, raw })
     return placeholder
   })
 
@@ -502,6 +520,16 @@ export function renderMarkdownWithMath(
     html = customEngine.parse(text) as string
   } else {
     html = markdownEngine.parse(text) as string
+  }
+
+  // Any math placeholder that landed inside HTML <pre>/<code> belongs to literal code, not KaTeX.
+  if (mathTokens.length > 0) {
+    html = html.replace(/<pre\b[^>]*>[\s\S]*?<\/pre>|<code\b[^>]*>[\s\S]*?<\/code>/gi, (segment) =>
+      segment.replace(/@@BANDU_MATH_(\d+)@@/g, (full, idx) => {
+        const token = mathTokens[Number(idx)]
+        return token ? escapeHtml(token.raw) : full
+      })
+    )
   }
 
   // 6. Replace math placeholders with KaTeX rendered HTML
@@ -794,10 +822,13 @@ function postProcessHtmlAndExtractChunks(rawHtml: string, externalToc?: TocItem[
 }
 
 const TXT_HEADING_RE =
-  /^(第[一二三四五六七八九十百千0-9]+[章节篇部讲]\s*.*|(\d+\.){1,3}\d*\s+\S+|[一二三四五六七八九十]+[、.]\s*\S+|Chapter\s+\d+.*|Section\s+\d+.*)$/i
+  /^(第[一二三四五六七八九十百千零〇两0-9]+[章节篇部讲](?:$|[\s:：、—\-·《「『（(].*)|(\d+\.){1,3}\d*\s+\S+|[一二三四五六七八九十]+[、.]\s*\S+|Chapter\s+\d+(?:$|[\s:：—\-·].*)|Section\s+\d+(?:$|[\s:：—\-·].*))$/i
 // Inside a larger block only unmistakable chapter markers count, so numbered list lines stay text.
 const TXT_CHAPTER_RE =
-  /^(第[一二三四五六七八九十百千零〇两0-9]+[章节篇部讲回卷集]\s*.*|Chapter\s+\d+.*|Section\s+\d+.*|序章|序言|楔子|引子|前言|后记|尾声)$/i
+  /^(第[一二三四五六七八九十百千零〇两0-9]+[章节篇部讲回卷集](?:$|[\s:：、—\-·《「『（(].*)|Chapter\s+\d+(?:$|[\s:：—\-·].*)|Section\s+\d+(?:$|[\s:：—\-·].*)|序章|序言|楔子|引子|前言|后记|尾声)$/i
+const TXT_LIST_LINE_RE = /^(?:[-*•·]|\d+[.)、]|[一二三四五六七八九十]+[、.)])\s*\S/
+const TXT_INDENT_RE = /^(?:[\t\u3000]+| {2,})\S/
+const TXT_SENTENCE_END_RE = /[。，；,.;]$/
 const WIDE_CHAR_RE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/
 
 function txtHeadingHtml(line: string): string {
@@ -813,7 +844,7 @@ function displayWidth(line: string): number {
 
 // Hard-wrapped prose fills a common column; anything else is one paragraph per line.
 function isHardWrappedBlock(rawLines: string[]): boolean {
-  if (rawLines.slice(1).some((line) => /^(?:[\t\u3000]| {2,})/.test(line))) return false
+  if (rawLines.slice(1).some((line) => TXT_INDENT_RE.test(line))) return false
   const widths = rawLines.map((line) => displayWidth(line.trim()))
   const max = Math.max(...widths)
   if (max > 120) return false
@@ -823,7 +854,8 @@ function isHardWrappedBlock(rawLines: string[]): boolean {
 
 export function parsePlainTextToHtml(rawText: string): string {
   const blocks = rawText.replace(/\r\n?/g, '\n').split(/\n(?:[ \t\u3000\u00A0]*\n)+/)
-  const isHeading = (line: string, pattern: RegExp): boolean => line.length <= 64 && pattern.test(line)
+  const isHeading = (line: string, pattern: RegExp): boolean =>
+    line.length <= 64 && !TXT_SENTENCE_END_RE.test(line) && pattern.test(line)
 
   const parts: string[] = []
   for (const rawBlock of blocks) {
@@ -834,13 +866,49 @@ export function parsePlainTextToHtml(rawText: string): string {
     if (lines.length === 1) {
       const heading = isHeading(lines[0], TXT_HEADING_RE) || isHeading(lines[0], TXT_CHAPTER_RE)
       parts.push(heading ? txtHeadingHtml(lines[0]) : `<p>${escapeHtml(lines[0])}</p>`)
-    } else if (isHardWrappedBlock(rawLines)) {
-      const headed = isHeading(lines[0], TXT_HEADING_RE)
+      continue
+    }
+
+    if (rawLines.some((line) => TXT_INDENT_RE.test(line))) {
+      let current: string[] = []
+      const flush = (): void => {
+        if (current.length > 0) {
+          parts.push(`<p>${current.map(escapeHtml).join('<br />')}</p>`)
+          current = []
+        }
+      }
+      for (let i = 0; i < rawLines.length; i++) {
+        const line = lines[i]
+        const heading = i === 0
+          ? isHeading(line, TXT_HEADING_RE) || isHeading(line, TXT_CHAPTER_RE)
+          : isHeading(line, TXT_CHAPTER_RE)
+        if (heading) {
+          flush()
+          parts.push(txtHeadingHtml(line))
+        } else {
+          if (TXT_INDENT_RE.test(rawLines[i])) flush()
+          current.push(line)
+        }
+      }
+      flush()
+      continue
+    }
+
+    const maxWidth = Math.max(...lines.map(displayWidth))
+    const isListBlock =
+      lines.slice(1).filter((line) => TXT_LIST_LINE_RE.test(line)).length >= Math.ceil((lines.length - 1) / 2)
+    const hasInnerChapter = lines.slice(1).some((line) => isHeading(line, TXT_CHAPTER_RE))
+    if (!hasInnerChapter && maxWidth <= 120 && (lines.length <= 3 || isListBlock || isHardWrappedBlock(rawLines))) {
+      const headed = isHeading(lines[0], TXT_HEADING_RE) || isHeading(lines[0], TXT_CHAPTER_RE)
       if (headed) parts.push(txtHeadingHtml(lines[0]))
-      parts.push(`<p>${lines.slice(headed ? 1 : 0).map(escapeHtml).join('<br />')}</p>`)
+      const rest = lines.slice(headed ? 1 : 0)
+      if (rest.length > 0) parts.push(`<p>${rest.map(escapeHtml).join('<br />')}</p>`)
     } else {
-      for (const line of lines) {
-        parts.push(isHeading(line, TXT_CHAPTER_RE) ? txtHeadingHtml(line) : `<p>${escapeHtml(line)}</p>`)
+      for (let i = 0; i < lines.length; i++) {
+        const heading = i === 0
+          ? isHeading(lines[i], TXT_HEADING_RE) || isHeading(lines[i], TXT_CHAPTER_RE)
+          : isHeading(lines[i], TXT_CHAPTER_RE)
+        parts.push(heading ? txtHeadingHtml(lines[i]) : `<p>${escapeHtml(lines[i])}</p>`)
       }
     }
   }
