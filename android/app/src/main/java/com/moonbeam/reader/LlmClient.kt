@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class LlmClient(
     private val settingsStore: SettingsStore,
@@ -24,6 +25,7 @@ class LlmClient(
     private val activeControllers = ConcurrentHashMap<String, Pair<AtomicBoolean, HttpURLConnection?>>()
     private val activeSessionRequests = ConcurrentHashMap<String, String>()
     private val unsupportedStreamOptionsUrls = ConcurrentHashMap.newKeySet<String>()
+    private val strictParamModels = ConcurrentHashMap.newKeySet<String>()
 
     private fun JSONObject?.optNonNullString(key: String, fallback: String = ""): String {
         if (this == null || !has(key) || isNull(key)) return fallback
@@ -97,6 +99,19 @@ class LlmClient(
         return "模型接口返回错误 ($status)${if (body.isNotBlank()) "：${body.trim().take(240)}" else ""}"
     }
 
+    // OpenAI reasoning models reject sampling parameters and the legacy max_tokens field.
+    private fun isReasoningModel(model: String): Boolean {
+        val name = model.trim().lowercase().replace(Regex("^[^/]+/"), "")
+        return Regex("^(?:o[1-9](?:-|$)|gpt-5)").containsMatchIn(name)
+    }
+
+    private fun isUnsupportedSamplingParamError(status: Int, bodyText: String): Boolean {
+        if (status != 400 && status != 422) return false
+        val lower = bodyText.lowercase()
+        return (lower.contains("temperature") || lower.contains("max_tokens")) &&
+            (lower.contains("unsupported") || lower.contains("not supported") || lower.contains("max_completion_tokens"))
+    }
+
     private fun isUnsupportedStreamOptionsError(status: Int, bodyText: String): Boolean {
         if (status != 400 && status != 422) return false
         val lower = bodyText.lowercase()
@@ -128,22 +143,31 @@ class LlmClient(
         }
     }
 
-    fun abort(requestId: String) {
-        activeSessionRequests.remove(requestId)
-        val pair = activeControllers.remove(requestId) ?: return
-        pair.first.set(true)
-        try { pair.second?.disconnect() } catch (_: Exception) {}
+    // Saves whatever a tutor request has streamed so far; used when it is stopped mid-answer.
+    private val tutorFinalizers = ConcurrentHashMap<String, () -> JSONObject?>()
+
+    fun abort(requestId: String, keepPartial: Boolean = true): JSONObject? {
+        val wasTutor = activeSessionRequests.remove(requestId) != null
+        val finalize = tutorFinalizers.remove(requestId)
+        val pair = activeControllers.remove(requestId)
+        if (pair != null) {
+            pair.first.set(true)
+            try { pair.second?.disconnect() } catch (_: Exception) {}
+        }
+        if (!wasTutor || !keepPartial || finalize == null) return null
+        return try { finalize() } catch (_: Exception) { null }
     }
 
-    fun abortSession(sessionId: String) {
+    fun abortSession(sessionId: String, keepPartial: Boolean = true) {
         for ((requestId, activeSessionId) in activeSessionRequests.entries.toList()) {
-            if (activeSessionId == sessionId) abort(requestId)
+            if (activeSessionId == sessionId) abort(requestId, keepPartial)
         }
     }
 
     fun abortAll() {
-        for (id in activeControllers.keys.toList()) abort(id)
+        for (id in activeControllers.keys.toList()) abort(id, false)
         activeSessionRequests.clear()
+        tutorFinalizers.clear()
     }
 
     fun shutdown() {
@@ -342,7 +366,7 @@ class LlmClient(
         }
         body.put("model", model)
         body.put("stream", false)
-        body.put("temperature", 0.2)
+        if (!isReasoningModel(model)) body.put("temperature", 0.2)
         body.put("messages", JSONArray().apply {
             put(JSONObject().apply {
                 put("role", "system")
@@ -617,7 +641,9 @@ class LlmClient(
                 }
 
                 val usageRequested = req.optBoolean("usageRequested", false)
-                fun makePayload(withStreamOptions: Boolean): JSONObject {
+                val reasoning = isReasoningModel(targetModel)
+                val strictKey = "$completionsUrl|$targetModel"
+                fun makePayload(withStreamOptions: Boolean, strictParams: Boolean): JSONObject {
                     return JSONObject().apply {
                         put("model", targetModel)
                         put("messages", messages)
@@ -625,9 +651,10 @@ class LlmClient(
                         if (withStreamOptions) {
                             put("stream_options", JSONObject().apply { put("include_usage", true) })
                         }
-                        put("temperature", req.optDouble("temperature", cfg.temperature))
-                        val maxTok = if (!req.isNull("maxTokens")) req.optInt("maxTokens") else cfg.maxTokens
-                        if (maxTok != null && maxTok > 0) put("max_tokens", maxTok)
+                        if (!strictParams) put("temperature", req.optDouble("temperature", cfg.temperature))
+                        // Hidden reasoning counts against the cap, so a reasoning model only gets the user's explicit limit.
+                        val maxTok = if (!reasoning && !req.isNull("maxTokens")) req.optInt("maxTokens") else cfg.maxTokens
+                        if (maxTok != null && maxTok > 0) put(if (strictParams) "max_completion_tokens" else "max_tokens", maxTok)
                     }
                 }
                 fun openChatConnection(): HttpURLConnection {
@@ -643,30 +670,30 @@ class LlmClient(
                 }
 
                 var includeStreamOptions = usageRequested && !unsupportedStreamOptionsUrls.contains(completionsUrl)
-                if (cancelled.get()) return@execute
-                conn = openChatConnection()
-                activeControllers[requestId] = cancelled to conn
-                conn.outputStream.use { it.write(makePayload(includeStreamOptions).toString().toByteArray(Charsets.UTF_8)) }
-                var code = conn.responseCode
-                if (code !in 200..299) {
-                    var errText = try { conn.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
-                    if (includeStreamOptions && isUnsupportedStreamOptionsError(code, errText)) {
+                var strictParams = reasoning || strictParamModels.contains(strictKey)
+                var stream: HttpURLConnection
+                var retries = 0
+                while (true) {
+                    if (cancelled.get()) return@execute
+                    stream = openChatConnection()
+                    conn = stream
+                    activeControllers[requestId] = cancelled to stream
+                    stream.outputStream.use { it.write(makePayload(includeStreamOptions, strictParams).toString().toByteArray(Charsets.UTF_8)) }
+                    val code = stream.responseCode
+                    if (code in 200..299) break
+                    val errText = try { stream.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
+                    if (retries < 2 && !strictParams && isUnsupportedSamplingParamError(code, errText)) {
+                        strictParamModels.add(strictKey)
+                        strictParams = true
+                    } else if (retries < 2 && includeStreamOptions && isUnsupportedStreamOptionsError(code, errText)) {
                         unsupportedStreamOptionsUrls.add(completionsUrl)
-                        try { conn.disconnect() } catch (_: Exception) {}
                         includeStreamOptions = false
-                        conn = openChatConnection()
-                        activeControllers[requestId] = cancelled to conn
-                        conn.outputStream.use { it.write(makePayload(false).toString().toByteArray(Charsets.UTF_8)) }
-                        code = conn.responseCode
-                        if (code !in 200..299) {
-                            errText = try { conn.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
-                            if (!cancelled.get()) emit(errorEvent(requestId, formatHttpError(code, errText, hasImage, cfg.isDedicatedVision)))
-                            return@execute
-                        }
                     } else {
                         if (!cancelled.get()) emit(errorEvent(requestId, formatHttpError(code, errText, hasImage, cfg.isDedicatedVision)))
                         return@execute
                     }
+                    try { stream.disconnect() } catch (_: Exception) {}
+                    retries += 1
                 }
 
                 val fullText = StringBuilder()
@@ -674,7 +701,7 @@ class LlmClient(
                 var usage: JSONObject? = null
                 var receivedFinish = false
                 var sawDone = false
-                BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                BufferedReader(InputStreamReader(stream.inputStream, Charsets.UTF_8)).use { reader ->
                     var line: String?
                     while (reader.readLine().also { line = it } != null) {
                         if (cancelled.get()) return@execute
@@ -768,25 +795,38 @@ class LlmClient(
         val started = System.currentTimeMillis()
         var conn: HttpURLConnection? = null
         return try {
-            conn = (URL(buildCompletionsUrl(baseUrl)).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15000
-                readTimeout = 15000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
+            fun post(withMaxTokens: Boolean): Pair<Int, String> {
+                try { conn?.disconnect() } catch (_: Exception) {}
+                val request = (URL(buildCompletionsUrl(baseUrl)).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15000
+                    readTimeout = 15000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    if (apiKey.isNotBlank()) setRequestProperty("Authorization", "Bearer $apiKey")
+                }
+                conn = request
+                val body = JSONObject().apply {
+                    put("model", model)
+                    put("messages", JSONArray().put(JSONObject().apply { put("role", "user"); put("content", "Reply with OK") }))
+                    if (withMaxTokens) put("max_tokens", 5)
+                    put("stream", false)
+                }
+                request.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val status = request.responseCode
+                val error = if (status in 200..299) "" else {
+                    try { request.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
+                }
+                return status to error
             }
-            val body = JSONObject().apply {
-                put("model", model)
-                put("messages", JSONArray().put(JSONObject().apply { put("role", "user"); put("content", "Reply with OK") }))
-                put("max_tokens", 5)
-                put("stream", false)
+            var (code, errBody) = post(!isReasoningModel(model))
+            if (code !in 200..299 && isUnsupportedSamplingParamError(code, errBody)) {
+                val retry = post(false)
+                code = retry.first
+                errBody = retry.second
             }
-            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val latency = System.currentTimeMillis() - started
-            val code = conn.responseCode
             if (code !in 200..299) {
-                val errBody = try { conn.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
                 JSONObject().apply {
                     put("ok", false)
                     put("latencyMs", latency)
@@ -916,6 +956,7 @@ class LlmClient(
                     put("error", msg)
                 })
                 activeSessionRequests.remove(requestId)
+                tutorFinalizers.remove(requestId)
             }
             try {
                 val question = req.optString("question", "").trim()
@@ -1162,9 +1203,42 @@ class LlmClient(
                 }
 
                 if (activeSessionRequests[requestId] != sessionId) return@execute
+                val partial = StringBuffer()
+                val partialSources = AtomicReference<JSONArray?>(null)
+                fun saveAnswer(fullText: String, sources: JSONArray?, usageObj: JSONObject?): JSONObject {
+                    val citedIndices = Regex("\\[原文\\s*(\\d+)]").findAll(fullText)
+                        .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
+                        .toSet()
+                    val savedEvidence = JSONArray()
+                    var savedCount = 0
+                    for (i in 0 until evidence.length()) {
+                        val item = evidence.getJSONObject(i)
+                        val cited = citedIndices.contains(item.optInt("index", 0))
+                        val include = if (mode == "full") cited else cited || retrievedInTurn.contains(item.optInt("chunkIndex", -1))
+                        if (!include || savedCount >= 8) continue
+                        val copy = JSONObject(item.toString())
+                        copy.put("excerpt", item.optString("excerpt", "").take(800))
+                        savedEvidence.put(copy)
+                        savedCount += 1
+                    }
+                    val assistantMsg = db.addChatMessage(
+                        sessionId, docId, "assistant", fullText,
+                        quoteText, imagePath,
+                        sources, savedEvidence, usageObj
+                    )
+                    if (checkpointUpdated) {
+                        db.updateSessionCheckpoint(sessionId, checkpointSummary, nextCheckpointThrough)
+                    }
+                    return assistantMsg
+                }
+                tutorFinalizers[requestId] = { if (partial.isBlank()) null else saveAnswer(partial.toString(), partialSources.get(), null) }
                 streamStarted = true
                 streamChat(streamReq) { ev ->
                     if (activeSessionRequests[requestId] != sessionId) return@streamChat
+                    when (ev.optString("type")) {
+                        "delta" -> partial.append(ev.optString("delta", ""))
+                        "sources" -> partialSources.set(ev.optJSONArray("sources"))
+                    }
                     when (ev.optString("type")) {
                         "done" -> {
                             try {
@@ -1173,31 +1247,11 @@ class LlmClient(
                                     fail("模型未返回正文，请重试。")
                                     return@streamChat
                                 }
-                                val citedIndices = Regex("\\[原文\\s*(\\d+)]").findAll(fullText)
-                                    .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
-                                    .toSet()
-                                val savedEvidence = JSONArray()
-                                var savedCount = 0
-                                for (i in 0 until evidence.length()) {
-                                    val item = evidence.getJSONObject(i)
-                                    val cited = citedIndices.contains(item.optInt("index", 0))
-                                    val include = if (mode == "full") cited else cited || retrievedInTurn.contains(item.optInt("chunkIndex", -1))
-                                    if (!include || savedCount >= 8) continue
-                                    val copy = JSONObject(item.toString())
-                                    copy.put("excerpt", item.optString("excerpt", "").take(800))
-                                    savedEvidence.put(copy)
-                                    savedCount += 1
-                                }
+                                // A concurrent stop may already have saved this answer.
+                                if (tutorFinalizers.remove(requestId) == null) return@streamChat
                                 val usageObj = ev.optJSONObject("usage")
                                 usageObj?.put("model", targetModel)
-                                val assistantMsg = db.addChatMessage(
-                                    sessionId, docId, "assistant", fullText,
-                                    quoteText, imagePath,
-                                    ev.optJSONArray("sources"), savedEvidence, usageObj
-                                )
-                                if (checkpointUpdated) {
-                                    db.updateSessionCheckpoint(sessionId, checkpointSummary, nextCheckpointThrough)
-                                }
+                                val assistantMsg = saveAnswer(fullText, ev.optJSONArray("sources"), usageObj)
                                 emit(JSONObject().apply {
                                     put("requestId", requestId)
                                     put("type", "chat-message")
@@ -1208,11 +1262,13 @@ class LlmClient(
                                 fail(e.message ?: "保存回答失败")
                             } finally {
                                 activeSessionRequests.remove(requestId)
+                                tutorFinalizers.remove(requestId)
                             }
                         }
                         "error" -> {
                             emit(ev)
                             activeSessionRequests.remove(requestId)
+                            tutorFinalizers.remove(requestId)
                         }
                         else -> emit(ev)
                     }
@@ -1222,7 +1278,10 @@ class LlmClient(
                     fail(e.message ?: e.javaClass.simpleName)
                 }
             } finally {
-                if (!streamStarted) activeSessionRequests.remove(requestId)
+                if (!streamStarted) {
+                    activeSessionRequests.remove(requestId)
+                    tutorFinalizers.remove(requestId)
+                }
             }
         }
     }

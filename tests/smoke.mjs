@@ -4164,3 +4164,14 @@ test('Reader UI guards document deletion, finishes selections outside the text, 
   const app = read('src/renderer/src/App.tsx')
   assert.ok(app.includes('wheelZoomRef') && app.includes('Math.abs(wheel.acc) < 40'))
 })
+
+test('Mobile reader keeps stopped answers, follows chat output only at the bottom and shares PDF text joining', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const reader = read('src/mobile/components/MobileReader.tsx')
+  assert.ok(/abortLlmStream\(requestId\)\s*\.then\(/.test(reader), 'stop shows the answer the native side saved')
+  assert.ok(reader.includes('chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <'))
+  assert.ok(!reader.includes("scrollIntoView({ behavior: 'smooth', block: 'end' })"))
+  const pdf = read('src/mobile/components/MobilePdfReader.tsx')
+  assert.equal((pdf.match(/joinPdfTextItems\(/g) ?? []).length, 2, 'indexing and find share the desktop text joiner')
+  assert.ok(!pdf.includes(".join(' ')"))
+})

@@ -1094,7 +1094,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         "chat:delete" -> {
                             val sessionId = args.getString(0)
-                            llmClient.abortSession(sessionId)
+                            llmClient.abortSession(sessionId, false)
                             db.deleteChatSession(sessionId)
                             null
                         }
@@ -1167,7 +1167,7 @@ class MainActivity : AppCompatActivity() {
                             }
                             null
                         }
-                        "llm:stream-abort" -> { llmClient.abort(args.getString(0)); null }
+                        "llm:stream-abort" -> llmClient.abort(args.getString(0))
                         "app:renderer-ready" -> {
                             rendererReady = true
                             val ext = pendingExternalUri

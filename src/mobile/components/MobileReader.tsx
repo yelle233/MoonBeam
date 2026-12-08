@@ -309,6 +309,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   const streamingTextRef = useRef('')
   const streamingSourcesRef = useRef<SearchSource[]>([])
   const chatEndRef = useRef<HTMLDivElement>(null)
+  const chatStickRef = useRef(true)
   const docIdRef = useRef(doc.id)
   docIdRef.current = doc.id
 
@@ -442,9 +443,13 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   }, [onAppendChatMessage])
 
   useEffect(() => {
-    if (activeSheet === 'tutor') {
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-    }
+    if (activeSheet === 'tutor') chatStickRef.current = true
+  }, [activeSheet, activeSessionId])
+
+  // Follow new output only while the reader is at the bottom, so scrolling up to re-read sticks.
+  useEffect(() => {
+    const scroller = chatEndRef.current?.parentElement
+    if (activeSheet === 'tutor' && scroller && chatStickRef.current) scroller.scrollTop = scroller.scrollHeight
   }, [activeSheet, chatMessages, streamingText])
 
   const handleParsed = useCallback(
@@ -469,9 +474,15 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
 
   const handleStopTutor = (): void => {
     sendEpochRef.current += 1
-    if (activeReqRef.current) {
-      void window.api.abortLlmStream(activeReqRef.current)
+    const requestId = activeReqRef.current
+    if (requestId) {
       activeReqRef.current = null
+      // The native side saves what was generated so far; show it once it is stored.
+      void window.api.abortLlmStream(requestId)
+        .then((saved) => {
+          if (saved) onAppendChatMessage(saved)
+        })
+        .catch(() => undefined)
     }
     sendingRef.current = false
     streamingTextRef.current = ''
@@ -497,6 +508,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       return
     }
     const epoch = ++sendEpochRef.current
+    chatStickRef.current = true
     setChatError(null)
 
     const quote = attachedQuote
@@ -1588,7 +1600,13 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             />
           </div>
 
-          <div className="m-chat-messages">
+          <div
+            className="m-chat-messages"
+            onScroll={(e) => {
+              const el = e.currentTarget
+              chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+            }}
+          >
             {chatMessages.length === 0 && !isStreaming && (
               <div style={{ color: 'var(--text-muted)', fontSize: 13.5, lineHeight: 1.6, padding: '16px 4px' }}>
                 选中正文内容，或在此直接提问。

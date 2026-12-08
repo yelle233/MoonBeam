@@ -13,6 +13,7 @@ import type {
 import { extractSurroundingContext } from '../../renderer/src/engine/docParser'
 import {
   computePdfFindRects,
+  joinPdfTextItems,
   searchPdfPageTexts,
   type PdfFindHighlightRect,
   type PdfFindMatch
@@ -776,11 +777,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
             try {
               const page = await pdfDoc.getPage(pageNo)
               const textContent = await page.getTextContent()
-              const text = textContent.items
-                .map((item) => ('str' in item ? item.str : ''))
-                .join(' ')
-                .replace(/\s+/g, ' ')
-                .trim()
+              const text = joinPdfTextItems(textContent.items.map((item) => ('str' in item ? item.str : '')))
               batchPages.push(text)
               pageTextsRef.current[pageNo - 1] = text
             } catch {
@@ -896,11 +893,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
         try {
           const page = await pdfDoc.getPage(p)
           const tc = await page.getTextContent()
-          const text = tc.items
-            .map((it) => ('str' in it ? it.str : ''))
-            .join(' ')
-            .replace(/\s+/g, ' ')
-            .trim()
+          const text = joinPdfTextItems(tc.items.map((it) => ('str' in it ? it.str : '')))
           texts[p - 1] = text
         } catch {
           texts[p - 1] = ''
