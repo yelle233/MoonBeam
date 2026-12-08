@@ -4,11 +4,11 @@
 
 <h1>MoonBeam</h1>
 
-**A local-first, paper-first desktop AI study workspace.**
+**A local-first, paper-first cross-platform AI study workspace (Desktop & Android).**
 
 [简体中文](./README.md) · English
 
-<p><a href="https://github.com/yelle233/MoonBeam/releases"><img src="https://img.shields.io/github/v/release/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="Latest Release" /></a> <a href="https://github.com/yelle233/MoonBeam/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/yelle233/MoonBeam/build.yml?branch=main&amp;label=build&amp;style=flat-square" alt="Build Status" /></a> <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2f5e4e?style=flat-square" alt="Supported Platforms" /> <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" /> <img src="https://img.shields.io/badge/React-19-20232A?style=flat-square" alt="React 19" /> <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f5e4e?style=flat-square" alt="MIT License" /></a> <a href="#star-history"><img src="https://img.shields.io/github/stars/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="GitHub Stars" /></a></p>
+<p><a href="https://github.com/yelle233/MoonBeam/releases"><img src="https://img.shields.io/github/v/release/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="Latest Release" /></a> <a href="https://github.com/yelle233/MoonBeam/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/yelle233/MoonBeam/build.yml?branch=main&amp;label=build&amp;style=flat-square" alt="Build Status" /></a> <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2f5e4e?style=flat-square" alt="Supported Platforms" /> <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" /> <img src="https://img.shields.io/badge/React-19-20232A?style=flat-square" alt="React 19" /> <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f5e4e?style=flat-square" alt="MIT License" /></a> <a href="#star-history"><img src="https://img.shields.io/github/stars/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="GitHub Stars" /></a></p>
 
 <br />
 
@@ -18,7 +18,7 @@
 
 <br /><br />
 
-<p><a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-windows-en.svg" height="56" alt="Download MoonBeam for Windows: x64 Installer" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-macos-en.svg" height="56" alt="Download MoonBeam for macOS: Apple Silicon and Intel" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-linux-en.svg" height="56" alt="Download MoonBeam for Linux: Ubuntu amd64 DEB" /></a></p>
+<p><a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-windows-en.svg" height="56" alt="Download MoonBeam for Windows: x64 Installer" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-macos-en.svg" height="56" alt="Download MoonBeam for macOS: Apple Silicon and Intel" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-linux-en.svg" height="56" alt="Download MoonBeam for Linux: Ubuntu amd64 DEB" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-android-en.svg" height="56" alt="Download MoonBeam for Android: Android 8.0+ APK" /></a></p>
 
 <br />
 
@@ -159,6 +159,7 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
    - **Windows (x64)**: `MoonBeam-*-windows-x64.exe`
    - **macOS (Apple / Intel)**: `MoonBeam-*-macos-arm64.dmg` / `x64.dmg` (or `.zip`)
    - **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)**: `sudo apt install ./MoonBeam-*-linux-amd64.deb`
+   - **Android 8.0+**: `MoonBeam-*-android.apk` (sideload APK; supports importing documents via OS share sheet)
 2. **Import**: drag `.pdf` / `.md` / `.docx` / `.txt` / `.epub` files or folders into the window, or open the built-in sample (`阅读示例`).
 3. **Connect AI (optional)**: open **Settings (`设置`) → Model API (`模型接口`)**, choose a provider (or `+ 新增服务商`), enter Base URL & Key *(loopback Ollama / LM Studio need no key)*, fetch models, test, and save. Offline reading, notes, find, and export require no AI setup.
 
@@ -181,13 +182,13 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 
 ## Privacy & Local Data
 
-| Windows | macOS | Linux |
-| :--- | :--- | :--- |
-| `%APPDATA%\MoonBeam\` | `~/Library/Application Support/MoonBeam/` | `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` |
+| Windows | macOS | Linux | Android |
+| :--- | :--- | :--- | :--- |
+| `%APPDATA%\MoonBeam\` | `~/Library/Application Support/MoonBeam/` | `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` | App-private storage |
 
-- All files, indexes, notes, chats, and reading logs stay local (override via `MOONBEAM_DATA_DIR`; layout and per-doc encoding live in `localStorage`).
-- No accounts or telemetry; API keys stay in main-process `settings.json` (encrypted via Electron `safeStorage` when available, with local fallback encoding).
-- Outbound requests honor OS proxy via Electron `net` (loopback bypasses proxy) and happen only for: AI calls/tests, optional Web Search (doc title + question), default startup GitHub update checks (toggleable) & About contributors fetch, and marketplace/plugin actions.
+- All files, indexes, notes, chats, and reading logs stay local (on desktop, override via `MOONBEAM_DATA_DIR`; layout and per-doc encoding live in `localStorage`).
+- No accounts or telemetry; API keys stay local (encrypted via Electron `safeStorage` on desktop when available, or app-private storage on Android).
+- Desktop outbound requests honor OS proxy via Electron `net` (loopback bypasses proxy) and happen only for: AI calls/tests, optional Web Search (doc title + question), default startup GitHub update checks (toggleable) & About contributors fetch, and marketplace/plugin actions.
 
 ---
 
@@ -196,7 +197,7 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 
 ## Development & Tech Stack
 
-Built with **Electron 35 + React 19 + TypeScript + Vite 6 + Node `node:sqlite`** (`pdfjs-dist`, `marked`, `katex`, `mermaid`, `mammoth`). Recommended: **Node.js 22**.
+Built with **Electron 35 + React 19 + TypeScript + Vite 6 + Node `node:sqlite`** (Desktop) and **Kotlin + Android WebView + Gradle** (Android), rendering with `pdfjs-dist`, `marked`, `katex`, `mermaid`, and `mammoth`. Recommended: **Node.js 22**.
 
 ```bash
 git clone https://github.com/yelle233/MoonBeam.git && cd MoonBeam
@@ -204,8 +205,8 @@ npm ci && npm run dev
 ```
 
 ```bash
-npm run typecheck && npm test   # Typecheck + automated tests
-npm run build:win               # or build:mac:apple / build:mac:intel / build:linux
+npm run typecheck && npm test   # Typecheck (incl. mobile) + automated tests
+npm run build:win               # or build:mac:apple / build:mac:intel / build:linux / build:android
 ```
 
 <details>
@@ -213,13 +214,15 @@ npm run build:win               # or build:mac:apple / build:mac:intel / build:l
 
 ```text
 MoonBeam/
-├── src/main/           # 16 files: SQLite/FTS5, EPUB parser, IPC, LLM gateway, search, updater, proxy, plugins
+├── src/main/           # Desktop main process: SQLite/FTS5, EPUB parser, IPC, LLM gateway, search, updater, proxy, plugins
 ├── src/preload/        # Context-isolated window.api bridge
-├── src/shared/         # Types, 12 providers, appearance tokens, 8 highlights, text encoding, plugin permissions
-├── src/renderer/src/   # 23 UI components + 16 reader/virtualizer/zoom/find/plugin engines
+├── src/shared/         # Shared desktop & mobile types, 12 providers, appearance tokens, 8 highlights, text encoding, plugin permissions
+├── src/renderer/src/   # Desktop UI components + reader/virtualizer/zoom/find/plugin engines
+├── src/mobile/         # Android mobile React UI and native bridge layer
+├── android/            # Kotlin Android shell, SQLite storage, AI gateway, plugin manager & Gradle project
 ├── examples/           # Official example plugin (reading-companion-plugin)
 ├── tests/smoke.mjs     # Automated smoke & regression tests
-└── .github/workflows/  # 4-platform builds, Ubuntu 22.04/24.04/26.04 container checks & tag release (6 installers + latest.json)
+└── .github/workflows/  # 5-platform builds (Win/macOS×2/Linux/Android), Ubuntu container checks, APK verification & tag release (7 installers + latest.json)
 ```
 
 </details>

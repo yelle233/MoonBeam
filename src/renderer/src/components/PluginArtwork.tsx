@@ -49,7 +49,7 @@ export function PluginClassification({ categories, platforms }: { categories: Pl
       <span className="plugin-platforms">
         {platforms.length ? platforms.map((platform) => {
           const Icon = pluginPlatformIcons[platform]
-          const label = platform === 'android' ? 'Android（开发中）' : PLUGIN_PLATFORMS[platform]
+          const label = PLUGIN_PLATFORMS[platform]
           return <span key={platform} role="img" aria-label={label} title={label}><Icon size={15} aria-hidden="true" /></span>
         }) : <span className="plugin-platform-unknown"><Monitor size={14} aria-hidden="true" />未标注平台</span>}
       </span>

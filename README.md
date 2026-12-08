@@ -4,11 +4,11 @@
 
 <h1>MoonBeam（月光）</h1>
 
-**本地优先、纸张至上的桌面端 AI 精读工作空间。**
+**本地优先、纸张至上的跨端 AI 精读工作空间（桌面端 & Android）。**
 
 简体中文 · [English](./README.en.md)
 
-<p><a href="https://github.com/yelle233/MoonBeam/releases"><img src="https://img.shields.io/github/v/release/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="最新版本" /></a> <a href="https://github.com/yelle233/MoonBeam/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/yelle233/MoonBeam/build.yml?branch=main&amp;label=build&amp;style=flat-square" alt="构建状态" /></a> <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-2f5e4e?style=flat-square" alt="支持平台" /> <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" /> <img src="https://img.shields.io/badge/React-19-20232A?style=flat-square" alt="React 19" /> <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f5e4e?style=flat-square" alt="MIT 许可证" /></a> <a href="#star-history"><img src="https://img.shields.io/github/stars/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="GitHub Stars" /></a></p>
+<p><a href="https://github.com/yelle233/MoonBeam/releases"><img src="https://img.shields.io/github/v/release/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="最新版本" /></a> <a href="https://github.com/yelle233/MoonBeam/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/yelle233/MoonBeam/build.yml?branch=main&amp;label=build&amp;style=flat-square" alt="构建状态" /></a> <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2f5e4e?style=flat-square" alt="支持平台" /> <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" /> <img src="https://img.shields.io/badge/React-19-20232A?style=flat-square" alt="React 19" /> <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f5e4e?style=flat-square" alt="MIT 许可证" /></a> <a href="#star-history"><img src="https://img.shields.io/github/stars/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="GitHub Stars" /></a></p>
 
 <br />
 
@@ -16,7 +16,7 @@
 
 <br /><br />
 
-<p><a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-windows-zh-CN.svg" height="56" alt="下载 MoonBeam Windows 版：x64 安装程序" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-macos-zh-CN.svg" height="56" alt="下载 MoonBeam macOS 版：Apple 芯片与 Intel" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-linux-zh-CN.svg" height="56" alt="下载 MoonBeam Linux 版：Ubuntu amd64 DEB" /></a></p>
+<p><a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-windows-zh-CN.svg" height="56" alt="下载 MoonBeam Windows 版：x64 安装程序" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-macos-zh-CN.svg" height="56" alt="下载 MoonBeam macOS 版：Apple 芯片与 Intel" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-linux-zh-CN.svg" height="56" alt="下载 MoonBeam Linux 版：Ubuntu amd64 DEB" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-android-zh-CN.svg" height="56" alt="下载 MoonBeam Android 版：Android 8.0+ APK" /></a></p>
 
 <br />
 
@@ -157,6 +157,7 @@
    - **Windows (x64)**：`MoonBeam-*-windows-x64.exe`
    - **macOS (Apple / Intel)**：`MoonBeam-*-macos-arm64.dmg` / `x64.dmg`（或 `.zip`）
    - **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)**：`sudo apt install ./MoonBeam-*-linux-amd64.deb`
+   - **Android 8.0+**：`MoonBeam-*-android.apk`（下载后直接安装，支持系统分享导入文档）
 2. **导入**：拖入 `.pdf` / `.md` / `.docx` / `.txt` / `.epub` 文件或文件夹，或在空书架点 **「阅读示例」**。
 3. **连接模型（可选）**：打开 **「设置 → 模型接口」**，选服务商（或 `+ 新增服务商`），填 Base URL 与 Key（本机 Ollama / LM Studio 免密），获取模型并测试连接后保存；离线阅读、高亮笔记、查找与导出无需配置模型。
 
@@ -179,13 +180,13 @@
 
 ## 隐私与本地数据
 
-| Windows | macOS | Linux |
-| :--- | :--- | :--- |
-| `%APPDATA%\MoonBeam\` | `~/Library/Application Support/MoonBeam/` | `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` |
+| Windows | macOS | Linux | Android |
+| :--- | :--- | :--- | :--- |
+| `%APPDATA%\MoonBeam\` | `~/Library/Application Support/MoonBeam/` | `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` | 应用私有数据目录 |
 
-- 文档、索引、笔记、会话与日历均存在本地（可用 `MOONBEAM_DATA_DIR` 重定向；窗口布局与单文档编码存在 `localStorage`）。
-- 无账号、无遥测；API Key 仅留在主进程 `settings.json`（系统支持时由 Electron `safeStorage` 加密，否则回退本地编码）。
-- 出站请求均经 Electron `net` 遵循系统代理（本机回环直连），仅发生在：触发 AI/测试连接、开启「联网搜索」（发送文档标题与问题）、启动检查 GitHub 更新（可关）与「关于月光」拉取贡献者、以及使用插件市场或含网络/AI 权限的插件。
+- 文档、索引、笔记、会话与日历均存在本地（桌面端可用 `MOONBEAM_DATA_DIR` 重定向；窗口布局与单文档编码存在 `localStorage`）。
+- 无账号、无遥测；API Key 仅留在本地配置中（桌面端支持时由 Electron `safeStorage` 加密，Android 端存于应用私有存储）。
+- 桌面端出站请求经 Electron `net` 遵循系统代理（本机回环直连），仅发生在：触发 AI/测试连接、开启「联网搜索」（发送文档标题与问题）、启动检查 GitHub 更新（可关）与「关于月光」拉取贡献者、以及使用插件市场或含网络/AI 权限的插件。
 
 ---
 
@@ -194,7 +195,7 @@
 
 ## 源码构建与技术栈
 
-基于 **Electron 35 + React 19 + TypeScript + Vite 6 + Node 内置 `node:sqlite`**（`pdfjs-dist`、`marked`、`katex`、`mermaid`、`mammoth`），推荐使用 **Node.js 22**：
+基于 **Electron 35 + React 19 + TypeScript + Vite 6 + Node 内置 `node:sqlite`**（桌面端）与 **Kotlin + Android WebView + Gradle**（Android 端），文档渲染使用 `pdfjs-dist`、`marked`、`katex`、`mermaid`、`mammoth`，推荐使用 **Node.js 22**：
 
 ```bash
 git clone https://github.com/yelle233/MoonBeam.git && cd MoonBeam
@@ -202,8 +203,8 @@ npm ci && npm run dev
 ```
 
 ```bash
-npm run typecheck && npm test   # 类型检查 + 自动化测试
-npm run build:win               # 或 build:mac:apple / build:mac:intel / build:linux
+npm run typecheck && npm test   # 类型检查（含移动端）+ 自动化测试
+npm run build:win               # 或 build:mac:apple / build:mac:intel / build:linux / build:android
 ```
 
 <details>
@@ -211,13 +212,15 @@ npm run build:win               # 或 build:mac:apple / build:mac:intel / build:
 
 ```text
 MoonBeam/
-├── src/main/           # 16 文件：SQLite/FTS5、EPUB 解析、IPC、LLM 网关、联网搜索、更新、代理、插件管理
+├── src/main/           # 桌面主进程：SQLite/FTS5、EPUB 解析、IPC、LLM 网关、联网搜索、更新、代理、插件管理
 ├── src/preload/        # 上下文隔离 window.api 桥接
-├── src/shared/         # 类型、12 个服务商预设、外观令牌、8 色高亮、编码识别与插件权限
-├── src/renderer/src/   # 23 个界面组件 + 16 个阅读/虚拟化/锚定缩放/查找/插件引擎
+├── src/shared/         # 桌面与移动共享类型、12 个服务商预设、外观令牌、8 色高亮、编码识别与插件权限
+├── src/renderer/src/   # 桌面界面组件 + 阅读/虚拟化/锚定缩放/查找/插件引擎
+├── src/mobile/         # Android 移动端 React 界面与原生桥接层
+├── android/            # Kotlin Android 原生壳、SQLite 存储、AI 网关、插件管理与 Gradle 工程
 ├── examples/           # 官方示例插件（reading-companion-plugin）
 ├── tests/smoke.mjs     # 自动化冒烟与回归测试
-└── .github/workflows/  # 四端构建、Ubuntu 22.04/24.04/26.04 容器校验与 Tag 发布（6 安装包 + latest.json）
+└── .github/workflows/  # 五端构建（Win/macOS×2/Linux/Android）、Ubuntu 容器校验、APK 签名校验与 Tag 发布（7 安装包 + latest.json）
 ```
 
 </details>
