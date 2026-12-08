@@ -42,13 +42,32 @@ import { indexNavigation, pageNavigation } from "./siteNavigation";
 import { scopedPageId, type PageInputs, type PageChange } from "./snapshot";
 import { startSiteStage, siteAssetRefs } from "./siteStage";
 
-// Sphinx writes JSON inside Search.setIndex(...). Never evaluate the JavaScript wrapper.
+// Sphinx writes JSON (or in Sphinx < 5, a JS object literal with unquoted keys)
+// inside Search.setIndex(...). Never evaluate the JavaScript wrapper.
 function getDocnames(source: string): string[] {
   const match = /^\s*Search\.setIndex\s*\(([\s\S]*)\)\s*;?\s*$/.exec(source);
-  const index = match ? JSON.parse(match[1]) : null;
+  const payload = match?.[1];
+  let docnames: unknown = null;
+  if (payload) {
+    try {
+      docnames = JSON.parse(payload)?.docnames;
+    } catch {
+      const arrMatch =
+        /(?:^|[{,\s])(?:"docnames"|'docnames'|docnames)\s*:\s*(\[(?:\s*"(?:\\.|[^"\\])*"\s*(?:,\s*"(?:\\.|[^"\\])*"\s*)*)?\])/.exec(
+          payload,
+        );
+      if (arrMatch) {
+        try {
+          docnames = JSON.parse(arrMatch[1]);
+        } catch {
+          docnames = null;
+        }
+      }
+    }
+  }
   if (
-    !Array.isArray(index?.docnames) ||
-    !index.docnames.every(
+    !Array.isArray(docnames) ||
+    !docnames.every(
       (name: unknown) =>
         typeof name === "string" &&
         !name.includes("\\") &&
@@ -57,7 +76,7 @@ function getDocnames(source: string): string[] {
     )
   )
     throw new Error("不支持此 Sphinx 搜索索引格式");
-  return index.docnames;
+  return docnames;
 }
 
 function isBotChallengePage(doc: Document): boolean {

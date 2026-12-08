@@ -6004,7 +6004,8 @@ test('Docsite hardening follow-up: 429 slow-start recovery and nested card dedup
   fs.mkdirSync(path.join(siteDir, '_static'), { recursive: true })
   fs.mkdirSync(path.join(archiveDir, 'files'), { recursive: true })
   fs.writeFileSync(path.join(siteDir, '_static', 'documentation_options.js'), 'var DOCUMENTATION_OPTIONS = {};')
-  fs.writeFileSync(path.join(siteDir, 'searchindex.js'), 'Search.setIndex({"docnames":["index"],"titles":["Nested Card Test"]})')
+  // Also exercises Sphinx < 5 unquoted JS object keys in searchindex.js
+  fs.writeFileSync(path.join(siteDir, 'searchindex.js'), 'Search.setIndex({docnames:["index"],envversion:{sphinx:56},titles:["Nested Card Test"]})')
   fs.writeFileSync(path.join(siteDir, 'index.html'), `<!doctype html><html><head><title>Nested Card Test</title><script src="_static/documentation_options.js"></script></head><body><div role="main">
     <h1>Nested Card Test</h1>
     <div class="sd-card">
