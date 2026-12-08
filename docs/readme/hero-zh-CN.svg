@@ -1,0 +1,286 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 800" width="1280" height="800" role="img" aria-label="MoonBeam 划词精读动图：划选「梯度饱和区」原位弹出微气泡，点击「释」流式写出解释，收进笔记保留琥珀高亮，按 Esc 回到干净纸面。">
+<!-- Generated for MoonBeam README (pure CSS keyframes, no scripts, no filters) -->
+<style>
+.t{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Noto Sans CJK SC",Helvetica,Arial,sans-serif}
+.m{font-family:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,"Ubuntu Mono",monospace}
+.math{font-family:Georgia,"Times New Roman","STIX Two Math","Noto Serif",serif}
+.a{animation-duration:20s;animation-iteration-count:infinite;animation-fill-mode:both;animation-timing-function:cubic-bezier(.22,1,.36,1)}
+.lin{animation-duration:20s;animation-iteration-count:infinite;animation-fill-mode:both;animation-timing-function:linear}
+@keyframes curMove{0%{opacity:0;transform:translate(391.8px,446px)}2.25%{opacity:1;transform:translate(423.8px,432px)}4.75%{opacity:1;transform:translate(441.8px,425px)}11.75%{opacity:1;transform:translate(519.3px,425px)}14%{opacity:1;transform:translate(529.3px,434px)}18.25%{opacity:1;transform:translate(580px,480px)}20.25%{opacity:1;transform:translate(580px,480px) scale(.9)}21.75%{opacity:1;transform:translate(580px,480px) scale(1)}26%{opacity:.85;transform:translate(620px,532px)}49%{opacity:.85;transform:translate(620px,532px)}54.75%{opacity:1;transform:translate(820px,648px)}56.75%{opacity:1;transform:translate(820px,648px) scale(.9)}58.25%{opacity:1;transform:translate(820px,648px) scale(1)}63.5%{opacity:1;transform:translate(846px,662px)}66.5%{opacity:0;transform:translate(856px,670px)}100%{opacity:0;transform:translate(391.8px,446px)}}
+.cur{animation-name:curMove}
+@keyframes ripExplain{0%{opacity:0;transform:scale(.4)}19.6%{opacity:0;transform:scale(.4)}20.25%{opacity:.45;transform:scale(1)}22.75%{opacity:0;transform:scale(1.6)}100%{opacity:0;transform:scale(.4)}}
+.ripE{animation-name:ripExplain;transform-box:fill-box;transform-origin:center}
+@keyframes ripSave{0%{opacity:0;transform:scale(.4)}56.1%{opacity:0;transform:scale(.4)}56.75%{opacity:.45;transform:scale(1)}59.25%{opacity:0;transform:scale(1.6)}100%{opacity:0;transform:scale(.4)}}
+.ripS{animation-name:ripSave;transform-box:fill-box;transform-origin:center}
+@keyframes selSweep{0%{opacity:0;transform:scaleX(0)}4.75%{opacity:1;transform:scaleX(0)}11.75%{opacity:1;transform:scaleX(1)}56.5%{opacity:1;transform:scaleX(1)}58.5%{opacity:0;transform:scaleX(1)}100%{opacity:0;transform:scaleX(0)}}
+.selR{animation-name:selSweep;transform-origin:438.8px 424px}
+@keyframes amberHold{0%{opacity:0}56.75%{opacity:0}59%{opacity:1}93%{opacity:1}98.5%{opacity:0}100%{opacity:0}}
+.ambH{animation-name:amberHold}
+@keyframes popShow{0%{opacity:0;transform:translateY(10px) scale(.97)}12%{opacity:0;transform:translateY(10px) scale(.97)}14.75%{opacity:1;transform:translateY(0) scale(1)}69.75%{opacity:1;transform:translateY(0) scale(1)}72.75%{opacity:0;transform:translateY(8px) scale(.97)}100%{opacity:0;transform:translateY(10px) scale(.97)}}
+.popG{animation-name:popShow;transform-origin:640px 452px}
+@keyframes tabActive{0%{opacity:0}19.75%{opacity:0}21%{opacity:1}72.5%{opacity:1}73%{opacity:0}100%{opacity:0}}
+.tabAct{animation-name:tabActive}
+@keyframes idlePrompt{0%{opacity:0}12.25%{opacity:1}19.75%{opacity:1}21.25%{opacity:0}100%{opacity:0}}
+.idleP{animation-name:idlePrompt}
+@keyframes expLine1{0%{transform:scaleX(0)}21.5%{transform:scaleX(0)}30.5%{transform:scaleX(1)}73%{transform:scaleX(1)}73.5%{transform:scaleX(0)}100%{transform:scaleX(0)}}
+.el1{animation-name:expLine1;transform-origin:408px 530px}
+@keyframes expLine2{0%{transform:scaleX(0)}30.75%{transform:scaleX(0)}39.75%{transform:scaleX(1)}73%{transform:scaleX(1)}73.5%{transform:scaleX(0)}100%{transform:scaleX(0)}}
+.el2{animation-name:expLine2;transform-origin:408px 556px}
+@keyframes expLine3{0%{transform:scaleX(0)}40%{transform:scaleX(0)}49.25%{transform:scaleX(1)}73%{transform:scaleX(1)}73.5%{transform:scaleX(0)}100%{transform:scaleX(0)}}
+.el3{animation-name:expLine3;transform-origin:408px 582px}
+@keyframes streamDot{0%{opacity:0;transform:translate(408px,526px)}21.25%{opacity:0;transform:translate(408px,526px)}21.5%{opacity:1;transform:translate(408px,526px)}30.5%{opacity:1;transform:translate(706.9px,526px)}30.75%{opacity:1;transform:translate(408px,554px)}39.75%{opacity:1;transform:translate(666.5px,554px)}40%{opacity:1;transform:translate(408px,582px)}49.25%{opacity:1;transform:translate(696.1px,582px)}50.25%{opacity:0;transform:translate(696.1px,582px)}100%{opacity:0;transform:translate(408px,526px)}}
+.sDot{animation-name:streamDot}
+@keyframes saveDef{0%{opacity:1}56.75%{opacity:1}57.75%{opacity:0}73%{opacity:0}73.5%{opacity:1}100%{opacity:1}}
+.sDef{animation-name:saveDef}
+@keyframes saveDone{0%{opacity:0}56.75%{opacity:0}58%{opacity:1}72.75%{opacity:1}73.25%{opacity:0}100%{opacity:0}}
+.sDone{animation-name:saveDone}
+@keyframes escKey{0%{opacity:0;transform:translateY(6px) scale(.92)}65.75%{opacity:0;transform:translateY(6px) scale(.92)}67.5%{opacity:1;transform:translateY(0) scale(1)}69.5%{opacity:1;transform:translateY(2px) scale(.94)}70.75%{opacity:1;transform:translateY(0) scale(1)}73.5%{opacity:0;transform:translateY(-3px) scale(.96)}100%{opacity:0;transform:translateY(6px) scale(.92)}}
+.escG{animation-name:escKey;transform-origin:948px 654px}
+@keyframes st0{0%{opacity:1}11.75%{opacity:1}13%{opacity:.38}96%{opacity:.38}98%{opacity:1}100%{opacity:1}}
+.st0{animation-name:st0}
+@keyframes st1{0%{opacity:.38}11%{opacity:.38}12.5%{opacity:1}20.5%{opacity:1}21.75%{opacity:.38}100%{opacity:.38}}
+.st1{animation-name:st1}
+@keyframes st2{0%{opacity:.38}19.75%{opacity:.38}21.25%{opacity:1}51%{opacity:1}52.25%{opacity:.38}100%{opacity:.38}}
+.st2{animation-name:st2}
+@keyframes st3{0%{opacity:.38}50.25%{opacity:.38}51.75%{opacity:1}66%{opacity:1}67.25%{opacity:.38}100%{opacity:.38}}
+.st3{animation-name:st3}
+@keyframes st4{0%{opacity:.38}65.25%{opacity:.38}66.75%{opacity:1}96%{opacity:1}97.25%{opacity:.38}100%{opacity:.38}}
+.st4{animation-name:st4}
+@media (prefers-reduced-motion: reduce){*{animation:none!important}}
+</style>
+<defs>
+  <radialGradient id="stageBg" cx="22%" cy="14%" r="92%">
+    <stop offset="0%" stop-color="#f5f3ec"/>
+    <stop offset="52%" stop-color="#ecebe3"/>
+    <stop offset="100%" stop-color="#e3e8e4"/>
+  </radialGradient>
+  <radialGradient id="sageGlow" cx="85%" cy="88%" r="55%">
+    <stop offset="0%" stop-color="#2f5e4e" stop-opacity=".10"/>
+    <stop offset="100%" stop-color="#2f5e4e" stop-opacity="0"/>
+  </radialGradient>
+  
+  <clipPath id="winClip"><rect x="80" y="42" width="1120" height="668" rx="14"/></clipPath>
+  <clipPath id="paperClip"><rect x="260" y="104" width="760" height="606" rx="12"/></clipPath>
+  <clipPath id="expClip1"><rect x="408" y="520" width="313" height="26" class="lin el1"/></clipPath>
+  <clipPath id="expClip2"><rect x="408" y="548" width="273" height="26" class="lin el2"/></clipPath>
+  <clipPath id="expClip3"><rect x="408" y="576" width="303" height="26" class="lin el3"/></clipPath>
+  
+</defs>
+<rect width="1280" height="800" rx="20" fill="url(#stageBg)"/>
+<rect width="1280" height="800" rx="20" fill="url(#sageGlow)"/>
+
+  
+  <rect x="68" y="60" width="1144" height="680" rx="20" fill="#181714" opacity="0.045"/><rect x="74" y="53" width="1132" height="674" rx="17" fill="#181714" opacity="0.055"/><rect x="78" y="47" width="1124" height="670" rx="15" fill="#181714" opacity="0.06"/><rect x="80" y="44" width="1120" height="668" rx="14" fill="#181714" opacity="0.05"/>
+  <rect x="80" y="42" width="1120" height="668" rx="14" fill="#f6f5f1" stroke="rgba(35,34,30,.12)" stroke-width="1" class=""/>
+  <g clip-path="url(#winClip)">
+    <rect x="80" y="42" width="1120" height="44" fill="#f6f5f1" class=""/>
+    <line x1="80" y1="86" x2="1200" y2="86" stroke="rgba(35,34,30,.09)" stroke-width="1" class=""/>
+
+    <!-- Left controls: Back to shelf, sidebar toggle, doc title, format badge -->
+    <g transform="translate(96 57) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round"><path d="M15 6l-6 6 6 6"/></g>
+    <text x="113" y="68.5" font-size="12.5" font-weight="500" fill="#5c594f" class="t ">书架</text>
+    <g transform="translate(162 56.5) scale(0.6250)" fill="none" stroke="#5c594f" stroke-width="2.80" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></g>
+    <text x="189" y="69" font-size="13.5" font-weight="600" fill="#23221e" class="t ">Transformer 精读指南</text>
+    <rect x="366" y="55.5" width="30" height="17" rx="5" fill="#eeece5" class=""/>
+    <text x="381" y="67.5" font-size="10" font-weight="600" fill="#5c594f" class="t " text-anchor="middle">MD</text>
+
+    <!-- Center floating control pill: zoom + capture -->
+    <rect x="534" y="50" width="212" height="28" rx="9" fill="#faf9f6" stroke="rgba(35,34,30,.10)" stroke-width="1" class=""/>
+    <g transform="translate(546 57) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6"/></g>
+    <text x="585" y="68" font-size="12" font-weight="500" fill="#5c594f" class="t " text-anchor="middle">100%</text>
+    <g transform="translate(608 57) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6M11 8v6"/></g>
+    <line x1="634" y1="56" x2="634" y2="72" stroke="rgba(35,34,30,.12)" stroke-width="1" class=""/>
+    <g transform="translate(646 57) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></g>
+    <text x="666" y="68" font-size="12" font-weight="500" fill="#5c594f" class="t ">框选识别</text>
+
+    <!-- Right controls -->
+    <rect x="906" y="51" width="26" height="26" rx="7" fill="rgba(47,94,78,.12)" class=""/>
+    <g transform="translate(912 57) scale(0.5833)" fill="#2f5e4e" stroke="#2f5e4e" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20s-7-4.4-9-8.6C1.5 8.1 3.7 5 7 5c1.9 0 3.6 1 5 2.7C13.4 6 15.1 5 17 5c3.3 0 5.5 3.1 4 6.4-2 4.2-9 8.6-9 8.6z"/></g>
+    <g transform="translate(948 57) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2.5h6.5A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></g>
+    <text x="967" y="68" font-size="12" font-weight="500" fill="#5c594f" class="t ">导入</text>
+    <g transform="translate(1014 57) scale(0.6042)" fill="none" stroke="#5c594f" stroke-width="2.90" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5z"/></g>
+    <g transform="translate(1043 57) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></g>
+    
+    <g transform="translate(1072 57) scale(0.6042)" fill="none" stroke="#5c594f" stroke-width="2.90" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></g>
+    <g transform="translate(1101 57) scale(0.6042)" fill="none" stroke="#5c594f" stroke-width="2.90" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.2M12 19.3v2.2M4.7 4.7l1.6 1.6M17.7 17.7l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.7 19.3l1.6-1.6M17.7 6.3l1.6-1.6"/></g>
+
+    <!-- Window chrome controls -->
+    <g transform="translate(1132 58) scale(0.5000)" fill="none" stroke="#8a867b" stroke-width="3.50" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/></g>
+    <g transform="translate(1155 58) scale(0.5000)" fill="none" stroke="#8a867b" stroke-width="3.50" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="2"/></g>
+    <g transform="translate(1176 58) scale(0.5000)" fill="none" stroke="#8a867b" stroke-width="3.50" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></g>
+  </g>
+
+  <!-- Warm paper sheet inside window -->
+  <g clip-path="url(#winClip)">
+    <rect x="258" y="107" width="764" height="608" rx="13" fill="#181714" opacity="0.04"/><rect x="260" y="105" width="760" height="606" rx="12" fill="#181714" opacity="0.045"/>
+    <rect x="260" y="104" width="760" height="606" rx="12" fill="#ffffff" stroke="rgba(35,34,30,.07)" stroke-width="1"/>
+
+    <g clip-path="url(#paperClip)">
+      <!-- Obsidian-style Tip Callout -->
+      <rect x="314" y="128" width="652" height="72" rx="10" fill="#f1f6f3" stroke="rgba(47,94,78,.22)" stroke-width="1"/>
+      <rect x="314" y="128" width="4" height="72" rx="2" fill="#2f5e4e"/>
+      <g transform="translate(330 141) scale(0.6250)" fill="none" stroke="#2f5e4e" stroke-width="2.80" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.7.5 1 1.2 1 2.1h5c0-.9.3-1.6 1-2.1A6 6 0 0 0 12 3z"/></g>
+      <text x="352" y="153" font-size="13.5" font-weight="600" fill="#2f5e4e" class="t">沉浸式精读工作流</text>
+      <text x="332" y="180" font-size="12.5" fill="#3c4741" class="t">平时只看正文，选中术语即刻原位翻译、解释、记笔记或追问；按 Esc 一键收起。</text>
+
+      <!-- Section Heading -->
+      <text x="314" y="244" font-size="21" font-weight="700" fill="#23221e" class="t">2. 缩放点积注意力</text>
+
+      <!-- Paragraph 1 -->
+      <text x="314" y="278" font-size="15" fill="#23221e" class="t">给定查询矩阵 Q、键矩阵 K 与值矩阵 V，注意力权重由点积经 softmax 归一化得到：</text>
+
+      <!-- Display KaTeX Formula Card -->
+      <rect x="314" y="298" width="652" height="66" rx="10" fill="#faf9f5" stroke="rgba(35,34,30,.06)" stroke-width="1"/>
+      <g class="math" fill="#23221e">
+        <text x="582" y="337" font-size="18" text-anchor="end">Attention(<tspan font-style="italic">Q</tspan>, <tspan font-style="italic">K</tspan>, <tspan font-style="italic">V</tspan>) = softmax</text>
+        <text x="594" y="339" font-size="30" font-weight="300" fill="#5c594f">(</text>
+        <text x="644" y="324" font-size="16" text-anchor="middle" font-style="italic">QK<tspan dy="-5" font-size="11" font-style="normal">⊤</tspan></text>
+        <line x1="612" y1="332" x2="676" y2="332" stroke="#23221e" stroke-width="1.2"/>
+        <text x="644" y="352" font-size="16" text-anchor="middle">√<tspan font-style="italic">d</tspan><tspan dy="3" font-size="11" font-style="italic">k</tspan></text>
+        <text x="688" y="339" font-size="30" font-weight="300" fill="#5c594f">)</text>
+        <text x="708" y="337" font-size="18" font-style="italic">V</text>
+      </g>
+
+      <!-- Paragraph 2 -->
+      <text x="314" y="398" font-size="15.5" fill="#23221e" class="t">当维度 dₖ 较大时，点积 q·k 的方差随维度线性放大，</text>
+
+      <!-- Highlight layers behind term -->
+      <rect x="438.8" y="412" width="83.5" height="24" rx="4" fill="rgba(47,94,78,.19)" opacity="0" class="lin selR"/>
+      <rect x="438.8" y="412" width="83.5" height="24" rx="4" fill="rgba(245,194,66,.38)" opacity="1" class="a ambH"/>
+
+      <!-- Paragraph 2 line b -->
+      <text x="314" y="429" font-size="15.5" fill="#23221e" class="t">softmax 容易进入</text>
+      <text x="441.8" y="429" font-size="15.5" font-weight="500" fill="#23221e" class="t">梯度饱和区</text>
+      <text x="521.3" y="429" font-size="15.5" fill="#23221e" class="t">，因此需除以 √dₖ 缩放。</text>
+
+      <!-- Subtle third paragraph below to frame the popover naturally -->
+      <rect x="314" y="476" width="612" height="10" rx="5" fill="#eeece5" opacity=".7"/>
+      <rect x="314" y="498" width="548" height="10" rx="5" fill="#eeece5" opacity=".55"/>
+      <rect x="314" y="520" width="584" height="10" rx="5" fill="#eeece5" opacity=".45"/>
+      <rect x="314" y="558" width="440" height="10" rx="5" fill="#eeece5" opacity=".38"/>
+      <rect x="314" y="580" width="510" height="10" rx="5" fill="#eeece5" opacity=".32"/>
+    </g>
+
+    <!-- In-place Selection Popover -->
+    <g class="a popG">
+      <rect x="376" y="464" width="528" height="230" rx="17" fill="#181714" opacity="0.08"/><rect x="381" y="456.5" width="518" height="225" rx="14.5" fill="#181714" opacity="0.07"/><rect x="384" y="454" width="512" height="222" rx="13" fill="#181714" opacity="0.06"/>
+      <rect x="384" y="452" width="512" height="222" rx="13" fill="#ffffff" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+      <g>
+        <rect x="404" y="465" width="112" height="30" rx="8" fill="transparent"/>
+        
+        <rect x="414" y="470" width="20" height="20" rx="5" fill="#eeece5"/>
+        
+        <text x="424" y="484" font-size="11" font-weight="600" fill="#5c594f" class="t" text-anchor="middle">译</text>
+        
+        <text x="442" y="484.5" font-size="12.5" font-weight="500" fill="#3e3c36" class="t">翻译</text>
+      </g><g>
+        <rect x="524" y="465" width="112" height="30" rx="8" fill="transparent"/>
+        <rect x="524" y="465" width="112" height="30" rx="8" fill="rgba(47,94,78,.13)" stroke="rgba(47,94,78,.28)" stroke-width="1" class="a tabAct"/>
+        <rect x="534" y="470" width="20" height="20" rx="5" fill="#eeece5"/>
+        <rect x="534" y="470" width="20" height="20" rx="5" fill="#2f5e4e" class="a tabAct"/>
+        <text x="544" y="484" font-size="11" font-weight="600" fill="#5c594f" class="t" text-anchor="middle">释</text>
+        <text x="544" y="484" font-size="11" font-weight="600" fill="#ffffff" class="t a tabAct" text-anchor="middle">释</text>
+        <text x="562" y="484.5" font-size="12.5" font-weight="600" fill="#2f5e4e" class="t">解释</text>
+      </g><g>
+        <rect x="644" y="465" width="112" height="30" rx="8" fill="transparent"/>
+        
+        <rect x="654" y="470" width="20" height="20" rx="5" fill="#eeece5"/>
+        
+        <text x="664" y="484" font-size="11" font-weight="600" fill="#5c594f" class="t" text-anchor="middle">记</text>
+        
+        <text x="682" y="484.5" font-size="12.5" font-weight="500" fill="#3e3c36" class="t">记笔记</text>
+      </g><g>
+        <rect x="764" y="465" width="112" height="30" rx="8" fill="transparent"/>
+        
+        <rect x="774" y="470" width="20" height="20" rx="5" fill="#eeece5"/>
+        
+        <text x="784" y="484" font-size="11" font-weight="600" fill="#5c594f" class="t" text-anchor="middle">问</text>
+        
+        <text x="802" y="484.5" font-size="12.5" font-weight="500" fill="#3e3c36" class="t">追问</text>
+      </g>
+      <line x1="400" y1="506" x2="880" y2="506" stroke="rgba(35,34,30,.08)" stroke-width="1"/>
+
+      <!-- Idle prompt before clicking Explain (hidden in reduced-motion static frame) -->
+      <g opacity="0" class="a idleP">
+        <g transform="translate(408 524) scale(0.6250)" fill="none" stroke="#2f5e4e" stroke-width="2.80" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></g>
+        <text x="430" y="536" font-size="13" fill="#8a867b" class="t">点击上方「释」查看原位解释，或直接记笔记、追问…</text>
+      </g>
+
+      <!-- Streaming Explanation Lines (full visible in reduced-motion static frame) -->
+      <g clip-path="url(#expClip1)">
+        <text x="408" y="538" font-size="13.5" fill="#23221e" class="t">梯度饱和区：softmax 的输出贴近 0 或 1 的区间。</text>
+      </g>
+      <g clip-path="url(#expClip2)">
+        <text x="408" y="566" font-size="13.5" fill="#23221e" class="t">这里导数趋近于零，参数几乎得不到更新。</text>
+      </g>
+      <g clip-path="url(#expClip3)">
+        <text x="408" y="594" font-size="13.5" fill="#23221e" class="t">除以 √dₖ 把点积方差拉回 1，梯度才保持有效。</text>
+      </g>
+      <rect x="0" y="0" width="2.2" height="16" rx="1" fill="#2f5e4e" opacity="0" class="lin sDot"/>
+
+      <!-- Footer: 8 color dots + style toggle + Save Note button -->
+      <line x1="400" y1="622" x2="880" y2="622" stroke="rgba(35,34,30,.08)" stroke-width="1"/>
+      <circle cx="410" cy="648" r="7.5" fill="#e9b938" stroke="#23221e" stroke-width="1.8"/><circle cx="434" cy="648" r="7.5" fill="#4ca381" stroke="rgba(35,34,30,.12)" stroke-width="1"/><circle cx="458" cy="648" r="7.5" fill="#5898de" stroke="rgba(35,34,30,.12)" stroke-width="1"/><circle cx="482" cy="648" r="7.5" fill="#dd6d7e" stroke="rgba(35,34,30,.12)" stroke-width="1"/><circle cx="506" cy="648" r="7.5" fill="#9b7bd8" stroke="rgba(35,34,30,.12)" stroke-width="1"/><circle cx="530" cy="648" r="7.5" fill="#38a3a5" stroke="rgba(35,34,30,.12)" stroke-width="1"/><circle cx="554" cy="648" r="7.5" fill="#e88c4a" stroke="rgba(35,34,30,.12)" stroke-width="1"/><circle cx="578" cy="648" r="7.5" fill="#8e8a80" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+      <rect x="608" y="636" width="52" height="24" rx="7" fill="#eeece5"/>
+      <rect x="610" y="638" width="24" height="20" rx="5" fill="#ffffff"/>
+      <g transform="translate(616 642) scale(0.5000)" fill="none" stroke="#23221e" stroke-width="3.50" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 4.5l5 5-9.5 9.5H5v-5zM12 7l5 5"/></g>
+      <g transform="translate(640 642) scale(0.5000)" fill="none" stroke="#8a867b" stroke-width="3.50" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5v6a5 5 0 0 0 10 0V5M5 20h14"/></g>
+
+      <!-- Save button: default state (hidden in reduced-motion static frame) -->
+      <g opacity="0" class="a sDef">
+        <rect x="762" y="634" width="116" height="28" rx="8" fill="#f3f2ed" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+        <g transform="translate(774 641.5) scale(0.5417)" fill="none" stroke="#23221e" stroke-width="3.23" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h12a1 1 0 0 1 1 1v16l-7-4.5L5 21V5a1 1 0 0 1 1-1z"/></g>
+        <text x="793" y="652.5" font-size="12" font-weight="600" fill="#23221e" class="t">收进笔记</text>
+      </g>
+      <!-- Save button: saved state (visible in reduced-motion static frame) -->
+      <g opacity="1" class="a sDone">
+        <rect x="762" y="634" width="116" height="28" rx="8" fill="#2f5e4e"/>
+        <g transform="translate(773 641.5) scale(0.5417)" fill="none" stroke="#ffffff" stroke-width="4.06" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></g>
+        <text x="792" y="652.5" font-size="12" font-weight="600" fill="#ffffff" class="t">已收进笔记</text>
+      </g>
+    </g>
+
+    <!-- Click ripples (hidden in reduced-motion) -->
+    <circle cx="580" cy="480" r="14" fill="#2f5e4e" opacity="0" class="a ripE"/>
+    <circle cx="820" cy="648" r="14" fill="#2f5e4e" opacity="0" class="a ripS"/>
+
+    <!-- Esc keycap pill (hidden in reduced-motion) -->
+    <g opacity="0" class="a escG">
+      <rect x="910" y="641" width="98" height="38" rx="11" fill="#181714" opacity="0.1"/>
+      <rect x="912" y="636" width="94" height="36" rx="10" fill="#ffffff" stroke="rgba(35,34,30,.16)" stroke-width="1"/>
+      <rect x="920" y="643" width="34" height="22" rx="5" fill="#f2f1ec" stroke="rgba(35,34,30,.18)" stroke-width="1"/>
+      <text x="937" y="658" font-size="11" font-weight="700" fill="#23221e" class="m" text-anchor="middle">Esc</text>
+      <text x="962" y="658.5" font-size="12" font-weight="500" fill="#5c594f" class="t">收起</text>
+    </g>
+
+    <!-- Animated desktop cursor (hidden in reduced-motion) -->
+    <g opacity="0" class="a cur"><g>
+    <path d="M1.5 2.5v18.2l4.4-4.2 3.2 6.8 2.6-1.2-3.2-6.7 6-.5z" fill="#000" opacity=".16"/>
+    <path d="M0 0v18.2l4.4-4.2 3.2 6.8 2.6-1.2-3.2-6.7 6-.5z" fill="#1f2328" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
+  </g></g>
+  </g>
+
+  <!-- Step strip below window -->
+  <g class="a st0" opacity=".38">
+        <circle cx="96" cy="754" r="10" fill="#2f5e4e"/>
+        <text x="96" y="758" font-size="11" font-weight="700" fill="#ffffff" class="t" text-anchor="middle">1</text>
+        <text x="113" y="758.5" font-size="12.5" font-weight="600" fill="#23221e" class="t">划选一个术语</text>
+      </g><g class="a st1" opacity=".38">
+        <circle cx="314" cy="754" r="10" fill="#2f5e4e"/>
+        <text x="314" y="758" font-size="11" font-weight="700" fill="#ffffff" class="t" text-anchor="middle">2</text>
+        <text x="331" y="758.5" font-size="12.5" font-weight="600" fill="#23221e" class="t">气泡原位弹出</text>
+      </g><g class="a st2" opacity=".38">
+        <circle cx="536" cy="754" r="10" fill="#2f5e4e"/>
+        <text x="536" y="758" font-size="11" font-weight="700" fill="#ffffff" class="t" text-anchor="middle">3</text>
+        <text x="553" y="758.5" font-size="12.5" font-weight="600" fill="#23221e" class="t">点「释」，讲解流式写出</text>
+      </g><g class="a st3" opacity="1">
+        <circle cx="792" cy="754" r="10" fill="#2f5e4e"/>
+        <text x="792" y="758" font-size="11" font-weight="700" fill="#ffffff" class="t" text-anchor="middle">4</text>
+        <text x="809" y="758.5" font-size="12.5" font-weight="600" fill="#23221e" class="t">收进笔记，高亮留在原文</text>
+      </g><g class="a st4" opacity=".38">
+        <circle cx="1032" cy="754" r="10" fill="#2f5e4e"/>
+        <text x="1032" y="758" font-size="11" font-weight="700" fill="#ffffff" class="t" text-anchor="middle">5</text>
+        <text x="1049" y="758.5" font-size="12.5" font-weight="600" fill="#23221e" class="t">Esc，回到干净的纸面</text>
+      </g>
+  
+</svg>
