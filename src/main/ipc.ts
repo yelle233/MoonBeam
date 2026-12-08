@@ -22,7 +22,7 @@ import type {
   UpdateNoteInput
 } from '../shared/types'
 import { decodeTextBytes } from '../shared/textEncoding'
-import type { LibraryDatabase } from './db'
+import { cleanupSiteFilesAsync, type LibraryDatabase } from './db'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
 import { extractAndArchiveEpub } from './epubArchive'
@@ -376,9 +376,13 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('site:cancel-cache', (_e, siteId: string) => assetCache.cancelSiteCache(siteId))
   ipcMain.handle('site:delete-summary', (_e, id: string) => db.getSiteDeleteSummary(id))
   ipcMain.handle('site:delete', async (_e, id: string) => {
-    await assetCache.cancelSiteCache(id)
-    const { deleteSite } = await import('./sites/siteTasks')
-    await deleteSite(id, paths)
+    const { cancelSiteSync, waitForSiteWriters } = await import('./sites/siteTasks')
+    cancelSiteSync(id)
+    syncAbortControllers.get(id)?.abort(new Error('文档站已删除'))
+    await assetCache.cancelSiteCache(id, 150)
+    await waitForSiteWriters()
+    const cleanup = db.deleteSiteRecords(id)
+    void cleanupSiteFilesAsync(cleanup)
   })
   ipcMain.handle('site:list', () => db.listDocSites())
   ipcMain.handle('site:pages', (_e, siteId: string) => db.listSitePages(siteId))

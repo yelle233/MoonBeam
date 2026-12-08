@@ -975,22 +975,57 @@ export class LibraryDatabase {
       .get(id, id, id, id) as unknown as SiteDeleteSummary
   }
 
-  deleteSite(id: string): void {
+  deleteSiteRecords(id: string): { pageFiles: string[]; assetsDir: string | null; captures: string[] } {
     const filesDir = path.join(this.rootDir, 'files')
+    const capturesDir = path.join(this.rootDir, 'captures')
     const { pages } = this.siteSnapshot(id) // includes retired pages kept for notes
     const ids = 'SELECT id FROM documents WHERE site_id = ?'
-    const captures = this.db.prepare(`SELECT image_path FROM notes WHERE doc_id IN (${ids}) AND image_path IS NOT NULL
+    const rawCaptures = this.db.prepare(`SELECT image_path FROM notes WHERE doc_id IN (${ids}) AND image_path IS NOT NULL
       UNION SELECT image_path FROM chat_messages WHERE doc_id IN (${ids}) AND image_path IS NOT NULL
       UNION SELECT image_path FROM chat_messages WHERE session_id IN (SELECT id FROM chat_sessions WHERE site_id = ?) AND image_path IS NOT NULL`).all(id, id, id)
-    this.db.prepare('DELETE FROM doc_sites WHERE id = ?').run(id) // cascades as a single transaction
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      // Pre-delete site-scoped child tables via site_id index so deleting documents avoids full-table FK scans.
+      this.db.prepare('DELETE FROM site_nav_nodes WHERE site_id = ?').run(id)
+      this.db.prepare('DELETE FROM site_assets WHERE site_id = ?').run(id)
+      this.db.prepare('DELETE FROM doc_sites WHERE id = ?').run(id)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch { /* ignore */ }
+      throw error
+    }
+
+    const pageFiles: string[] = []
     for (const page of pages) {
       if (!page.filePath) continue
       const file = path.resolve(this.rootDir, page.filePath)
-      if (isPathInsideDir(file, filesDir)) fs.rmSync(file, { force: true })
+      if (isPathInsideDir(file, filesDir)) pageFiles.push(file)
     }
     const assets = path.join(filesDir, `site-${id}-assets`)
-    if (isPathInsideDir(assets, filesDir)) fs.rmSync(assets, { recursive: true, force: true })
-    this.removeUnreferencedCaptures(captures.map(row => String(row.image_path)))
+    const assetsDir = isPathInsideDir(assets, filesDir) ? assets : null
+
+    const uniqueCaps = Array.from(new Set(rawCaptures.map(row => String(row.image_path)).filter(Boolean)))
+    const captures: string[] = []
+    if (uniqueCaps.length > 0) {
+      const checkNoteStmt = this.db.prepare('SELECT 1 FROM notes WHERE image_path = ? LIMIT 1')
+      const checkChatStmt = this.db.prepare('SELECT 1 FROM chat_messages WHERE image_path = ? LIMIT 1')
+      for (const rel of uniqueCaps) {
+        if (checkNoteStmt.get(rel) || checkChatStmt.get(rel)) continue
+        const absCap = path.resolve(this.rootDir, rel)
+        if (isPathInsideDir(absCap, capturesDir)) captures.push(absCap)
+      }
+    }
+    return { pageFiles, assetsDir, captures }
+  }
+
+  deleteSite(id: string): void {
+    const { pageFiles, assetsDir, captures } = this.deleteSiteRecords(id)
+    for (const file of pageFiles) fs.rmSync(file, { force: true })
+    if (assetsDir) fs.rmSync(assetsDir, { recursive: true, force: true })
+    for (const absCap of captures) {
+      try { fs.rmSync(absCap, { force: true }) } catch { /* ignore */ }
+    }
   }
 
   deleteDocument(docId: string): void {
@@ -1505,5 +1540,24 @@ export class LibraryDatabase {
   saveChatCheckpoint(sessionId: string, checkpoint: ChatCheckpoint): void {
     this.db.prepare('UPDATE chat_sessions SET summary = ?, through_id = ? WHERE id = ? AND archived_at IS NULL')
       .run(checkpoint.summary, checkpoint.throughId, sessionId)
+  }
+}
+
+
+export async function cleanupSiteFilesAsync(files: {
+  pageFiles: string[]
+  assetsDir: string | null
+  captures: string[]
+}): Promise<void> {
+  const fsp = fs.promises
+  const targets = [...files.pageFiles, ...files.captures]
+  const batchSize = 32
+  for (let i = 0; i < targets.length; i += batchSize) {
+    await Promise.allSettled(
+      targets.slice(i, i + batchSize).map((file) => fsp.rm(file, { force: true }))
+    )
+  }
+  if (files.assetsDir) {
+    await fsp.rm(files.assetsDir, { recursive: true, force: true }).catch(() => {})
   }
 }

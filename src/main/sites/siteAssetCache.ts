@@ -266,16 +266,27 @@ export class SiteAssetCacheManager {
     return this.activeJobs.has(siteId);
   }
 
-  async cancelSiteCache(siteId: string): Promise<void> {
+  async cancelSiteCache(siteId: string, maxDrainMs?: number): Promise<void> {
     const active = this.activeJobs.get(siteId);
+    const waits: Promise<unknown>[] = [];
     if (active) {
       active.controller.abort(new Error("已取消缓存图片"));
-      await active.promise.catch(() => {});
+      waits.push(active.promise.catch(() => {}));
     }
     const inflightSet = this.inflightBySite.get(siteId);
     if (inflightSet?.size) {
-      await Promise.allSettled([...inflightSet]);
+      waits.push(Promise.allSettled([...inflightSet]));
     }
+    if (!waits.length) return;
+    const drain = Promise.allSettled(waits);
+    if (typeof maxDrainMs === "number" && maxDrainMs > 0) {
+      await Promise.race([
+        drain,
+        new Promise<void>((resolve) => setTimeout(resolve, maxDrainMs)),
+      ]);
+      return;
+    }
+    await drain;
   }
 
   cancelAll(): void {

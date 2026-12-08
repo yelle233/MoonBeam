@@ -9,6 +9,7 @@ import type { AppPaths } from "../paths";
 
 // A single writer prepares archives; rendering and user notes continue on the main connection.
 let pending = Promise.resolve();
+let activeWriters = 0;
 const syncs = new Map<string, Int32Array>();
 function enqueue(
   paths: AppPaths,
@@ -24,6 +25,7 @@ function enqueue(
   renderPage?: SiteRenderFn,
 ) {
   const previous = pending;
+  activeWriters++;
   const result = waitWithSignal(previous, signal).then(
     () =>
       new Promise<string>((resolve, reject) => {
@@ -63,12 +65,19 @@ function enqueue(
       }),
   );
   // Cancelling a queued item must not let the following item jump the active writer.
-  pending = Promise.allSettled([previous, result]).then(() => {});
+  const settled = result.finally(() => {
+    activeWriters = Math.max(0, activeWriters - 1);
+  });
+  pending = Promise.allSettled([previous, settled]).then(() => {});
   return result;
 }
 // Use the same serial worker queue: deletion cannot race an import/resync or block the Electron UI.
 export function deleteSite(siteId: string, paths: AppPaths) {
   return enqueue(paths, { deleteSiteId: siteId });
+}
+export async function waitForSiteWriters(): Promise<void> {
+  if (activeWriters === 0) return;
+  await pending;
 }
 export function importSiteSource(
   source: { directory: string } | { url: string },
