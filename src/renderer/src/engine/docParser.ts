@@ -95,6 +95,11 @@ export function sanitizeElementTree(root: Element): void {
   })
 }
 
+// A stray closing tag in the source closes the wrapper early; pull whatever spilled out back inside it.
+function adoptSpilledSiblings(root: Element): void {
+  while (root.nextSibling) root.appendChild(root.nextSibling)
+}
+
 export function sanitizeHtml(rawHtml: string): string {
   if (!rawHtml) return ''
   if (typeof DOMParser !== 'undefined') {
@@ -102,6 +107,7 @@ export function sanitizeHtml(rawHtml: string): string {
     const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html')
     const root = doc.body.firstElementChild
     if (!root) return ''
+    adoptSpilledSiblings(root)
     sanitizeElementTree(root)
     return root.innerHTML
   }
@@ -347,6 +353,51 @@ const markdownEngine = new Marked({
   }
 })
 
+const FENCE_OPEN_RE = /^([ \t]*(?:>[ \t]?)*[ \t]*)(`{3,}|~{3,})(.*)$/
+const INDENTED_CODE_RE = /^(?: {4,}|\t)\s*\S/
+const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+[.)])\s/
+
+function startsIndentedCode(lines: string[], index: number): boolean {
+  if (!INDENTED_CODE_RE.test(lines[index])) return false
+  if (index > 0 && lines[index - 1].trim() !== '') return false
+  let prev = index - 1
+  while (prev >= 0 && lines[prev].trim() === '') prev--
+  // Indented text after a list belongs to the list item, so only plain top-level blocks count.
+  for (; prev >= 0 && lines[prev].trim() !== ''; prev--) {
+    if (/^\s/.test(lines[prev]) || LIST_ITEM_RE.test(lines[prev])) return false
+  }
+  return true
+}
+
+/**
+ * Replaces fenced code blocks (also when nested in lists or blockquotes) and top-level indented
+ * code blocks with placeholders so later text passes cannot rewrite their contents.
+ */
+function protectMarkdownCodeBlocks(source: string, protect: (raw: string) => string): string {
+  const lines = source.split('\n')
+  const out: string[] = []
+  for (let i = 0; i < lines.length;) {
+    const open = FENCE_OPEN_RE.exec(lines[i])
+    if (open && !(open[2][0] === '`' && open[3].includes('`'))) {
+      const close = new RegExp(`^[ \\t]*(?:>[ \\t]?)*[ \\t]*${open[2][0]}{${open[2].length},}[ \\t]*$`)
+      let end = i + 1
+      while (end < lines.length && !close.test(lines[end])) end++
+      const last = Math.min(end, lines.length - 1)
+      out.push(protect(lines.slice(i, last + 1).join('\n')))
+      i = last + 1
+    } else if (startsIndentedCode(lines, i)) {
+      let end = i
+      while (end + 1 < lines.length && (INDENTED_CODE_RE.test(lines[end + 1]) ||
+        (lines[end + 1].trim() === '' && end + 2 < lines.length && INDENTED_CODE_RE.test(lines[end + 2])))) end++
+      out.push(protect(lines.slice(i, end + 1).join('\n')))
+      i = end + 1
+    } else {
+      out.push(lines[i++])
+    }
+  }
+  return out.join('\n')
+}
+
 /**
  * Protects fenced code blocks, inline code, and LaTeX math ($...$, $$...$$, \(...\), \[...\])
  * before passing Markdown to `marked`, ensuring underscores or asterisks in math are untouched.
@@ -372,10 +423,10 @@ export function renderMarkdownWithMath(
   let text = preProcessed.replace(/\r\n/g, '\n')
 
   // 1. Protect fenced code blocks
-  text = text.replace(/(^|\n)(```[\s\S]*?\n```|~~~[\s\S]*?\n~~~)/g, (_m, lead, block) => {
+  text = protectMarkdownCodeBlocks(text, (raw) => {
     const placeholder = `@@BANDU_CODE_${codeTokens.length}@@`
-    codeTokens.push({ placeholder, raw: block })
-    return `${lead}${placeholder}`
+    codeTokens.push({ placeholder, raw })
+    return placeholder
   })
 
   // 2. Protect inline code
@@ -497,6 +548,7 @@ function postProcessHtmlAndExtractChunks(rawHtml: string, externalToc?: TocItem[
   const doc = parser.parseFromString(`<div>${rawHtml}</div>`, 'text/html')
   const root = doc.body.firstElementChild as HTMLElement
 
+  adoptSpilledSiblings(root)
   sanitizeElementTree(root)
 
   const toc: TocItem[] = []
@@ -741,35 +793,73 @@ function postProcessHtmlAndExtractChunks(rawHtml: string, externalToc?: TocItem[
   }
 }
 
-function parsePlainTextToHtml(rawText: string): string {
-  const normalized = rawText.replace(/\r\n/g, '\n')
-  const rawParagraphs = normalized.split(/\n{2,}/)
-  const headingPattern =
-    /^(第[一二三四五六七八九十百千0-9]+[章节篇部讲]\s*.*|(\d+\.){1,3}\d*\s+\S+|[一二三四五六七八九十]+[、.]\s*\S+|Chapter\s+\d+.*|Section\s+\d+.*)$/i
+const TXT_HEADING_RE =
+  /^(第[一二三四五六七八九十百千0-9]+[章节篇部讲]\s*.*|(\d+\.){1,3}\d*\s+\S+|[一二三四五六七八九十]+[、.]\s*\S+|Chapter\s+\d+.*|Section\s+\d+.*)$/i
+// Inside a larger block only unmistakable chapter markers count, so numbered list lines stay text.
+const TXT_CHAPTER_RE =
+  /^(第[一二三四五六七八九十百千零〇两0-9]+[章节篇部讲回卷集]\s*.*|Chapter\s+\d+.*|Section\s+\d+.*|序章|序言|楔子|引子|前言|后记|尾声)$/i
+const WIDE_CHAR_RE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/
+
+function txtHeadingHtml(line: string): string {
+  const isSub = /^\d+\.\d+/.test(line) || /^第.+节/.test(line)
+  return isSub ? `<h3>${escapeHtml(line)}</h3>` : `<h2>${escapeHtml(line)}</h2>`
+}
+
+function displayWidth(line: string): number {
+  let width = 0
+  for (const ch of line) width += WIDE_CHAR_RE.test(ch) ? 2 : 1
+  return width
+}
+
+// Hard-wrapped prose fills a common column; anything else is one paragraph per line.
+function isHardWrappedBlock(rawLines: string[]): boolean {
+  if (rawLines.slice(1).some((line) => /^(?:[\t\u3000]| {2,})/.test(line))) return false
+  const widths = rawLines.map((line) => displayWidth(line.trim()))
+  const max = Math.max(...widths)
+  if (max > 120) return false
+  const body = widths.slice(0, -1)
+  return body.filter((width) => width >= max * 0.6).length / body.length >= 0.7
+}
+
+export function parsePlainTextToHtml(rawText: string): string {
+  const blocks = rawText.replace(/\r\n?/g, '\n').split(/\n(?:[ \t\u3000\u00A0]*\n)+/)
+  const isHeading = (line: string, pattern: RegExp): boolean => line.length <= 64 && pattern.test(line)
 
   const parts: string[] = []
-  for (const rawBlock of rawParagraphs) {
-    const lines = rawBlock
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
+  for (const rawBlock of blocks) {
+    const rawLines = rawBlock.split('\n').filter((line) => line.trim())
+    const lines = rawLines.map((line) => line.trim())
     if (lines.length === 0) continue
 
-    if (lines.length === 1 && lines[0].length <= 64 && headingPattern.test(lines[0])) {
-      const isSub = /^\d+\.\d+/.test(lines[0]) || /^第.+节/.test(lines[0])
-      parts.push(isSub ? `<h3>${escapeHtml(lines[0])}</h3>` : `<h2>${escapeHtml(lines[0])}</h2>`)
+    if (lines.length === 1) {
+      const heading = isHeading(lines[0], TXT_HEADING_RE) || isHeading(lines[0], TXT_CHAPTER_RE)
+      parts.push(heading ? txtHeadingHtml(lines[0]) : `<p>${escapeHtml(lines[0])}</p>`)
+    } else if (isHardWrappedBlock(rawLines)) {
+      const headed = isHeading(lines[0], TXT_HEADING_RE)
+      if (headed) parts.push(txtHeadingHtml(lines[0]))
+      parts.push(`<p>${lines.slice(headed ? 1 : 0).map(escapeHtml).join('<br />')}</p>`)
     } else {
-      // Check if first line is a heading followed by body lines
-      if (lines.length > 1 && lines[0].length <= 64 && headingPattern.test(lines[0])) {
-        const isSub = /^\d+\.\d+/.test(lines[0]) || /^第.+节/.test(lines[0])
-        parts.push(isSub ? `<h3>${escapeHtml(lines[0])}</h3>` : `<h2>${escapeHtml(lines[0])}</h2>`)
-        parts.push(`<p>${lines.slice(1).map(escapeHtml).join('<br />')}</p>`)
-      } else {
-        parts.push(`<p>${lines.map(escapeHtml).join('<br />')}</p>`)
+      for (const line of lines) {
+        parts.push(isHeading(line, TXT_CHAPTER_RE) ? txtHeadingHtml(line) : `<p>${escapeHtml(line)}</p>`)
       }
     }
   }
   return parts.join('\n')
+}
+
+const HTML_VOID_TAGS = new Set([
+  'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'
+])
+
+/**
+ * EPUB chapters are XHTML, where `<a id="x"/>` is a complete element. The HTML parser ignores the
+ * slash and would nest everything that follows inside it, so expand such tags first.
+ */
+export function normalizeXhtmlSelfClosingTags(html: string): string {
+  return html.replace(
+    /<([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*)\s*\/>/g,
+    (full, tag: string, attrs: string) => HTML_VOID_TAGS.has(tag.toLowerCase()) ? full : `<${tag}${attrs}></${tag}>`
+  )
 }
 
 export async function parseFlowDocument(
@@ -799,7 +889,7 @@ export async function parseFlowDocument(
       html?: string
       toc?: Array<{ id: string; title: string; level: number }>
     }
-    return postProcessHtmlAndExtractChunks(payload.html ?? '', payload.toc ?? [])
+    return postProcessHtmlAndExtractChunks(normalizeXhtmlSelfClosingTags(payload.html ?? ''), payload.toc ?? [])
   }
 
   // txt

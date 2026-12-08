@@ -3767,3 +3767,302 @@ test('#71 flow zoom lock rescales measured heights and pins the anchor across re
   assert.ok(!css.includes('.prose .mb-epub-chapter-anchor'), 'EPUB CSS must not target bare .prose')
   assert.ok(css.includes('.prose-paper .formula') && css.includes('.prose-paper svg'), 'EPUB formula/svg CSS must target .prose-paper')
 })
+
+// ---------------------------------------------------------------------------
+// fix/bug regression tests
+// ---------------------------------------------------------------------------
+
+function makeStoredZip(files) {
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const [name, content] of Object.entries(files)) {
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+    const nameBuf = Buffer.from(name, 'utf8')
+    const crc = zlib.crc32(data)
+    const local = Buffer.alloc(30)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt32LE(crc, 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(nameBuf.length, 26)
+    locals.push(local, nameBuf, data)
+    const central = Buffer.alloc(46)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt32LE(crc, 16)
+    central.writeUInt32LE(data.length, 20)
+    central.writeUInt32LE(data.length, 24)
+    central.writeUInt16LE(nameBuf.length, 28)
+    central.writeUInt32LE(offset, 42)
+    centrals.push(central, nameBuf)
+    offset += 30 + nameBuf.length + data.length
+  }
+  const directory = Buffer.concat(centrals)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(Object.keys(files).length, 8)
+  end.writeUInt16LE(Object.keys(files).length, 10)
+  end.writeUInt32LE(directory.length, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, directory, end])
+}
+
+const count = (text, pattern) => (text.match(pattern) ?? []).length
+
+test('TXT paragraphs split on single newlines and whitespace-only lines, and chapter lines become headings', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { parsePlainTextToHtml } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const lines = []
+    for (let chapter = 1; chapter <= 3; chapter++) {
+      lines.push(`第${chapter}章 试炼之路`)
+      for (let p = 1; p <= 5; p++) lines.push(`　　这是第${chapter}章的第${p}段正文，讲述主角在山门之外苦修的经过，文字足够长以模拟真实小说段落。`)
+    }
+    for (const separator of ['\n', '\r\n', '\n　　\n', '\n \t\n', '\n\n']) {
+      const html = parsePlainTextToHtml(lines.join(separator))
+      assert.equal(count(html, /<h2>/g), 3, `chapters for separator ${JSON.stringify(separator)}`)
+      assert.equal(count(html, /<p>/g), 15, `paragraphs for separator ${JSON.stringify(separator)}`)
+      assert.ok(!html.includes('<br'), 'one-paragraph-per-line text is not glued together with <br>')
+    }
+
+    const dialogue = ['“你来了。”', '他点了点头，没有说话，只是把手里的那封信递了过去，目光落在窗外很远很远的地方。', '“嗯。”', '她接过信，沉默了很久。', '雨还在下。']
+    assert.equal(count(parsePlainTextToHtml(dialogue.join('\n')), /<p>/g), 5, 'unindented lines of uneven length are separate paragraphs')
+
+    const wrapped = [
+      'The quick brown fox jumps over the lazy dog and keeps running through',
+      'the forest until the sun goes down behind the hills, when it finally',
+      'stops to rest.',
+      '',
+      'A second paragraph follows after a blank line and is also wrapped at',
+      'roughly seventy columns like most plain-text books are.'
+    ].join('\n')
+    const wrappedHtml = parsePlainTextToHtml(wrapped)
+    assert.equal(count(wrappedHtml, /<p>/g), 2, 'hard-wrapped blocks stay one paragraph each')
+    assert.equal(count(wrappedHtml, /<br/g), 3)
+    assert.match(parsePlainTextToHtml('1. 总则\n\n正文。'), /<h[23]>1\. 总则<\/h[23]>/, 'isolated numbered headings still work')
+    assert.doesNotMatch(parsePlainTextToHtml('　　买了三样东西：\n　　1. 苹果\n　　2. 香蕉'), /<h[23]>/, 'numbered lines inside a block are not headings')
+  } finally {
+    await server.close()
+  }
+})
+
+test('EPUB XHTML self-closing tags are expanded so the HTML parser cannot swallow following content', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { normalizeXhtmlSelfClosingTags } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    assert.equal(
+      normalizeXhtmlSelfClosingTags('<p><a id="p1"/>正文</p><div class="pb"/><br/><img src="a.png"/><hr />'),
+      '<p><a id="p1"></a>正文</p><div class="pb"></div><br/><img src="a.png"/><hr />'
+    )
+    assert.equal(normalizeXhtmlSelfClosingTags('甲<i/>乙<span title="a/b" class=\'x\' />丙'), '甲<i></i>乙<span title="a/b" class=\'x\'></span>丙')
+    assert.equal(normalizeXhtmlSelfClosingTags('<pre>&lt;div/&gt; 5 / 2 > 1</pre>'), '<pre>&lt;div/&gt; 5 / 2 > 1</pre>')
+  } finally {
+    await server.close()
+  }
+})
+
+test('EPUB id namespacing only touches real tags and versioned archives are re-extracted', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-epub-ids-'))
+  try {
+    const { extractAndArchiveEpub, isEpubArchiveCurrent } = await server.ssrLoadModule('/src/main/epubArchive.ts')
+    const epub = makeStoredZip({
+      mimetype: 'application/epub+zip',
+      'META-INF/container.xml': '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>',
+      'OEBPS/content.opf': '<package><metadata><dc:title>Vue</dc:title></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>',
+      'OEBPS/c1.xhtml': '<html><body><h1 id="ch1" title="a > b">挂载</h1><pre><code>&lt;div id="app"&gt;&lt;/div&gt;</code></pre><p>文本 id=\'x\' 也算。</p></body></html>'
+    })
+    const parsed = extractAndArchiveEpub({ epubBuffer: epub, docId: 'book', filesDir: root })
+    assert.ok(parsed.html.includes('&lt;div id="app"&gt;'), 'code sample text keeps its id attribute')
+    assert.ok(parsed.html.includes("文本 id='x' 也算。"), 'prose text is untouched')
+    assert.ok(parsed.html.includes('<h1 id="epub-ch-0--ch1" title="a > b">'), 'element ids are still namespaced')
+
+    const bookJson = path.join(root, 'book-assets', 'book.json')
+    assert.equal(isEpubArchiveCurrent(bookJson), true)
+    assert.equal(JSON.parse(fs.readFileSync(bookJson, 'utf8')).html, parsed.html)
+    fs.writeFileSync(bookJson, JSON.stringify({ title: 'Vue', html: '<p>old</p>', toc: [] }))
+    assert.equal(isEpubArchiveCurrent(bookJson), false, 'archives written by older versions are re-extracted')
+    assert.equal(isEpubArchiveCurrent(path.join(root, 'missing.json')), false)
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Markdown math protection leaves dollar signs inside nested and indented code blocks alone', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const samples = {
+      'fence inside a list item': '1. 配置环境变量：\n\n   ```bash\n   export PATH="$HOME/bin:$PATH"\n   ```\n',
+      'fence inside a blockquote': '> ```sh\n> echo "$USER@$HOST"\n> ```\n',
+      'indented code block': '示例：\n\n    echo "$USER@$HOST"\n',
+      'top-level fence': '```bash\nexport PATH="$HOME/bin:$PATH"\n```\n',
+      'unclosed fence': '```bash\necho "$A:$B"\n'
+    }
+    for (const [label, markdown] of Object.entries(samples)) {
+      const html = renderMarkdownWithMath(markdown)
+      assert.ok(!html.includes('katex'), `${label} must not be rendered as math`)
+      assert.ok(html.includes('$'), `${label} keeps its dollar signs`)
+    }
+    const mixed = renderMarkdownWithMath('行内 $a_b$ 公式。\n\n- 步骤：\n\n  ```sh\n  echo "$X:$Y"\n  ```\n')
+    assert.equal(count(mixed, /class="katex"/g), 1, 'math outside code is still rendered')
+    assert.ok(mixed.includes('echo &quot;$X:$Y&quot;'))
+  } finally {
+    await server.close()
+  }
+})
+
+test('Exported note screenshots stay linked when the export file name contains spaces or brackets', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-export-link-'))
+  try {
+    const { writeNotesExportFile } = await server.ssrLoadModule('/src/main/exporter.ts')
+    fs.mkdirSync(path.join(root, 'captures'), { recursive: true })
+    fs.writeFileSync(path.join(root, 'captures', 'abc.png'), Buffer.from([137, 80, 78, 71]))
+    const doc = { id: 'd', title: 'Attention (v2) 论文', format: 'pdf', outlineMd: null }
+    const note = {
+      id: 'n', docId: 'd', anchor: null, quoteText: null, imagePath: 'captures/abc.png',
+      highlightColor: 'amber', markStyle: 'highlight', contentMd: '公式', createdAt: 1, updatedAt: 1
+    }
+    const target = path.join(root, 'out', 'Attention (v2) 论文-MoonBeam-notes.md')
+    writeNotesExportFile(target, root, doc, [note])
+    const line = fs.readFileSync(target, 'utf8').split('\n').find((item) => item.includes('截图'))
+    const src = /<img src="([^"]+)"/.exec(marked.parse(line))?.[1]
+    assert.ok(src, `image link must be valid Markdown: ${line}`)
+    assert.equal(decodeURIComponent(src), './Attention (v2) 论文-MoonBeam-notes_assets/abc.png')
+    assert.ok(line.includes('论文'), 'non-ASCII path segments stay readable')
+    assert.ok(fs.existsSync(path.join(root, 'out', 'Attention (v2) 论文-MoonBeam-notes_assets', 'abc.png')))
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('DuckDuckGo result links are decoded exactly once', async () => {
+  const server = await createSettingsTestServer()
+  const originalFetch = globalThis.fetch
+  try {
+    const { performWebSearch } = await server.ssrLoadModule('/src/main/search.ts')
+    const targets = ['https://example.com/search?q=C%2B%2B%20%26%20Rust&lang=zh', 'https://example.com/report/100%25-coverage', 'https://example.com/a%2Fb/c']
+    globalThis.fetch = async () => new Response(targets.map((target) =>
+      `<a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent(target)}&amp;rut=1">T</a><a class="result__snippet" href="x">s</a>`).join('\n'))
+    const results = await performWebSearch('q', { provider: 'duckduckgo' })
+    assert.deepEqual(results.map((item) => item.url), targets)
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+  }
+})
+
+test('Legacy text encodings other than GBK are recognised without disturbing GBK detection', async () => {
+  const { decodeTextBytes } = await importTypeScript('../src/shared/textEncoding.ts')
+  const cases = [
+    ['big5', 'b36fac4fa440add3c163c5e9a4a4a4e5b4fab8d5a4e5a5f3a141a5cea8d3c5e7c3d2bd73bd58a6dbb0cac3d1a74fac4fa75fafe0b0f7a5bfbd54a4c0bfeba46aa4adbd58bb50b0eabcd0bd58aabaae74b2a7a143a7daadcca662b36fb8cca668bc67b458a579b8dca141c5fdb160a5cea672aababcc6b671a8acb0f7a668a143', '這是一個繁體中文測試文件'],
+    ['gb18030', 'd5e2cac7d2bbb8f6bcf2cce5d6d0cec4b2e2cad4cec4bcfea3acd3c3c0b4d1e9d6a4b1e0c2ebd7d4b6afcab6b1f0b2bbbbe1b0d1b9fab1eac2ebcef3c5d0b3c9c6e4cbfbb1e0c2eba1a3ced2c3c7d4dad5e2c0efb6e0d0b4bcb8bee4bbb0a3acc8c3b3a3d3c3d7d6b5c4cafdc1bfd7e3b9bbb6e0a1a3', '这是一个简体中文测试文件'],
+    ['shift_jis', '82b182ea82cd93fa967b8cea82cc8365834c8358836782c582b7814295b68e9a8352815b836882cc8ea993ae94bb95ca82aa90b382b582ad93ae82ad82a982c782a482a982f083658358836782b582dc82b7814282e082a48fad82b595b68fcd82f08f9182a282c482a882ab82dc82b78142', 'これは日本語のテキストです'],
+    ['euc-kr', 'c0ccb0cdc0ba20c7d1b1b9beee20c5d8bdbac6aec0d4b4cfb4d92e20b9aec0da20c0cec4dab5f920c0dab5bf20b0a8c1f6b0a120bfc3b9d9b8a3b0d420b5bfc0dbc7cfb4c2c1f620c5d7bdbac6aec7d5b4cfb4d92e20b9aec0e5c0bb20c1b6b1dd20b4f520c0fbbeee20b5d3b4cfb4d92e', '이것은 한국어 텍스트입니다'],
+    ['gb18030', 'd0feccfad6d8bda3c6d7', '玄铁重剑谱']
+  ]
+  for (const [encoding, hex, prefix] of cases) {
+    const decoded = decodeTextBytes(new Uint8Array(Buffer.from(hex, 'hex')))
+    assert.equal(decoded.encoding, encoding, `${prefix} should be detected as ${encoding}`)
+    assert.ok(decoded.text.startsWith(prefix), `${encoding} text decodes correctly: ${decoded.text.slice(0, 12)}`)
+  }
+})
+
+test('Case-insensitive find keeps offsets aligned when lower-casing changes string length', async () => {
+  const { findAllTextMatches } = await importTypeScript('../src/renderer/src/engine/findInDocument.ts')
+  const text = 'İstanbul İzmir: Reading NOTES and notes'
+  const hits = findAllTextMatches(text, 'notes')
+  assert.deepEqual(hits.map((hit) => text.slice(hit.start, hit.end)), ['NOTES', 'notes'])
+  assert.deepEqual(findAllTextMatches(text, 'NOTES', true).map((hit) => text.slice(hit.start, hit.end)), ['NOTES'])
+  assert.deepEqual(findAllTextMatches('aXbxc', 'x').map((hit) => hit.start), [1, 3])
+})
+
+test('PDF page text joins CJK runs across line breaks so wrapped phrases stay searchable', async () => {
+  const { joinPdfTextItems, searchPdfPageTexts } = await importTypeScript('../src/renderer/src/engine/findInDocument.ts')
+  const page = joinPdfTextItems(['机器', '学习是人工智能', 'machine', 'learning', '的分支，', '', '  应用广泛。 '])
+  assert.equal(page, '机器学习是人工智能 machine learning 的分支，应用广泛。')
+  assert.equal(searchPdfPageTexts([page], '机器学习').length, 1)
+  assert.equal(joinPdfTextItems(['Hello', 'world']), 'Hello world')
+})
+
+test('Long-document outline segments are sampled evenly and report truncation', async () => {
+  const server = await createSettingsTestServer()
+  const { sampleOutlineSegment } = await server.ssrLoadModule('/src/renderer/src/engine/prompts.ts')
+  await server.close()
+  const small = [{ headingPath: '一', content: '短文。' }, { headingPath: null, content: '结尾。' }]
+  assert.deepEqual(sampleOutlineSegment(small, 9000), { text: '[一]\n短文。\n\n结尾。', truncated: false })
+  const chunks = Array.from({ length: 120 }, (_, i) => ({ headingPath: null, content: `【块${i}】` + '字'.repeat(495) }))
+  const sampled = sampleOutlineSegment(chunks, 9000)
+  assert.equal(sampled.truncated, true)
+  assert.ok(sampled.text.length <= 9000)
+  assert.ok(sampled.text.includes('【块0】'), 'keeps the beginning')
+  assert.ok(/【块(5\d|6\d)】/.test(sampled.text), 'covers the middle')
+  assert.ok(/【块1(0\d|1\d)】/.test(sampled.text), 'covers the end')
+})
+
+test('Reasoning models are called without temperature and with max_completion_tokens', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-reasoning-'))
+  const originalFetch = globalThis.fetch
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const store = new SettingsStore(path.join(root, 'settings.json'))
+    const gateway = new LlmGateway(store, root)
+    const bodies = []
+    const sse = () => new Response('data: {"choices":[{"delta":{"content":"好"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { status: 200 })
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      return sse()
+    }
+    const run = async (requestId) => {
+      const events = []
+      await gateway.streamChat({ requestId, messages: [{ role: 'user', content: 'hi' }] }, (event) => events.push(event))
+      return events
+    }
+
+    store.saveSettings({ apiKey: 'k', model: 'gpt-4o' })
+    await run('a')
+    assert.equal(bodies.at(-1).temperature, 0.35)
+
+    for (const model of ['o3-mini', 'openai/o4-mini', 'gpt-5', 'GPT-5-mini']) {
+      store.saveSettings({ model, maxTokens: null })
+      await run(`plain-${model}`)
+      assert.ok(!('temperature' in bodies.at(-1)), `${model} must not receive temperature`)
+      assert.ok(!('max_tokens' in bodies.at(-1)) && !('max_completion_tokens' in bodies.at(-1)))
+      store.saveSettings({ maxTokens: 512 })
+      await run(`capped-${model}`)
+      assert.equal(bodies.at(-1).max_completion_tokens, 512)
+      assert.ok(!('max_tokens' in bodies.at(-1)))
+    }
+    assert.equal((await gateway.testConnection({ model: 'o3-mini' })).ok, true)
+    assert.ok(!('max_tokens' in bodies.at(-1)) && !('temperature' in bodies.at(-1)))
+
+    store.saveSettings({ model: 'some-new-reasoner', maxTokens: 256 })
+    bodies.length = 0
+    let calls = 0
+    globalThis.fetch = async (_url, options) => {
+      bodies.push(JSON.parse(options.body))
+      calls += 1
+      return calls === 1
+        ? new Response('{"error":{"message":"Unsupported parameter: \'max_tokens\' is not supported with this model. Use \'max_completion_tokens\' instead."}}', { status: 400 })
+        : sse()
+    }
+    const events = await run('fallback')
+    assert.equal(events.at(-1).type, 'done', 'an unsupported-parameter 400 is retried once')
+    assert.equal(bodies.length, 2)
+    assert.equal(bodies[0].max_tokens, 256)
+    assert.equal(bodies[1].max_completion_tokens, 256)
+    assert.ok(!('temperature' in bodies[1]) && !('max_tokens' in bodies[1]))
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

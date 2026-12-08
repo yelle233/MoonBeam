@@ -33,7 +33,7 @@ function unwrapDuckDuckGoUrl(rawHref: string): string {
     const normalized = rawHref.startsWith('//') ? `https:${rawHref}` : rawHref
     const url = new URL(normalized, 'https://html.duckduckgo.com')
     const uddg = url.searchParams.get('uddg')
-    if (uddg) return decodeURIComponent(uddg)
+    if (uddg) return uddg
     return url.toString()
   } catch {
     return rawHref

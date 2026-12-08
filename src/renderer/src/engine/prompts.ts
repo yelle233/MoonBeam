@@ -115,6 +115,25 @@ export function buildSinglePassOutlineMessages(
   ]
 }
 
+/**
+ * Renders one outline segment within `maxChars`. An oversized segment is sampled evenly across
+ * its chunks instead of keeping only the opening, and reports that it was truncated.
+ */
+export function sampleOutlineSegment(
+  chunks: ReadonlyArray<{ headingPath?: string | null; content: string }>,
+  maxChars = 9000
+): { text: string; truncated: boolean } {
+  const render = (chunk: { headingPath?: string | null; content: string }): string =>
+    chunk.headingPath ? `[${chunk.headingPath}]\n${chunk.content}` : chunk.content
+  const full = chunks.map(render).join('\n\n')
+  if (full.length <= maxChars) return { text: full, truncated: false }
+  const take = Math.max(1, Math.min(chunks.length, Math.floor(maxChars / Math.ceil(full.length / chunks.length))))
+  const picked = take === 1
+    ? [chunks[0]]
+    : Array.from({ length: take }, (_, i) => chunks[Math.round(i * (chunks.length - 1) / (take - 1))])
+  return { text: picked.map(render).join('\n\n').slice(0, maxChars), truncated: true }
+}
+
 export function buildMapOutlineSegmentMessages(
   docTitle: string,
   partIndex: number,

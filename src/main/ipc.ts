@@ -22,7 +22,7 @@ import { decodeTextBytes } from '../shared/textEncoding'
 import type { LibraryDatabase } from './db'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
-import { extractAndArchiveEpub } from './epubArchive'
+import { extractAndArchiveEpub, isEpubArchiveCurrent } from './epubArchive'
 import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markdownAssets'
 import type { AppPaths } from './paths'
 import { PluginManager } from './pluginManager'
@@ -93,13 +93,18 @@ function convertEpubCoverToPng(coverBytes: Buffer): Uint8Array | null {
 
 function ensureEpubArchiveExtracted(docId: string, epubAbsPath: string, filesDir: string): void {
   const bookJsonPath = path.join(filesDir, `${docId}-assets`, 'book.json')
-  if (fs.existsSync(bookJsonPath)) return
+  if (isEpubArchiveCurrent(bookJsonPath)) return
   if (!fs.existsSync(epubAbsPath)) return
-  extractAndArchiveEpub({
-    epubBuffer: fs.readFileSync(epubAbsPath),
-    docId,
-    filesDir
-  })
+  try {
+    extractAndArchiveEpub({
+      epubBuffer: fs.readFileSync(epubAbsPath),
+      docId,
+      filesDir
+    })
+  } catch (error) {
+    // An archive from an older version stays readable when re-extraction fails.
+    if (!fs.existsSync(bookJsonPath)) throw error
+  }
 }
 
 function collectFilesRecursively(inputPaths: string[]): string[] {
