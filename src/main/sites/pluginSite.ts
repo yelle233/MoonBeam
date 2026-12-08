@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseHTML } from "linkedom";
 import type { SiteProfile, SiteProfileEnum } from "../../shared/plugins";
-import type { SidebarItem } from "./docusaurusNavigation";
+import { DocusaurusNavigation, type SidebarItem } from "./docusaurusNavigation";
 import { indexNavigation } from "./siteNavigation";
 import { readSitemapUrls } from "./siteSitemap";
 import {
@@ -76,7 +76,16 @@ export function readPluginSidebar(
       Array.from(el.childNodes)
         .filter((n) => {
           const name = n.nodeName.toUpperCase();
-          return name !== "UL" && name !== "OL" && !(n.nodeType === 1 && itemSet.has(n as Element));
+          if (name === "UL" || name === "OL") return false;
+          if (n.nodeType === 1) {
+            const childEl = n as Element;
+            if (
+              itemSet.has(childEl) ||
+              items.some((other) => other !== el && childEl.contains(other))
+            )
+              return false;
+          }
+          return true;
         })
         .map((n) => n.textContent)
         .join(" ");
@@ -479,7 +488,7 @@ export async function readPluginSite(
   routes.set(entryPath, entryBasePath);
   const paths = new Set([entryPath, ...routes.keys()]);
   const treeSelector = profile.tree ?? profile.sidebar ?? "nav li, aside li";
-  const tree = indexNavigation(
+  let tree = indexNavigation(
     entryDoc,
     effectiveSource,
     entryBasePath,
@@ -488,6 +497,20 @@ export async function readPluginSite(
     entryPath,
     resolvePage,
   );
+  if (profile.mergeSidebar) {
+    const initialSidebar = readPluginSidebar(entryDoc, treeSelector, (href) =>
+      resolvePage(entryBasePath, href),
+    );
+    if (initialSidebar.length) {
+      const nav = new DocusaurusNavigation();
+      const entryTitle =
+        entryDoc.querySelector("h1")?.textContent?.trim() || entryPath;
+      for (const p of paths) {
+        nav.add(p, p === entryPath ? entryTitle : p, p === entryPath ? initialSidebar : []);
+      }
+      tree = nav.entries();
+    }
+  }
   const scope = pluginSiteScope(entryDoc, profile);
   const scopeOf = (doc: Document) => pluginSiteScope(doc, profile);
 
