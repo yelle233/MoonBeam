@@ -133,17 +133,17 @@ function showMainWindow(): void {
   revealWindow(mainWindow)
 }
 
+const pendingRendererChannels: string[] = []
+
 function sendToMainWindow(channel: string): void {
   showMainWindow()
   if (mainWindow && !mainWindow.isDestroyed() && rendererReady) {
     mainWindow.webContents.send(channel)
     return
   }
-  setTimeout(() => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send(channel)
-    }
-  }, 180)
+  if (!pendingRendererChannels.includes(channel)) {
+    pendingRendererChannels.push(channel)
+  }
 }
 
 function quitApp(): void {
@@ -467,8 +467,7 @@ if (!gotLock) {
 
     // Grant local-fonts permission for user custom font enumeration in Settings
     session.defaultSession.setPermissionCheckHandler((_webContents, permission) => {
-      if ((permission as string) === 'local-fonts') return true
-      return true
+      return (permission as string) === 'local-fonts'
     })
     session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
       callback((permission as string) === 'local-fonts')
@@ -506,6 +505,12 @@ if (!gotLock) {
       onRendererReady: () => {
         rendererReady = true
         flushPendingExternalFiles()
+        while (pendingRendererChannels.length > 0) {
+          const ch = pendingRendererChannels.shift()
+          if (ch && mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send(ch)
+          }
+        }
       },
       onThemeChanged: (theme, paperBgPreset) => applyWindowTheme(mainWindow, theme, paperBgPreset),
       onCloseBehaviorChanged: (behavior) => syncTrayForCloseBehavior(behavior)

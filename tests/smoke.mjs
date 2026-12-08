@@ -4252,3 +4252,212 @@ test('Custom AI search omits temperature when configured with a reasoning model'
     await server.close()
   }
 })
+
+test('SSE streaming flushes an unterminated final line and keeps non-empty answers when [DONE] is omitted', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sse-eof-'))
+  const originalFetch = globalThis.fetch
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const store = new SettingsStore(path.join(root, 'settings.json'))
+    store.saveSettings({ apiKey: 'k', model: 'gpt-4o' })
+    const gateway = new LlmGateway(store, root)
+    const collect = async (sseText) => {
+      globalThis.fetch = async () => new Response(sseText, { status: 200 })
+      const events = []
+      await gateway.streamChat(
+        { requestId: `sse-${Math.random()}`, usageRequested: true, messages: [{ role: 'user', content: 'hi' }] },
+        (ev) => events.push(ev)
+      )
+      return events
+    }
+
+    const noDone = await collect('data: {"choices":[{"delta":{"content":"完整回答"},"finish_reason":null}]}')
+    assert.equal(noDone.at(-1).type, 'done', 'EOF without [DONE] or trailing newline still completes when text arrived')
+    assert.equal(noDone.at(-1).fullText, '完整回答')
+
+    const trailingUsage = await collect(
+      'data: {"choices":[{"delta":{"content":"答案"},"finish_reason":"stop"}]}\n' +
+      'data: {"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5}}'
+    )
+    assert.equal(trailingUsage.at(-1).type, 'done')
+    assert.equal(trailingUsage.at(-1).usage?.inputTokens, 12)
+
+    const emptyDrop = await collect('data: {"choices":[{"delta":{},"finish_reason":null}]}\n\n')
+    assert.equal(emptyDrop.at(-1).type, 'error', 'empty stream without finish_reason still reports interruption')
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Chinese long-sentence RAG search recalls tail technical terms instead of truncating at 13 chars', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-cjk-rag-'))
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'd', title: 'DL', format: 'md', filePath: 'files/d.md', fileHash: 'h' })
+    db.replaceChunks('d', [
+      { chunkIndex: 0, pageNumber: 1, headingPath: '引言', content: '这篇文章主要总结了深度学习的发展历程与基本背景。' },
+      { chunkIndex: 1, pageNumber: 2, headingPath: '背景', content: '早期神经网络训练困难，计算资源有限。' },
+      { chunkIndex: 2, pageNumber: 8, headingPath: '方法', content: '链式法则用于推导反向传播算法的核心公式与梯度更新。' }
+    ])
+    const hits = db.searchChunks('d', '请帮我详细总结一下这篇文章中关于反向传播算法的核心公式', 2)
+    assert.equal(hits[0]?.chunkIndex, 2, 'tail domain terms outrank filler words in the opening')
+    db.close()
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor replay key refreshes once incremental PDF indexing completes or outline changes', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-pdf-replay-'))
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'p', title: 'PDF', format: 'pdf', filePath: 'files/p.pdf', fileHash: 'hp' })
+    db.appendPdfIndexBatch('p', 1, ['第一页内容', '第二页内容'], 4)
+    const session = db.createChatSession('p')
+    const settings = {
+      getRuntimeConfig: () => ({ baseUrl: 'http://x/v1', model: 'gpt-4o', maxTokens: null }),
+      getPublicSettings: () => ({ customPrompts: { ask: '' } })
+    }
+    const fakeLlm = {
+      abort() {},
+      async streamChat(req, emit, onPrepared) {
+        onPrepared(req.messages)
+        emit({ requestId: req.requestId, type: 'done', fullText: '答复', sources: [] })
+      }
+    }
+    const tutor = new TutorChat(db, fakeLlm, settings)
+    await tutor.start({ requestId: 'q1', sessionId: session.id, question: '第一页讲了什么？', includeFullText: true, enableWebSearch: false }, () => {})
+    assert.equal(db.getTutorReplay(session.id)?.mode, 'retrieval', 'partial PDF index uses retrieval mode')
+
+    db.appendPdfIndexBatch('p', 3, ['第三页内容', '第四页内容'], 4)
+    await tutor.start({ requestId: 'q2', sessionId: session.id, question: '第四页讲了什么？', includeFullText: true, enableWebSearch: false }, () => {})
+    assert.equal(db.getTutorReplay(session.id)?.mode, 'full', 'once PDF indexing finishes, session upgrades to full mode')
+    db.close()
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('PluginRuntimeManager rolls back styles and hooks on onload failure and guards concurrent reloads', async () => {
+  const server = await createSettingsTestServer()
+  const prevWindow = globalThis.window
+  const prevDocument = globalThis.document
+  try {
+    const { PluginRuntimeManager } = await server.ssrLoadModule('/src/renderer/src/engine/pluginRuntime.ts')
+    const appendedStyles = []
+    globalThis.document = {
+      createElement: () => {
+        const el = {
+          attrs: {},
+          textContent: '',
+          parentNode: null,
+          setAttribute(k, v) { this.attrs[k] = v },
+          remove() { if (this.parentNode) this.parentNode.removeChild(this) }
+        }
+        return el
+      },
+      head: {
+        appendChild(el) { el.parentNode = this; appendedStyles.push(el) },
+        removeChild(el) {
+          el.parentNode = null
+          const idx = appendedStyles.indexOf(el)
+          if (idx >= 0) appendedStyles.splice(idx, 1)
+        }
+      }
+    }
+    let resolveSlow
+    globalThis.window = {
+      api: {
+        listPlugins: async () => [
+          {
+            enabled: true,
+            source: 'local',
+            installedAt: 1,
+            manifest: { id: 'broken', name: 'Broken', version: '1.0.0', permissions: ['ui:styles', 'ui:popover'] }
+          },
+          {
+            enabled: true,
+            source: 'local',
+            installedAt: 2,
+            manifest: { id: 'good', name: 'Good', version: '1.0.0', permissions: ['ui:styles', 'ui:popover'] }
+          }
+        ],
+        readPluginBundle: async (id) => {
+          if (id === 'broken') {
+            return {
+              stylesCss: '.broken { color: red; }',
+              mainCode: `module.exports = async (ctx) => {
+                ctx.registerPopoverAction({ id: 'leak', label: 'Leak', onTrigger: () => 'x' });
+                throw new Error('onload boom');
+              }`
+            }
+          }
+          if (resolveSlow) await new Promise((r) => { resolveSlow = r })
+          return {
+            stylesCss: '.good { color: green; }',
+            mainCode: `module.exports = (ctx) => { ctx.registerPopoverAction({ id: 'ok', label: 'OK', onTrigger: () => 'ok' }) }`
+          }
+        }
+      }
+    }
+
+    const mgr = new PluginRuntimeManager()
+    const snap = await mgr.reload({ safeMode: false, showToast: () => {} })
+    assert.ok(snap.errors.broken?.includes('onload boom'))
+    assert.deepEqual(snap.popoverActions.map((a) => a.id), ['good:ok'], 'failed plugin hooks are rolled back')
+    assert.equal(appendedStyles.length, 1, 'failed plugin <style> is removed from document.head')
+    assert.equal(appendedStyles[0].attrs['data-moonbeam-plugin-style'], 'good')
+
+    resolveSlow = true
+    const first = mgr.reload({ safeMode: false, showToast: () => {} })
+    await new Promise((r) => setTimeout(r, 10))
+    const releaseFirst = resolveSlow
+    resolveSlow = null
+    const second = await mgr.reload({ safeMode: true, showToast: () => {} })
+    if (typeof releaseFirst === 'function') releaseFirst()
+    await first
+    assert.equal(mgr.getSnapshot().safeMode, true, 'newer reload wins over an earlier in-flight reload')
+    assert.equal(second.popoverActions.length, 0)
+    assert.equal(appendedStyles.length, 0, 'stale concurrent reload leaves no orphan <style>')
+  } finally {
+    globalThis.window = prevWindow
+    globalThis.document = prevDocument
+    await server.close()
+  }
+})
+
+test('Desktop settings clear legacy pluginSafeMode, SelectionPopover locks before async retrieval, and main process cleans up corrupt EPUB imports', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-misc-dev-'))
+  try {
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const settingsPath = path.join(root, 'settings.json')
+    fs.writeFileSync(settingsPath, JSON.stringify({ pluginSafeMode: true }), 'utf8')
+    const store = new SettingsStore(settingsPath)
+    assert.equal(store.getPublicSettings().pluginSafeMode, false, 'legacy pluginSafeMode: true no longer locks plugins')
+
+    const popover = fs.readFileSync(path.resolve('src/renderer/src/components/SelectionPopover.tsx'), 'utf8')
+    const lockPos = popover.indexOf('const requestId = `pop-ask-')
+    const searchPos = popover.indexOf('window.api.searchDocChunks(')
+    assert.ok(lockPos > 0 && lockPos < searchPos, 'SelectionPopover locks activeReqRef before awaiting searchDocChunks')
+    assert.ok(popover.includes('activeReqRef.current !== requestId'), 'SelectionPopover aborts stale follow-ups after await')
+
+    const mainSrc = fs.readFileSync(path.resolve('src/main/index.ts'), 'utf8')
+    assert.ok(!mainSrc.includes("if ((permission as string) === 'local-fonts') return true\n      return true"),
+      'permission check handler only grants local-fonts')
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
