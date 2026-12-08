@@ -7,7 +7,13 @@ import type {
   ReadingPosition,
   TocItem
 } from '../../shared/types'
-import { applyFlowHighlights, buildFlowAnchor, jumpToFlowAnchor } from '../../renderer/src/engine/anchorUtils'
+import {
+  applyFlowHighlights,
+  buildFlowAnchor,
+  jumpToFlowAnchor,
+  resolveFlowAnchorForSections,
+  resolveFlowNotesForSections
+} from '../../renderer/src/engine/anchorUtils'
 import { extractSurroundingContext, parseFlowDocument, type MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
 import {
   applyFindHighlights,
@@ -219,10 +225,15 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     | null
   >(null)
 
+  const effectiveNotes = useMemo(
+    () => resolveFlowNotesForSections(sections, notes),
+    [sections, notes]
+  )
+
   initialScrollPosRef.current = initialScrollPos
   initialReadingPercentRef.current = initialReadingPercent
   saveScrollRef.current = saveScroll
-  notesRef.current = notes
+  notesRef.current = effectiveNotes
   onSelectTextRef.current = onSelectText
 
   const isVirtualized = sections.length > VIRTUALIZE_MIN_SECTIONS
@@ -534,9 +545,9 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     const el = proseRef.current
     if (!el || loading || loadError || !html || isVirtualized) return
     clearFindHighlights(el)
-    applyFlowHighlights(el, notes)
+    applyFlowHighlights(el, effectiveNotes)
     applyFindHighlights(el, findMatches, findState?.activeIndex ?? -1)
-  }, [html, notes, loading, loadError, isVirtualized, findMatches, findState?.activeIndex])
+  }, [html, effectiveNotes, loading, loadError, isVirtualized, findMatches, findState?.activeIndex])
 
   useEffect(() => {
     if (isVirtualized || loading || loadError || !html) return
@@ -818,7 +829,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   useEffect(() => {
     if (!jumpTarget || jumpTarget.anchor.kind !== 'flow' || !proseRef.current) return
     const prose = proseRef.current
-    const anchor = jumpTarget.anchor
+    const anchor = resolveFlowAnchorForSections(sections, jumpTarget.anchor)
     const existing =
       (jumpTarget.noteId ? prose.querySelector(`mark[data-note-id="${jumpTarget.noteId}"]`) : null) ??
       prose.querySelector(`[data-block-index="${anchor.blockIndex}"]`)
@@ -935,8 +946,8 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
 
   const notesBySection = useMemo(() => {
     const map = new Map<number, NoteRecord[]>()
-    if (!isVirtualized || sections.length === 0 || notes.length === 0) return map
-    for (const note of notes) {
+    if (!isVirtualized || sections.length === 0 || effectiveNotes.length === 0) return map
+    for (const note of effectiveNotes) {
       if (note.anchor?.kind !== 'flow') continue
       const startBlock = note.anchor.blockIndex
       const endBlock = note.anchor.endBlockIndex ?? startBlock
@@ -953,7 +964,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
       }
     }
     return map
-  }, [isVirtualized, sections, notes])
+  }, [isVirtualized, sections, effectiveNotes])
 
   return (
     <div ref={stageRef} className="m-flow-stage" onScroll={handleScroll}>

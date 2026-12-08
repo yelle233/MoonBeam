@@ -71,7 +71,9 @@ import { buildOutlineTree, type OutlineNode } from '../../renderer/src/engine/ou
 import {
   buildMapOutlineSegmentMessages,
   buildReduceOutlineMessages,
-  buildSinglePassOutlineMessages
+  buildSinglePassOutlineMessages,
+  OUTLINE_SAMPLED_NOTICE,
+  sampleOutlineSegment
 } from '../../renderer/src/engine/prompts'
 import { useReadingHistory } from '../../renderer/src/engine/useReadingHistory'
 import { registerMobileBackHandler, resolveMobileAssetUrl, saveMobileTextFile, setMobileCaptureMode, type MobileFontItem } from '../nativeBridge'
@@ -801,14 +803,16 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         const segCount = Math.min(5, Math.max(3, Math.ceil(totalChars / 9000)))
         const perSeg = Math.ceil(chunks.length / segCount)
         const summaries: string[] = []
+        let sampled = false
+        const withNotice = (text: string): string => sampled ? `${OUTLINE_SAMPLED_NOTICE}\n\n${text}` : text
         for (let i = 0; i < segCount; i++) {
           if (controller.signal.aborted) return
           const slice = chunks.slice(i * perSeg, (i + 1) * perSeg)
           if (slice.length === 0) continue
           setOutlineProgress(`长文档分段摘要中 (${i + 1}/${segCount})…`)
-          const segText = slice
-            .map((c) => (c.headingPath ? `[${c.headingPath}]\n${c.content}` : c.content))
-            .join('\n\n')
+          const segment = sampleOutlineSegment(slice)
+          sampled = sampled || segment.truncated
+          const segText = segment.text
           const sum = await runLlmOnce(
             `moutline-map-${i}-${crypto.randomUUID()}`,
             buildMapOutlineSegmentMessages(doc.title, i + 1, segCount, segText),
@@ -818,13 +822,14 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           summaries.push(sum)
         }
         setOutlineProgress('正在汇总生成导读…')
-        result = await runLlmOnce(
+        const reduced = await runLlmOnce(
           `moutline-reduce-${crypto.randomUUID()}`,
           buildReduceOutlineMessages(doc.title, toc, summaries, settings.customPrompts),
           false,
           controller.signal,
-          (t) => setOutlineStream(t)
+          (t) => setOutlineStream(withNotice(t))
         )
+        result = withNotice(reduced)
       }
       if (controller.signal.aborted) return
       await window.api.updateOutline(doc.id, result)
