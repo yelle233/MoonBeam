@@ -201,6 +201,71 @@ button {
   color: var(--text-primary);
 }
 
+.github-star-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-paper);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-decoration: none;
+  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+}
+
+.github-star-btn:hover {
+  text-decoration: none;
+  border-color: var(--accent);
+  background: var(--bg-elevated);
+  color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.github-star-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.github-star-count-wrap {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border-subtle);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+}
+
+.github-star-btn.has-stars .github-star-count-wrap {
+  display: inline-flex;
+}
+
+.github-star-icon {
+  color: #d99b16;
+  flex-shrink: 0;
+  transition: transform 0.2s ease, fill 0.2s ease;
+}
+
+[data-theme='dark'] .github-star-icon {
+  color: #e6b238;
+}
+
+.github-star-btn:hover .github-star-icon {
+  fill: currentColor;
+  transform: scale(1.12);
+}
+
+.github-star-count {
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
 .theme-icon-btn .icon-sun {
   display: none;
 }
@@ -1234,6 +1299,13 @@ button {
 }
 
 @media (max-width: 640px) {
+  .github-star-label {
+    display: none;
+  }
+  .github-star-count-wrap {
+    margin-left: 6px;
+    padding-left: 6px;
+  }
   .grid-3,
   .grid-2 {
     grid-template-columns: 1fr;

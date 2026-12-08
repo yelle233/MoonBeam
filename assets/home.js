@@ -500,13 +500,97 @@
     if (animatedStats.has(el)) el.textContent = `${value}${suffix}`;
   }
 
-  fetch(REPO_API, { headers: { Accept: 'application/vnd.github+json' } })
-    .then((response) => (response.ok ? response.json() : null))
-    .then((repo) => {
-      if (!repo) return;
-      updateStat('statStars', Number(repo.stargazers_count), '+');
-    })
-    .catch(() => {});
+  const STAR_CACHE_KEY = 'moonbeam-repo-stars-v1';
+  const STAR_CACHE_TTL = 10 * 60 * 1000;
+  const SHIELDS_STARS_API = 'https://img.shields.io/github/stars/yelle233/MoonBeam.json';
+
+  function parseStarCount(raw) {
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return Math.floor(raw);
+    if (typeof raw !== 'string') return null;
+    const cleaned = raw.trim().toLowerCase();
+    const match = cleaned.match(/^(\d+(?:\.\d+)?)([km])?$/);
+    if (!match) return null;
+    const num = Number.parseFloat(match[1]);
+    if (!Number.isFinite(num)) return null;
+    if (match[2] === 'k') return Math.round(num * 1000);
+    if (match[2] === 'm') return Math.round(num * 1000000);
+    return Math.floor(num);
+  }
+
+  function formatStarCount(count) {
+    if (count >= 1000) return `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+    return String(count);
+  }
+
+  function applyStarCount(count) {
+    if (!Number.isFinite(count) || count < 0) return;
+    const formatted = formatStarCount(count);
+    document.querySelectorAll('[data-star-count]').forEach((el) => {
+      el.textContent = formatted;
+      const btn = el.closest('.github-star-btn');
+      if (btn) {
+        btn.classList.add('has-stars');
+        const label = `在 GitHub 上为 MoonBeam 点 Star（当前 ${formatted} Stars）`;
+        btn.setAttribute('title', label);
+        btn.setAttribute('aria-label', label);
+      }
+    });
+    updateStat('statStars', count, '+');
+  }
+
+  function readStarCache() {
+    try {
+      const raw = localStorage.getItem(STAR_CACHE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      const count = parseStarCount(parsed && parsed.count);
+      if (count === null || !parsed.fetchedAt) return null;
+      return { count, fresh: Date.now() - parsed.fetchedAt < STAR_CACHE_TTL };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeStarCache(count) {
+    try {
+      localStorage.setItem(STAR_CACHE_KEY, JSON.stringify({ count, fetchedAt: Date.now() }));
+    } catch (_) {}
+  }
+
+  async function hydrateStarCount() {
+    const cached = readStarCache();
+    if (cached) {
+      applyStarCount(cached.count);
+      if (cached.fresh) return;
+    }
+
+    try {
+      const response = await fetch(REPO_API, { headers: { Accept: 'application/vnd.github+json' } });
+      if (response.ok) {
+        const repo = await response.json();
+        const count = parseStarCount(repo && repo.stargazers_count);
+        if (count !== null) {
+          applyStarCount(count);
+          writeStarCache(count);
+          return;
+        }
+      }
+    } catch (_) {}
+
+    try {
+      const response = await fetch(SHIELDS_STARS_API);
+      if (response.ok) {
+        const data = await response.json();
+        const count = parseStarCount(data && (data.value ?? data.message));
+        if (count !== null) {
+          applyStarCount(count);
+          writeStarCache(count);
+        }
+      }
+    } catch (_) {}
+  }
+
+  void hydrateStarCount();
 
   // Collapsible macOS architecture selector
   const macCard = document.getElementById('macCard');

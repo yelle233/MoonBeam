@@ -341,4 +341,102 @@
       closeSearch();
     }
   });
+
+  // Live GitHub star count with shared localStorage cache and Shields.io fallback
+  var STAR_CACHE_KEY = 'moonbeam-repo-stars-v1';
+  var STAR_CACHE_TTL = 10 * 60 * 1000;
+  var REPO_API = 'https://api.github.com/repos/yelle233/MoonBeam';
+  var SHIELDS_STARS_API = 'https://img.shields.io/github/stars/yelle233/MoonBeam.json';
+
+  function parseStarCount(raw) {
+    if (typeof raw === 'number' && isFinite(raw) && raw >= 0) return Math.floor(raw);
+    if (typeof raw !== 'string') return null;
+    var match = raw.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)([km])?$/);
+    if (!match) return null;
+    var num = parseFloat(match[1]);
+    if (!isFinite(num)) return null;
+    if (match[2] === 'k') return Math.round(num * 1000);
+    if (match[2] === 'm') return Math.round(num * 1000000);
+    return Math.floor(num);
+  }
+
+  function formatStarCount(count) {
+    if (count >= 1000) return (count / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+    return String(count);
+  }
+
+  function applyStarCount(count) {
+    if (typeof count !== 'number' || !isFinite(count) || count < 0) return;
+    var formatted = formatStarCount(count);
+    document.querySelectorAll('[data-star-count]').forEach(function (el) {
+      el.textContent = formatted;
+      var btn = el.closest('.github-star-btn');
+      if (btn) {
+        btn.classList.add('has-stars');
+        var label = '在 GitHub 上为 MoonBeam 点 Star（当前 ' + formatted + ' Stars）';
+        btn.setAttribute('title', label);
+        btn.setAttribute('aria-label', label);
+      }
+    });
+  }
+
+  function readStarCache() {
+    try {
+      var raw = localStorage.getItem(STAR_CACHE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      var count = parseStarCount(parsed && parsed.count);
+      if (count === null || !parsed.fetchedAt) return null;
+      return { count: count, fresh: Date.now() - parsed.fetchedAt < STAR_CACHE_TTL };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function writeStarCache(count) {
+    try {
+      localStorage.setItem(STAR_CACHE_KEY, JSON.stringify({ count: count, fetchedAt: Date.now() }));
+    } catch (_) {}
+  }
+
+  (function hydrateStarCount() {
+    if (!document.querySelector('[data-star-count]')) return;
+    var cached = readStarCache();
+    if (cached) {
+      applyStarCount(cached.count);
+      if (cached.fresh) return;
+    }
+
+    fetch(REPO_API, { headers: { Accept: 'application/vnd.github+json' } })
+      .then(function (r) {
+        return r.ok ? r.json() : null;
+      })
+      .then(function (repo) {
+        var count = parseStarCount(repo && repo.stargazers_count);
+        if (count !== null) {
+          applyStarCount(count);
+          writeStarCache(count);
+          return true;
+        }
+        return false;
+      })
+      .catch(function () {
+        return false;
+      })
+      .then(function (ok) {
+        if (ok) return;
+        return fetch(SHIELDS_STARS_API)
+          .then(function (r) {
+            return r.ok ? r.json() : null;
+          })
+          .then(function (data) {
+            var count = parseStarCount(data && (data.value != null ? data.value : data.message));
+            if (count !== null) {
+              applyStarCount(count);
+              writeStarCache(count);
+            }
+          })
+          .catch(function () {});
+      });
+  })();
 })();
