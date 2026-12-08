@@ -252,33 +252,40 @@ export function importLocalFiles(
       fs.writeFileSync(absArchivePath, buf)
     }
 
-    let title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
-    let epubCoverBytes: Buffer | null = null
-    if (format === 'epub') {
-      const parsed = extractAndArchiveEpub({
-        epubBuffer: buf,
-        docId,
-        filesDir: paths.filesDir
+    let record: DocumentRecord
+    try {
+      let title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
+      let epubCoverBytes: Buffer | null = null
+      if (format === 'epub') {
+        const parsed = extractAndArchiveEpub({
+          epubBuffer: buf,
+          docId,
+          filesDir: paths.filesDir
+        })
+        if (parsed.title) title = parsed.title
+        epubCoverBytes = parsed.coverBytes
+      }
+      record = db.insertDocument({
+        id: docId,
+        title,
+        format,
+        filePath: relArchivePath,
+        fileHash
       })
-      if (parsed.title) title = parsed.title
-      epubCoverBytes = parsed.coverBytes
-    }
-    const record = db.insertDocument({
-      id: docId,
-      title,
-      format,
-      filePath: relArchivePath,
-      fileHash
-    })
-    if (epubCoverBytes) {
-      const coverPng = convertEpubCoverToPng(epubCoverBytes)
-      if (coverPng) {
-        try {
-          db.setDocumentCover(docId, coverPng)
-        } catch {
-          // cover extraction is best-effort
+      if (epubCoverBytes) {
+        const coverPng = convertEpubCoverToPng(epubCoverBytes)
+        if (coverPng) {
+          try {
+            db.setDocumentCover(docId, coverPng)
+          } catch {
+            // cover extraction is best-effort
+          }
         }
       }
+    } catch (err) {
+      fs.rmSync(absArchivePath, { force: true })
+      fs.rmSync(path.join(paths.filesDir, `${docId}-assets`), { recursive: true, force: true })
+      throw err
     }
     return record
   }

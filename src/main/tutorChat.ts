@@ -70,15 +70,16 @@ export class TutorChat {
       let query = `${question} ${clipText(req.quoteText ?? '', 180)}`
       if (/^(?:那|这|它|刚才|继续|what about|why\??$|continue)/i.test(question)) {
         const previous = [...history].reverse().find((message) => message.role === 'user')
-        if (previous) query = `${clipText(previous.content, 140)} ${query}`
+        if (previous) query = `${query} ${clipText(previous.content, 140)}`
       }
       const instruction = this.settings.getPublicSettings().customPrompts.ask.trim() || DEFAULT_PROMPTS.ask
+      const document = this.db.getTutorChunks(doc.id, req.includeFullText, Math.floor(budget.inputBudget * 0.55) * 4)
       const replayKey = createHash('sha256').update(JSON.stringify([
-        doc.fileHash, config.baseUrl, config.model, instruction, req.includeFullText,
-        doc.format === 'pdf' && this.db.getPdfIndexNextPage(doc.id) > 1
+        doc.fileHash, config.baseUrl, config.model, instruction,
+        document.allowFullText, document.chunks.length, document.chunks.at(-1)?.chunkIndex ?? -1,
+        doc.outlineMd ?? ''
       ])).digest('hex')
       const saved = this.db.getTutorReplay(session.id)
-      const document = this.db.getTutorChunks(doc.id, req.includeFullText, Math.floor(budget.inputBudget * 0.55) * 4)
       const { messages, checkpoint, evidence, newEvidence, mode, reused } = buildTutorContext({
         title: doc.title,
         instruction,

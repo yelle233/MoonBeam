@@ -92,6 +92,7 @@ const EMPTY_MARKDOWN_HOOKS: MarkdownRenderHooks = Object.freeze({})
 
 export class PluginRuntimeManager {
   private handles: PluginInstanceHandle[] = []
+  private reloadSeq = 0
   private snapshot: LoadedPluginSnapshot = {
     safeMode: false,
     installed: [],
@@ -109,7 +110,13 @@ export class PluginRuntimeManager {
   }
 
   unloadAll(): void {
-    for (const h of this.handles) {
+    this.reloadSeq += 1
+    this.disposeHandles(this.handles)
+    this.handles = []
+  }
+
+  private disposeHandles(list: PluginInstanceHandle[]): void {
+    for (const h of list) {
       try {
         h.onunload?.()
       } catch {
@@ -119,7 +126,6 @@ export class PluginRuntimeManager {
         h.styleEl.parentNode.removeChild(h.styleEl)
       }
     }
-    this.handles = []
   }
 
   async reload(params: {
@@ -127,8 +133,11 @@ export class PluginRuntimeManager {
     showToast: (msg: string) => void
   }): Promise<LoadedPluginSnapshot> {
     this.unloadAll()
+    const seq = ++this.reloadSeq
+    const nextHandles: PluginInstanceHandle[] = []
 
     const installed = await window.api.listPlugins().catch(() => [])
+    if (seq !== this.reloadSeq) return this.snapshot
     const errors: Record<string, string> = {}
     const popoverActions: RegisteredPopoverAction[] = []
     const drawerPanels: RegisteredPluginPanel[] = []
@@ -145,8 +154,13 @@ export class PluginRuntimeManager {
       for (const rec of installed) {
         if (!rec.enabled) continue
         const manifest = rec.manifest
+        let styleEl: HTMLStyleElement | null = null
         try {
           const bundle = await window.api.readPluginBundle(manifest.id)
+          if (seq !== this.reloadSeq) {
+            this.disposeHandles(nextHandles)
+            return this.snapshot
+          }
           if (!bundle) {
             errors[manifest.id] = '未能读取插件入口脚本或清单文件'
             continue
@@ -160,13 +174,21 @@ export class PluginRuntimeManager {
             }
           }
 
-          let styleEl: HTMLStyleElement | null = null
           if (bundle.stylesCss && hasPerm('ui:styles') && typeof document !== 'undefined') {
             styleEl = document.createElement('style')
             styleEl.setAttribute('data-moonbeam-plugin-style', manifest.id)
             styleEl.textContent = bundle.stylesCss
             document.head.appendChild(styleEl)
           }
+
+          const pPopover: RegisteredPopoverAction[] = []
+          const pDrawer: RegisteredPluginPanel[] = []
+          const pSettings: RegisteredPluginPanel[] = []
+          const pExporters: RegisteredNoteExporter[] = []
+          const pCommands: RegisteredPluginCommand[] = []
+          const pPre: Array<(markdown: string) => string> = []
+          const pCode: Array<(input: { lang: string; code: string }) => string | null | undefined> = []
+          const pPost: Array<(html: string) => string> = []
 
           const mod: { exports: Record<string, unknown> | ((...args: unknown[]) => unknown) } = {
             exports: {}
@@ -212,7 +234,7 @@ export class PluginRuntimeManager {
               onTrigger: RegisteredPopoverAction['onTrigger']
             }) => {
               requirePerm('ui:popover')
-              popoverActions.push({
+              pPopover.push({
                 pluginId: manifest.id,
                 id: `${manifest.id}:${def.id}`,
                 label: def.label,
@@ -236,12 +258,12 @@ export class PluginRuntimeManager {
                 placement: def.placement === 'settings' ? 'settings' : 'right-drawer',
                 render: def.render
               }
-              if (panel.placement === 'settings') settingsPanels.push(panel)
-              else drawerPanels.push(panel)
+              if (panel.placement === 'settings') pSettings.push(panel)
+              else pDrawer.push(panel)
             },
             registerMarkdownPreprocessor: (fn: (markdown: string) => string) => {
               requirePerm('markdown:transform')
-              preprocessors.push(fn)
+              pPre.push(fn)
             },
             registerCodeBlockRenderer: (def: {
               lang: string
@@ -249,13 +271,13 @@ export class PluginRuntimeManager {
             }) => {
               requirePerm('markdown:transform')
               const targetLang = def.lang.trim().toLowerCase()
-              codeBlockRenderers.push(({ lang, code }) =>
+              pCode.push(({ lang, code }) =>
                 lang === targetLang ? def.render(code) : null
               )
             },
             registerHtmlPostprocessor: (fn: (html: string) => string) => {
               requirePerm('markdown:transform')
-              htmlPostprocessors.push(fn)
+              pPost.push(fn)
             },
             registerNoteExporter: (def: {
               id: string
@@ -264,7 +286,7 @@ export class PluginRuntimeManager {
               format: RegisteredNoteExporter['format']
             }) => {
               requirePerm('notes:export')
-              noteExporters.push({
+              pExporters.push({
                 pluginId: manifest.id,
                 id: `${manifest.id}:${def.id}`,
                 label: def.label,
@@ -278,7 +300,7 @@ export class PluginRuntimeManager {
               run: RegisteredPluginCommand['run']
             }) => {
               requirePerm('ui:commands')
-              commands.push({
+              pCommands.push({
                 pluginId: manifest.id,
                 id: `${manifest.id}:${def.id}`,
                 title: def.title,
@@ -307,13 +329,32 @@ export class PluginRuntimeManager {
             throw new Error('无效的插件入口导出对象')
           }
 
-          this.handles.push({ pluginId: manifest.id, onunload, styleEl })
+          if (seq !== this.reloadSeq) {
+            this.disposeHandles([...nextHandles, { pluginId: manifest.id, onunload, styleEl }])
+            return this.snapshot
+          }
+
+          popoverActions.push(...pPopover)
+          drawerPanels.push(...pDrawer)
+          settingsPanels.push(...pSettings)
+          noteExporters.push(...pExporters)
+          commands.push(...pCommands)
+          preprocessors.push(...pPre)
+          codeBlockRenderers.push(...pCode)
+          htmlPostprocessors.push(...pPost)
+          nextHandles.push({ pluginId: manifest.id, onunload, styleEl })
         } catch (err) {
+          if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl)
           errors[manifest.id] = err instanceof Error ? err.message : String(err)
         }
       }
     }
 
+    if (seq !== this.reloadSeq) {
+      this.disposeHandles(nextHandles)
+      return this.snapshot
+    }
+    this.handles = nextHandles
     this.snapshot = {
       safeMode: params.safeMode,
       installed,

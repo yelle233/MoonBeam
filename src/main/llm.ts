@@ -346,55 +346,61 @@ export class LlmGateway {
       let usage: LlmUsage | undefined
       let receivedFinish = false
 
+      const processLine = (rawLine: string): 'done' | 'error' | 'continue' => {
+        const line = rawLine.trim()
+        if (!line || line.startsWith(':') || !line.startsWith('data:')) return 'continue'
+        const dataStr = line.slice(5).trim()
+        if (dataStr === '[DONE]') {
+          emit({ requestId: req.requestId, type: 'done', fullText, sources, usage })
+          return 'done'
+        }
+        try {
+          const parsed = JSON.parse(dataStr) as {
+            choices?: Array<{
+              delta?: { content?: string; reasoning_content?: string }
+              message?: { content?: string }
+              finish_reason?: string | null
+            }>
+            error?: { message?: string }
+            usage?: unknown
+          }
+          usage = parseUsage(parsed.usage) ?? usage
+          if (parsed.choices?.[0]?.finish_reason) receivedFinish = true
+          if (parsed.error?.message) {
+            emit({ requestId: req.requestId, type: 'error', error: parsed.error.message })
+            return 'error'
+          }
+          const delta =
+            parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? ''
+          if (delta) {
+            fullText += delta
+            emit({ requestId: req.requestId, type: 'delta', delta })
+          }
+        } catch {
+          // Ignore partial JSON lines across chunks
+        }
+        return 'continue'
+      }
+
       while (true) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) {
+          buffer += decoder.decode()
+          if (buffer.trim() && processLine(buffer) !== 'continue') return
+          break
+        }
         buffer += decoder.decode(value, { stream: true })
 
         const lines = buffer.split(/\r?\n/)
         buffer = lines.pop() ?? ''
 
         for (const rawLine of lines) {
-          const line = rawLine.trim()
-          if (!line || line.startsWith(':')) continue
-          if (!line.startsWith('data:')) continue
-
-          const dataStr = line.slice(5).trim()
-          if (dataStr === '[DONE]') {
-            emit({ requestId: req.requestId, type: 'done', fullText, sources, usage })
-            return
-          }
-
-          try {
-            const parsed = JSON.parse(dataStr) as {
-              choices?: Array<{
-                delta?: { content?: string; reasoning_content?: string }
-                message?: { content?: string }
-                finish_reason?: string | null
-              }>
-              error?: { message?: string }
-              usage?: unknown
-            }
-            usage = parseUsage(parsed.usage) ?? usage
-            if (parsed.choices?.[0]?.finish_reason) receivedFinish = true
-            if (parsed.error?.message) {
-              emit({ requestId: req.requestId, type: 'error', error: parsed.error.message })
-              return
-            }
-            const delta =
-              parsed.choices?.[0]?.delta?.content ?? parsed.choices?.[0]?.message?.content ?? ''
-            if (delta) {
-              fullText += delta
-              emit({ requestId: req.requestId, type: 'delta', delta })
-            }
-          } catch {
-            // Ignore partial JSON lines across chunks
-          }
+          if (processLine(rawLine) !== 'continue') return
         }
       }
 
       if (controller.signal.aborted) return
-      if (req.usageRequested && !receivedFinish) {
+      if (req.usageRequested && !receivedFinish && !fullText.trim()) {
         emit({ requestId: req.requestId, type: 'error', error: '回答在完成前中断，请重试。' })
         return
       }
