@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseHTML } from "linkedom";
-import type { SiteProfile } from "../../shared/plugins";
+import type { SiteProfile, SiteProfileEnum } from "../../shared/plugins";
+import type { SidebarItem } from "./docusaurusNavigation";
 import { indexNavigation } from "./siteNavigation";
 import { readSitemapUrls } from "./siteSitemap";
 import {
@@ -20,6 +21,89 @@ const missingFile = (e: unknown) =>
   ["ENOENT", "ENOTDIR", "EISDIR"].includes(
     (e as NodeJS.ErrnoException).code ?? "",
   );
+
+function getEnumStrategies(profile: SiteProfile): SiteProfileEnum[] {
+  return Array.isArray(profile.enum) ? profile.enum : [profile.enum];
+}
+
+export async function matchPluginProfile(
+  doc: Document,
+  source: SiteSource,
+  profile: SiteProfile,
+): Promise<boolean> {
+  try {
+    if (!doc.querySelector(profile.marker)) return false;
+    for (const sel of profile.detect?.all ?? []) {
+      if (!doc.querySelector(sel)) return false;
+    }
+    for (const file of profile.detect?.fileExists ?? []) {
+      if (!(await source.exists(file))) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readPluginSidebar(
+  doc: Document,
+  selector: string,
+  resolve: (href: string) => { relative: string; fragment: string } | null,
+): SidebarItem[] {
+  const items = Array.from(doc.querySelectorAll(selector));
+  if (!items.length) return [];
+  const itemSet = new Set(items);
+  const byEl = new Map<Element, SidebarItem>();
+  const roots: SidebarItem[] = [];
+
+  for (const el of items) {
+    let parentEl: Element | null = el.parentElement;
+    while (parentEl && !itemSet.has(parentEl)) parentEl = parentEl.parentElement;
+
+    const anchor = Array.from(el.querySelectorAll("a[href]")).find((a) => {
+      let cur: Element | null = a.parentElement;
+      while (cur && cur !== el) {
+        if (itemSet.has(cur)) return false;
+        cur = cur.parentElement;
+      }
+      return true;
+    });
+
+    const href = anchor?.getAttribute("href")?.trim();
+    const ref = href && href !== "#" ? resolve(href) : null;
+    const rawTitle =
+      anchor?.textContent ??
+      Array.from(el.childNodes)
+        .filter((n) => {
+          const name = n.nodeName.toUpperCase();
+          return name !== "UL" && name !== "OL" && !(n.nodeType === 1 && itemSet.has(n as Element));
+        })
+        .map((n) => n.textContent)
+        .join(" ");
+    const title = rawTitle.replace(/\s+/g, " ").trim();
+    if (!title) continue;
+
+    const hasChildItems = items.some((other) => other !== el && el.contains(other));
+    if (!ref && !hasChildItems) continue;
+
+    const node: SidebarItem = { title };
+    if (ref) {
+      node.path = ref.relative;
+      if (ref.fragment) node.fragment = ref.fragment;
+    }
+    if (hasChildItems) node.children = [];
+
+    if (parentEl && byEl.has(parentEl)) {
+      const parentNode = byEl.get(parentEl)!;
+      parentNode.children ??= [];
+      parentNode.children.push(node);
+    } else {
+      roots.push(node);
+    }
+    byEl.set(el, node);
+  }
+  return roots;
+}
 
 export function pluginSiteScope(
   doc: Document,
@@ -49,6 +133,28 @@ function stampUrl(stamp?: string) {
   } catch {
     return null;
   }
+}
+
+function readDotPath(obj: unknown, dotPath: string): unknown {
+  let cur: unknown = obj;
+  for (const part of dotPath.split(".")) {
+    if (!cur || typeof cur !== "object") return undefined;
+    cur = (cur as Record<string, unknown>)[part];
+  }
+  return cur;
+}
+
+function unwrapJsonPayload(raw: string, stripPrefix?: string, stripSuffix?: string): string {
+  let text = raw.trim();
+  if (stripPrefix) {
+    const idx = text.indexOf(stripPrefix);
+    if (idx >= 0) text = text.slice(idx + stripPrefix.length).trimStart();
+  }
+  if (stripSuffix) {
+    const idx = text.lastIndexOf(stripSuffix);
+    if (idx >= 0) text = text.slice(0, idx).trimEnd();
+  }
+  return text;
 }
 
 async function readPluginRoute(
@@ -91,6 +197,8 @@ export async function readPluginSite(
   renderPage?: SiteRenderFn,
 ) {
   const remote = /^https?:\/\//i.test(source.root);
+  const strategies = getEnumStrategies(profile);
+  const primaryPrefix = strategies.find((s) => s.pathPrefix)?.pathPrefix;
   const initialCanonical = home
     .querySelector('link[rel="canonical"]')
     ?.getAttribute("href");
@@ -100,24 +208,52 @@ export async function readPluginSite(
 
   let entryDoc = home;
   let entryResource = homeResource;
-  const alreadyRendered = isBrowserRendered(homeResource.stamp);
+
+  // Follow landing-page CTA into the actual docs entry when the landing page has no doc body.
+  if (!entryDoc.querySelector(profile.body) && profile.landingLinkSelector) {
+    const landingBase = entryResource.basePath ?? "index.html";
+    for (const a of Array.from(entryDoc.querySelectorAll(profile.landingLinkSelector))) {
+      const href = a.getAttribute("href")?.trim();
+      if (!href || href.startsWith("#")) continue;
+      const target = source.resolve(landingBase, href);
+      if (!target) continue;
+      const key = pageKey(target.relative);
+      if (key === pageKey(landingBase) || assetLikePath.test(key)) continue;
+      try {
+        checkCancel?.();
+        const nextRes = await readPluginRoute(source, remote, key, target.relative);
+        if (nextRes.bytes) {
+          const nextDoc = parseHTML(nextRes.bytes.toString("utf8")).document;
+          if (nextDoc.querySelector(profile.body)) {
+            entryDoc = nextDoc;
+            entryResource = nextRes;
+            break;
+          }
+        }
+      } catch {
+        checkCancel?.();
+      }
+    }
+  }
+
+  const alreadyRendered = isBrowserRendered(entryResource.stamp);
   const browserMode = profile.browser?.mode ?? "static";
+  const hasRenderLinks = strategies.some((s) => s.mode === "render-links");
   const needsEntryRender =
     remote &&
     Boolean(renderPage) &&
     !alreadyRendered &&
     (browserMode === "render" ||
       ((browserMode === "structure" || browserMode === "auto") &&
-        (!entryDoc.querySelector(profile.body) ||
-          profile.enum.mode === "render-links")));
+        (!entryDoc.querySelector(profile.body) || hasRenderLinks)));
 
   if (needsEntryRender && renderPage) {
     checkCancel?.();
-    const targetUrl = stampUrl(homeResource.stamp) ?? source.root;
+    const targetUrl = stampUrl(entryResource.stamp) ?? source.root;
     const rendered = await renderPage({
       url: targetUrl,
       scopeOrigin: baseUrl.origin,
-      scopePrefix: profile.enum.pathPrefix,
+      scopePrefix: primaryPrefix,
       readySelector: profile.browser?.readySelector ?? profile.body,
       expandSelector: profile.browser?.expandSelector,
       settleMs: profile.browser?.settleMs,
@@ -137,9 +273,9 @@ export async function readPluginSite(
   const effectiveSource =
     remote &&
     source.rebase &&
-    profile.enum.pathPrefix &&
-    new URL(source.root).pathname !== profile.enum.pathPrefix
-      ? source.rebase(profile.enum.pathPrefix)
+    primaryPrefix &&
+    new URL(source.root).pathname !== primaryPrefix
+      ? source.rebase(primaryPrefix)
       : source;
   const effectiveRoot = new URL(
     remote
@@ -182,9 +318,29 @@ export async function readPluginSite(
   const entryPath = pageKey(entryBasePath);
   entryResource = { ...entryResource, basePath: entryBasePath };
 
-  const excludeList = (profile.enum.excludePrefixes ?? []).map((p) =>
-    p.replace(/^\/+/, "").replace(/\/?$/, "/"),
-  );
+  const excludeSet = new Set<string>();
+  for (const strat of strategies) {
+    for (const p of strat.excludePrefixes ?? []) {
+      excludeSet.add(p.replace(/^\/+/, "").replace(/\/?$/, "/"));
+    }
+  }
+  // Exclude alternate version/language path prefixes advertised in switcher links.
+  if (profile.scope?.switcherSelector) {
+    const entryDir = entryPath.includes("/") ? `${entryPath.slice(0, entryPath.lastIndexOf("/") + 1)}` : "";
+    for (const a of Array.from(entryDoc.querySelectorAll(profile.scope.switcherSelector))) {
+      const href = a.getAttribute("href")?.trim();
+      if (!href || href.startsWith("#")) continue;
+      const target = effectiveSource.resolve(entryBasePath, href);
+      if (!target) continue;
+      const altKey = pageKey(target.relative);
+      if (altKey === entryPath || altKey === "index.html") continue;
+      const altPrefix = altKey.includes("/") ? `${altKey.split("/", 1)[0]}/` : `${altKey}/`;
+      if (altPrefix && (!entryDir || !entryDir.startsWith(altPrefix))) {
+        excludeSet.add(altPrefix);
+      }
+    }
+  }
+  const excludeList = [...excludeSet];
   const isExcluded = (key: string) =>
     excludeList.some(
       (prefix) => key === prefix.slice(0, -1) || key.startsWith(prefix),
@@ -217,63 +373,85 @@ export async function readPluginSite(
     }
   };
 
-  if (profile.enum.mode === "sitemap") {
+  let lastEnumError: unknown = null;
+  for (let i = 0; i < strategies.length; i++) {
+    const strat = strategies[i];
+    const hasMore = i < strategies.length - 1;
+    const beforeCount = routes.size;
     try {
-      for (const raw of await readSitemapUrls(effectiveSource, checkCancel)) {
-        addRoute(entryBasePath, raw);
+      if (strat.mode === "sitemap") {
+        try {
+          for (const raw of await readSitemapUrls(effectiveSource, checkCancel)) {
+            addRoute(entryBasePath, raw);
+          }
+        } catch (error) {
+          const missingSitemap =
+            missingFile(error) ||
+            (error instanceof Error && /sitemap\.xml/.test(error.message));
+          if (hasMore && missingSitemap) {
+            lastEnumError = error;
+            continue;
+          }
+          if (
+            !missingSitemap ||
+            !remote ||
+            !renderPage ||
+            browserMode === "static"
+          ) {
+            throw error;
+          }
+          collectFromDoc(entryDoc, entryBasePath);
+        }
+      } else if (strat.mode === "search-json") {
+        const res = await effectiveSource.read(strat.path!);
+        const unwrapped = unwrapJsonPayload(
+          res.bytes!.toString("utf8"),
+          strat.stripPrefix,
+          strat.stripSuffix,
+        );
+        const parsed = JSON.parse(unwrapped) as unknown;
+        const items = readDotPath(parsed, strat.itemsKey!);
+        if (!Array.isArray(items)) {
+          throw new Error(
+            `插件索引 ${strat.path} 缺少数组字段 ${strat.itemsKey}`,
+          );
+        }
+        for (const item of items) {
+          const loc =
+            item && typeof item === "object"
+              ? readDotPath(item, strat.locationKey!)
+              : null;
+          if (typeof loc === "string" && loc.trim()) {
+            addRoute("index.html", loc.trim().split("#", 1)[0]);
+          }
+        }
+      } else if (strat.mode === "render-links") {
+        if (!alreadyRendered && !needsEntryRender && remote && renderPage) {
+          checkCancel?.();
+          const targetUrl = stampUrl(entryResource.stamp) ?? effectiveSource.root;
+          const rendered = await renderPage({
+            url: targetUrl,
+            scopeOrigin: effectiveRoot.origin,
+            scopePrefix: effectiveRoot.pathname,
+            readySelector: profile.browser?.readySelector ?? profile.body,
+            expandSelector: profile.browser?.expandSelector,
+            settleMs: profile.browser?.settleMs,
+          });
+          entryDoc = parseHTML(rendered.html).document;
+        }
+        collectFromDoc(entryDoc, entryBasePath);
+      } else {
+        collectFromDoc(entryDoc, entryBasePath);
       }
-    } catch (error) {
-      const missingSitemap =
-        missingFile(error) ||
-        (error instanceof Error && /sitemap\.xml/.test(error.message));
-      if (
-        !missingSitemap ||
-        !remote ||
-        !renderPage ||
-        browserMode === "static"
-      ) {
-        throw error;
-      }
-      collectFromDoc(entryDoc, entryBasePath);
+      if (routes.size > beforeCount) break;
+    } catch (err) {
+      lastEnumError = err;
+      if (!hasMore) throw err;
     }
-  } else if (profile.enum.mode === "search-json") {
-    const res = await effectiveSource.read(profile.enum.path!);
-    const parsed = JSON.parse(res.bytes!.toString("utf8")) as Record<
-      string,
-      unknown
-    >;
-    const items = parsed[profile.enum.itemsKey!];
-    if (!Array.isArray(items)) {
-      throw new Error(
-        `插件索引 ${profile.enum.path} 缺少数组字段 ${profile.enum.itemsKey}`,
-      );
-    }
-    for (const item of items) {
-      const loc =
-        item && typeof item === "object"
-          ? (item as Record<string, unknown>)[profile.enum.locationKey!]
-          : null;
-      if (typeof loc === "string" && loc.trim()) {
-        addRoute("index.html", loc.trim().split("#", 1)[0]);
-      }
-    }
-  } else if (profile.enum.mode === "render-links") {
-    if (!alreadyRendered && !needsEntryRender && remote && renderPage) {
-      checkCancel?.();
-      const targetUrl = stampUrl(entryResource.stamp) ?? effectiveSource.root;
-      const rendered = await renderPage({
-        url: targetUrl,
-        scopeOrigin: effectiveRoot.origin,
-        scopePrefix: effectiveRoot.pathname,
-        readySelector: profile.browser?.readySelector ?? profile.body,
-        expandSelector: profile.browser?.expandSelector,
-        settleMs: profile.browser?.settleMs,
-      });
-      entryDoc = parseHTML(rendered.html).document;
-    }
-    collectFromDoc(entryDoc, entryBasePath);
-  } else {
-    collectFromDoc(entryDoc, entryBasePath);
+  }
+  if (routes.size === 0 && lastEnumError && strategies.length > 1) {
+    // Only fail if every fallback strategy failed and no routes were collected at all.
+    if (!entryDoc.querySelector(profile.body)) throw lastEnumError;
   }
 
   routes.set(entryPath, entryBasePath);
@@ -326,7 +504,10 @@ export async function readPluginSite(
       remove: profile.remove ?? DEFAULT_REMOVE,
       next: profile.next ?? 'a[rel="next"]',
       title: profile.title,
+      callouts: profile.callouts,
     },
+    mergeSidebar: Boolean(profile.mergeSidebar),
+    sidebarSelector: treeSelector,
     scope,
     scopeOf,
     source: effectiveSource,
