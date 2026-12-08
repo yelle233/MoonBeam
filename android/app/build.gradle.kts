@@ -5,13 +5,34 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-// Signing secrets live in android/keystore.properties, which is never committed.
+// Keep Android versionName & versionCode aligned with the root ../package.json version.
+val pkgJsonFile = rootProject.file("../package.json")
+val pkgVersionMatch = Regex(""""version"\s*:\s*"(\d+)\.(\d+)\.(\d+)"""")
+    .find(if (pkgJsonFile.exists()) pkgJsonFile.readText() else "")
+val verMajor = pkgVersionMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1
+val verMinor = pkgVersionMatch?.groupValues?.get(2)?.toIntOrNull() ?: 0
+val verPatch = pkgVersionMatch?.groupValues?.get(3)?.toIntOrNull() ?: 6
+val computedVersionName = if (pkgVersionMatch != null) "$verMajor.$verMinor.$verPatch" else "1.0.6"
+val computedVersionCode = verMajor * 10000 + verMinor * 100 + verPatch
+
+// Signing secrets live in android/keystore.properties or CI environment variables, never in git.
 val keystoreProps = Properties().apply {
     val propsFile = rootProject.file("keystore.properties")
     if (propsFile.exists()) propsFile.inputStream().use { load(it) }
 }
-val releaseStoreFile = file(keystoreProps.getProperty("storeFile") ?: "moonbeam-local.jks")
-val hasReleaseSigning = releaseStoreFile.exists() && keystoreProps.getProperty("storePassword") != null
+val resolvedStorePath = keystoreProps.getProperty("storeFile")
+    ?: System.getenv("ANDROID_KEYSTORE_FILE")
+    ?: "moonbeam-local.jks"
+val releaseStoreFile = file(resolvedStorePath)
+val resolvedStorePassword = keystoreProps.getProperty("storePassword")
+    ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
+val resolvedKeyAlias = keystoreProps.getProperty("keyAlias")
+    ?: System.getenv("ANDROID_KEY_ALIAS")
+    ?: "moonbeam"
+val resolvedKeyPassword = keystoreProps.getProperty("keyPassword")
+    ?: System.getenv("ANDROID_KEY_PASSWORD")
+    ?: resolvedStorePassword
+val hasReleaseSigning = releaseStoreFile.exists() && !resolvedStorePassword.isNullOrBlank()
 
 android {
     namespace = "com.moonbeam.reader"
@@ -21,17 +42,17 @@ android {
         applicationId = "com.moonbeam.reader"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10006
-        versionName = "1.0.6"
+        versionCode = computedVersionCode
+        versionName = computedVersionName
     }
 
     signingConfigs {
         if (hasReleaseSigning) {
             create("release") {
                 storeFile = releaseStoreFile
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias") ?: "moonbeam"
-                keyPassword = keystoreProps.getProperty("keyPassword") ?: keystoreProps.getProperty("storePassword")
+                storePassword = resolvedStorePassword
+                keyAlias = resolvedKeyAlias
+                keyPassword = resolvedKeyPassword
             }
         }
     }
@@ -39,7 +60,12 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
+            // Fall back to debug signing on CI branches/PRs without release secrets so APKs stay installable.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

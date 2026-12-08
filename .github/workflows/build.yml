@@ -1,8 +1,8 @@
-name: Build Desktop Packages
+name: Build Packages
 
 on:
   push:
-    branches: [main, dev, 'fix/**']
+    branches: [main, dev, 'fix/**', 'feat/**']
     tags: ['v*']
   pull_request:
     branches: [main, dev]
@@ -36,6 +36,9 @@ jobs:
           - target: linux-amd64
             runner: ubuntu-24.04
             script: build:linux
+          - target: android
+            runner: ubuntu-24.04
+            script: build:android
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -59,6 +62,38 @@ jobs:
           npm run typecheck
           npm test
 
+      - name: Set up JDK 17 for Android
+        if: matrix.target == 'android'
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle for Android
+        if: matrix.target == 'android'
+        uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Prepare Android signing keystore
+        if: matrix.target == 'android'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/moonbeam-ci.jks
+            {
+              printf 'storeFile=moonbeam-ci.jks\n'
+              printf 'storePassword=%s\n' "$ANDROID_KEYSTORE_PASSWORD"
+              printf 'keyAlias=%s\n' "${ANDROID_KEY_ALIAS:-moonbeam}"
+              printf 'keyPassword=%s\n' "${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            } > android/keystore.properties
+          fi
+
       - name: Prepare Windows icon tool
         if: runner.os == 'Windows'
         shell: pwsh
@@ -71,11 +106,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (!(Test-Path -LiteralPath (Join-Path $cache 'rcedit-x64.exe'))) { throw 'rcedit-x64.exe is missing' }
 
-      - name: Build installer
+      - name: Build Desktop installer
+        if: matrix.target != 'android'
         env:
           PACKAGE_SCRIPT: ${{ matrix.script }}
         shell: bash
         run: npm run "$PACKAGE_SCRIPT" -- --publish never
+
+      - name: Build Android APK
+        if: matrix.target == 'android'
+        shell: bash
+        run: npm run build:android
 
       - name: Verify macOS application architecture and signature
         if: runner.os == 'macOS'
@@ -113,7 +154,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$dmg_mnt/MoonBeam.app"
 
       - name: Verify .deb install, shared libraries, AppArmor, and purge
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux-amd64'
         shell: bash
         run: |
           set -euo pipefail
@@ -186,6 +227,33 @@ jobs:
             fi
           done
           exit "$failed"
+
+      - name: Verify Android APK signature, WebView bundle, and package metadata
+        if: matrix.target == 'android'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          apk="dist/MoonBeam-${version}-android.apk"
+          test -s "$apk"
+
+          sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          apksigner="$(find "$sdk_root/build-tools" -name apksigner | sort -V | tail -n 1)"
+          aapt2="$(find "$sdk_root/build-tools" -name aapt2 | sort -V | tail -n 1)"
+          test -x "$apksigner"
+          test -x "$aapt2"
+
+          sig_info="$("$apksigner" verify --verbose "$apk")"
+          printf '%s\n' "$sig_info"
+          grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$sig_info"
+
+          badging="$("$aapt2" dump badging "$apk")"
+          grep -q "name='com.moonbeam.reader'" <<< "$badging"
+          grep -q "versionName='${version}'" <<< "$badging"
+
+          entries="$(unzip -l "$apk")"
+          grep -q "assets/www/index.html" <<< "$entries"
+          grep -q "assets/examples/reading-companion-plugin/manifest.json" <<< "$entries"
 
       - name: Stage packages
         env:

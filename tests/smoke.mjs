@@ -1247,13 +1247,17 @@ test('CI names daily packages with the commit hash and release packages with the
     'MoonBeam-1.2.3-macos-x64.zip'
   ])
   assert.deepEqual(packageNames('linux-amd64', '1.2.3'), ['MoonBeam-1.2.3-linux-amd64.deb'])
+  assert.deepEqual(packageNames('android', '1.2.3', sha), [
+    'MoonBeam-1.2.3-android-0123456789ab.apk'
+  ])
+  assert.deepEqual(packageNames('android', '1.2.3'), ['MoonBeam-1.2.3-android.apk'])
   assert.throws(() => packageNames('linux-arm64', '1.2.3'), /Unknown package target/)
 })
 
 test('Release validation rejects a mismatched tag and missing or unexpected installers', async () => {
   const { packageNames, verifyReleasePackages } = await import('../scripts/ci-packages.mjs')
   const version = '1.2.3'
-  const names = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+  const names = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64', 'android']
     .flatMap((target) => packageNames(target, version))
   assert.doesNotThrow(() => verifyReleasePackages(names, version, 'v1.2.3'))
   assert.throws(() => verifyReleasePackages(names, version, 'v1.2.4'), /package\.json version/)
@@ -1265,7 +1269,7 @@ test('Release retries reject extra, empty, or incompletely uploaded remote asset
   const { packageNames, verifyReleaseInventory } = await import('../scripts/ci-packages.mjs')
   const version = '1.2.3'
   const tag = 'v1.2.3'
-  const assets = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+  const assets = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64', 'android']
     .flatMap((target) => packageNames(target, version))
     .map((name) => ({ name, size: 123, state: 'uploaded' }))
   assert.doesNotThrow(() => verifyReleaseInventory(assets, version, tag))
@@ -2275,7 +2279,7 @@ test('Update checker reads the release page before requesting optional tag-speci
     const { checkLatestRelease } = await server.ssrLoadModule('/src/main/updater.ts')
     const version = '1.2.3', tag = `v${version}`, repo = 'yelle233/MoonBeam'
     const base = `https://github.com/${repo}/releases`
-    const installers = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64']
+    const installers = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64', 'android']
       .flatMap(target => packageNames(target, version))
       .map(name => ({ name, size: 123, state: 'uploaded' }))
     const release = { tagName: tag, name: 'MoonBeam 1.2.3', body: '修复阅读进度', assets: installers }
@@ -2303,7 +2307,8 @@ test('Update checker reads the release page before requesting optional tag-speci
     }
     for (const [platform, arch, suffix] of [
       ['win32', 'x64', 'windows-x64.exe'], ['darwin', 'arm64', 'macos-arm64.dmg'],
-      ['darwin', 'x64', 'macos-x64.dmg'], ['linux', 'x64', 'linux-amd64.deb']
+      ['darwin', 'x64', 'macos-x64.dmg'], ['linux', 'x64', 'linux-amd64.deb'],
+      ['android', 'arm64', 'android.apk']
     ]) {
       const res = await check({ platform, arch }, Response.json(manifest))
       assert.equal(res.status, 'update-available')
@@ -4489,4 +4494,22 @@ test('Android audit fixes cover plugin permission prompts, cover bounds, PDF out
 
   const mobileShelf = read('src/mobile/components/MobileBookshelf.tsx')
   assert.ok(mobileShelf.includes('getOpenedTimestamp('), 'recent sort ranks unopened books behind opened ones')
+})
+
+test('Four-platform CI, typecheck, and Android Gradle config include mobile and APK verification', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8')
+  const pkg = JSON.parse(read('package.json'))
+  assert.ok(pkg.scripts.typecheck.includes('tsconfig.mobile.json'), 'npm run typecheck must check src/mobile')
+  assert.ok(pkg.scripts['build:mobile'] && pkg.scripts['build:android'], 'package.json must expose build:mobile and build:android')
+  assert.ok(fs.existsSync(path.resolve('tsconfig.mobile.json')))
+  assert.ok(fs.existsSync(path.resolve('scripts/build-android.mjs')))
+
+  const workflow = read('.github/workflows/build.yml')
+  assert.ok(workflow.includes('target: android') && workflow.includes('script: build:android'))
+  assert.ok(workflow.includes("if: matrix.target == 'linux-amd64'"), 'Linux .deb Docker test must not run on the Android matrix leg')
+  assert.ok(workflow.includes('apksigner') && workflow.includes('assets/www/index.html'), 'CI must verify APK signature and WebView bundle')
+
+  const appGradle = read('android/app/build.gradle.kts')
+  assert.ok(appGradle.includes('../package.json'), 'Android versionName/versionCode must stay synced with package.json')
+  assert.ok(appGradle.includes('signingConfigs.getByName("debug")'), 'CI builds without release secrets must still emit an installable signed APK')
 })
