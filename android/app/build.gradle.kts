@@ -1,7 +1,17 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// Signing secrets live in android/keystore.properties, which is never committed.
+val keystoreProps = Properties().apply {
+    val propsFile = rootProject.file("keystore.properties")
+    if (propsFile.exists()) propsFile.inputStream().use { load(it) }
+}
+val releaseStoreFile = file(keystoreProps.getProperty("storeFile") ?: "moonbeam-local.jks")
+val hasReleaseSigning = releaseStoreFile.exists() && keystoreProps.getProperty("storePassword") != null
 
 android {
     namespace = "com.moonbeam.reader"
@@ -16,18 +26,20 @@ android {
     }
 
     signingConfigs {
-        create("release") {
-            storeFile = file("moonbeam-local.jks")
-            storePassword = "moonbeam123"
-            keyAlias = "moonbeam"
-            keyPassword = "moonbeam123"
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = keystoreProps.getProperty("storePassword")
+                keyAlias = keystoreProps.getProperty("keyAlias") ?: "moonbeam"
+                keyPassword = keystoreProps.getProperty("keyPassword") ?: keystoreProps.getProperty("storePassword")
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            if (hasReleaseSigning) signingConfig = signingConfigs.getByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

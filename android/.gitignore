@@ -3,4 +3,5 @@ build/
 app/build/
 local.properties
 app/moonbeam-local.jks
+keystore.properties
 app/src/main/assets/www/

@@ -53,6 +53,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pluginStore: PluginStore
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
+    // Network-bound bridge calls run on their own pool so a slow request cannot stall local data calls.
+    private val netExecutor = Executors.newCachedThreadPool()
+    private val networkMethods = setOf(
+        "plugin:read-cover", "plugin:marketplace-index", "plugin:install-marketplace", "plugin:install-github",
+        "plugin:check-updates", "plugin:update", "plugin:http-fetch", "plugin:ai-complete",
+        "settings:test-llm", "settings:fetch-llm-models", "app:check-updates", "app:get-contributors"
+    )
     private var pendingImportCallId: String? = null
     private var pendingCoverCall: Pair<String, String>? = null
     private var pendingExportCall: Pair<String, String>? = null
@@ -261,6 +268,7 @@ class MainActivity : AppCompatActivity() {
         llmClient.abortAll()
         llmClient.shutdown()
         ioExecutor.shutdownNow()
+        netExecutor.shutdownNow()
         db.close()
         webView.destroy()
         super.onDestroy()
@@ -270,7 +278,11 @@ class MainActivity : AppCompatActivity() {
         if (intent == null) return null
         return when (intent.action) {
             Intent.ACTION_VIEW -> intent.data
-            Intent.ACTION_SEND -> intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            Intent.ACTION_SEND -> intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: run {
+                // Plain text shared without a file has nothing to import; say so instead of doing nothing.
+                Toast.makeText(this, "MoonBeam 只能接收文档文件（PDF、EPUB、Word、Markdown、TXT）", Toast.LENGTH_LONG).show()
+                null
+            }
             else -> null
         }
     }
@@ -421,7 +433,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (doc.optString("format", "") == "epub") {
             val bookJson = File(db.filesDir, "$docId-assets/book.json")
-            if (!bookJson.exists()) {
+            if (!EpubArchive.isArchiveCurrent(bookJson)) {
                 try {
                     EpubArchive.extractAndArchive(file.readBytes(), docId, db.filesDir)
                 } catch (_: Exception) {}
@@ -662,6 +674,7 @@ class MainActivity : AppCompatActivity() {
         val imported = JSONArray()
         val skipped = JSONArray()
         for (uri in uris) {
+            var temp: File? = null
             try {
                 val fileName = resolveDisplayName(uri)
                 val mime = contentResolver.getType(uri)
@@ -673,9 +686,22 @@ class MainActivity : AppCompatActivity() {
                     })
                     continue
                 }
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("无法读取文件流")
-                val hash = sha256Hex(bytes)
+                // Stream to disk while hashing so a large document never has to fit in memory.
+                val staged = File(db.filesDir, "import-${UUID.randomUUID()}.tmp")
+                temp = staged
+                val digest = MessageDigest.getInstance("SHA-256")
+                (contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法读取文件流")).use { input ->
+                    staged.outputStream().use { output ->
+                        val buffer = ByteArray(1 shl 16)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                val hash = digest.digest().joinToString("") { "%02x".format(it) }
                 val existing = db.findDocumentByHash(hash)
                 if (existing != null) {
                     if (fmtPair.first == "epub") {
@@ -694,11 +720,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 val docId = UUID.randomUUID().toString()
                 val relPath = "files/$docId${fmtPair.second}"
-                File(dataRootDir, relPath).writeBytes(bytes)
+                val target = File(dataRootDir, relPath)
+                if (!staged.renameTo(target)) staged.copyTo(target, overwrite = true)
                 var title = fileName.substringBeforeLast('.').ifBlank { "未命名文档" }
                 var epubCoverBytes: ByteArray? = null
                 if (fmtPair.first == "epub") {
-                    val parsed = EpubArchive.extractAndArchive(bytes, docId, db.filesDir)
+                    val parsed = EpubArchive.extractAndArchive(target.readBytes(), docId, db.filesDir)
                     if (!parsed.title.isNullOrBlank()) title = parsed.title
                     epubCoverBytes = parsed.coverBytes
                 }
@@ -723,6 +750,13 @@ class MainActivity : AppCompatActivity() {
                     put("filePath", uri.toString())
                     put("reason", e.message ?: "导入失败")
                 })
+            } catch (e: OutOfMemoryError) {
+                skipped.put(JSONObject().apply {
+                    put("filePath", uri.toString())
+                    put("reason", "文件过大，内存不足，无法导入")
+                })
+            } finally {
+                temp?.delete()
             }
         }
         return JSONObject().apply {
@@ -1006,7 +1040,7 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
-            ioExecutor.execute {
+            (if (method in networkMethods) netExecutor else ioExecutor).execute {
                 try {
                     val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
                     val result: Any? = when (method) {

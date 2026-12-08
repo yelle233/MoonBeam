@@ -29,6 +29,21 @@ object EpubArchive {
     private const val MAX_ENTRY_BYTES = 25 * 1024 * 1024
     private const val MAX_TOTAL_BYTES = 150L * 1024 * 1024
     private const val MAX_ENTRIES = 4000
+    // Bumped whenever extraction output changes so existing books are re-extracted on next open.
+    private const val ARCHIVE_VERSION = 2
+    private const val ARCHIVE_PREFIX = "{\"v\":$ARCHIVE_VERSION,"
+    private val START_TAG_RE = Regex("""<[a-zA-Z][\w:.-]*(?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'))?)*\s*/?>""")
+
+    fun isArchiveCurrent(bookJson: File): Boolean {
+        return try {
+            bookJson.inputStream().use { input ->
+                val head = ByteArray(ARCHIVE_PREFIX.length)
+                input.read(head) == head.size && String(head, Charsets.UTF_8) == ARCHIVE_PREFIX
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
     private val IMAGE_EXTENSIONS = setOf(".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg", ".avif")
 
     private data class ManifestItem(
@@ -363,12 +378,15 @@ object EpubArchive {
 
             // Namespace element ids
             val idsInChapter = mutableSetOf<String>()
-            content = Regex("\\sid\\s*=\\s*(\"([^\"]*)\"|'([^']*)')", RegexOption.IGNORE_CASE).replace(content) { m ->
+            // Only attributes of real tags are rewritten; id="..." in prose or code samples is text.
+            val idAttr = Regex("\\sid\\s*=\\s*(\"([^\"]*)\"|'([^']*)')", RegexOption.IGNORE_CASE)
+            content = START_TAG_RE.replace(content) { tag ->
+                val m = idAttr.find(tag.value) ?: return@replace tag.value
                 val original = m.groupValues[2].ifEmpty { m.groupValues[3] }
-                if (original.isEmpty()) return@replace m.value
+                if (original.isEmpty()) return@replace tag.value
                 val sanitized = sanitizeAnchorId(original)
                 if (sanitized.isNotEmpty()) idsInChapter.add(sanitized)
-                " id=\"epub-ch-$i--$sanitized\""
+                tag.value.replaceRange(m.range, " id=\"epub-ch-$i--$sanitized\"")
             }
             chapterIdsSeen.add(idsInChapter)
 
@@ -576,7 +594,7 @@ object EpubArchive {
             put("toc", toc)
         }
         ensureAssetsDir()
-        File(assetsDir, "book.json").writeText(payload.toString(), Charsets.UTF_8)
+        File(assetsDir, "book.json").writeText(ARCHIVE_PREFIX + payload.toString().substring(1), Charsets.UTF_8)
 
         return ParsedEpubArchive(
             title = title,
