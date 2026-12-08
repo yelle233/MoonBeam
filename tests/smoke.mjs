@@ -4066,3 +4066,84 @@ test('Reasoning models are called without temperature and with max_completion_to
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Tutor history only attaches the selection to the user turn that asked about it', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { buildTutorContext } = await server.ssrLoadModule('/src/main/tutorContext.ts')
+    const message = (id, role, content) => ({
+      id, sessionId: 's', docId: 'd', role, content, quoteText: '熵是无序程度的度量', imagePath: null,
+      sources: [], evidence: [], usage: null, createdAt: 1
+    })
+    const { messages } = buildTutorContext({
+      title: 'T', instruction: 'i', chunks: [], includeFullText: false, inputBudget: 40000,
+      history: [message('u', 'user', '什么意思？'), message('a', 'assistant', '这是回答。')],
+      checkpoint: { summary: '', throughId: null }, question: '继续', retrieve: () => []
+    })
+    assert.equal(messages.find((item) => item.role === 'assistant').content, '这是回答。')
+    assert.equal(messages.find((item) => item.role === 'user').content, '选区：熵是无序程度的度量\n什么意思？')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Stopping a tutor answer keeps the text generated so far', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-stop-'))
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'doc', title: 'T', format: 'md', filePath: 'files/doc.md', fileHash: 'h' })
+    db.replaceChunks('doc', [{ chunkIndex: 0, pageNumber: null, headingPath: null, content: '熵是系统无序程度的度量。' }])
+    const settings = {
+      getRuntimeConfig: () => ({ baseUrl: 'http://x/v1', model: 'gpt-4o', maxTokens: null }),
+      getPublicSettings: () => ({ customPrompts: { ask: '' } })
+    }
+    const pending = new Map()
+    const deltas = { r1: ['熵越大，', '系统越无序'], r2: ['不该保留'], r3: [] }
+    const llm = {
+      abort(requestId) { pending.get(requestId)?.() },
+      streamChat(req, emit, onPrepared) {
+        onPrepared(req.messages)
+        for (const delta of deltas[req.requestId]) emit({ requestId: req.requestId, type: 'delta', delta })
+        return new Promise((resolve) => pending.set(req.requestId, resolve))
+      }
+    }
+    const tutor = new TutorChat(db, llm, settings)
+    const ask = (requestId) => {
+      const session = db.createChatSession('doc')
+      void tutor.start({ requestId, sessionId: session.id, question: '熵是什么？', includeFullText: true, enableWebSearch: false }, () => {})
+      return session.id
+    }
+    const roles = (sessionId) => db.listChatMessages(sessionId).map((item) => item.role)
+
+    const kept = ask('r1')
+    const saved = tutor.abort('r1')
+    assert.equal(saved?.role, 'assistant')
+    assert.equal(saved.content, '熵越大，系统越无序')
+    assert.deepEqual(roles(kept), ['user', 'assistant'])
+    assert.equal(db.getTutorReplay(kept)?.messages.at(-1).content, '熵越大，系统越无序', 'the stopped turn joins the next request')
+    assert.equal(tutor.abort('r1'), null, 'stopping twice saves nothing more')
+
+    const deleted = ask('r2')
+    tutor.abortSession(deleted, false)
+    assert.deepEqual(roles(deleted), ['user'], 'a session being deleted does not get a partial answer')
+
+    const silent = ask('r3')
+    assert.equal(tutor.abort('r3'), null, 'nothing is saved before the first token')
+    assert.deepEqual(roles(silent), ['user'])
+    db.close()
+  } finally {
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Tutor drawer shows selections on user bubbles only, keeps stopped answers and follows output only at the bottom', () => {
+  const drawer = fs.readFileSync(path.resolve('src/renderer/src/components/RightDrawer.tsx'), 'utf8')
+  assert.ok(drawer.includes("msg.role === 'user' && msg.quoteText") && drawer.includes("msg.role === 'user' && msg.imagePath"))
+  assert.ok(/abortLlmStream\(requestId\)\s*\.then\(/.test(drawer), 'stop shows the answer the main process saved')
+  assert.ok(drawer.includes('stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <'))
+  assert.ok(!drawer.includes("scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'smooth' })"))
+})

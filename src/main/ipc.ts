@@ -546,7 +546,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     db.setChatSessionArchived(sessionId, archived)
   })
   ipcMain.handle('chat:delete', (_e, sessionId: string) => {
-    tutor.abortSession(sessionId)
+    tutor.abortSession(sessionId, false)
     db.deleteChatSession(sessionId)
   })
   ipcMain.handle('chat:list', (_e, sessionId: string) => db.listChatMessages(sessionId))
@@ -700,8 +700,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   ipcMain.handle('llm:stream-abort', (_e, requestId: string) => {
-    tutor.abort(requestId)
+    const saved = tutor.abort(requestId)
     llm.abort(requestId)
+    return saved
   })
 
   ipcMain.handle('shell:open-external', async (_e, rawUrl: string) => {

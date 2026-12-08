@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { DEFAULT_PROMPTS } from '../shared/defaultPrompts'
-import type { LlmChatMessagePayload, LlmStreamEvent, TutorRequest } from '../shared/types'
+import type { ChatMessage, LlmChatMessagePayload, LlmStreamEvent, LlmUsage, SearchSource, TutorRequest } from '../shared/types'
 import type { LibraryDatabase } from './db'
 import type { LlmGateway } from './llm'
 import type { SettingsStore } from './settings'
@@ -15,14 +15,25 @@ export class TutorChat {
     private readonly settings: SettingsStore
   ) {}
 
-  abort(requestId: string): void {
-    if (!this.active.delete(requestId)) return
+  // Saves whatever a request has streamed so far; used when it is stopped mid-answer.
+  private readonly finalizers = new Map<string, () => ChatMessage | null>()
+
+  abort(requestId: string, keepPartial = true): ChatMessage | null {
+    if (!this.active.delete(requestId)) return null
+    const finalize = this.finalizers.get(requestId)
+    this.finalizers.delete(requestId)
     this.llm.abort(requestId)
+    if (!keepPartial || !finalize) return null
+    try {
+      return finalize()
+    } catch {
+      return null
+    }
   }
 
-  abortSession(sessionId: string): void {
+  abortSession(sessionId: string, keepPartial = true): void {
     for (const [requestId, activeSessionId] of this.active) {
-      if (activeSessionId === sessionId) this.abort(requestId)
+      if (activeSessionId === sessionId) this.abort(requestId, keepPartial)
     }
   }
 
@@ -97,6 +108,27 @@ export class TutorChat {
         status: mode === 'full' ? '正在结合全文回答…' : `正在结合 ${evidence.length} 段原文回答…`
       })
       let prepared: LlmChatMessagePayload[] | null = null
+      let partial = ''
+      let partialSources: SearchSource[] | undefined
+      const saveAnswer = (text: string, sources?: SearchSource[], usage?: LlmUsage): ChatMessage => {
+        const indices = new Set([...text.matchAll(/\[原文\s*(\d+)\]/g)].map((match) => Number(match[1])))
+        return this.db.addChatMessage({
+          sessionId: session.id, role: 'assistant', content: text,
+          quoteText: user.quoteText, imagePath: user.imagePath,
+          sources,
+          evidence: (mode === 'full' ? evidence.filter((item) => indices.has(item.index))
+            : evidence.filter((item) => indices.has(item.index) || newEvidence.includes(item)))
+            .map((item) => ({ ...item, excerpt: clipText(item.excerpt, 800) })),
+          usage
+        }, prepared ? {
+          key: replayKey,
+          mode,
+          messages: [...prepared, { role: 'assistant', content: text }],
+          evidence: evidence.map((item) => ({ ...item, excerpt: clipText(item.excerpt, 800) })),
+          generation: (saved?.generation ?? 0) + (reused ? 0 : 1)
+        } : null, checkpoint)
+      }
+      this.finalizers.set(req.requestId, () => partial.trim() ? saveAnswer(partial, partialSources) : null)
       await this.llm.streamChat({
         requestId: req.requestId,
         messages,
@@ -109,28 +141,16 @@ export class TutorChat {
         usageRequested: true
       }, (event) => {
         if (this.active.get(req.requestId) !== session.id) return
+        if (event.type === 'delta') partial += event.delta
+        else if (event.type === 'sources') partialSources = event.sources
         if (event.type === 'done') {
           if (!event.fullText.trim()) {
             fail('模型未返回正文，请重试。')
             return
           }
           try {
-            const indices = new Set([...event.fullText.matchAll(/\[原文\s*(\d+)\]/g)].map((match) => Number(match[1])))
-            const answer = this.db.addChatMessage({
-              sessionId: session.id, role: 'assistant', content: event.fullText,
-              quoteText: user.quoteText, imagePath: user.imagePath,
-              sources: event.sources,
-              evidence: (mode === 'full' ? evidence.filter((item) => indices.has(item.index))
-                : evidence.filter((item) => indices.has(item.index) || newEvidence.includes(item)))
-                .map((item) => ({ ...item, excerpt: clipText(item.excerpt, 800) })),
-              usage: event.usage ? { ...event.usage, model: activeRuntimeModel } : undefined
-            }, prepared ? {
-              key: replayKey,
-              mode,
-              messages: [...prepared, { role: 'assistant', content: event.fullText }],
-              evidence: evidence.map((item) => ({ ...item, excerpt: clipText(item.excerpt, 800) })),
-              generation: (saved?.generation ?? 0) + (reused ? 0 : 1)
-            } : null, checkpoint)
+            const answer = saveAnswer(
+              event.fullText, event.sources, event.usage ? { ...event.usage, model: activeRuntimeModel } : undefined)
             emit({ requestId: req.requestId, type: 'chat-message', message: answer })
           } catch (error) {
             fail(error)
@@ -159,6 +179,7 @@ export class TutorChat {
     } catch (error) {
       if (this.active.get(req.requestId) === req.sessionId) fail(error)
     } finally {
+      this.finalizers.delete(req.requestId)
       if (this.active.get(req.requestId) === req.sessionId) this.active.delete(req.requestId)
     }
   }
