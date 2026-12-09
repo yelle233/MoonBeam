@@ -616,14 +616,19 @@ export const MobileApp: React.FC = () => {
     [activeDoc]
   )
 
+  const settingsSaveChainRef = useRef<Promise<void>>(Promise.resolve())
+
   const handleSaveSettings = useCallback(
     async (patch: AppSettingsUpdate) => {
-      await appearanceQueueRef.current.saving
-      const updated = await window.api.saveSettings(patch)
-      setSettings(updated)
-      showToast('设置已保存')
+      const run = settingsSaveChainRef.current.then(async () => {
+        await appearanceQueueRef.current.saving
+        const updated = await window.api.saveSettings(patch)
+        setSettings(updated)
+      })
+      settingsSaveChainRef.current = run.catch(() => undefined)
+      await run
     },
-    [showToast]
+    []
   )
 
   const handleQuickAppearance = useCallback((patch: Partial<AppSettingsUpdate>) => {

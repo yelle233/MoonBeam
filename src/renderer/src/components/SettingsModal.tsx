@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Eye,
   FolderOpen,
+  Lock,
   Plus,
   Puzzle,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
   Search,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   Store,
   Trash2,
   X,
@@ -1866,25 +1868,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {!updateResult ? (
-                  <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>
-                    点击右上角「检查更新」，向 GitHub Releases 查询最新版本与更新日志。
+                  <div style={{ fontSize: 'var(--ui-text-12-5)', color: 'var(--text-muted)' }}>
+                    点击「检查更新」获取最新版本
                   </div>
                 ) : updateResult.status === 'up-to-date' ? (
                   <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
                     <CheckCircle2 size={15} />
                     <span>
-                      当前已是最新版本
-                      {updateResult.latestVersion ? `（v${updateResult.latestVersion}）` : ''}
+                      已是最新
+                      {updateResult.latestVersion ? ` v${updateResult.latestVersion}` : ''}
                     </span>
                   </div>
                 ) : updateResult.status === 'update-available' ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
-                      <ArrowUpCircle size={15} />
-                      <span>
-                        发现新版本 v{updateResult.latestVersion}
-                        {updateResult.releaseName ? ` · ${updateResult.releaseName}` : ''}
-                      </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
+                        <ArrowUpCircle size={15} />
+                        <strong>v{updateResult.latestVersion}</strong>
+                      </div>
+                      {updateResult.htmlUrl && (
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          title="查看 Release 详情"
+                          onClick={() => void window.api.openExternal(updateResult.htmlUrl!)}
+                        >
+                          <ExternalLink size={12} />
+                          <span>详情</span>
+                        </button>
+                      )}
                     </div>
                     {updateResult.releaseNotes && (
                       <div className="about-release-notes">
@@ -1899,6 +1911,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       const fmtSize = (n: number): string =>
                         n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
                       const isUnixElev = window.api?.platform === 'linux' || window.api?.platform === 'darwin'
+                      const stepIdx =
+                        phase === 'downloading' ? 0 : phase === 'verifying' ? 1 : phase === 'ready' || phase === 'installing' ? 2 : -1
 
                       const startDownload = async (): Promise<void> => {
                         if (!targetAsset) return
@@ -1917,39 +1931,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                       return (
                         <>
-                          {(phase === 'downloading' || phase === 'verifying' || phase === 'installing') && (
+                          {phase !== 'idle' && phase !== 'error' && (
                             <div className="update-progress-box">
-                              <div className="update-progress-meta">
-                                <span>
-                                  {phase === 'downloading'
-                                    ? `正在下载 ${dl.assetName ?? ''}…`
-                                    : phase === 'verifying'
-                                      ? '正在校验安装包 SHA-256 完整性…'
-                                      : isUnixElev
-                                        ? '正在等待系统密码授权并安装更新，完成后自动重启…'
-                                        : '正在启动安装程序并自动重启…'}
+                              <div className="update-stepper">
+                                <span className={`update-step ${stepIdx > 0 ? 'is-done' : stepIdx === 0 ? 'is-active' : ''}`}>
+                                  {stepIdx > 0 ? <CheckCircle2 size={12} /> : <Download size={12} />}
+                                  <span>下载</span>
+                                </span>
+                                <span className={`update-step-line ${stepIdx > 0 ? 'is-done' : ''}`} />
+                                <span className={`update-step ${stepIdx > 1 ? 'is-done' : stepIdx === 1 ? 'is-active' : ''}`}>
+                                  {stepIdx > 1 ? <CheckCircle2 size={12} /> : <ShieldCheck size={12} />}
+                                  <span>校验</span>
+                                </span>
+                                <span className={`update-step-line ${stepIdx > 1 ? 'is-done' : ''}`} />
+                                <span className={`update-step ${phase === 'installing' ? 'is-active' : phase === 'ready' ? 'is-ready' : ''}`}>
+                                  {isUnixElev ? <Lock size={12} /> : <ArrowUpCircle size={12} />}
+                                  <span>{phase === 'installing' ? (isUnixElev ? '授权安装' : '安装中') : '安装'}</span>
                                 </span>
                                 {phase === 'downloading' && (
-                                  <span>
+                                  <span className="update-progress-num">
                                     {fmtSize(dl.downloadedBytes)}
                                     {dl.totalBytes > 0 ? ` / ${fmtSize(dl.totalBytes)}` : ''}
                                     {dl.bytesPerSecond > 0 ? ` · ${fmtSize(dl.bytesPerSecond)}/s` : ''}
-                                    {dl.totalBytes > 0 ? ` (${dl.percent}%)` : ''}
+                                  </span>
+                                )}
+                                {phase === 'ready' && (
+                                  <span className="update-progress-num" style={{ color: 'var(--accent)' }}>
+                                    {dl.totalBytes > 0 ? fmtSize(dl.totalBytes) : '就绪'}
                                   </span>
                                 )}
                               </div>
-                              <div className="update-progress-track">
-                                <div
-                                  className={`update-progress-fill${phase !== 'downloading' ? ' is-indeterminate' : ''}`}
-                                  style={{ width: phase === 'downloading' ? `${Math.max(4, dl.percent)}%` : '100%' }}
-                                />
-                              </div>
-                            </div>
-                          )}
-
-                          {phase === 'ready' && isUnixElev && (
-                            <div className="update-install-hint">
-                              安装包已就绪并校验通过；点击安装时将唤起系统原生密码框获取安装权限，完成后自动重启。
+                              {phase !== 'ready' && (
+                                <div className="update-progress-track">
+                                  <div
+                                    className={`update-progress-fill${phase !== 'downloading' ? ' is-indeterminate' : ''}`}
+                                    style={{ width: phase === 'downloading' ? `${Math.max(4, dl.percent)}%` : '100%' }}
+                                  />
+                                </div>
+                              )}
                             </div>
                           )}
 
@@ -1975,10 +1994,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               <button
                                 type="button"
                                 className="btn-primary btn-sm"
+                                title={targetAsset.name}
                                 onClick={() => void startDownload()}
                               >
                                 <Download size={12} />
-                                <span>{phase === 'error' ? '重试下载更新' : `下载更新 (${targetAsset.name})`}</span>
+                                <span>{phase === 'error' ? '重试' : '下载更新'}</span>
                               </button>
                             )}
                             {phase === 'downloading' && (
@@ -1987,37 +2007,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 className="btn-secondary btn-sm"
                                 onClick={() => void window.api.cancelUpdateDownload()}
                               >
-                                取消下载
+                                <X size={12} />
+                                <span>取消</span>
                               </button>
                             )}
                             {phase === 'ready' && (
                               <button
                                 type="button"
                                 className="btn-primary btn-sm"
+                                title={isUnixElev ? '将唤起系统密码框获取安装权限' : '自动覆盖安装并重启'}
                                 onClick={() => void runInstall()}
                               >
-                                <ArrowUpCircle size={13} />
-                                <span>立即安装并重启</span>
+                                {isUnixElev ? <Lock size={12} /> : <ArrowUpCircle size={13} />}
+                                <span>安装并重启</span>
                               </button>
                             )}
                             {updateResult.asset && (phase === 'error' || phase === 'ready') && (
                               <button
                                 type="button"
                                 className="btn-secondary btn-sm"
+                                title={updateResult.asset.name}
                                 onClick={() => void window.api.openExternal(updateResult.asset!.url)}
                               >
                                 <ExternalLink size={12} />
-                                <span>浏览器手动下载</span>
-                              </button>
-                            )}
-                            {updateResult.htmlUrl && (
-                              <button
-                                type="button"
-                                className="btn-secondary btn-sm"
-                                onClick={() => void window.api.openExternal(updateResult.htmlUrl!)}
-                              >
-                                <ExternalLink size={12} />
-                                <span>查看 Release 详情</span>
+                                <span>手动下载</span>
                               </button>
                             )}
                             {updateResult.latestVersion && phase !== 'installing' && (
@@ -2028,7 +2041,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   void onSave({ ignoredUpdateVersion: updateResult.latestVersion })
                                 }
                               >
-                                忽略此版本
+                                忽略
                               </button>
                             )}
                           </div>
@@ -2039,7 +2052,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ) : (
                   <div className="settings-inline-feedback" style={{ color: 'var(--danger)' }}>
                     <XCircle size={15} />
-                    <span>{updateResult.error || '检查更新失败，请检查网络连接。'}</span>
+                    <span>{updateResult.error || '检查失败'}</span>
                   </div>
                 )}
               </div>

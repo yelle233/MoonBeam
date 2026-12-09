@@ -4613,7 +4613,8 @@ test('#73 DesktopUpdateInstaller validates URLs, streams with sha256 check, hand
       isTranslocatedOrReadOnly: true
     })
 
-    assert.ok(buildLinuxDebInstallScript().includes('sha256sum') && buildLinuxDebInstallScript().includes('apt-get install -y --reinstall'))
+    const linuxScript = buildLinuxDebInstallScript()
+    assert.ok(linuxScript.includes('sha256sum') && linuxScript.includes('dpkg -i --no-triggers') && linuxScript.includes('apt-get install -y --reinstall') && linuxScript.includes('dpkg-query'))
     assert.ok(buildMacAtomicSwapScript().includes('moonbeam-old') && buildMacAtomicSwapScript().includes('com.apple.quarantine'))
     assert.ok(buildMacAdminOsascriptArgs('/tmp/s.sh', '/tmp/a.app', '/Applications/MoonBeam.app').some((a) => a.includes('with administrator privileges')))
     assert.ok(buildWindowsInstallScript().includes('Start-Process') && buildWindowsInstallScript().includes('/S'))
@@ -4788,8 +4789,26 @@ test('#73 Android APK updater, FileProvider permissions, and desktop/mobile upda
   assert.ok(bridge.includes("'app:update-state'") && bridge.includes("'app:download-update'") && bridge.includes("'app:install-update'"))
 
   const desktopSettings = read('src/renderer/src/components/SettingsModal.tsx')
-  assert.ok(desktopSettings.includes('downloadUpdate') && desktopSettings.includes('installDownloadedUpdate') && desktopSettings.includes('立即安装并重启'))
+  assert.ok(desktopSettings.includes('downloadUpdate') && desktopSettings.includes('installDownloadedUpdate') && desktopSettings.includes('安装并重启'))
 
   const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
-  assert.ok(mobileSettings.includes('downloadUpdate') && mobileSettings.includes('installDownloadedUpdate') && mobileSettings.includes('立即安装更新'))
+  assert.ok(mobileSettings.includes('downloadUpdate') && mobileSettings.includes('installDownloadedUpdate') && mobileSettings.includes('立即安装'))
+})
+
+test('#72 Android settings remove manual Save button and persist all edits immediately with debounce and flush', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
+  assert.ok(!mobileSettings.includes('<span>保存设置</span>'), 'top-right manual save button must be removed')
+  assert.ok(!mobileSettings.includes('handleSaveAll'), 'legacy batch save handler must be removed')
+  assert.ok(mobileSettings.includes('persistPatch') && mobileSettings.includes('scheduleSave') && mobileSettings.includes('flushAllPending'))
+  assert.ok(mobileSettings.includes("window.addEventListener('pagehide', flushAllPending)"))
+  assert.ok(mobileSettings.includes("document.addEventListener('visibilitychange'"))
+  assert.ok(mobileSettings.includes('persistPatch({ activeProviderId: p.id })'))
+  assert.ok(mobileSettings.includes('persistPatch({ searchProvider: next })'))
+  assert.ok(mobileSettings.includes('persistPatch({ customPrompts: nextPrompts })'))
+  assert.ok(mobileSettings.includes("onBlur={() => flushKey('provider-base-url')}"))
+
+  const mobileApp = read('src/mobile/MobileApp.tsx')
+  assert.ok(mobileApp.includes('settingsSaveChainRef'), 'MobileApp must serialize settings saves')
+  assert.ok(!mobileApp.includes("showToast('设置已保存')"), 'silent auto-save must not spam save toast')
 })

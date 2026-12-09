@@ -2732,25 +2732,62 @@ button {
 .update-progress-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 9px 11px;
-  border-radius: 8px;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
 }
 
-.update-progress-meta {
+.update-stepper {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 6px;
   font-size: var(--ui-text-12);
+  color: var(--text-muted);
+}
+
+.update-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.update-step.is-done,
+.update-step.is-ready {
+  color: var(--accent);
+}
+
+.update-step.is-active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.update-step-line {
+  width: 16px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
+
+.update-step-line.is-done {
+  background: var(--accent);
+}
+
+.update-progress-num {
+  margin-left: auto;
+  font-size: var(--ui-text-11-5);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .update-progress-track {
-  height: 6px;
+  position: relative;
+  height: 5px;
   border-radius: 999px;
   background: var(--bg-muted);
   overflow: hidden;
@@ -2764,12 +2801,13 @@ button {
 }
 
 .update-progress-fill.is-indeterminate {
-  opacity: 0.72;
+  width: 42% !important;
+  animation: updateIndeterminate 1.25s ease-in-out infinite;
 }
 
-.update-install-hint {
-  font-size: var(--ui-text-12);
-  color: var(--text-secondary);
+@keyframes updateIndeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
 }
 
 /* ---- EPUB ebook typography (#68) ---- */

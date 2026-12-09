@@ -93,7 +93,7 @@ class AppUpdater(private val context: Context) {
                     put("totalBytes", expectedSize)
                     put("bytesPerSecond", 0L)
                     put("percent", 0)
-                    put("error", "更新下载地址或文件名校验未通过，请前往 GitHub Releases 手动下载。")
+                    put("error", "下载地址无效，请手动下载")
                     put("canRetry", false)
                     put("needsManualInstall", true)
                 },
@@ -235,7 +235,7 @@ class AppUpdater(private val context: Context) {
                             put("totalBytes", if (totalBytes > 0L) totalBytes else downloaded)
                             put("bytesPerSecond", 0L)
                             put("percent", 0)
-                            put("error", "APK SHA-256 校验失败，文件可能已损坏，请重试或前往发布页下载。")
+                            put("error", "SHA-256 校验失败，请重试")
                             put("canRetry", true)
                         },
                         onEvent
@@ -255,7 +255,7 @@ class AppUpdater(private val context: Context) {
                         put("totalBytes", if (totalBytes > 0L) totalBytes else downloaded)
                         put("bytesPerSecond", 0L)
                         put("percent", 0)
-                        put("error", "下载的安装包包名校验未通过，已中止安装。")
+                        put("error", "包名校验失败")
                         put("canRetry", true)
                     },
                     onEvent
@@ -347,7 +347,7 @@ class AppUpdater(private val context: Context) {
             return JSONObject().apply {
                 put("ok", false)
                 put("needsPermissionSettings", true)
-                put("message", "请先在系统设置中开启「允许安装未知应用」，返回后再次点击「立即安装更新」。")
+                put("message", "请先开启「允许安装未知应用」后重试")
             }
         }
 
@@ -367,7 +367,7 @@ class AppUpdater(private val context: Context) {
             }
             JSONObject().apply {
                 put("ok", true)
-                put("message", "已唤起系统安装器，请确认完成覆盖升级。")
+                put("message", "请在系统弹窗确认安装")
             }
         } catch (e: Exception) {
             JSONObject().apply {

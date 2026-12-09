@@ -2126,26 +2126,62 @@ mark.mb-find-hit.is-current {
 .m-update-progress-box {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   padding: 9px 10px;
   margin-bottom: 10px;
-  border-radius: 8px;
+  border-radius: 9px;
   background: var(--bg-paper);
   border: 1px solid var(--border-subtle);
 }
 
-.m-update-progress-meta {
+.m-update-stepper {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 5px;
   font-size: var(--ui-text-12);
+  color: var(--text-muted);
+}
+
+.m-update-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.m-update-step.is-done,
+.m-update-step.is-ready {
+  color: var(--accent);
+}
+
+.m-update-step.is-active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.m-update-step-line {
+  width: 12px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
+
+.m-update-step-line.is-done {
+  background: var(--accent);
+}
+
+.m-update-progress-num {
+  margin-left: auto;
+  font-size: var(--ui-text-11-5);
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
 .m-update-progress-track {
-  height: 6px;
+  position: relative;
+  height: 5px;
   border-radius: 999px;
   background: var(--bg-muted);
   overflow: hidden;
@@ -2156,6 +2192,16 @@ mark.mb-find-hit.is-current {
   border-radius: 999px;
   background: var(--accent);
   transition: width 0.16s ease;
+}
+
+.m-update-progress-fill.is-indeterminate {
+  width: 42% !important;
+  animation: mUpdateIndeterminate 1.25s ease-in-out infinite;
+}
+
+@keyframes mUpdateIndeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
 }
 
 /* ---- #60 plugin covers & platform badges ---- */

@@ -77,8 +77,17 @@ export function buildLinuxDebInstallScript(): string {
     '  if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then echo "SHA-256 verification failed" >&2; exit 3; fi',
     'fi',
     'chmod 644 "$DEB_PATH" || true',
+    'TARGET_PKG="$(dpkg-deb -f "$DEB_PATH" Package)"',
+    'TARGET_VER="$(dpkg-deb -f "$DEB_PATH" Version)"',
     'export DEBIAN_FRONTEND=noninteractive',
-    'apt-get install -y --reinstall "$DEB_PATH"'
+    'if ! dpkg -i --no-triggers "$DEB_PATH"; then',
+    '  apt-get install -y --reinstall "$DEB_PATH" || true',
+    'fi',
+    'INSTALLED="$(dpkg-query -W -f=\'${Status}\\t${Version}\' "$TARGET_PKG" 2>/dev/null || true)"',
+    'if [ "$INSTALLED" != "$(printf \'install ok installed\\t%s\' "$TARGET_VER")" ]; then',
+    '  echo "Package verification failed: $INSTALLED (expected $TARGET_VER)" >&2',
+    '  exit 1',
+    'fi'
   ].join('\n') + '\n'
 }
 
@@ -301,7 +310,7 @@ export class DesktopUpdateInstaller {
         totalBytes: asset?.size ?? 0,
         bytesPerSecond: 0,
         percent: 0,
-        error: '更新下载地址或文件名校验未通过，请前往 GitHub Releases 手动下载。',
+        error: '下载地址无效，请手动下载',
         canRetry: false,
         needsManualInstall: true
       })
@@ -453,7 +462,7 @@ export class DesktopUpdateInstaller {
             totalBytes: totalBytes || downloadedBytes,
             bytesPerSecond: 0,
             percent: 0,
-            error: '安装包 SHA-256 校验失败，文件可能已损坏，请重试或前往发布页下载。',
+            error: 'SHA-256 校验失败，请重试',
             canRetry: true
           })
         }
@@ -511,7 +520,7 @@ export class DesktopUpdateInstaller {
         totalBytes: this.state.totalBytes,
         bytesPerSecond: 0,
         percent: 0,
-        error: `下载更新失败：${err instanceof Error ? err.message : String(err)}`,
+        error: `下载失败：${err instanceof Error ? err.message : String(err)}`,
         canRetry: true
       })
     }
@@ -571,7 +580,7 @@ export class DesktopUpdateInstaller {
           this.execPath
         ])
         this.prepareForQuit()
-        return { ok: true, message: '正在启动安装程序并自动重启…' }
+        return { ok: true, message: '正在安装并重启' }
       }
 
       if (this.platform === 'linux') {
@@ -588,8 +597,8 @@ export class DesktopUpdateInstaller {
               phase: 'error',
               error:
                 code === 'ENOENT'
-                  ? '系统未安装 pkexec 图形授权工具，请手动运行 sudo apt install 安装已下载的 .deb 包。'
-                  : `调用系统提权安装失败：${err instanceof Error ? err.message : String(err)}`,
+                  ? '缺少 pkexec，请手动安装 .deb'
+                  : `提权失败：${err instanceof Error ? err.message : String(err)}`,
               canRetry: false,
               needsManualInstall: true
             })
@@ -599,14 +608,14 @@ export class DesktopUpdateInstaller {
 
           if (res.code === 126 || /dismissed|canceled|cancelled/i.test(res.stderr)) {
             this.emit(prevReady)
-            return { ok: false, canceled: true, message: '已取消管理员授权，本次未安装更新。' }
+            return { ok: false, canceled: true, message: '已取消授权' }
           }
           if (res.code !== 0) {
-            const detail = res.stderr.trim().split('\n').slice(-2).join(' ')
+            const detail = res.stderr.trim().split('\n').slice(-1)[0] ?? ''
             this.emit({
               ...prevReady,
               phase: 'error',
-              error: `自动安装 .deb 失败（退出码 ${res.code}）${detail ? `：${detail}` : ''}。`,
+              error: `安装失败 (${res.code})${detail ? `：${detail}` : ''}`,
               canRetry: true,
               needsManualInstall: true
             })
@@ -618,12 +627,12 @@ export class DesktopUpdateInstaller {
           const launchBin = fs.existsSync('/usr/bin/moonbeam') ? '/usr/bin/moonbeam' : this.execPath
           this.spawnDetached('/bin/sh', [relaunchScript, String(this.pid), 'exec', launchBin])
           this.prepareForQuit()
-          return { ok: true, message: '更新已安装，正在自动重启 MoonBeam…' }
+          return { ok: true, message: '正在重启' }
         }
 
         if (this.openPath) await this.openPath(filePath)
         this.emit(prevReady)
-        return { ok: true, needsManualInstall: true, message: '已打开更新文件位置。' }
+        return { ok: true, needsManualInstall: true, message: '已打开安装包' }
       }
 
       if (this.platform === 'darwin') {
@@ -633,7 +642,7 @@ export class DesktopUpdateInstaller {
           return {
             ok: true,
             needsManualInstall: true,
-            message: '已打开新版本 DMG 镜像，请将 MoonBeam.app 拖入「应用程序」完成替换。'
+            message: '已打开 DMG，请拖入「应用程序」'
           }
         }
 
@@ -642,18 +651,18 @@ export class DesktopUpdateInstaller {
         try {
           const extractRes = await this.runCommandImpl('ditto', ['-x', '-k', filePath, stageDir])
           if (extractRes.code !== 0) {
-            throw new Error(`解压新版本失败：${extractRes.stderr.trim() || `exit ${extractRes.code}`}`)
+            throw new Error(`解压失败：${extractRes.stderr.trim() || `exit ${extractRes.code}`}`)
           }
           const entries = fs.readdirSync(stageDir)
           const appName = entries.find((entry) => entry.endsWith('.app'))
           if (!appName) {
-            throw new Error('更新压缩包中未找到 MoonBeam.app。')
+            throw new Error('压缩包内未找到 MoonBeam.app')
           }
           const stagedApp = path.join(stageDir, appName)
 
           const verifyRes = await this.runCommandImpl('codesign', ['--verify', '--deep', '--strict', stagedApp])
           if (verifyRes.code !== 0) {
-            throw new Error(`新版本应用签名校验失败：${verifyRes.stderr.trim() || `exit ${verifyRes.code}`}`)
+            throw new Error(`签名校验失败：${verifyRes.stderr.trim() || `exit ${verifyRes.code}`}`)
           }
 
           const { targetApp } = resolveMacAppBundlePath(this.execPath)
@@ -674,15 +683,15 @@ export class DesktopUpdateInstaller {
           if (swapRes.code !== 0) {
             if (needsAdmin && /\(-128\)|User canceled/i.test(swapRes.stderr)) {
               this.emit(prevReady)
-              return { ok: false, canceled: true, message: '已取消管理员授权，本次未安装更新。' }
+              return { ok: false, canceled: true, message: '已取消授权' }
             }
-            throw new Error(`替换应用程序失败：${swapRes.stderr.trim() || `exit ${swapRes.code}`}`)
+            throw new Error(`替换失败：${swapRes.stderr.trim() || `exit ${swapRes.code}`}`)
           }
 
           const relaunchScript = this.writeScript('relaunch-posix.sh', buildPosixRelaunchScript(), 0o755)
           this.spawnDetached('/bin/sh', [relaunchScript, String(this.pid), 'mac-open', targetApp])
           this.prepareForQuit()
-          return { ok: true, message: '更新已安装，正在自动重启 MoonBeam…' }
+          return { ok: true, message: '正在重启' }
         } finally {
           try {
             fs.rmSync(stageDir, { recursive: true, force: true })
@@ -693,7 +702,7 @@ export class DesktopUpdateInstaller {
       }
 
       this.emit(prevReady)
-      return { ok: false, needsManualInstall: true, message: '当前平台暂不支持自动安装，请前往发布页手动下载。' }
+      return { ok: false, needsManualInstall: true, message: '请手动下载安装' }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       this.emit({
