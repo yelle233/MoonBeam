@@ -46,7 +46,7 @@ export function resolveMacAppBundlePath(execPath: string): {
   targetApp: string
   isTranslocatedOrReadOnly: boolean
 } {
-  const normalized = path.resolve(execPath)
+  const normalized = path.posix.resolve(execPath.replace(/\\/g, '/'))
   if (
     normalized.startsWith('/Volumes/') ||
     normalized.includes('/AppTranslocation/')
@@ -58,7 +58,7 @@ export function resolveMacAppBundlePath(execPath: string): {
     if (cursor.endsWith('.app')) {
       return { targetApp: cursor, isTranslocatedOrReadOnly: false }
     }
-    const parent = path.dirname(cursor)
+    const parent = path.posix.dirname(cursor)
     if (parent === cursor) break
     cursor = parent
   }
