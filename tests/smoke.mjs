@@ -4513,3 +4513,274 @@ test('Four-platform CI, typecheck, and Android Gradle config include mobile and 
   assert.ok(appGradle.includes('../package.json'), 'Android versionName/versionCode must stay synced with package.json')
   assert.ok(appGradle.includes('signingConfigs.getByName("debug")'), 'CI builds without release secrets must still emit an installable signed APK')
 })
+
+test('P0 cache optimizations: stable replayKey, slim dedicated vision routing, and protocol cache hints with 400 fallback', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-p0-cache-'))
+  const originalFetch = globalThis.fetch
+  const calls = []
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const settings = new SettingsStore(path.join(root, 'settings.json'))
+    const llm = new LlmGateway(settings, root)
+    const tutor = new TutorChat(db, llm, settings)
+
+    // 1) Incremental PDF batching in retrieval mode preserves replayKey (generation stays 1 across batches)
+    db.insertDocument({
+      id: 'pdf-doc',
+      title: 'Paged PDF',
+      format: 'pdf',
+      fileHash: 'pdf-batch-stable-hash',
+      filePath: 'files/paged.pdf'
+    })
+    db.appendPdfIndexBatch('pdf-doc', 1, Array.from({ length: 4 }, (_, idx) =>
+      `第 ${idx + 1} 页内容：线性代数特征值与特征向量核心结论。`
+    ), 10)
+
+    // Also test outline change in full-text markdown doc leaves replayKey unchanged
+    db.insertDocument({
+      id: 'full-doc',
+      title: 'Full Markdown Doc',
+      format: 'md',
+      fileHash: 'full-md-stable-hash',
+      filePath: 'files/full.md',
+      outlineMd: '# Old Outline'
+    })
+    const longFiller = '这是用于验证全量缓存前缀保持稳定的教学正文内容。'.repeat(20)
+    db.replaceChunks('full-doc', [{ chunkIndex: 0, content: longFiller }])
+
+    fs.mkdirSync(path.join(root, 'captures'), { recursive: true })
+    const imgPath = 'captures/snap.png'
+    fs.writeFileSync(path.join(root, imgPath), Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    ))
+
+    settings.saveSettings({
+      activeProviderId: 'openai',
+      modelProviders: [
+        { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', fastModel: 'gpt-4o-mini', apiKey: 'sk-main', builtin: true },
+        { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4', fastModel: 'anthropic/claude-sonnet-4', visionModel: 'anthropic/claude-sonnet-4', apiKey: 'sk-vision', builtin: true }
+      ],
+      visionProviderId: 'openrouter',
+      visionModelOverride: 'anthropic/claude-sonnet-4'
+    })
+
+    let failOpenRouterCacheControlOnce = true
+    let failOpenAiPromptCacheKeyOnce = true
+    globalThis.fetch = async (url, init) => {
+      const target = String(url)
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      calls.push({ url: target, body })
+
+      if (target.startsWith('https://api.openai.com/') && body.prompt_cache_key && failOpenAiPromptCacheKeyOnce) {
+        failOpenAiPromptCacheKeyOnce = false
+        return new Response(JSON.stringify({ error: { message: 'Unknown parameter: prompt_cache_key' } }), { status: 400 })
+      }
+      if (target.startsWith('https://openrouter.ai/') && failOpenRouterCacheControlOnce) {
+        const hasCacheControl = Array.isArray(body.messages) && body.messages.some((m) =>
+          Array.isArray(m.content) && m.content.some((p) => p.cache_control)
+        )
+        if (hasCacheControl) {
+          failOpenRouterCacheControlOnce = false
+          return new Response(JSON.stringify({ error: { message: 'cache_control is not supported on this route' } }), { status: 400 })
+        }
+      }
+
+      const encoder = new TextEncoder()
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"收到。"}}]}\n\n'))
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+          controller.close()
+        }
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+
+    const noopEmit = () => {}
+
+    // PDF batch 1 (4/10 pages indexed)
+    const pdfSess = db.createChatSession('pdf-doc', 'PDF Test')
+    await tutor.start({
+      requestId: 'pdf-1', sessionId: pdfSess.id, question: '第1页讲什么？', includeFullText: false
+    }, noopEmit)
+    assert.equal(db.getTutorReplay(pdfSess.id)?.generation, 1)
+
+    // PDF batch 2 (8/10 pages indexed, still retrieval mode) -> replayKey stays stable, generation remains 1
+    db.appendPdfIndexBatch('pdf-doc', 5, Array.from({ length: 4 }, (_, idx) =>
+      `第 ${idx + 5} 页内容：矩阵相似对角化与正交矩阵。`
+    ), 10)
+    await tutor.start({
+      requestId: 'pdf-2', sessionId: pdfSess.id, question: '继续总结第1页？', includeFullText: false
+    }, noopEmit)
+    assert.equal(db.getTutorReplay(pdfSess.id)?.generation, 1, 'incremental PDF batching in retrieval mode preserves TutorReplay generation')
+
+    // Check OpenAI sent prompt_cache_key first, got 400, fell back cleanly without prompt_cache_key on retry and subsequent call
+    assert.ok(calls[0].body.prompt_cache_key, 'first OpenAI request includes prompt_cache_key')
+    assert.equal(calls[1].body.prompt_cache_key, undefined, '400 retry strips unsupported prompt_cache_key')
+    assert.equal(calls[2].body.prompt_cache_key, undefined, 'subsequent OpenAI call skips cached unsupported prompt_cache_key')
+
+    // Full-text doc: Turn 1 (text) -> outlineMd mutates -> Turn 2 (dedicated vision image) -> Turn 3 (text follow-up)
+    const fullSess = db.createChatSession('full-doc', 'Full + Vision')
+    await tutor.start({
+      requestId: 'full-1', sessionId: fullSess.id, question: '概括全文要点。', includeFullText: true
+    }, noopEmit)
+    const genAfterT1 = db.getTutorReplay(fullSess.id)?.generation
+    assert.equal(genAfterT1, 1)
+    const t1Call = calls[calls.length - 1]
+    assert.ok(JSON.stringify(t1Call.body.messages).includes('教学正文内容'), 'Turn 1 includes full text on main model')
+
+    // Mutate outlineMd while in full mode (must not bust full-mode replayKey)
+    db.updateOutline('full-doc', '# Updated Outline')
+
+    const callCountBeforeVision = calls.length
+    await tutor.start({
+      requestId: 'full-2-vision', sessionId: fullSess.id, question: '图里公式是什么意思？',
+      imagePath: imgPath, includeFullText: true
+    }, noopEmit)
+
+    const visionCalls = calls.slice(callCountBeforeVision)
+    assert.equal(visionCalls.length, 2, 'OpenRouter Claude received cache_control first, then retried after 400 fallback')
+    assert.ok(visionCalls[0].url.startsWith('https://openrouter.ai/api/v1/'), 'dedicated vision turn calls configured OpenRouter endpoint')
+    assert.ok(
+      visionCalls[0].body.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.cache_control?.type === 'ephemeral')),
+      'OpenRouter Claude sends cache_control: ephemeral'
+    )
+    assert.ok(
+      visionCalls[1].body.messages.every((m) => !Array.isArray(m.content) || m.content.every((p) => !p.cache_control)),
+      'fallback strips cache_control blocks cleanly'
+    )
+    assert.ok(typeof visionCalls[1].body.messages[0].content === 'string', 'fallback keeps system message as plain string')
+    assert.ok(visionCalls[1].body.messages[0].content.length < 1500, 'dedicated vision turn sends slim prompt without full-document dump')
+    assert.ok(!JSON.stringify(visionCalls[1].body.messages).includes(longFiller), 'dedicated vision call does not resend full body filler')
+    assert.equal(db.getTutorReplay(fullSess.id)?.generation, genAfterT1, 'dedicated vision turn reuses main-model TutorReplay')
+
+    // Turn 3 text back on main model keeps exact Turn 1 message prefix
+    await tutor.start({
+      requestId: 'full-3-text', sessionId: fullSess.id, question: '基于上一条继续扩展', includeFullText: true
+    }, noopEmit)
+    const t3Call = calls[calls.length - 1]
+    assert.equal(db.getTutorReplay(fullSess.id)?.generation, genAfterT1, 'Turn 3 reuses main TutorReplay even after outline update and dedicated vision turn')
+    assert.deepEqual(
+      t3Call.body.messages.slice(0, t1Call.body.messages.length),
+      t1Call.body.messages,
+      'Turn 3 keeps byte-identical Turn 1 prefix on main model'
+    )
+    assert.ok(
+      t3Call.body.messages.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('图里公式是什么意思？')),
+      'Turn 3 retains the Turn 2 question context cleanly without base64'
+    )
+    assert.ok(!JSON.stringify(t3Call.body.messages).includes('data:image/'), 'Turn 3 never sends base64 image data to text model')
+
+    db.close()
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('P1 cache optimizations: popover stable system prefix, LRU translation cache, and Android tutor replay wiring', async () => {
+  const server = await createSettingsTestServer()
+  let buildPopoverFollowupMessages
+  let buildTranslationCacheKey
+  let getCachedTranslation
+  let setCachedTranslation
+  let clearTranslationCache
+  try {
+    ;({ buildPopoverFollowupMessages } = await server.ssrLoadModule('/src/renderer/src/engine/prompts.ts'))
+    ;({
+      buildTranslationCacheKey,
+      getCachedTranslation,
+      setCachedTranslation,
+      clearTranslationCache
+    } = await server.ssrLoadModule('/src/renderer/src/engine/translationCache.ts'))
+  } finally {
+    await server.close()
+  }
+
+  // 1) Popover follow-up keeps system message byte-identical while moving retrievedChunks to user message
+  const msgSetA = buildPopoverFollowupMessages({
+    docTitle: 'Attention Is All You Need',
+    quote: 'Scaled Dot-Product Attention',
+    turns: [{ role: 'user', content: '解释这一段' }, { role: 'assistant', content: '这是缩放点积注意力。' }],
+    question: '为什么除以 sqrt(d_k)?',
+    retrievedChunks: [{ index: 1, content: 'chunk-A', pageNumber: 3 }]
+  })
+  const msgSetB = buildPopoverFollowupMessages({
+    docTitle: 'Attention Is All You Need',
+    quote: 'Scaled Dot-Product Attention',
+    turns: [
+      { role: 'user', content: '解释这一段' },
+      { role: 'assistant', content: '这是缩放点积注意力。' },
+      { role: 'user', content: '为什么除以 sqrt(d_k)?' },
+      { role: 'assistant', content: '防止内积方差过大导致 softmax 梯度消失。' }
+    ],
+    question: 'Multi-Head 呢？',
+    retrievedChunks: [{ index: 2, content: 'chunk-B', pageNumber: 4 }]
+  })
+  assert.equal(msgSetA[0].role, 'system')
+  assert.equal(msgSetA[0].content, msgSetB[0].content, 'popover follow-up keeps system prompt byte-identical across turns')
+  assert.ok(!msgSetA[0].content.includes('chunk-A'), 'system prompt excludes per-turn retrieved chunks')
+  assert.ok(msgSetA[msgSetA.length - 1].content.includes('chunk-A'), 'final user message carries turn-specific chunks')
+  assert.ok(msgSetB[msgSetB.length - 1].content.includes('chunk-B'), 'second turn final user message carries updated chunks')
+
+  // 2) LRU translation cache hit, normalization, and 200-entry bound
+  const originalLocalStorage = globalThis.localStorage
+  const backing = new Map()
+  globalThis.localStorage = {
+    getItem: (k) => backing.get(k) ?? null,
+    setItem: (k, v) => { backing.set(k, String(v)) },
+    removeItem: (k) => { backing.delete(k) }
+  }
+  try {
+    clearTranslationCache()
+    const key1 = buildTranslationCacheKey({ docId: 'd1', quote: 'Hello   world', surrounding: 'Context A', customPrompt: '' })
+    const key1Same = buildTranslationCacheKey({ docId: 'd1', quote: 'Hello world', surrounding: 'Context   A', customPrompt: '' })
+    const keyOtherPrompt = buildTranslationCacheKey({ docId: 'd1', quote: 'Hello world', surrounding: 'Context A', customPrompt: '直译' })
+    assert.equal(key1, key1Same, 'translation cache key normalizes whitespace')
+    assert.notEqual(key1, keyOtherPrompt, 'translation cache key varies with customPrompt')
+    assert.equal(getCachedTranslation(key1), null)
+    setCachedTranslation(key1, '你好，世界')
+    assert.equal(getCachedTranslation(key1), '你好，世界')
+
+    // Fill 205 entries -> key1 should be retained if touched, oldest untouched evicted at 200 cap
+    for (let i = 0; i < 205; i += 1) {
+      const k = buildTranslationCacheKey({ docId: 'd1', quote: `Sentence ${i}` })
+      setCachedTranslation(k, `译文 ${i}`)
+      if (i === 190) getCachedTranslation(key1) // refresh key1 recency
+    }
+    assert.equal(getCachedTranslation(key1), '你好，世界', 'LRU touch keeps hot entry alive')
+    assert.equal(getCachedTranslation(buildTranslationCacheKey({ docId: 'd1', quote: 'Sentence 0' })), null, 'oldest entry evicted past 200 items')
+    assert.equal(getCachedTranslation(buildTranslationCacheKey({ docId: 'd1', quote: 'Sentence 204' })), '译文 204')
+  } finally {
+    clearTranslationCache()
+    if (originalLocalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalLocalStorage
+  }
+
+  // 3) Popover UI & Android native DB/LLM wiring checks
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const desktopPopover = read('src/renderer/src/components/SelectionPopover.tsx')
+  assert.ok(desktopPopover.includes('getCachedTranslation(cacheKey)') && desktopPopover.includes('setCachedTranslation('))
+  assert.ok(desktopPopover.includes('alreadyDescribedImage'), 'desktop popover skips resending image after first answer')
+
+  const mobileBar = read('src/mobile/components/MobileSelectionBar.tsx')
+  assert.ok(mobileBar.includes('getCachedTranslation(cacheKey)') && mobileBar.includes('setCachedTranslation('))
+  assert.ok(mobileBar.includes('alreadyDescribedImage'), 'mobile selection bar skips resending image after first answer')
+
+  const dbKt = read('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt')
+  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 3)') && dbKt.includes('tutor_replays'))
+  assert.ok(dbKt.includes('fun getTutorReplay(') && dbKt.includes('fun saveTutorReplay(') && dbKt.includes('fun deleteTutorReplay('))
+
+  const llmKt = read('android/app/src/main/java/com/moonbeam/reader/LlmClient.kt')
+  assert.ok(llmKt.includes('db.getTutorReplay(sessionId)') && llmKt.includes('db.saveTutorReplay('))
+  assert.ok(llmKt.includes('cache_control') && llmKt.includes('prompt_cache_key'))
+  assert.ok(llmKt.includes('unsupportedPromptCacheKeyUrls') && llmKt.includes('unsupportedCacheControlKeys'))
+  assert.ok(llmKt.includes('if (useDedicatedVision && visionCfg != null)'), 'Android Tutor routes vision turns with slim prompt')
+})

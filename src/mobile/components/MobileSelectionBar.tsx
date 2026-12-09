@@ -28,6 +28,11 @@ import {
   buildVisionFormulaMessages,
   buildVisionTranslateMessages
 } from '../../renderer/src/engine/prompts'
+import {
+  buildTranslationCacheKey,
+  getCachedTranslation,
+  setCachedTranslation
+} from '../../renderer/src/engine/translationCache'
 import { resolveMobileAssetUrl } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import type { MobileTextSelection } from './MobileFlowReader'
@@ -140,8 +145,10 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
 
   const reqRef = useRef<string | null>(null)
   const aiTextRef = useRef('')
+  const pendingTranslateKeyRef = useRef<{ requestId: string; cacheKey: string } | null>(null)
 
   useEffect(() => {
+    pendingTranslateKeyRef.current = null
     if (reqRef.current) {
       void window.api.abortLlmStream(reqRef.current)
       reqRef.current = null
@@ -171,13 +178,21 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
         setAiText(aiTextRef.current)
       } else if (ev.type === 'done') {
         const finalText = ev.fullText || aiTextRef.current
+        const translatePending = pendingTranslateKeyRef.current
+        pendingTranslateKeyRef.current = null
         reqRef.current = null
         setStreaming(false)
         setStatusText('')
-        if (finalText.trim()) setTurns((prev) => [...prev, { role: 'assistant', content: finalText }])
+        if (finalText.trim()) {
+          if (translatePending && translatePending.requestId === ev.requestId) {
+            setCachedTranslation(translatePending.cacheKey, finalText)
+          }
+          setTurns((prev) => [...prev, { role: 'assistant', content: finalText }])
+        }
         aiTextRef.current = ''
         setAiText('')
       } else if (ev.type === 'error') {
+        pendingTranslateKeyRef.current = null
         reqRef.current = null
         setStreaming(false)
         setStatusText('')
@@ -226,6 +241,34 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     aiTextRef.current = ''
     setAiError(null)
     setTurns([])
+    if (!isCapture && kind === 'translate') {
+      const cacheKey = buildTranslationCacheKey({
+        docId,
+        quote: selection.quote,
+        surrounding: selection.surroundingTranslate,
+        customPrompt: customPrompts.translate
+      })
+      const cached = getCachedTranslation(cacheKey)
+      if (cached) {
+        pendingTranslateKeyRef.current = null
+        reqRef.current = null
+        setStreaming(false)
+        setTurns([{ role: 'assistant', content: cached }])
+        return
+      }
+      const reqId = `msel-${crypto.randomUUID()}`
+      pendingTranslateKeyRef.current = { requestId: reqId, cacheKey }
+      reqRef.current = reqId
+      setStreaming(true)
+      void window.api.startLlmStream({
+        requestId: reqId,
+        messages: buildTranslateMessages(selection.quote, selection.surroundingTranslate, customPrompts),
+        useFastModel: true,
+        imagePath: null
+      })
+      return
+    }
+    pendingTranslateKeyRef.current = null
     const reqId = `msel-${crypto.randomUUID()}`
     reqRef.current = reqId
     setStreaming(true)
@@ -233,19 +276,17 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
       ? kind === 'translate'
         ? buildVisionTranslateMessages(docTitle, customPrompts)
         : buildVisionFormulaMessages(docTitle, outlineMd, undefined, customPrompts)
-      : kind === 'translate'
-        ? buildTranslateMessages(selection.quote, selection.surroundingTranslate, customPrompts)
-        : buildExplainMessages(
-            docTitle,
-            outlineMd,
-            selection.quote,
-            selection.surroundingExplain,
-            customPrompts
-          )
+      : buildExplainMessages(
+          docTitle,
+          outlineMd,
+          selection.quote,
+          selection.surroundingExplain,
+          customPrompts
+        )
     void window.api.startLlmStream({
       requestId: reqId,
       messages,
-      useFastModel: !isCapture && kind === 'translate',
+      useFastModel: false,
       imagePath: isCapture ? selection.imagePath : null
     })
   }
@@ -253,6 +294,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
   const sendFollowup = async (): Promise<void> => {
     const q = followup.trim()
     if (!q || streaming) return
+    const alreadyDescribedImage = turns.some((t) => t.role === 'assistant' && t.content.trim().length > 0)
     setFollowup('')
     const nextTurns = [...turns, { role: 'user' as const, content: q }]
     setTurns(nextTurns)
@@ -281,7 +323,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
       requestId: reqId,
       messages,
       useFastModel: false,
-      imagePath: isCapture ? selection.imagePath : null
+      imagePath: isCapture && !alreadyDescribedImage ? selection.imagePath : null
     })
   }
 

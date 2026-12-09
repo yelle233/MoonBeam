@@ -16,7 +16,7 @@ import java.util.UUID
 class LibraryDatabase(
     context: Context,
     private val rootDir: File
-) : SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 2) {
+) : SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 3) {
 
     val filesDir: File = File(rootDir, "files").apply { mkdirs() }
     val capturesDir: File = File(rootDir, "captures").apply { mkdirs() }
@@ -134,6 +134,14 @@ class LibraryDatabase(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)")
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS tutor_replays (
+              session_id TEXT PRIMARY KEY REFERENCES chat_sessions(id) ON DELETE CASCADE,
+              payload TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS pdf_index_progress (
               doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
               next_page INTEGER NOT NULL DEFAULT 1,
@@ -220,6 +228,16 @@ class LibraryDatabase(
                 val upd = ContentValues().apply { put("session_id", sessionId) }
                 db.update("chat_messages", upd, "session_id IS NULL AND doc_id = ?", arrayOf(docId))
             }
+        }
+        if (oldVersion < 3) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS tutor_replays (
+                  session_id TEXT PRIMARY KEY REFERENCES chat_sessions(id) ON DELETE CASCADE,
+                  payload TEXT NOT NULL
+                )
+                """.trimIndent()
+            )
         }
     }
 
@@ -914,6 +932,29 @@ class LibraryDatabase(
             input.optJSONArray("evidence"),
             input.optJSONObject("usage")
         )
+    }
+
+    fun getTutorReplay(sessionId: String): JSONObject? {
+        readableDatabase.rawQuery(
+            "SELECT payload FROM tutor_replays WHERE session_id = ?",
+            arrayOf(sessionId)
+        ).use { c ->
+            if (!c.moveToFirst() || c.isNull(0)) return null
+            val raw = c.getString(0) ?: return null
+            return try { JSONObject(raw) } catch (_: Exception) { null }
+        }
+    }
+
+    fun saveTutorReplay(sessionId: String, payload: JSONObject) {
+        val cv = ContentValues().apply {
+            put("session_id", sessionId)
+            put("payload", payload.toString())
+        }
+        writableDatabase.insertWithOnConflict("tutor_replays", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun deleteTutorReplay(sessionId: String) {
+        writableDatabase.delete("tutor_replays", "session_id = ?", arrayOf(sessionId))
     }
 
     fun getPdfIndexNextPage(docId: String): Int {

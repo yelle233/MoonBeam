@@ -223,6 +223,17 @@ export function buildPopoverFollowupMessages(params: {
     systemParts.push('\n【附带截图】用户已框选局部截图，请结合图像回答。')
   }
 
+  // Keep messages[0] byte-identical across follow-up turns so prefix cache stays hot;
+  // attach per-turn retrieved chunks onto the final user message instead of system.
+  const messages: LlmChatMessagePayload[] = [
+    { role: 'system', content: systemParts.join('\n') }
+  ]
+
+  for (const t of turns.slice(-20)) {
+    messages.push({ role: t.role, content: t.content })
+  }
+
+  let finalUserContent = userQuestion
   if (retrievedChunks.length > 0) {
     const chunkBlock = retrievedChunks
       .map((c, idx) => {
@@ -232,17 +243,9 @@ export function buildPopoverFollowupMessages(params: {
         return `[参考片段 ${idx + 1} · ${loc}]\n${c.content.slice(0, 600)}`
       })
       .join('\n\n')
-    systemParts.push(`\n【相关原文片段】\n${chunkBlock}`)
+    finalUserContent = `【相关原文片段】\n${chunkBlock}\n\n问题：${userQuestion}`
   }
 
-  const messages: LlmChatMessagePayload[] = [
-    { role: 'system', content: systemParts.join('\n') }
-  ]
-
-  for (const t of turns.slice(-8)) {
-    messages.push({ role: t.role, content: t.content })
-  }
-
-  messages.push({ role: 'user', content: userQuestion })
+  messages.push({ role: 'user', content: finalUserContent })
   return messages
 }
