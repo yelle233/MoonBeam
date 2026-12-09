@@ -36,7 +36,8 @@ import type {
   NoteMarkStyle,
   PaperBgPreset,
   SearchProvider,
-  UpdateCheckResult
+  UpdateCheckResult,
+  UpdateDownloadState
 } from '../../shared/types'
 import type { LoadedPluginSnapshot } from '../../renderer/src/engine/pluginRuntime'
 import type { MobileFontItem } from '../nativeBridge'
@@ -153,6 +154,14 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   const [pluginsOpen, setPluginsOpen] = useState(false)
   const [updateChecking, setUpdateChecking] = useState(false)
   const [updateResult, setUpdateResultState] = useState<UpdateCheckResult | null>(initialUpdateResult)
+  const [updateDownloadState, setUpdateDownloadState] = useState<UpdateDownloadState>({
+    phase: 'idle',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    bytesPerSecond: 0,
+    percent: 0
+  })
+  const [installFeedback, setInstallFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const setUpdateResult = (res: UpdateCheckResult | null): void => {
     setUpdateResultState(res)
     onUpdateResultChange?.(res)
@@ -162,6 +171,24 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
     if (initialUpdateResult) setUpdateResultState(initialUpdateResult)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialUpdateResult])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.api?.getUpdateDownloadState) return
+    let cancelled = false
+    void window.api
+      .getUpdateDownloadState()
+      .then((st) => {
+        if (!cancelled && st) setUpdateDownloadState(st)
+      })
+      .catch(() => undefined)
+    const unsub = window.api.onUpdateStateChanged?.((st) => {
+      if (!cancelled) setUpdateDownloadState(st)
+    })
+    return () => {
+      cancelled = true
+      unsub?.()
+    }
+  }, [])
   const [contributors, setContributors] = useState<ContributorInfo[]>([])
   const [registryUrlDraft, setRegistryUrlDraft] = useState(settings.pluginRegistryUrl ?? '')
 
@@ -1189,36 +1216,134 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                     <MarkdownView content={updateResult.releaseNotes} />
                   </div>
                 )}
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="m-btn m-btn-primary m-btn-sm"
-                    onClick={() =>
-                      void window.api.openExternal(
-                        updateResult.asset?.url ??
-                          updateResult.htmlUrl ??
-                          'https://github.com/yelle233/MoonBeam/releases'
-                      )
+                {(() => {
+                  const targetAsset = updateResult.installAsset ?? updateResult.asset ?? null
+                  const dl = updateDownloadState
+                  const isSameVersion = !dl.version || !updateResult.latestVersion || dl.version === updateResult.latestVersion
+                  const phase = isSameVersion ? dl.phase : 'idle'
+                  const fmtSize = (n: number): string =>
+                    n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+
+                  const startDownload = async (): Promise<void> => {
+                    if (!targetAsset) return
+                    setInstallFeedback(null)
+                    const res = await window.api.downloadUpdate(targetAsset, updateResult.latestVersion)
+                    setUpdateDownloadState(res)
+                  }
+
+                  const runInstall = async (): Promise<void> => {
+                    setInstallFeedback(null)
+                    const res = await window.api.installDownloadedUpdate()
+                    if (res.message) {
+                      setInstallFeedback({ ok: res.ok, text: res.message })
+                      onNotice(res.message)
                     }
-                  >
-                    <Download size={13} />
-                    {updateResult.asset ? '下载 APK' : '前往发布页'}
-                  </button>
-                  {updateResult.latestVersion && settings.ignoredUpdateVersion !== updateResult.latestVersion && (
-                    <button
-                      type="button"
-                      className="m-btn m-btn-secondary m-btn-sm"
-                      onClick={() => void onSave({ ignoredUpdateVersion: updateResult.latestVersion })}
-                    >
-                      忽略此版本
-                    </button>
-                  )}
-                  {settings.ignoredUpdateVersion === updateResult.latestVersion && (
-                    <span className="m-fs-12" style={{ color: 'var(--text-muted)', alignSelf: 'center' }}>
-                      已忽略此版本
-                    </span>
-                  )}
-                </div>
+                  }
+
+                  return (
+                    <>
+                      {(phase === 'downloading' || phase === 'verifying' || phase === 'installing') && (
+                        <div className="m-update-progress-box">
+                          <div className="m-update-progress-meta">
+                            <span>
+                              {phase === 'downloading'
+                                ? '正在下载 APK…'
+                                : phase === 'verifying'
+                                  ? '正在校验 APK 完整性…'
+                                  : '正在唤起系统安装器…'}
+                            </span>
+                            {phase === 'downloading' && (
+                              <span>
+                                {fmtSize(dl.downloadedBytes)}
+                                {dl.totalBytes > 0 ? ` / ${fmtSize(dl.totalBytes)}` : ''}
+                                {dl.totalBytes > 0 ? ` (${dl.percent}%)` : ''}
+                              </span>
+                            )}
+                          </div>
+                          <div className="m-update-progress-track">
+                            <div
+                              className="m-update-progress-fill"
+                              style={{ width: phase === 'downloading' ? `${Math.max(4, dl.percent)}%` : '100%' }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                      {phase === 'error' && dl.error && (
+                        <div className="m-fs-12-5" style={{ color: 'var(--danger)', marginBottom: 8 }}>
+                          {dl.error}
+                        </div>
+                      )}
+                      {installFeedback && (
+                        <div
+                          className="m-fs-12-5"
+                          style={{ color: installFeedback.ok ? 'var(--accent)' : 'var(--text-secondary)', marginBottom: 8 }}
+                        >
+                          {installFeedback.text}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        {targetAsset && (phase === 'idle' || phase === 'error') && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-primary m-btn-sm"
+                            onClick={() => void startDownload()}
+                          >
+                            <Download size={13} />
+                            {phase === 'error' ? '重试下载 APK' : '应用内下载更新'}
+                          </button>
+                        )}
+                        {phase === 'downloading' && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-secondary m-btn-sm"
+                            onClick={() => void window.api.cancelUpdateDownload()}
+                          >
+                            取消下载
+                          </button>
+                        )}
+                        {phase === 'ready' && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-primary m-btn-sm"
+                            onClick={() => void runInstall()}
+                          >
+                            <Download size={13} />
+                            立即安装更新
+                          </button>
+                        )}
+                        {(!targetAsset || phase === 'error' || phase === 'ready') && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-secondary m-btn-sm"
+                            onClick={() =>
+                              void window.api.openExternal(
+                                updateResult.asset?.url ??
+                                  updateResult.htmlUrl ??
+                                  'https://github.com/yelle233/MoonBeam/releases'
+                              )
+                            }
+                          >
+                            {targetAsset ? '浏览器手动下载' : '前往发布页'}
+                          </button>
+                        )}
+                        {updateResult.latestVersion && settings.ignoredUpdateVersion !== updateResult.latestVersion && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-secondary m-btn-sm"
+                            onClick={() => void onSave({ ignoredUpdateVersion: updateResult.latestVersion })}
+                          >
+                            忽略此版本
+                          </button>
+                        )}
+                        {settings.ignoredUpdateVersion === updateResult.latestVersion && (
+                          <span className="m-fs-12" style={{ color: 'var(--text-muted)', alignSelf: 'center' }}>
+                            已忽略此版本
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  )
+                })()}
               </>
             ) : updateResult.status === 'up-to-date' ? (
               <div className="m-fs-13" style={{ color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 6 }}>

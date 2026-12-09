@@ -9,7 +9,9 @@ import type {
   LlmStreamRequest,
   MarketplacePluginEntry,
   PageRegionRect,
+  ReleaseAssetInfo,
   TutorRequest,
+  UpdateDownloadState,
   UpdateNoteInput
 } from '../shared/types'
 
@@ -75,6 +77,20 @@ const api: BanduApi = {
   openDataDir: () => ipcRenderer.invoke('settings:open-data-dir'),
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
   checkForUpdates: (force?: boolean) => ipcRenderer.invoke('app:check-updates', force),
+  getUpdateDownloadState: () => ipcRenderer.invoke('app:get-update-state'),
+  downloadUpdate: (asset: ReleaseAssetInfo, version?: string) =>
+    ipcRenderer.invoke('app:download-update', asset, version),
+  cancelUpdateDownload: () => ipcRenderer.invoke('app:cancel-update-download'),
+  installDownloadedUpdate: () => ipcRenderer.invoke('app:install-update'),
+  onUpdateStateChanged: (callback: (state: UpdateDownloadState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: UpdateDownloadState): void => {
+      callback(state)
+    }
+    ipcRenderer.on('app:update-state', handler)
+    return () => {
+      ipcRenderer.removeListener('app:update-state', handler)
+    }
+  },
   getContributors: () => ipcRenderer.invoke('app:get-contributors'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),

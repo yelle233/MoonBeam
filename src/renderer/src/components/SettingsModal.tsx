@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Cpu,
+  Download,
   ExternalLink,
   Eye,
   FolderOpen,
@@ -45,7 +46,8 @@ import type {
   PluginUpdateCheckItem,
   SearchProvider,
   TestConnectionResult,
-  UpdateCheckResult
+  UpdateCheckResult,
+  UpdateDownloadState
 } from '../../../shared/types'
 import type { RegisteredPluginPanel } from '../engine/pluginRuntime'
 import { AppearanceControls } from './AppearanceControls'
@@ -265,6 +267,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(settings.autoCheckUpdates ?? true)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult)
+  const [updateDownloadState, setUpdateDownloadState] = useState<UpdateDownloadState>({
+    phase: 'idle',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    bytesPerSecond: 0,
+    percent: 0
+  })
+  const [installFeedback, setInstallFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginRecord[]>([])
   const [pluginEnabledDraft, setPluginEnabledDraft] = useState<Record<string, boolean>>({})
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null)
@@ -375,6 +385,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       cancelled = true
     }
   }, [open, tab])
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined' || !window.api?.getUpdateDownloadState) return
+    let cancelled = false
+    void window.api
+      .getUpdateDownloadState()
+      .then((st) => {
+        if (!cancelled && st) setUpdateDownloadState(st)
+      })
+      .catch(() => undefined)
+    const unsub = window.api.onUpdateStateChanged?.((st) => {
+      if (!cancelled) setUpdateDownloadState(st)
+    })
+    return () => {
+      cancelled = true
+      unsub?.()
+    }
+  }, [open])
 
   if (!open) return null
 
@@ -1863,39 +1891,150 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <MarkdownView content={updateResult.releaseNotes} />
                       </div>
                     )}
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                      {updateResult.asset && (
-                        <button
-                          type="button"
-                          className="btn-primary btn-sm"
-                          onClick={() => void window.api.openExternal(updateResult.asset!.url)}
-                        >
-                          <ExternalLink size={12} />
-                          <span>下载本机安装包 ({updateResult.asset.name})</span>
-                        </button>
-                      )}
-                      {updateResult.htmlUrl && (
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={() => void window.api.openExternal(updateResult.htmlUrl!)}
-                        >
-                          <ExternalLink size={12} />
-                          <span>查看 Release 详情</span>
-                        </button>
-                      )}
-                      {updateResult.latestVersion && (
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={() =>
-                            void onSave({ ignoredUpdateVersion: updateResult.latestVersion })
-                          }
-                        >
-                          忽略此版本
-                        </button>
-                      )}
-                    </div>
+                    {(() => {
+                      const targetAsset = updateResult.installAsset ?? updateResult.asset ?? null
+                      const dl = updateDownloadState
+                      const isSameVersion = !dl.version || !updateResult.latestVersion || dl.version === updateResult.latestVersion
+                      const phase = isSameVersion ? dl.phase : 'idle'
+                      const fmtSize = (n: number): string =>
+                        n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+                      const isUnixElev = window.api?.platform === 'linux' || window.api?.platform === 'darwin'
+
+                      const startDownload = async (): Promise<void> => {
+                        if (!targetAsset) return
+                        setInstallFeedback(null)
+                        const res = await window.api.downloadUpdate(targetAsset, updateResult.latestVersion)
+                        setUpdateDownloadState(res)
+                      }
+
+                      const runInstall = async (): Promise<void> => {
+                        setInstallFeedback(null)
+                        const res = await window.api.installDownloadedUpdate()
+                        if (res.message) {
+                          setInstallFeedback({ ok: res.ok, text: res.message })
+                        }
+                      }
+
+                      return (
+                        <>
+                          {(phase === 'downloading' || phase === 'verifying' || phase === 'installing') && (
+                            <div className="update-progress-box">
+                              <div className="update-progress-meta">
+                                <span>
+                                  {phase === 'downloading'
+                                    ? `正在下载 ${dl.assetName ?? ''}…`
+                                    : phase === 'verifying'
+                                      ? '正在校验安装包 SHA-256 完整性…'
+                                      : isUnixElev
+                                        ? '正在等待系统密码授权并安装更新，完成后自动重启…'
+                                        : '正在启动安装程序并自动重启…'}
+                                </span>
+                                {phase === 'downloading' && (
+                                  <span>
+                                    {fmtSize(dl.downloadedBytes)}
+                                    {dl.totalBytes > 0 ? ` / ${fmtSize(dl.totalBytes)}` : ''}
+                                    {dl.bytesPerSecond > 0 ? ` · ${fmtSize(dl.bytesPerSecond)}/s` : ''}
+                                    {dl.totalBytes > 0 ? ` (${dl.percent}%)` : ''}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="update-progress-track">
+                                <div
+                                  className={`update-progress-fill${phase !== 'downloading' ? ' is-indeterminate' : ''}`}
+                                  style={{ width: phase === 'downloading' ? `${Math.max(4, dl.percent)}%` : '100%' }}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {phase === 'ready' && isUnixElev && (
+                            <div className="update-install-hint">
+                              安装包已就绪并校验通过；点击安装时将唤起系统原生密码框获取安装权限，完成后自动重启。
+                            </div>
+                          )}
+
+                          {phase === 'error' && dl.error && (
+                            <div className="settings-inline-feedback" style={{ color: 'var(--danger)' }}>
+                              <XCircle size={14} />
+                              <span>{dl.error}</span>
+                            </div>
+                          )}
+
+                          {installFeedback && (
+                            <div
+                              className="settings-inline-feedback"
+                              style={{ color: installFeedback.ok ? 'var(--accent)' : 'var(--text-secondary)' }}
+                            >
+                              {installFeedback.ok ? <CheckCircle2 size={14} /> : <ArrowUpCircle size={14} />}
+                              <span>{installFeedback.text}</span>
+                            </div>
+                          )}
+
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                            {targetAsset && (phase === 'idle' || phase === 'error') && (
+                              <button
+                                type="button"
+                                className="btn-primary btn-sm"
+                                onClick={() => void startDownload()}
+                              >
+                                <Download size={12} />
+                                <span>{phase === 'error' ? '重试下载更新' : `下载更新 (${targetAsset.name})`}</span>
+                              </button>
+                            )}
+                            {phase === 'downloading' && (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={() => void window.api.cancelUpdateDownload()}
+                              >
+                                取消下载
+                              </button>
+                            )}
+                            {phase === 'ready' && (
+                              <button
+                                type="button"
+                                className="btn-primary btn-sm"
+                                onClick={() => void runInstall()}
+                              >
+                                <ArrowUpCircle size={13} />
+                                <span>立即安装并重启</span>
+                              </button>
+                            )}
+                            {updateResult.asset && (phase === 'error' || phase === 'ready') && (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={() => void window.api.openExternal(updateResult.asset!.url)}
+                              >
+                                <ExternalLink size={12} />
+                                <span>浏览器手动下载</span>
+                              </button>
+                            )}
+                            {updateResult.htmlUrl && (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={() => void window.api.openExternal(updateResult.htmlUrl!)}
+                              >
+                                <ExternalLink size={12} />
+                                <span>查看 Release 详情</span>
+                              </button>
+                            )}
+                            {updateResult.latestVersion && phase !== 'installing' && (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={() =>
+                                  void onSave({ ignoredUpdateVersion: updateResult.latestVersion })
+                                }
+                              >
+                                忽略此版本
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )
+                    })()}
                   </div>
                 ) : (
                   <div className="settings-inline-feedback" style={{ color: 'var(--danger)' }}>
