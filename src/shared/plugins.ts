@@ -7,6 +7,10 @@ export type PluginPermission =
   | 'notes:export'
   | 'network:fetch'
   | 'ai:chat'
+  | 'ai:vision'
+  | 'library:read'
+  | 'notes:write'
+  | 'reader:control'
 
 export const PLUGIN_PERMISSION_META: Record<
   PluginPermission,
@@ -38,11 +42,27 @@ export const PLUGIN_PERMISSION_META: Record<
   },
   'network:fetch': {
     label: '网络请求代理',
-    description: '经由宿主免 CORS 代理请求外部公开接口'
+    description: '经由宿主免 CORS 代理请求外部接口或本地服务（支持自定义超时与二进制回传）'
   },
   'ai:chat': {
     label: 'AI 伴读能力调用（不含明文密钥）',
-    description: '通过宿主安全网关发起问答补全，无法读取 API Key'
+    description: '通过宿主安全网关发起同步或流式问答补全，无法读取 API Key'
+  },
+  'ai:vision': {
+    label: 'AI 视觉识图调用（不含明文密钥）',
+    description: '允许在 AI 请求中附带截图或图片，走宿主视觉模型路由，无法读取 API Key'
+  },
+  'library:read': {
+    label: '书库与全文只读访问',
+    description: '读取书架文档列表、文档正文内容、检索索引片段与笔记列表'
+  },
+  'notes:write': {
+    label: '笔记创建与编辑',
+    description: '在文档中新建、修改或删除阅读笔记与批注高亮'
+  },
+  'reader:control': {
+    label: '阅读器导航与事件订阅',
+    description: '打开文档、跳转页码/笔记/文本位置，并监听打开文档、划词与笔记变更事件'
   }
 }
 

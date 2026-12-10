@@ -15,6 +15,8 @@ import type {
   LlmStreamRequest,
   MarketplacePluginEntry,
   PageRegionRect,
+  PluginAiRequestOptions,
+  PluginHttpFetchInit,
   ReleaseAssetInfo,
   TutorRequest,
   UpdateNoteInput
@@ -708,22 +710,32 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
   ipcMain.handle(
     'plugin:http-fetch',
-    (
-      _e,
-      pluginId: string,
-      url: string,
-      init?: { method?: string; headers?: Record<string, string>; body?: string }
-    ) => pluginManager.proxyFetch(pluginId, url, init)
+    (_e, pluginId: string, url: string, init?: PluginHttpFetchInit) =>
+      pluginManager.proxyFetch(pluginId, url, init)
   )
   ipcMain.handle(
     'plugin:ai-complete',
-    (
-      _e,
-      pluginId: string,
-      prompt: string,
-      options?: { systemPrompt?: string; useFastModel?: boolean }
-    ) => pluginManager.proxyAiComplete(pluginId, prompt, options)
+    (_e, pluginId: string, prompt: string, options?: PluginAiRequestOptions) =>
+      pluginManager.proxyAiComplete(pluginId, prompt, options)
   )
+  ipcMain.handle(
+    'plugin:ai-stream-start',
+    (
+      event,
+      pluginId: string,
+      requestId: string,
+      prompt: string,
+      options?: PluginAiRequestOptions
+    ) =>
+      pluginManager.proxyAiStreamStart(pluginId, requestId, prompt, options, (ev) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('plugin:ai-stream-event', ev)
+        }
+      })
+  )
+  ipcMain.handle('plugin:ai-stream-abort', (_e, requestId: string) => {
+    pluginManager.proxyAiStreamAbort(requestId)
+  })
 
   ipcMain.handle('llm:stream-start', (event, req: LlmStreamRequest) => {
     void llm.streamChat(req, (ev) => {
