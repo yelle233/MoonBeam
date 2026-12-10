@@ -19,7 +19,7 @@
   "author": "your-github-id",
   "minAppVersion": "1.0.5",
   "categories": ["functionality", "productivity"],
-  "platforms": ["windows", "macos", "linux"],
+  "platforms": ["windows", "macos", "linux", "android"],
   "cover": "cover.webp",
   "main": "main.js",
   "styles": "styles.css",
@@ -27,7 +27,7 @@
 }
 ```
 
-用途可多选。使用 `functionality`（功能拓展）、`appearance`（外观样式）、`entertainment`（休闲娱乐）或 `productivity`（效率提升）。平台填写已适配的 `windows`、`macos`、`linux`，以及预留的 `android`。Android 客户端仍在开发中。
+用途可多选。使用 `functionality`（功能拓展）、`appearance`（外观样式）、`entertainment`（休闲娱乐）或 `productivity`（效率提升）。平台填写已适配的 `windows`、`macos`、`linux` 与 `android`。
 
 `cover` 可省略。若填写，请在插件包中附上路径对应的 PNG、JPEG 或 WebP 图片，每张不超过 512 KiB。市场索引还可用 `coverUrl` 链接到 GitHub Raw 或 jsDelivr 的公开封面。推荐 16:9 构图，把主题放在中央，便于在卡片和详情中裁切。
 

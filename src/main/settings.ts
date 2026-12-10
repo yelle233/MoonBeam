@@ -275,7 +275,7 @@ export class SettingsStore {
           typeof raw.lastUpdateCheckAt === 'number' && Number.isFinite(raw.lastUpdateCheckAt)
             ? raw.lastUpdateCheckAt
             : 0,
-        pluginSafeMode: Boolean(raw.pluginSafeMode),
+        pluginSafeMode: false,
         pluginRegistryUrl:
           typeof raw.pluginRegistryUrl === 'string' &&
           raw.pluginRegistryUrl.trim() &&

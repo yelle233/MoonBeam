@@ -425,6 +425,38 @@ export interface ReleaseAssetInfo {
   name: string
   url: string
   size: number
+  sha256?: string
+}
+
+export type UpdateInstallPhase =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'error'
+
+export interface UpdateDownloadState {
+  phase: UpdateInstallPhase
+  version?: string
+  assetName?: string
+  assetUrl?: string
+  filePath?: string
+  downloadedBytes: number
+  totalBytes: number
+  bytesPerSecond: number
+  percent: number
+  error?: string
+  canRetry?: boolean
+  needsManualInstall?: boolean
+}
+
+export interface UpdateInstallResult {
+  ok: boolean
+  canceled?: boolean
+  needsPermissionSettings?: boolean
+  needsManualInstall?: boolean
+  message?: string
 }
 
 export interface UpdateCheckResult {
@@ -436,6 +468,7 @@ export interface UpdateCheckResult {
   publishedAt?: string
   htmlUrl?: string
   asset?: ReleaseAssetInfo | null
+  installAsset?: ReleaseAssetInfo | null
   checkedAt: number
   skippedByCooldown?: boolean
   error?: string
@@ -485,6 +518,7 @@ export interface LlmStreamRequest {
   usageRequested?: boolean
   webContextBytes?: number
   inputBudget?: number
+  promptCacheKey?: string
 }
 
 export type LlmStreamEvent =
@@ -591,6 +625,11 @@ export interface BanduApi {
   openDataDir: () => Promise<void>
   getAppVersion: () => Promise<string>
   checkForUpdates: (force?: boolean) => Promise<UpdateCheckResult>
+  getUpdateDownloadState: () => Promise<UpdateDownloadState>
+  downloadUpdate: (asset: ReleaseAssetInfo, version?: string) => Promise<UpdateDownloadState>
+  cancelUpdateDownload: () => Promise<void>
+  installDownloadedUpdate: () => Promise<UpdateInstallResult>
+  onUpdateStateChanged: (callback: (state: UpdateDownloadState) => void) => () => void
   getContributors: () => Promise<ContributorInfo[]>
   openExternal: (url: string) => Promise<void>
   toggleFullscreen: () => Promise<boolean>
@@ -619,7 +658,7 @@ export interface BanduApi {
 
   // LLM Streaming
   startLlmStream: (req: LlmStreamRequest) => Promise<void>
-  abortLlmStream: (requestId: string) => Promise<void>
+  abortLlmStream: (requestId: string) => Promise<ChatMessage | null>
   onLlmEvent: (callback: (ev: LlmStreamEvent) => void) => () => void
 
   // App Events

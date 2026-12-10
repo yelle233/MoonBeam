@@ -9,6 +9,11 @@ import {
   buildVisionFormulaMessages,
   buildVisionTranslateMessages
 } from '../engine/prompts'
+import {
+  buildTranslationCacheKey,
+  getCachedTranslation,
+  setCachedTranslation
+} from '../engine/translationCache'
 import type { RegisteredPopoverAction } from '../engine/pluginRuntime'
 import { MarkdownView } from './MarkdownView'
 
@@ -134,6 +139,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   const activeReqRef = useRef<string | null>(null)
   const streamingAccRef = useRef('')
   const activeEvidenceRef = useRef<DocumentEvidence[] | undefined>(undefined)
+  const pendingTranslateKeyRef = useRef<{ requestId: string; cacheKey: string } | null>(null)
 
   const [mode, setMode] = useState<PopoverMode>('idle')
   const [activePluginActionId, setActivePluginActionId] = useState<string | null>(null)
@@ -163,12 +169,14 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     setMarkStyle(defaultMarkStyle)
     setNoteInput('')
     setSavedNotice(false)
+    pendingTranslateKeyRef.current = null
 
     return () => {
       if (activeReqRef.current) {
         void window.api.abortLlmStream(activeReqRef.current)
         activeReqRef.current = null
       }
+      pendingTranslateKeyRef.current = null
     }
   }, [selection])
 
@@ -181,6 +189,8 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         setStreamingReply(streamingAccRef.current)
       } else if (ev.type === 'done') {
         const finalText = ev.fullText || streamingAccRef.current
+        const translatePending = pendingTranslateKeyRef.current
+        pendingTranslateKeyRef.current = null
         activeReqRef.current = null
         streamingAccRef.current = ''
         setIsStreaming(false)
@@ -188,9 +198,13 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         const evList = activeEvidenceRef.current
         activeEvidenceRef.current = undefined
         if (finalText.trim()) {
+          if (translatePending && translatePending.requestId === ev.requestId) {
+            setCachedTranslation(translatePending.cacheKey, finalText)
+          }
           setTurns((prev) => [...prev, { role: 'assistant', content: finalText, ...(evList?.length ? { evidence: evList } : {}) }])
         }
       } else if (ev.type === 'error') {
+        pendingTranslateKeyRef.current = null
         activeReqRef.current = null
         streamingAccRef.current = ''
         activeEvidenceRef.current = undefined
@@ -261,6 +275,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   }, [selection])
 
   const stopActiveStream = (): void => {
+    pendingTranslateKeyRef.current = null
     if (activeReqRef.current) {
       void window.api.abortLlmStream(activeReqRef.current)
       activeReqRef.current = null
@@ -302,6 +317,21 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
     )
 
     if (targetMode === 'translate') {
+      const cacheKey = buildTranslationCacheKey({
+        docId,
+        quote: selection.quote,
+        surrounding: selection.surroundingTranslate,
+        customPrompt: customPrompts.translate
+      })
+      const cached = getCachedTranslation(cacheKey)
+      if (cached) {
+        pendingTranslateKeyRef.current = null
+        activeReqRef.current = null
+        setIsStreaming(false)
+        setTurns([{ role: 'assistant', content: cached }])
+        return
+      }
+      pendingTranslateKeyRef.current = { requestId, cacheKey }
       await window.api.startLlmStream({
         requestId,
         useFastModel: true,
@@ -343,9 +373,16 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
 
   const handleSendFollowUp = async (): Promise<void> => {
     const question = followUpInput.trim()
-    if (!question || isStreaming) return
+    if (!question || isStreaming || activeReqRef.current) return
+
+    const requestId = `pop-ask-${crypto.randomUUID()}`
+    activeReqRef.current = requestId
+    streamingAccRef.current = ''
+    setStreamingReply('')
+    setIsStreaming(true)
 
     const priorTurns = [...turns]
+    const alreadyDescribedImage = priorTurns.some((t) => t.role === 'assistant' && t.content.trim().length > 0)
     setFollowUpInput('')
     setErrorMsg(null)
     setSavedNotice(false)
@@ -359,6 +396,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         window.api.searchSiteChunks(siteId, querySeed, 5).catch(() => []),
         window.api.getSiteTocSummary(siteId, querySeed).catch(() => null)
       ])
+      if (activeReqRef.current !== requestId) return
       retrievedChunks = hits
       siteToc = toc
       activeEvidenceRef.current = hits.map((hit, idx) => ({
@@ -372,8 +410,10 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         headingPath: hit.headingPath ?? null
       }))
     } else {
+      const hits = await window.api.searchDocChunks(docId, querySeed, 3).catch(() => [])
+      if (activeReqRef.current !== requestId) return
       activeEvidenceRef.current = undefined
-      retrievedChunks = await window.api.searchDocChunks(docId, querySeed, 3).catch(() => [])
+      retrievedChunks = hits
     }
 
     const messages = buildPopoverFollowupMessages({
@@ -390,17 +430,11 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
       siteToc
     })
 
-    const requestId = `pop-ask-${crypto.randomUUID()}`
-    activeReqRef.current = requestId
-    streamingAccRef.current = ''
-    setStreamingReply('')
-    setIsStreaming(true)
-
     await window.api.startLlmStream({
       requestId,
       useFastModel: false,
-      imagePath: selection.imagePath ?? null,
-      imageBase64: selection.imageDataUrl ?? null,
+      imagePath: alreadyDescribedImage ? null : selection.imagePath ?? null,
+      imageBase64: alreadyDescribedImage ? null : selection.imageDataUrl ?? null,
       messages
     })
   }

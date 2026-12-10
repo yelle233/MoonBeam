@@ -1,4 +1,42 @@
 import type { DocumentAnchor, NoteRecord } from '../../../shared/types'
+import type { FlowVirtualSection } from './flowVirtualizer'
+import { reanchorFlowAnchor, reanchorFlowNotes, type FlowBlockEntry } from './noteReanchor'
+
+const sectionBlocksCache = new WeakMap<readonly FlowVirtualSection[], FlowBlockEntry[]>()
+
+function getFlowBlocksForSections(sections: readonly FlowVirtualSection[]): FlowBlockEntry[] {
+  const cached = sectionBlocksCache.get(sections)
+  if (cached) return cached
+  if (typeof DOMParser === 'undefined' || sections.length === 0) return []
+  const doc = new DOMParser().parseFromString(`<div>${sections.map((s) => s.html).join('\n')}</div>`, 'text/html')
+  const blocks: FlowBlockEntry[] = []
+  doc.querySelectorAll<HTMLElement>('[data-block-index]').forEach((el) => {
+    blocks.push({
+      blockIndex: Number(el.getAttribute('data-block-index') ?? '0'),
+      text: getVisibleBlockText(el)
+    })
+  })
+  sectionBlocksCache.set(sections, blocks)
+  return blocks
+}
+
+export function resolveFlowNotesForSections(
+  sections: readonly FlowVirtualSection[],
+  notes: readonly NoteRecord[]
+): NoteRecord[] {
+  if (sections.length === 0 || !notes.some((n) => n.anchor?.kind === 'flow' && Boolean(n.anchor.quote))) {
+    return notes as NoteRecord[]
+  }
+  return reanchorFlowNotes(getFlowBlocksForSections(sections), notes)
+}
+
+export function resolveFlowAnchorForSections(
+  sections: readonly FlowVirtualSection[],
+  anchor: Extract<DocumentAnchor, { kind: 'flow' }>
+): Extract<DocumentAnchor, { kind: 'flow' }> {
+  if (sections.length === 0 || !anchor.quote) return anchor
+  return reanchorFlowAnchor(anchor, getFlowBlocksForSections(sections))
+}
 
 function findClosestBlock(node: Node | null): HTMLElement | null {
   let curr: Node | null = node

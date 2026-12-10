@@ -7,6 +7,12 @@ export function sanitizeFilename(name: string): string {
   return name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').trim() || 'notes'
 }
 
+// Spaces and brackets end a Markdown link destination, so they are percent-encoded.
+function encodeMarkdownLinkPath(relPath: string): string {
+  return relPath.replace(/[\s()<>%#?"]/g, (ch) =>
+    ch.charCodeAt(0) < 0x80 ? `%${ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}` : encodeURIComponent(ch))
+}
+
 export function buildNotesMarkdown(
   doc: DocumentRecord,
   notes: NoteRecord[],
@@ -92,7 +98,7 @@ export function writeNotesExportFile(
       fs.mkdirSync(assetsDir, { recursive: true })
       const fileName = path.basename(srcAbs)
       fs.copyFileSync(srcAbs, path.join(assetsDir, fileName))
-      return `./${assetsFolderName}/${fileName}`
+      return encodeMarkdownLinkPath(`./${assetsFolderName}/${fileName}`)
     }
   })
 

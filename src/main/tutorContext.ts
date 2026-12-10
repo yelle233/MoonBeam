@@ -84,7 +84,7 @@ function historicalText(message: ChatMessage): string {
 }
 
 function historyMessage(message: ChatMessage): LlmChatMessagePayload {
-  const quote = message.quoteText ? `选区：${clipTokens(message.quoteText, 120)}\n` : ''
+  const quote = message.role === 'user' && message.quoteText ? `选区：${clipTokens(message.quoteText, 120)}\n` : ''
   return { role: message.role, content: `${quote}${clipTokens(historicalText(message), 600)}` }
 }
 

@@ -116,6 +116,27 @@ export function buildSinglePassOutlineMessages(
   ]
 }
 
+export const OUTLINE_SAMPLED_NOTICE = '**覆盖范围：** 文档较长，导读依据各部分的抽样段落生成，不代表全文。'
+
+/**
+ * Renders one outline segment within `maxChars`. An oversized segment is sampled evenly across
+ * its chunks instead of keeping only the opening, and reports that it was truncated.
+ */
+export function sampleOutlineSegment(
+  chunks: ReadonlyArray<{ headingPath?: string | null; content: string }>,
+  maxChars = 9000
+): { text: string; truncated: boolean } {
+  const render = (chunk: { headingPath?: string | null; content: string }): string =>
+    chunk.headingPath ? `[${chunk.headingPath}]\n${chunk.content}` : chunk.content
+  const full = chunks.map(render).join('\n\n')
+  if (full.length <= maxChars) return { text: full, truncated: false }
+  const take = Math.max(1, Math.min(chunks.length, Math.floor(maxChars / Math.ceil(full.length / chunks.length))))
+  const picked = take === 1
+    ? [chunks[0]]
+    : Array.from({ length: take }, (_, i) => chunks[Math.round(i * (chunks.length - 1) / (take - 1))])
+  return { text: picked.map(render).join('\n\n').slice(0, maxChars), truncated: true }
+}
+
 export function buildMapOutlineSegmentMessages(
   docTitle: string,
   partIndex: number,
@@ -196,16 +217,8 @@ export function buildPopoverFollowupMessages(params: {
     `${baseSystem}\n当前正在阅读：《${docTitle}》。回答尽量简明扼要、直击问题。${siteRule}`
   ]
 
-  if (siteMode && siteToc) {
-    const tocLines = [
-      siteToc.topLevel.length ? `站点一级目录：${siteToc.topLevel.join(' / ')}` : '',
-      siteToc.matchedPages.length
-        ? `目录标题相关页面：${siteToc.matchedPages.map((m) => m.breadcrumb).join('；')}`
-        : ''
-    ].filter(Boolean)
-    if (tocLines.length) {
-      systemParts.push(`\n【文档站目录】\n${tocLines.join('\n')}`)
-    }
+  if (siteMode && siteToc?.topLevel.length) {
+    systemParts.push(`\n【文档站目录】\n站点一级目录：${siteToc.topLevel.join(' / ')}`)
   }
 
   if (outlineMd) {
@@ -222,6 +235,22 @@ export function buildPopoverFollowupMessages(params: {
     systemParts.push('\n【附带截图】用户已框选局部截图，请结合图像回答。')
   }
 
+  // Keep messages[0] byte-identical across follow-up turns so prefix cache stays hot;
+  // attach per-turn retrieved chunks onto the final user message instead of system.
+  const messages: LlmChatMessagePayload[] = [
+    { role: 'system', content: systemParts.join('\n') }
+  ]
+
+  for (const t of turns.slice(-20)) {
+    messages.push({ role: t.role, content: t.content })
+  }
+
+  const userContextParts: string[] = []
+  if (siteMode && siteToc?.matchedPages.length) {
+    userContextParts.push(
+      `【目录标题相关页面】\n${siteToc.matchedPages.map((m) => m.breadcrumb).join('；')}`
+    )
+  }
   if (retrievedChunks.length > 0) {
     const chunkBlock = retrievedChunks
       .map((c, idx) => {
@@ -236,17 +265,12 @@ export function buildPopoverFollowupMessages(params: {
         return `[参考片段 ${idx + 1} · ${loc}]\n${c.content.slice(0, 600)}`
       })
       .join('\n\n')
-    systemParts.push(`\n【${siteMode ? '站内相关原文' : '相关原文片段'}】\n${chunkBlock}`)
+    userContextParts.push(`【${siteMode ? '站内相关原文' : '相关原文片段'}】\n${chunkBlock}`)
   }
+  const finalUserContent = userContextParts.length > 0
+    ? `${userContextParts.join('\n\n')}\n\n问题：${userQuestion}`
+    : userQuestion
 
-  const messages: LlmChatMessagePayload[] = [
-    { role: 'system', content: systemParts.join('\n') }
-  ]
-
-  for (const t of turns.slice(-8)) {
-    messages.push({ role: t.role, content: t.content })
-  }
-
-  messages.push({ role: 'user', content: userQuestion })
+  messages.push({ role: 'user', content: finalUserContent })
   return messages
 }

@@ -1,0 +1,291 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 760" width="1280" height="760" role="img" aria-label="MoonBeam appearance &amp; typography animation: switch between Warm Paper, Sepia, and Mint tints, change accent colors, toggle Dark Ink mode, and adjust font size and paper width.">
+<!-- Generated for MoonBeam README (pure CSS keyframes, no scripts, no filters) -->
+<style>
+.t{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","PingFang SC","Microsoft YaHei UI","Noto Sans CJK SC",Helvetica,Arial,sans-serif}
+.m{font-family:"JetBrains Mono","SF Mono",ui-monospace,Menlo,Consolas,"Ubuntu Mono",monospace}
+.math{font-family:Georgia,"Times New Roman","STIX Two Math","Noto Serif",serif}
+.a{animation-duration:16s;animation-iteration-count:infinite;animation-fill-mode:both;animation-timing-function:cubic-bezier(.22,1,.36,1)}
+@keyframes kBgApp{0%{fill:#f6f5f1}9.063%{fill:#f6f5f1}11.563%{fill:#efe6d0}19.063%{fill:#efe6d0}21.563%{fill:#e6efe7}29.063%{fill:#e6efe7}31.563%{fill:#f6f5f1}39.063%{fill:#f6f5f1}41.563%{fill:#f6f5f1}49.063%{fill:#f6f5f1}52.188%{fill:#141413}93.438%{fill:#141413}99.063%{fill:#f6f5f1}100%{fill:#f6f5f1}}
+.bgApp{animation-name:kBgApp}
+@keyframes kBgPaper{0%{fill:#ffffff}9.063%{fill:#ffffff}11.563%{fill:#fbf6ea}19.063%{fill:#fbf6ea}21.563%{fill:#f3f8f4}29.063%{fill:#f3f8f4}31.563%{fill:#ffffff}39.063%{fill:#ffffff}41.563%{fill:#ffffff}49.063%{fill:#ffffff}52.188%{fill:#1b1b19}93.438%{fill:#1b1b19}99.063%{fill:#ffffff}100%{fill:#ffffff}}
+.bgPaper{animation-name:kBgPaper}
+@keyframes kBgElev{0%{fill:#faf9f6}9.063%{fill:#faf9f6}11.563%{fill:#f6efe0}19.063%{fill:#f6efe0}21.563%{fill:#edf5ee}29.063%{fill:#edf5ee}31.563%{fill:#faf9f6}39.063%{fill:#faf9f6}41.563%{fill:#faf9f6}49.063%{fill:#faf9f6}52.188%{fill:#222220}93.438%{fill:#222220}99.063%{fill:#faf9f6}100%{fill:#faf9f6}}
+.bgElev{animation-name:kBgElev}
+@keyframes kBgMuted{0%{fill:#eeece5}9.063%{fill:#eeece5}11.563%{fill:#e7ddc6}19.063%{fill:#e7ddc6}21.563%{fill:#dce8de}29.063%{fill:#dce8de}31.563%{fill:#eeece5}39.063%{fill:#eeece5}41.563%{fill:#eeece5}49.063%{fill:#eeece5}52.188%{fill:#282825}93.438%{fill:#282825}99.063%{fill:#eeece5}100%{fill:#eeece5}}
+.bgMuted{animation-name:kBgMuted}
+@keyframes kTx1{0%{fill:#23221e}9.063%{fill:#23221e}11.563%{fill:#23221e}19.063%{fill:#23221e}21.563%{fill:#23221e}29.063%{fill:#23221e}31.563%{fill:#23221e}39.063%{fill:#23221e}41.563%{fill:#23221e}49.063%{fill:#23221e}52.188%{fill:#e6e3da}93.438%{fill:#e6e3da}99.063%{fill:#23221e}100%{fill:#23221e}}
+.tx1{animation-name:kTx1}
+@keyframes kTx2{0%{fill:#5c594f}9.063%{fill:#5c594f}11.563%{fill:#5c594f}19.063%{fill:#5c594f}21.563%{fill:#5c594f}29.063%{fill:#5c594f}31.563%{fill:#5c594f}39.063%{fill:#5c594f}41.563%{fill:#5c594f}49.063%{fill:#5c594f}52.188%{fill:#b1ada2}93.438%{fill:#b1ada2}99.063%{fill:#5c594f}100%{fill:#5c594f}}
+.tx2{animation-name:kTx2}
+@keyframes kTx2S{0%{stroke:#5c594f}9.063%{stroke:#5c594f}11.563%{stroke:#5c594f}19.063%{stroke:#5c594f}21.563%{stroke:#5c594f}29.063%{stroke:#5c594f}31.563%{stroke:#5c594f}39.063%{stroke:#5c594f}41.563%{stroke:#5c594f}49.063%{stroke:#5c594f}52.188%{stroke:#b1ada2}93.438%{stroke:#b1ada2}99.063%{stroke:#5c594f}100%{stroke:#5c594f}}
+.tx2S{animation-name:kTx2S}
+@keyframes kTx3S{0%{stroke:#8a867b}9.063%{stroke:#8a867b}11.563%{stroke:#8a867b}19.063%{stroke:#8a867b}21.563%{stroke:#8a867b}29.063%{stroke:#8a867b}31.563%{stroke:#8a867b}39.063%{stroke:#8a867b}41.563%{stroke:#8a867b}49.063%{stroke:#8a867b}52.188%{stroke:#7c7970}93.438%{stroke:#7c7970}99.063%{stroke:#8a867b}100%{stroke:#8a867b}}
+.tx3S{animation-name:kTx3S}
+@keyframes kBorder{0%{stroke:#dfddd5}9.063%{stroke:#dfddd5}11.563%{stroke:#dcd2bc}19.063%{stroke:#dcd2bc}21.563%{stroke:#cddfd1}29.063%{stroke:#cddfd1}31.563%{stroke:#dfddd5}39.063%{stroke:#dfddd5}41.563%{stroke:#dfddd5}49.063%{stroke:#dfddd5}52.188%{stroke:#2f2f2b}93.438%{stroke:#2f2f2b}99.063%{stroke:#dfddd5}100%{stroke:#dfddd5}}
+.bdr{animation-name:kBorder}
+@keyframes kAccF{0%{fill:#2f5e4e}9.063%{fill:#2f5e4e}11.563%{fill:#2f5e4e}19.063%{fill:#2f5e4e}21.563%{fill:#2f5e4e}29.063%{fill:#2f5e4e}31.563%{fill:#2b5ea8}39.063%{fill:#2b5ea8}41.563%{fill:#a84b3b}49.063%{fill:#a84b3b}52.188%{fill:#6ab097}93.438%{fill:#6ab097}99.063%{fill:#2f5e4e}100%{fill:#2f5e4e}}
+.accF{animation-name:kAccF}
+@keyframes kAccS{0%{stroke:#2f5e4e}9.063%{stroke:#2f5e4e}11.563%{stroke:#2f5e4e}19.063%{stroke:#2f5e4e}21.563%{stroke:#2f5e4e}29.063%{stroke:#2f5e4e}31.563%{stroke:#2b5ea8}39.063%{stroke:#2b5ea8}41.563%{stroke:#a84b3b}49.063%{stroke:#a84b3b}52.188%{stroke:#6ab097}93.438%{stroke:#6ab097}99.063%{stroke:#2f5e4e}100%{stroke:#2f5e4e}}
+.accS{animation-name:kAccS}
+@keyframes kAccSoft{0%{fill:#e6efe9}9.063%{fill:#e6efe9}11.563%{fill:#e3e8dc}19.063%{fill:#e3e8dc}21.563%{fill:#d8eadf}29.063%{fill:#d8eadf}31.563%{fill:#e5ecf7}39.063%{fill:#e5ecf7}41.563%{fill:#f6e7e4}49.063%{fill:#f6e7e4}52.188%{fill:#1f312b}93.438%{fill:#1f312b}99.063%{fill:#e6efe9}100%{fill:#e6efe9}}
+.accSoft{animation-name:kAccSoft}
+@keyframes kAccBtnTx{0%{fill:#ffffff}9.063%{fill:#ffffff}11.563%{fill:#ffffff}19.063%{fill:#ffffff}21.563%{fill:#ffffff}29.063%{fill:#ffffff}31.563%{fill:#ffffff}39.063%{fill:#ffffff}41.563%{fill:#ffffff}49.063%{fill:#ffffff}52.188%{fill:#111614}93.438%{fill:#111614}99.063%{fill:#ffffff}100%{fill:#ffffff}}
+.accBtnTx{animation-name:kAccBtnTx}
+@keyframes kHl{0%{fill:#faecc0}9.063%{fill:#faecc0}11.563%{fill:#f4e0a8}19.063%{fill:#f4e0a8}21.563%{fill:#e8e8b8}29.063%{fill:#e8e8b8}31.563%{fill:#dbe9fa}39.063%{fill:#dbe9fa}41.563%{fill:#f9ddd7}49.063%{fill:#f9ddd7}52.188%{fill:#42391d}93.438%{fill:#42391d}99.063%{fill:#faecc0}100%{fill:#faecc0}}
+.hlBg{animation-name:kHl}
+@keyframes thThumb{0%{transform:translateX(0)}49.375%{transform:translateX(0)}52.188%{transform:translateX(138px)}93.438%{transform:translateX(138px)}98.75%{transform:translateX(0)}100%{transform:translateX(0)}}
+.thT{animation-name:thThumb}
+@keyframes pRing{0%{transform:translateX(0px)}9.063%{transform:translateX(0px)}10.938%{transform:translateX(114px)}19.063%{transform:translateX(114px)}20.938%{transform:translateX(171px)}29.063%{transform:translateX(171px)}30.938%{transform:translateX(0px)}100%{transform:translateX(0px)}}
+.pRing{animation-name:pRing}
+@keyframes aRing{0%{transform:translateX(0px)}30.938%{transform:translateX(0px)}32.5%{transform:translateX(42px)}39.375%{transform:translateX(42px)}40.938%{transform:translateX(126px)}49.375%{transform:translateX(126px)}51.25%{transform:translateX(0px)}100%{transform:translateX(0px)}}
+.aRing{animation-name:aRing}
+@keyframes fontKnob{0%{transform:translateX(0px)}60.625%{transform:translateX(0px)}68.438%{transform:translateX(92px)}93.438%{transform:translateX(92px)}98.75%{transform:translateX(0px)}100%{transform:translateX(0px)}}
+.fKnob{animation-name:fontKnob}
+@keyframes fontFill{0%{transform:scaleX(.40)}60.625%{transform:scaleX(.40)}68.438%{transform:scaleX(.73)}93.438%{transform:scaleX(.73)}98.75%{transform:scaleX(.40)}100%{transform:scaleX(.40)}}
+.fFill{animation-name:fontFill;transform-origin:916px 514px}
+@keyframes proseScale{0%{transform:scale(1)}60.625%{transform:scale(1)}68.438%{transform:scale(1.10)}93.438%{transform:scale(1.10)}98.75%{transform:scale(1)}100%{transform:scale(1)}}
+.pScale{animation-name:proseScale;transform-origin:206px 140px}
+@keyframes widKnob{0%{transform:translateX(0px)}70%{transform:translateX(0px)}78.125%{transform:translateX(98px)}93.438%{transform:translateX(98px)}98.75%{transform:translateX(0px)}100%{transform:translateX(0px)}}
+.wKnob{animation-name:widKnob}
+@keyframes widFill{0%{transform:scaleX(.45)}70%{transform:scaleX(.45)}78.125%{transform:scaleX(.80)}93.438%{transform:scaleX(.80)}98.75%{transform:scaleX(.45)}100%{transform:scaleX(.45)}}
+.wFill{animation-name:widFill;transform-origin:916px 418px}
+@keyframes sheetScale{0%{transform:scaleX(1)}70%{transform:scaleX(1)}78.125%{transform:scaleX(1.14)}93.438%{transform:scaleX(1.14)}98.75%{transform:scaleX(1)}100%{transform:scaleX(1)}}
+.shScale{animation-name:sheetScale;transform-origin:480px 380px}
+.bgAppBdr{animation-name:kBgApp,kBorder}
+.bgElevBdr{animation-name:kBgElev,kBorder}
+.bgPaperBdr{animation-name:kBgPaper,kBorder}
+.paperSheet{animation-name:kBgPaper,kBorder,sheetScale;transform-origin:480px 380px}
+.thThumb{animation-name:kBgPaper,kBorder,thThumb}
+.pRingC{animation-name:kAccS,pRing}
+.aRingC{animation-name:kAccS,aRing}
+.fFillC{animation-name:kAccF,fontFill;transform-origin:916px 514px;transform:scaleX(.40)}
+.fKnobC{animation-name:kAccF,fontKnob}
+.wFillC{animation-name:kAccF,widFill;transform-origin:916px 418px;transform:scaleX(.45)}
+.wKnobC{animation-name:kAccF,widKnob}
+.accSoftS{animation-name:kAccSoft,kAccS}
+.accFS{animation-name:kAccF,kAccS}
+@keyframes thCur{0%{opacity:0;transform:translate(1054px,286px)}6.875%{opacity:1;transform:translate(1054px,258px)}9.375%{opacity:1;transform:translate(1054px,258px) scale(.9)}10.938%{opacity:1;transform:translate(1054px,258px) scale(1)}17.813%{opacity:1;transform:translate(1111px,258px)}19.375%{opacity:1;transform:translate(1111px,258px) scale(.9)}20.938%{opacity:1;transform:translate(1111px,258px) scale(1)}27.813%{opacity:1;transform:translate(940px,258px)}29.375%{opacity:1;transform:translate(940px,258px) scale(.9)}31.563%{opacity:1;transform:translate(972px,342px)}32.5%{opacity:1;transform:translate(972px,342px) scale(.9)}38.438%{opacity:1;transform:translate(1056px,342px)}40%{opacity:1;transform:translate(1056px,342px) scale(.9)}48.438%{opacity:1;transform:translate(1124px,175px)}49.688%{opacity:1;transform:translate(1124px,175px) scale(.9)}51.563%{opacity:1;transform:translate(1124px,175px) scale(1)}59.688%{opacity:1;transform:translate(1028px,514px)}60.625%{opacity:1;transform:translate(1028px,514px) scale(.92)}68.438%{opacity:1;transform:translate(1120px,514px) scale(.92)}70%{opacity:1;transform:translate(1042px,418px) scale(.92)}78.125%{opacity:1;transform:translate(1140px,418px) scale(.92)}83.125%{opacity:0;transform:translate(1162px,436px)}100%{opacity:0;transform:translate(1054px,286px)}}
+.cur{animation-name:thCur}
+@keyframes tst0{0%{opacity:1}29.375%{opacity:1}30.938%{opacity:.38}95.625%{opacity:.38}98.75%{opacity:1}100%{opacity:1}}
+.tst0{animation-name:tst0}
+@keyframes tst1{0%{opacity:.38}28.438%{opacity:.38}30.625%{opacity:1}49.375%{opacity:1}50.938%{opacity:.38}100%{opacity:.38}}
+.tst1{animation-name:tst1}
+@keyframes tst2{0%{opacity:.38}48.438%{opacity:.38}50.625%{opacity:1}95%{opacity:1}96.563%{opacity:.38}100%{opacity:.38}}
+.tst2{animation-name:tst2}
+@media (prefers-reduced-motion: reduce){*{animation:none!important}}
+</style>
+<defs>
+  <radialGradient id="stageBg" cx="22%" cy="14%" r="92%">
+    <stop offset="0%" stop-color="#f5f3ec"/>
+    <stop offset="52%" stop-color="#ecebe3"/>
+    <stop offset="100%" stop-color="#e3e8e4"/>
+  </radialGradient>
+  <radialGradient id="sageGlow" cx="85%" cy="88%" r="55%">
+    <stop offset="0%" stop-color="#2f5e4e" stop-opacity=".10"/>
+    <stop offset="100%" stop-color="#2f5e4e" stop-opacity="0"/>
+  </radialGradient>
+  
+  <clipPath id="winClip"><rect x="64" y="38" width="1152" height="648" rx="14"/></clipPath>
+  <clipPath id="readPaneClip"><rect x="64" y="82" width="832" height="604"/></clipPath>
+  
+</defs>
+<rect width="1280" height="760" rx="20" fill="url(#stageBg)"/>
+<rect width="1280" height="760" rx="20" fill="url(#sageGlow)"/>
+
+  
+  <rect x="52" y="56" width="1176" height="660" rx="20" fill="#181714" opacity="0.045"/><rect x="58" y="49" width="1164" height="654" rx="17" fill="#181714" opacity="0.055"/><rect x="62" y="43" width="1156" height="650" rx="15" fill="#181714" opacity="0.06"/><rect x="64" y="40" width="1152" height="648" rx="14" fill="#181714" opacity="0.05"/>
+  <rect x="64" y="38" width="1152" height="648" rx="14" fill="#f6f5f1" stroke="rgba(35,34,30,.12)" stroke-width="1" class="a bgAppBdr"/>
+  <g clip-path="url(#winClip)">
+    <rect x="64" y="38" width="1152" height="44" fill="#f6f5f1" class="a bgApp"/>
+    <line x1="64" y1="82" x2="1216" y2="82" stroke="rgba(35,34,30,.09)" stroke-width="1" class="a bdr"/>
+
+    <!-- Left controls: Back to shelf, sidebar toggle, doc title, format badge -->
+    <g transform="translate(80 53) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><path d="M15 6l-6 6 6 6"/></g>
+    <text x="97" y="64.5" font-size="12.5" font-weight="500" fill="#5c594f" class="t a tx2">Library</text>
+    <g transform="translate(146 52.5) scale(0.6250)" fill="none" stroke="#5c594f" stroke-width="2.80" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></g>
+    <text x="173" y="65" font-size="13.5" font-weight="600" fill="#23221e" class="t a tx1">Transformer Study Guide</text>
+    <rect x="350" y="51.5" width="30" height="17" rx="5" fill="#eeece5" class="a bgMuted"/>
+    <text x="365" y="63.5" font-size="10" font-weight="600" fill="#5c594f" class="t a tx2" text-anchor="middle">MD</text>
+
+    <!-- Center floating control pill: zoom + capture -->
+    <rect x="534" y="46" width="212" height="28" rx="9" fill="#faf9f6" stroke="rgba(35,34,30,.10)" stroke-width="1" class="a bgElevBdr"/>
+    <g transform="translate(546 53) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6"/></g>
+    <text x="585" y="64" font-size="12" font-weight="500" fill="#5c594f" class="t a tx2" text-anchor="middle">100%</text>
+    <g transform="translate(608 53) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6M11 8v6"/></g>
+    <line x1="634" y1="52" x2="634" y2="68" stroke="rgba(35,34,30,.12)" stroke-width="1" class="a bdr"/>
+    <g transform="translate(646 53) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><path d="M6 2v14a2 2 0 0 0 2 2h14M18 22V8a2 2 0 0 0-2-2H2"/></g>
+    <text x="666" y="64" font-size="12" font-weight="500" fill="#5c594f" class="t a tx2">Capture</text>
+
+    <!-- Right controls -->
+    <rect x="922" y="47" width="26" height="26" rx="7" fill="rgba(47,94,78,.12)" class="a accSoft"/>
+    <g transform="translate(928 53) scale(0.5833)" fill="#2f5e4e" stroke="#2f5e4e" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round" class="a accFS"><path d="M12 20s-7-4.4-9-8.6C1.5 8.1 3.7 5 7 5c1.9 0 3.6 1 5 2.7C13.4 6 15.1 5 17 5c3.3 0 5.5 3.1 4 6.4-2 4.2-9 8.6-9 8.6z"/></g>
+    <g transform="translate(964 53) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4H10l2 2.5h6.5A2.5 2.5 0 0 1 21 9v8.5a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></g>
+    <text x="983" y="64" font-size="12" font-weight="500" fill="#5c594f" class="t a tx2">Import</text>
+    <g transform="translate(1030 53) scale(0.6042)" fill="none" stroke="#5c594f" stroke-width="2.90" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><path d="M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5z"/></g>
+    <g transform="translate(1059 53) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></g>
+    
+    <g transform="translate(1088 53) scale(0.6042)" fill="none" stroke="#5c594f" stroke-width="2.90" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M15 4v16"/></g>
+    <g transform="translate(1117 53) scale(0.6042)" fill="none" stroke="#5c594f" stroke-width="2.90" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><circle cx="12" cy="12" r="3"/><path d="M12 2.5v2.2M12 19.3v2.2M4.7 4.7l1.6 1.6M17.7 17.7l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.7 19.3l1.6-1.6M17.7 6.3l1.6-1.6"/></g>
+
+    <!-- Window chrome controls -->
+    <g transform="translate(1148 54) scale(0.5000)" fill="none" stroke="#8a867b" stroke-width="3.50" stroke-linecap="round" stroke-linejoin="round" class="a tx3S"><path d="M5 12h14"/></g>
+    <g transform="translate(1171 54) scale(0.5000)" fill="none" stroke="#8a867b" stroke-width="3.50" stroke-linecap="round" stroke-linejoin="round" class="a tx3S"><rect x="5" y="5" width="14" height="14" rx="2"/></g>
+    <g transform="translate(1192 54) scale(0.5000)" fill="none" stroke="#8a867b" stroke-width="3.50" stroke-linecap="round" stroke-linejoin="round" class="a tx3S"><path d="M6 6l12 12M18 6L6 18"/></g>
+  </g>
+
+  <g clip-path="url(#winClip)">
+    <!-- Reading Pane Left -->
+    <g clip-path="url(#readPaneClip)">
+      <rect x="64" y="82" width="832" height="604" fill="#f6f5f1" class="a bgApp"/>
+      <!-- Paper sheet (widens smoothly on Paper Width slider) -->
+      <rect x="166" y="102" width="628" height="584" rx="12" fill="#ffffff" stroke="#dfddd5" stroke-width="1" class="a paperSheet"/>
+
+      <!-- Prose inside paper (scales smoothly on Reader Font Size slider, kept well inside margins) -->
+      <g class="a pScale">
+        <rect x="206" y="132" width="520" height="68" rx="9" fill="#e6efe9" class="a accSoft"/>
+        <rect x="206" y="132" width="4" height="68" rx="2" fill="#2f5e4e" class="a accF"/>
+        <text x="224" y="158" font-size="13.5" font-weight="600" fill="#2f5e4e" class="t a accF">Paper-First · Fully Tunable</text>
+        <text x="224" y="182" font-size="12" fill="#5c594f" class="t a tx2">5 paper tints, 7 accent presets, and independent UI scaling — synced across Light &amp; Dark.</text>
+
+        <text x="206" y="242" font-size="19" font-weight="700" fill="#23221e" class="t a tx1">1. Why Self-Attention?</text>
+        <text x="206" y="274" font-size="13.5" fill="#23221e" class="t a tx1">Recurrent models process tokens step by step, blocking parallel training.</text>
+
+        <rect x="206" y="294" width="214" height="22" rx="4" fill="#faecc0" class="a hlBg"/>
+        <text x="206" y="310" font-size="13.5" fill="#23221e" class="t a tx1">Transformer connects any two positions directly in O(1) steps via self-attention.</text>
+
+        <!-- Formula card adapting to light & dark -->
+        <rect x="206" y="336" width="520" height="58" rx="9" fill="#faf9f6" stroke="#dfddd5" stroke-width="1" class="a bgElevBdr"/>
+        <text x="466" y="371" text-anchor="middle" font-size="16" fill="#23221e" class="math a tx1">Attention(<tspan font-style="italic">Q</tspan>, <tspan font-style="italic">K</tspan>, <tspan font-style="italic">V</tspan>) = softmax(<tspan font-style="italic">QK</tspan><tspan dy="-4" font-size="10">⊤</tspan><tspan dy="4"> / √</tspan><tspan font-style="italic">d</tspan><tspan dy="2" font-size="10" font-style="italic">k</tspan><tspan dy="-2">) </tspan><tspan font-style="italic">V</tspan></text>
+
+        <!-- Synchronized mini Mermaid boxes -->
+        <rect x="206" y="414" width="520" height="82" rx="9" fill="#faf9f6" stroke="#dfddd5" stroke-width="1" class="a bgElevBdr"/>
+        
+          <rect x="226" y="438" width="96" height="34" rx="7" fill="#e6efe9" stroke="#2f5e4e" stroke-opacity=".45" stroke-width="1" class="a accSoftS"/>
+          <text x="274" y="459.5" font-size="11" font-weight="600" fill="#2f5e4e" class="t a accF" text-anchor="middle">Token + PE</text>
+          <path d="M324 455h28m-5-4 5 4-5 4" fill="none" stroke="#5c594f" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"/>
+        
+          <rect x="356" y="438" width="96" height="34" rx="7" fill="#e6efe9" stroke="#2f5e4e" stroke-opacity=".45" stroke-width="1" class="a accSoftS"/>
+          <text x="404" y="459.5" font-size="11" font-weight="600" fill="#2f5e4e" class="t a accF" text-anchor="middle">Self-Attention</text>
+          <path d="M454 455h28m-5-4 5 4-5 4" fill="none" stroke="#5c594f" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"/>
+        
+          <rect x="486" y="438" width="96" height="34" rx="7" fill="#e6efe9" stroke="#2f5e4e" stroke-opacity=".45" stroke-width="1" class="a accSoftS"/>
+          <text x="534" y="459.5" font-size="11" font-weight="600" fill="#2f5e4e" class="t a accF" text-anchor="middle">Add &amp; Norm</text>
+          <path d="M584 455h28m-5-4 5 4-5 4" fill="none" stroke="#5c594f" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"/>
+        
+          <rect x="616" y="438" width="96" height="34" rx="7" fill="#e6efe9" stroke="#2f5e4e" stroke-opacity=".45" stroke-width="1" class="a accSoftS"/>
+          <text x="664" y="459.5" font-size="11" font-weight="600" fill="#2f5e4e" class="t a accF" text-anchor="middle">FFN</text>
+          
+        
+
+        <rect x="206" y="520" width="484" height="9" rx="4.5" fill="#eeece5" class="a bgMuted"/>
+        <rect x="206" y="540" width="430" height="9" rx="4.5" fill="#eeece5" class="a bgMuted"/>
+        <rect x="206" y="560" width="462" height="9" rx="4.5" fill="#eeece5" class="a bgMuted"/>
+      </g>
+    </g>
+
+    <!-- Right Appearance Controls Panel -->
+    <rect x="896" y="82" width="320" height="604" fill="#faf9f6" class="a bgElev"/>
+    <line x1="896" y1="82" x2="896" y2="686" stroke="#dfddd5" stroke-width="1" class="a bdr"/>
+
+    <text x="916" y="114" font-size="14" font-weight="700" fill="#23221e" class="t a tx1">Paper &amp; Typography</text>
+
+    <!-- Theme Segmented Control -->
+    <text x="916" y="146" font-size="11.5" font-weight="600" fill="#5c594f" class="t a tx2">Theme</text>
+    <rect x="916" y="157" width="280" height="34" rx="9" fill="#eeece5" class="a bgMuted"/>
+    <rect x="919" y="160" width="136" height="28" rx="7" fill="#ffffff" stroke="#dfddd5" stroke-width="1" class="a thThumb"/>
+    <g transform="translate(956 167) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M2 12h2.5M19.5 12H22M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></g>
+    <text x="977" y="178.5" font-size="12" font-weight="600" fill="#23221e" class="t a tx1">Light</text>
+    <g transform="translate(1096 167) scale(0.5833)" fill="none" stroke="#5c594f" stroke-width="3.00" stroke-linecap="round" stroke-linejoin="round" class="a tx2S"><path d="M20 14.5A8 8 0 0 1 9.5 4a8.2 8.2 0 1 0 10.5 10.5z"/></g>
+    <text x="1117" y="178.5" font-size="12" font-weight="600" fill="#23221e" class="t a tx1">Dark</text>
+
+    <!-- Paper Tint Swatches -->
+    <text x="916" y="224" font-size="11.5" font-weight="600" fill="#5c594f" class="t a tx2">Paper Tint</text>
+    
+    <rect x="916" y="238" width="49" height="36" rx="8" fill="#f6f5f1" stroke="rgba(35,34,30,.15)" stroke-width="1"/>
+    <text x="940.5" y="289" font-size="10.5" fill="#5c594f" class="t a tx2" text-anchor="middle">Warm</text>
+  
+    <rect x="973" y="238" width="49" height="36" rx="8" fill="#f8f9fa" stroke="rgba(35,34,30,.15)" stroke-width="1"/>
+    <text x="997.5" y="289" font-size="10.5" fill="#5c594f" class="t a tx2" text-anchor="middle">Pure</text>
+  
+    <rect x="1030" y="238" width="49" height="36" rx="8" fill="#f4ecd8" stroke="rgba(35,34,30,.15)" stroke-width="1"/>
+    <text x="1054.5" y="289" font-size="10.5" fill="#5c594f" class="t a tx2" text-anchor="middle">Sepia</text>
+  
+    <rect x="1087" y="238" width="49" height="36" rx="8" fill="#e5efe7" stroke="rgba(35,34,30,.15)" stroke-width="1"/>
+    <text x="1111.5" y="289" font-size="10.5" fill="#5c594f" class="t a tx2" text-anchor="middle">Mint</text>
+  
+    <rect x="1144" y="238" width="49" height="36" rx="8" fill="#ebeff4" stroke="rgba(35,34,30,.15)" stroke-width="1"/>
+    <text x="1168.5" y="289" font-size="10.5" fill="#5c594f" class="t a tx2" text-anchor="middle">Slate</text>
+  
+    <rect x="913.5" y="235.5" width="54" height="41" rx="10" fill="none" stroke="#2f5e4e" stroke-width="2.2" class="a pRingC"/>
+
+    <!-- Accent Color Swatches -->
+    <text x="916" y="318" font-size="11.5" font-weight="600" fill="#5c594f" class="t a tx2">Accent Color</text>
+    
+    <circle cx="930" cy="342" r="11" fill="#2f5e4e" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+  
+    <circle cx="972" cy="342" r="11" fill="#2b5ea8" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+  
+    <circle cx="1014" cy="342" r="11" fill="#6b4fa8" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+  
+    <circle cx="1056" cy="342" r="11" fill="#a84b3b" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+  
+    <circle cx="1098" cy="342" r="11" fill="#9e6b24" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+  
+    <circle cx="1140" cy="342" r="11" fill="#2c7a7b" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+  
+    <circle cx="1182" cy="342" r="11" fill="#4b5563" stroke="rgba(35,34,30,.12)" stroke-width="1"/>
+  
+    <circle cx="930" cy="342" r="14.5" fill="none" stroke="#2f5e4e" stroke-width="2.2" class="a aRingC"/>
+
+    <!-- 4 Typography Sliders -->
+    
+    <text x="916" y="406" font-size="11.5" font-weight="500" fill="#5c594f" class="t a tx2">Width</text>
+    <rect x="916" y="415" width="280" height="6" rx="3" fill="#eeece5" class="a bgMuted"/>
+    <rect x="916" y="415" width="280" height="6" rx="3" fill="#2f5e4e" class="a wFillC"/>
+    <circle cx="1042" cy="418" r="8" fill="#2f5e4e" stroke="#ffffff" stroke-width="2" class="a wKnobC"/>
+  
+    <text x="916" y="454" font-size="11.5" font-weight="500" fill="#5c594f" class="t a tx2">Margin</text>
+    <rect x="916" y="463" width="280" height="6" rx="3" fill="#eeece5" class="a bgMuted"/>
+    <rect x="916" y="463" width="146" height="6" rx="3" fill="#2f5e4e" class="a accF"/>
+    <circle cx="1062" cy="466" r="8" fill="#2f5e4e" stroke="#ffffff" stroke-width="2" class="a accF"/>
+  
+    <text x="916" y="502" font-size="11.5" font-weight="500" fill="#5c594f" class="t a tx2">Reader</text>
+    <rect x="916" y="511" width="280" height="6" rx="3" fill="#eeece5" class="a bgMuted"/>
+    <rect x="916" y="511" width="280" height="6" rx="3" fill="#2f5e4e" class="a fFillC"/>
+    <circle cx="1028" cy="514" r="8" fill="#2f5e4e" stroke="#ffffff" stroke-width="2" class="a fKnobC"/>
+  
+    <text x="916" y="550" font-size="11.5" font-weight="500" fill="#5c594f" class="t a tx2">UI Scale</text>
+    <rect x="916" y="559" width="280" height="6" rx="3" fill="#eeece5" class="a bgMuted"/>
+    <rect x="916" y="559" width="140" height="6" rx="3" fill="#2f5e4e" class="a accF"/>
+    <circle cx="1056" cy="562" r="8" fill="#2f5e4e" stroke="#ffffff" stroke-width="2" class="a accF"/>
+  
+
+    <!-- Live Accent Preview Strip -->
+    <rect x="916" y="604" width="280" height="56" rx="10" fill="#ffffff" stroke="#dfddd5" stroke-width="1" class="a bgPaperBdr"/>
+    <rect x="930" y="618" width="110" height="28" rx="7" fill="#2f5e4e" class="a accF"/>
+    <text x="985" y="636.5" font-size="12" font-weight="600" fill="#ffffff" class="t a accBtnTx" text-anchor="middle">Continue</text>
+    <rect x="1050" y="618" width="132" height="28" rx="7" fill="#e6efe9" class="a accSoft"/>
+    <text x="1116" y="636.5" font-size="11.5" font-weight="600" fill="#2f5e4e" class="t a accF" text-anchor="middle">Live Synced</text>
+
+    <!-- Animated cursor (hidden in reduced-motion) -->
+    <g opacity="0" class="a cur"><g>
+    <path d="M1.5 2.5v18.2l4.4-4.2 3.2 6.8 2.6-1.2-3.2-6.7 6-.5z" fill="#000" opacity=".16"/>
+    <path d="M0 0v18.2l4.4-4.2 3.2 6.8 2.6-1.2-3.2-6.7 6-.5z" fill="#1f2328" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
+  </g></g>
+  </g>
+
+  <g class="a tst0" opacity="1">
+        <circle cx="240" cy="724" r="10" fill="#2f5e4e"/>
+        <text x="240" y="728" font-size="11" font-weight="700" fill="#ffffff" class="t" text-anchor="middle">1</text>
+        <text x="257" y="728.5" font-size="12.5" font-weight="600" fill="#23221e" class="t">Switch 5 paper tints</text>
+      </g><g class="a tst1" opacity=".38">
+        <circle cx="572" cy="724" r="10" fill="#2f5e4e"/>
+        <text x="572" y="728" font-size="11" font-weight="700" fill="#ffffff" class="t" text-anchor="middle">2</text>
+        <text x="589" y="728.5" font-size="12.5" font-weight="600" fill="#23221e" class="t">Customize accent color</text>
+      </g><g class="a tst2" opacity=".38">
+        <circle cx="882" cy="724" r="10" fill="#2f5e4e"/>
+        <text x="882" y="728" font-size="11" font-weight="700" fill="#ffffff" class="t" text-anchor="middle">3</text>
+        <text x="899" y="728.5" font-size="12.5" font-weight="600" fill="#23221e" class="t">Dark Ink + width &amp; font size</text>
+      </g>
+  
+</svg>

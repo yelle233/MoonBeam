@@ -30,14 +30,17 @@ export function compareSemver(a: string, b: string): number {
   return 0
 }
 
-export function selectPlatformReleaseAsset(
-  assets: Array<{ name?: unknown; browser_download_url?: unknown; size?: unknown }>,
-  platform: string,
-  arch: string
-): ReleaseAssetInfo | null {
-  const valid = assets
+type RawReleaseAsset = {
+  name?: unknown
+  browser_download_url?: unknown
+  size?: unknown
+  sha256?: unknown
+}
+
+function normalizeReleaseAssets(assets: RawReleaseAsset[]): ReleaseAssetInfo[] {
+  return assets
     .filter(
-      (a): a is { name: string; browser_download_url: string; size?: number } =>
+      (a): a is { name: string; browser_download_url: string; size?: unknown; sha256?: unknown } =>
         typeof a?.name === 'string' &&
         typeof a.browser_download_url === 'string' &&
         /^https?:\/\//i.test(a.browser_download_url) &&
@@ -47,9 +50,19 @@ export function selectPlatformReleaseAsset(
     .map((a) => ({
       name: a.name,
       url: a.browser_download_url,
-      size: typeof a.size === 'number' ? a.size : 0
+      size: typeof a.size === 'number' && Number.isFinite(a.size) ? a.size : 0,
+      ...(typeof a.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(a.sha256.trim())
+        ? { sha256: a.sha256.trim().toLowerCase() }
+        : {})
     }))
+}
 
+export function selectPlatformReleaseAsset(
+  assets: RawReleaseAsset[],
+  platform: string,
+  arch: string
+): ReleaseAssetInfo | null {
+  const valid = normalizeReleaseAssets(assets)
   if (valid.length === 0) return null
 
   if (platform === 'win32') {
@@ -85,7 +98,34 @@ export function selectPlatformReleaseAsset(
     )
   }
 
+  if (platform === 'android') {
+    return valid.find((a) => /\.apk$/i.test(a.name)) ?? null
+  }
+
   return null
+}
+
+/**
+ * Selects the best asset for in-app automated installation (#73).
+ * On macOS this prefers the architecture-matched `.zip` archive (for clean `ditto`
+ * extraction and atomic `.app` replacement) before falling back to `.dmg`.
+ */
+export function selectAutoUpdateAsset(
+  assets: RawReleaseAsset[],
+  platform: string,
+  arch: string
+): ReleaseAssetInfo | null {
+  if (platform === 'darwin') {
+    const valid = normalizeReleaseAssets(assets)
+    const isArm = arch === 'arm64'
+    const zipMatch = isArm
+      ? valid.find((a) => /arm64.*\.zip$/i.test(a.name)) ??
+        valid.find((a) => /\.zip$/i.test(a.name) && !/x64|intel|x86_64/i.test(a.name))
+      : valid.find((a) => /(x64|intel|x86_64).*\.zip$/i.test(a.name)) ??
+        valid.find((a) => /\.zip$/i.test(a.name) && !/arm64/i.test(a.name))
+    if (zipMatch) return zipMatch
+  }
+  return selectPlatformReleaseAsset(assets, platform, arch)
 }
 
 function describeUpdateHttpError(resp: Response): string {
@@ -122,14 +162,15 @@ async function readReleaseDetails(
       name?: unknown
       body?: unknown
       published_at?: unknown
-      assets?: Array<{ name?: unknown; browser_download_url?: unknown; size?: unknown }>
+      assets?: RawReleaseAsset[]
     } | null
     if (data?.tag_name !== tag || !Array.isArray(data.assets)) return {}
     return {
       releaseName: typeof data.name === 'string' && data.name.trim() ? data.name.trim() : tag,
       releaseNotes: typeof data.body === 'string' ? data.body.trim().slice(0, 1800) : '',
       publishedAt: typeof data.published_at === 'string' ? data.published_at : undefined,
-      asset: selectPlatformReleaseAsset(data.assets, platform, arch)
+      asset: selectPlatformReleaseAsset(data.assets, platform, arch),
+      installAsset: selectAutoUpdateAsset(data.assets, platform, arch)
     }
   } catch {
     return {}

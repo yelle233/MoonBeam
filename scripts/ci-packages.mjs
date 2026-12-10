@@ -1,3 +1,4 @@
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -6,7 +7,8 @@ const extensions = {
   'windows-x64': ['exe'],
   'macos-arm64': ['dmg', 'zip'],
   'macos-x64': ['dmg', 'zip'],
-  'linux-amd64': ['deb']
+  'linux-amd64': ['deb'],
+  android: ['apk']
 }
 
 export function packageNames(target, version, commit = '') {
@@ -43,20 +45,36 @@ export function verifyReleaseInventory(assets, version, tag, options = {}) {
   }
 }
 
+export function computeFileSha256(filePath) {
+  const hash = crypto.createHash('sha256')
+  hash.update(fs.readFileSync(filePath))
+  return hash.digest('hex')
+}
+
 // Draft release URLs can contain temporary identifiers. Pin public links to the tag instead.
-export function buildUpdateManifest({ tagName, name, body, assets }, version, repo) {
+export function buildUpdateManifest({ tagName, name, body, assets }, version, repo, options = {}) {
   const installers = assets.filter((asset) => asset.name !== 'latest.json')
   verifyReleaseInventory(installers, version, tagName)
   const base = `https://github.com/${repo}/releases`
   const tag = encodeURIComponent(tagName)
+  const checksums = options.checksums ?? {}
   return {
     tag_name: tagName,
     name: name || tagName,
     body: body || '',
     html_url: `${base}/tag/${tag}`,
-    assets: installers.map(({ name, size }) => ({
-      name, size, browser_download_url: `${base}/download/${tag}/${encodeURIComponent(name)}`
-    }))
+    assets: installers.map(({ name, size }) => {
+      const sha256 =
+        typeof checksums[name] === 'string' && /^[0-9a-f]{64}$/i.test(checksums[name])
+          ? checksums[name].toLowerCase()
+          : undefined
+      return {
+        name,
+        size,
+        browser_download_url: `${base}/download/${tag}/${encodeURIComponent(name)}`,
+        ...(sha256 ? { sha256 } : {})
+      }
+    })
   }
 }
 
@@ -81,7 +99,16 @@ function run() {
     const release = JSON.parse(fs.readFileSync(0, 'utf8'))
     const repo = process.env.GITHUB_REPOSITORY
     if (!repo) throw new Error('Missing GITHUB_REPOSITORY')
-    console.log(JSON.stringify(buildUpdateManifest(release, version, repo), null, 2))
+    const checksums = {}
+    if (fs.existsSync(output)) {
+      for (const entry of fs.readdirSync(output)) {
+        const filePath = path.join(output, entry)
+        if (fs.statSync(filePath).isFile()) {
+          checksums[entry] = computeFileSha256(filePath)
+        }
+      }
+    }
+    console.log(JSON.stringify(buildUpdateManifest(release, version, repo, { checksums }), null, 2))
     return
   }
   if (mode === 'verify-remote' && (target === 'draft' || target === 'uploaded')) {

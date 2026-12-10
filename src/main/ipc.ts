@@ -16,8 +16,9 @@ import type {
   LlmStreamRequest,
   MarketplacePluginEntry,
   PageRegionRect,
-  SiteImportActivity,
+  ReleaseAssetInfo,
   ShelfOwner,
+  SiteImportActivity,
   TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
@@ -25,7 +26,7 @@ import { decodeTextBytes } from '../shared/textEncoding'
 import { cleanupSiteFilesAsync, type LibraryDatabase } from './db'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
-import { extractAndArchiveEpub } from './epubArchive'
+import { extractAndArchiveEpub, isEpubArchiveCurrent } from './epubArchive'
 import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markdownAssets'
 import type { AppPaths } from './paths'
 import { PluginManager } from './pluginManager'
@@ -34,6 +35,7 @@ import type { SettingsStore } from './settings'
 import type { SiteAssetCacheManager } from './sites/siteAssetCache'
 import { TutorChat } from './tutorChat'
 import { checkLatestRelease, fetchRepoContributors } from './updater'
+import { DesktopUpdateInstaller } from './updateInstaller'
 
 const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub'])
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
@@ -97,13 +99,18 @@ function convertEpubCoverToPng(coverBytes: Buffer): Uint8Array | null {
 
 function ensureEpubArchiveExtracted(docId: string, epubAbsPath: string, filesDir: string): void {
   const bookJsonPath = path.join(filesDir, `${docId}-assets`, 'book.json')
-  if (fs.existsSync(bookJsonPath)) return
+  if (isEpubArchiveCurrent(bookJsonPath)) return
   if (!fs.existsSync(epubAbsPath)) return
-  extractAndArchiveEpub({
-    epubBuffer: fs.readFileSync(epubAbsPath),
-    docId,
-    filesDir
-  })
+  try {
+    extractAndArchiveEpub({
+      epubBuffer: fs.readFileSync(epubAbsPath),
+      docId,
+      filesDir
+    })
+  } catch (error) {
+    // An archive from an older version stays readable when re-extraction fails.
+    if (!fs.existsSync(bookJsonPath)) throw error
+  }
 }
 
 function collectFilesRecursively(inputPaths: string[]): string[] {
@@ -251,33 +258,40 @@ export function importLocalFiles(
       fs.writeFileSync(absArchivePath, buf)
     }
 
-    let title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
-    let epubCoverBytes: Buffer | null = null
-    if (format === 'epub') {
-      const parsed = extractAndArchiveEpub({
-        epubBuffer: buf,
-        docId,
-        filesDir: paths.filesDir
+    let record: DocumentRecord
+    try {
+      let title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
+      let epubCoverBytes: Buffer | null = null
+      if (format === 'epub') {
+        const parsed = extractAndArchiveEpub({
+          epubBuffer: buf,
+          docId,
+          filesDir: paths.filesDir
+        })
+        if (parsed.title) title = parsed.title
+        epubCoverBytes = parsed.coverBytes
+      }
+      record = db.insertDocument({
+        id: docId,
+        title,
+        format,
+        filePath: relArchivePath,
+        fileHash
       })
-      if (parsed.title) title = parsed.title
-      epubCoverBytes = parsed.coverBytes
-    }
-    const record = db.insertDocument({
-      id: docId,
-      title,
-      format,
-      filePath: relArchivePath,
-      fileHash
-    })
-    if (epubCoverBytes) {
-      const coverPng = convertEpubCoverToPng(epubCoverBytes)
-      if (coverPng) {
-        try {
-          db.setDocumentCover(docId, coverPng)
-        } catch {
-          // cover extraction is best-effort
+      if (epubCoverBytes) {
+        const coverPng = convertEpubCoverToPng(epubCoverBytes)
+        if (coverPng) {
+          try {
+            db.setDocumentCover(docId, coverPng)
+          } catch {
+            // cover extraction is best-effort
+          }
         }
       }
+    } catch (err) {
+      fs.rmSync(absArchivePath, { force: true })
+      fs.rmSync(path.join(paths.filesDir, `${docId}-assets`), { recursive: true, force: true })
+      throw err
     }
     return record
   }
@@ -307,6 +321,7 @@ export interface RegisterIpcDeps {
   onRendererReady: () => void
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
   onCloseBehaviorChanged?: (closeBehavior: CloseBehavior) => void
+  onPrepareForUpdateQuit?: () => void
 }
 
 export function registerIpcHandlers(deps: RegisterIpcDeps): void {
@@ -319,7 +334,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     getMainWindow,
     onRendererReady,
     onThemeChanged,
-    onCloseBehaviorChanged
+    onCloseBehaviorChanged,
+    onPrepareForUpdateQuit
   } = deps
 
   const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
@@ -415,6 +431,21 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     } finally { urlImports.delete(key) }
   })
   ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
+
+  const updateInstaller = new DesktopUpdateInstaller({
+    openPath: (filePath) => shell.openPath(filePath),
+    prepareForQuit: () => {
+      if (onPrepareForUpdateQuit) onPrepareForUpdateQuit()
+      else app.quit()
+    },
+    onStateChange: (state) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('app:update-state', state)
+      }
+    }
+  })
+
   ipcMain.handle('doc:list', () => db.listDocuments())
 
   ipcMain.handle('doc:open-dialog', async () => {
@@ -659,7 +690,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     db.setChatSessionArchived(sessionId, archived)
   })
   ipcMain.handle('chat:delete', (_e, sessionId: string) => {
-    tutor.abortSession(sessionId)
+    tutor.abortSession(sessionId, false)
     db.deleteChatSession(sessionId)
   })
   ipcMain.handle('chat:list', (_e, sessionId: string) => db.listChatMessages(sessionId))
@@ -721,6 +752,15 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     }
     return result
   })
+
+  ipcMain.handle('app:get-update-state', () => updateInstaller.getState())
+  ipcMain.handle('app:download-update', (_e, asset: ReleaseAssetInfo, version?: string) =>
+    updateInstaller.download(asset, version)
+  )
+  ipcMain.handle('app:cancel-update-download', () => {
+    updateInstaller.cancelDownload()
+  })
+  ipcMain.handle('app:install-update', () => updateInstaller.install())
 
   const CONTRIBUTORS_CACHE_TTL_MS = 10 * 60 * 1000
   let cachedContributors: { list: ContributorInfo[]; fetchedAt: number; fromNetwork: boolean } | null =
@@ -812,8 +852,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   ipcMain.handle('llm:stream-abort', (_e, requestId: string) => {
-    tutor.abort(requestId)
+    const saved = tutor.abort(requestId)
     llm.abort(requestId)
+    return saved
   })
 
   ipcMain.handle('shell:open-external', async (_e, rawUrl: string) => {

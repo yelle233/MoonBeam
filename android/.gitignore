@@ -1,0 +1,10 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+local.properties
+app/moonbeam-local.jks
+app/moonbeam-release.jks
+app/moonbeam-ci.jks
+keystore.properties
+app/src/main/assets/www/

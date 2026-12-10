@@ -1290,14 +1290,29 @@ export class LibraryDatabase {
     }
 
     // SQLite computes the bounded fallback result instead of loading every page into JS.
+    // Strip conversational filler in Chinese questions so domain terms at the end of a sentence are kept.
+    const cjkStopRe =
+      /(?:请帮我|帮我|请问|能否|可以|能不能|详细|简单|简要|总结一下|解释一下|介绍一下|分析一下|说明一下|讲一下|说说|这篇文章|这篇论文|本文|文中|文档|这本书|书中|一下|关于|有关|是什么|为什么|怎么|如何|哪些|什么|[的了呢吗吧啊呀和中在里上与及或])+/g
     const terms = [...new Set(tokens.flatMap((token) => {
       const lower = token.toLowerCase()
-      return /[\u4e00-\u9fff]/.test(lower)
-        ? [lower, ...Array.from({ length: Math.min(lower.length - 1, 12) }, (_, i) => lower.slice(i, i + 2))]
-        : [lower]
-    }))].slice(0, 20)
+      if (!/[\u4e00-\u9fff]/.test(lower)) return [lower]
+      const cleaned = lower.split(cjkStopRe).map((s) => s.trim()).filter((s) => s.length >= 2)
+      const parts = cleaned.length > 0 ? cleaned : [lower]
+      return parts.flatMap((seg) => {
+        const count = seg.length - 1
+        const bigrams = count <= 16
+          ? Array.from({ length: count }, (_, i) => seg.slice(i, i + 2))
+          : Array.from({ length: 16 }, (_, i) => {
+              const idx = Math.round(i * (count - 1) / 15)
+              return seg.slice(idx, idx + 2)
+            })
+        return seg.length >= 3 ? [seg, ...bigrams] : bigrams
+      })
+    }))].slice(0, 28)
     if (!terms.length) return results
-    const score = terms.map(() => 'CASE WHEN instr(lower(coalesce(heading_path, \'\') || \' \' || content), ?) > 0 THEN 1 ELSE 0 END').join(' + ')
+    const score = terms.map((t) =>
+      `CASE WHEN instr(lower(coalesce(heading_path, '') || ' ' || content), ?) > 0 THEN ${t.length >= 3 ? 2 : 1} ELSE 0 END`
+    ).join(' + ')
     const excluded = seen.size ? `AND id NOT IN (${[...seen].map(() => '?').join(', ')})` : ''
     const rows = this.db.prepare(`SELECT id, doc_id, chunk_index, page_number, heading_path,
       substr(content, 1, 2400) AS content, (${score}) AS score

@@ -1,0 +1,1237 @@
+package com.moonbeam.reader
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.util.Base64
+import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.WebViewAssetLoader
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.Executors
+import kotlin.math.ceil
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var webView: WebView
+    private lateinit var dataRootDir: File
+    private lateinit var db: LibraryDatabase
+    private lateinit var settingsStore: SettingsStore
+    private lateinit var llmClient: LlmClient
+    private lateinit var pluginStore: PluginStore
+    private lateinit var appUpdater: AppUpdater
+
+    private val ioExecutor = Executors.newFixedThreadPool(4)
+    // Network-bound bridge calls run on their own pool so a slow request cannot stall local data calls.
+    private val netExecutor = Executors.newCachedThreadPool()
+    private val networkMethods = setOf(
+        "plugin:read-cover", "plugin:marketplace-index", "plugin:install-marketplace", "plugin:install-github",
+        "plugin:check-updates", "plugin:update", "plugin:http-fetch", "plugin:ai-complete",
+        "settings:test-llm", "settings:fetch-llm-models", "app:check-updates", "app:download-update",
+        "app:get-contributors"
+    )
+    private var pendingImportCallId: String? = null
+    private var pendingCoverCall: Pair<String, String>? = null
+    private var pendingExportCall: Pair<String, String>? = null
+    private var pendingFontImportCallId: String? = null
+    private var pendingPluginInstallCallId: String? = null
+    private var pendingExternalUri: Uri? = null
+    private var rendererReady = false
+    private var lastBackPressMs = 0L
+
+    private val systemFontDirs = listOf(
+        File("/system/fonts"),
+        File("/product/fonts"),
+        File("/vendor/fonts")
+    )
+
+    private val importFontLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val callId = pendingFontImportCallId
+        pendingFontImportCallId = null
+        if (callId == null) return@registerForActivityResult
+        if (uri == null) {
+            sendNativeResponse(callId, true, "null")
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            try {
+                val rawName = resolveDisplayName(uri)
+                val ext = rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                if (ext !in setOf("ttf", "otf", "ttc", "woff", "woff2")) {
+                    throw IllegalArgumentException("请选择有效的字体文件（.ttf / .otf / .woff2）")
+                }
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法读取字体文件")
+                if (bytes.size > 40 * 1024 * 1024) {
+                    throw IllegalArgumentException("字体文件不能超过 40 MB")
+                }
+                val fontsDir = File(dataRootDir, "files/fonts").apply { mkdirs() }
+                val safeFileName = sanitizeFilename(rawName)
+                File(fontsDir, safeFileName).writeBytes(bytes)
+                val displayName = formatFontDisplayName(safeFileName)
+                val url = "https://appassets.androidplatform.net/userfont/${Uri.encode(safeFileName)}"
+                sendNativeResponse(
+                    callId,
+                    true,
+                    JSONObject().apply {
+                        put("name", displayName)
+                        put("fileName", safeFileName)
+                        put("url", url)
+                        put("source", "custom")
+                    }.toString()
+                )
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "导入字体失败") }
+                sendNativeResponse(callId, false, err.toString())
+            }
+        }
+    }
+
+    private val installLocalPluginLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val callId = pendingPluginInstallCallId
+        pendingPluginInstallCallId = null
+        if (callId == null) return@registerForActivityResult
+        if (uri == null) {
+            sendNativeResponse(callId, true, "null")
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法读取所选插件压缩包")
+                val rec = pluginStore.installFromZipBytes(bytes, "local", null, null)
+                sendNativeResponse(callId, true, rec.toString())
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "插件安装失败") }
+                sendNativeResponse(callId, false, err.toString())
+            }
+        }
+    }
+
+    private val openDocsLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val callId = pendingImportCallId
+        pendingImportCallId = null
+        if (callId == null) return@registerForActivityResult
+        ioExecutor.execute {
+            val result = importContentUris(uris)
+            sendNativeResponse(callId, true, result.toString())
+        }
+    }
+
+    private val chooseCoverLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val pending = pendingCoverCall
+        pendingCoverCall = null
+        if (pending == null) return@registerForActivityResult
+        val (callId, docId) = pending
+        if (uri == null) {
+            sendNativeResponse(callId, true, "null")
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法读取图片，请选择有效的 PNG 或 JPEG 文件")
+                if (bytes.size > 20 * 1024 * 1024) {
+                    throw IllegalArgumentException("封面图片不能超过 20 MB")
+                }
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    ?: throw IllegalArgumentException("无法读取图片，请选择有效的 PNG 或 JPEG 文件")
+                val scale = min(1f, min(540f / decoded.width, 800f / decoded.height))
+                val resized = if (scale < 1f) {
+                    Bitmap.createScaledBitmap(
+                        decoded,
+                        maxOf(1, (decoded.width * scale).roundToInt()),
+                        maxOf(1, (decoded.height * scale).roundToInt()),
+                        true
+                    )
+                } else decoded
+                val out = ByteArrayOutputStream()
+                resized.compress(Bitmap.CompressFormat.PNG, 100, out)
+                if (resized !== decoded) resized.recycle()
+                decoded.recycle()
+                val coverId = db.setDocumentCover(docId, out.toByteArray())
+                sendNativeResponse(callId, true, JSONObject.quote(coverId))
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "更换封面失败") }
+                sendNativeResponse(callId, false, err.toString())
+            }
+        }
+    }
+
+    private val exportNotesLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("text/markdown")
+    ) { uri ->
+        val pending = pendingExportCall
+        pendingExportCall = null
+        if (pending == null) return@registerForActivityResult
+        val (callId, docId) = pending
+        if (uri == null) {
+            sendNativeResponse(callId, true, JSONObject().apply { put("canceled", true) }.toString())
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            try {
+                val doc = db.getDocument(docId) ?: throw IllegalStateException("未找到文档")
+                val notes = db.listNotes(docId)
+                val md = buildNotesExportMarkdown(doc, notes)
+                contentResolver.openOutputStream(uri)?.use { it.write(md.toByteArray(Charsets.UTF_8)) }
+                    ?: throw IllegalStateException("无法写入导出文件")
+                val displayName = resolveDisplayName(uri)
+                sendNativeResponse(
+                    callId,
+                    true,
+                    JSONObject().apply {
+                        put("canceled", false)
+                        put("filePath", displayName)
+                    }.toString()
+                )
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "导出笔记失败") }
+                sendNativeResponse(callId, false, err.toString())
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        super.onCreate(savedInstanceState)
+
+        dataRootDir = File(filesDir, "moonbeam").apply { mkdirs() }
+        db = LibraryDatabase(this, dataRootDir)
+        db.cleanupOrphanCaptures()
+        settingsStore = SettingsStore(this, dataRootDir)
+        llmClient = LlmClient(settingsStore, dataRootDir)
+        pluginStore = PluginStore(this, dataRootDir, settingsStore)
+        appUpdater = AppUpdater(this)
+
+        extractExternalUri(intent)?.let { pendingExternalUri = it }
+
+        webView = WebView(this)
+        setContentView(webView)
+
+        setupInsets()
+        setupWebView()
+        setupBackNavigation()
+
+        webView.loadUrl("https://appassets.androidplatform.net/assets/index.html")
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val uri = extractExternalUri(intent) ?: return
+        if (rendererReady) {
+            importAndNotifyExternal(uri)
+        } else {
+            pendingExternalUri = uri
+        }
+    }
+
+    override fun onDestroy() {
+        appUpdater.cancelDownload {}
+        llmClient.abortAll()
+        llmClient.shutdown()
+        ioExecutor.shutdownNow()
+        netExecutor.shutdownNow()
+        db.close()
+        webView.destroy()
+        super.onDestroy()
+    }
+
+    private fun extractExternalUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: run {
+                // Plain text shared without a file has nothing to import; say so instead of doing nothing.
+                Toast.makeText(this, "MoonBeam 只能接收文档文件（PDF、EPUB、Word、Markdown、TXT）", Toast.LENGTH_LONG).show()
+                null
+            }
+            else -> null
+        }
+    }
+
+    private fun setupInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
+            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            val density = resources.displayMetrics.density
+            val topDp = ceil(sysBars.top / density).toInt()
+            val bottomDp = ceil(sysBars.bottom / density).toInt()
+            val leftDp = ceil(sysBars.left / density).toInt()
+            val rightDp = ceil(sysBars.right / density).toInt()
+            // Apply IME bottom padding directly on WebView so chat composer lifts smoothly above soft keyboard
+            v.setPadding(0, 0, 0, ime.bottom)
+            injectInsets(topDp, if (ime.bottom > 0) 0 else bottomDp, leftDp, rightDp)
+            insets
+        }
+    }
+
+    private fun injectInsets(topDp: Int, bottomDp: Int, leftDp: Int, rightDp: Int) {
+        webView.post {
+            webView.evaluateJavascript("window.__onMoonbeamInsets && window.__onMoonbeamInsets($topDp, $bottomDp, $leftDp, $rightDp);", null)
+        }
+    }
+
+    private fun setupBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                webView.evaluateJavascript(
+                    "Boolean(window.__MOONBEAM_HANDLE_BACK__ && window.__MOONBEAM_HANDLE_BACK__())"
+                ) { result ->
+                    if (result == "true") return@evaluateJavascript
+                    val now = System.currentTimeMillis()
+                    if (now - lastBackPressMs < 2000L) {
+                        finish()
+                    } else {
+                        lastBackPressMs = now
+                        Toast.makeText(this@MainActivity, "再按一次退出 MoonBeam", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        })
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupWebView() {
+        val assetLoader = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.PathHandler { relPath ->
+                val clean = relPath.trimStart('/')
+                val assetPath = if (clean.isEmpty()) "www/index.html" else "www/$clean"
+                try {
+                    val stream = assets.open(assetPath)
+                    val mime = guessMimeType(assetPath)
+                    WebResourceResponse(mime, "UTF-8", stream)
+                } catch (_: Exception) {
+                    null
+                }
+            })
+            .addPathHandler("/docfile/", WebViewAssetLoader.PathHandler { docIdRaw ->
+                serveDocumentBinary(Uri.decode(docIdRaw.trimStart('/')))
+            })
+            .addPathHandler("/moonbeam-asset/", WebViewAssetLoader.PathHandler { relRaw ->
+                serveUserAsset(Uri.decode(relRaw.trimStart('/')))
+            })
+            .addPathHandler("/sysfont/", WebViewAssetLoader.PathHandler { nameRaw ->
+                serveSystemFont(Uri.decode(nameRaw.trimStart('/')))
+            })
+            .addPathHandler("/userfont/", WebViewAssetLoader.PathHandler { nameRaw ->
+                serveUserFont(Uri.decode(nameRaw.trimStart('/')))
+            })
+            .build()
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mediaPlaybackRequiresUserGesture = false
+            textZoom = 100
+        }
+
+        webView.addJavascriptInterface(NativeBridge(), "__MOONBEAM_ANDROID__")
+        webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView,
+                request: WebResourceRequest
+            ): WebResourceResponse? {
+                val uri = request.url
+                if (uri.scheme == "moonbeam-asset") {
+                    val rel = "${uri.host.orEmpty()}${uri.path.orEmpty()}".trimStart('/')
+                    return serveUserAsset(Uri.decode(rel))
+                }
+                return assetLoader.shouldInterceptRequest(uri)
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                if (uri.host.equals("appassets.androidplatform.net", ignoreCase = true)) return true
+                if (uri.scheme in setOf("http", "https", "mailto")) {
+                    try {
+                        view.context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    } catch (_: Exception) {}
+                    return true
+                }
+                return true
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                ViewCompat.requestApplyInsets(webView)
+            }
+        }
+    }
+
+    private fun guessMimeType(path: String): String {
+        val ext = path.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when (ext) {
+            "html" -> "text/html"
+            "js", "mjs" -> "application/javascript"
+            "css" -> "text/css"
+            "svg" -> "image/svg+xml"
+            "woff" -> "font/woff"
+            "woff2" -> "font/woff2"
+            "ttf" -> "font/ttf"
+            "otf" -> "font/otf"
+            "ttc" -> "font/collection"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            "gif" -> "image/gif"
+            "json" -> "application/json"
+            "pdf" -> "application/pdf"
+            else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+        }
+    }
+
+    private fun serveDocumentBinary(docId: String): WebResourceResponse {
+        val doc = db.getDocument(docId)
+            ?: return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        val rel = doc.optString("filePath", "")
+        val file = File(dataRootDir, rel)
+        if (!file.exists() || !file.isFile) {
+            return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        }
+        if (doc.optString("format", "") == "epub") {
+            val bookJson = File(db.filesDir, "$docId-assets/book.json")
+            if (!EpubArchive.isArchiveCurrent(bookJson)) {
+                try {
+                    EpubArchive.extractAndArchive(file.readBytes(), docId, db.filesDir)
+                } catch (_: Exception) {}
+            }
+            if (!bookJson.exists()) {
+                return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+            }
+            val headers = mapOf("Access-Control-Allow-Origin" to "*")
+            return WebResourceResponse("application/json", "UTF-8", 200, "OK", headers, FileInputStream(bookJson))
+        }
+        val headers = mapOf("Access-Control-Allow-Origin" to "*")
+        return WebResourceResponse("application/octet-stream", null, 200, "OK", headers, FileInputStream(file))
+    }
+
+    private fun formatFontDisplayName(fileName: String): String {
+        val base = fileName.substringBeforeLast('.')
+        return base
+            .replace(Regex("-(Regular|Normal|Book|Medium)$", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("[_-]+"), " ")
+            .trim()
+            .ifEmpty { base }
+    }
+
+    private fun isRegularStyleFont(fileName: String): Boolean {
+        val lower = fileName.lowercase(Locale.ROOT)
+        if (lower.contains("emoji") || lower.contains("symbol") || lower.contains("math") ||
+            lower.contains("clock") || lower.contains("comingsoon") || lower.contains("dancing") ||
+            lower.contains("carrois") || lower.contains("cutive") || lower.contains("fallback") ||
+            lower.contains("keyguard")
+        ) return false
+        val weightExcludes = listOf("bold", "italic", "thin", "light", "black", "condensed", "medium", "semibold", "extrabold", "heavy", "oblique")
+        return weightExcludes.none { lower.contains(it) } || lower.contains("regular")
+    }
+
+    // Reject Noto fonts for exotic non-CJK scripts (NotoSansAdlam, NotoSerifCuneiform, …)
+    // while keeping bare NotoSans/NotoSerif, NotoSansMono, and CJK/SC/TC/JP/KR/HK variants.
+    private fun isExoticNotoScriptFont(fileName: String): Boolean {
+        val base = fileName.substringBeforeLast('.').lowercase(Locale.ROOT)
+        val weightTokens = setOf(
+            "regular", "normal", "book", "medium", "display", "ui", "bold", "italic",
+            "thin", "light", "black", "condensed", "semibold", "extrabold", "heavy", "oblique", "variable"
+        )
+        for (prefix in listOf("notosans", "noto_sans", "notoserif", "noto_serif")) {
+            if (!base.startsWith(prefix)) continue
+            val rest = base.removePrefix(prefix).trimStart('-', '_')
+            if (rest.isEmpty()) return false
+            val tokens = rest.split('-', '_').filter { it.isNotEmpty() && it !in weightTokens }
+            if (tokens.isEmpty()) return false
+            val family = tokens.first()
+            val allowed = family == "mono" || family == "cjk" || family == "sc" || family == "tc" ||
+                family == "jp" || family == "kr" || family == "hk" ||
+                family.startsWith("cjk")
+            return !allowed
+        }
+        return false
+    }
+
+    private fun isUsefulReadingSystemFont(fileName: String): Boolean {
+        if (!isRegularStyleFont(fileName)) return false
+        if (isExoticNotoScriptFont(fileName)) return false
+        return true
+    }
+
+    private fun formatSystemFontDisplayName(fileName: String): String {
+        val cleanName = formatFontDisplayName(fileName)
+        val lower = fileName.lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("notosanscjk") || lower.startsWith("noto_sans_cjk") ->
+                "思源黑体 (Noto Sans CJK)"
+            lower.startsWith("notoserifcjk") || lower.startsWith("noto_serif_cjk") ->
+                "思源宋体 (Noto Serif CJK)"
+            lower.startsWith("sourcehansans") -> "思源黑体 (Source Han Sans)"
+            lower.startsWith("sourcehanserif") -> "思源宋体 (Source Han Serif)"
+            lower.startsWith("harmonyos") -> "鸿蒙黑体 (HarmonyOS Sans)"
+            lower.startsWith("misans") -> "小米字体 (MiSans)"
+            lower.startsWith("opposans") -> "OPPO Sans"
+            lower.startsWith("oneplussans") -> "OnePlus Sans"
+            lower.startsWith("robotomono") || lower.startsWith("droidsansmono") ->
+                "等宽字体 ($cleanName)"
+            lower.startsWith("robotoserif") || lower.startsWith("notoserif") || lower.startsWith("droidserif") ->
+                "衬线体 ($cleanName)"
+            lower.startsWith("robotoflex") || lower.startsWith("roboto") ->
+                "Roboto 无衬线"
+            else -> cleanName
+        }
+    }
+
+    private fun listInstalledFonts(): JSONObject {
+        val seen = linkedMapOf<String, JSONObject>()
+        var defaultSerifUrl: String? = null
+        var defaultMonoUrl: String? = null
+
+        val userFontsDir = File(dataRootDir, "files/fonts")
+        if (userFontsDir.exists()) {
+            userFontsDir.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { f ->
+                val ext = f.extension.lowercase(Locale.ROOT)
+                if (f.isFile && ext in setOf("ttf", "otf", "ttc", "woff", "woff2")) {
+                    val displayName = formatFontDisplayName(f.name)
+                    seen[displayName.lowercase(Locale.ROOT)] = JSONObject().apply {
+                        put("name", displayName)
+                        put("fileName", f.name)
+                        put("url", "https://appassets.androidplatform.net/userfont/${Uri.encode(f.name)}")
+                        put("source", "custom")
+                    }
+                }
+            }
+        }
+
+        val cjkSerifPriority = listOf("notoserifcjk", "sourcehanserif", "songti", "stsong", "fangsong", "noto_serif", "notoserif", "droidserif")
+        val sysFiles = mutableListOf<File>()
+        for (dir in systemFontDirs) {
+            if (dir.exists() && dir.isDirectory) {
+                dir.listFiles()?.forEach { f ->
+                    val ext = f.extension.lowercase(Locale.ROOT)
+                    if (f.isFile && ext in setOf("ttf", "otf", "ttc")) sysFiles.add(f)
+                }
+            }
+        }
+
+        for (needle in cjkSerifPriority) {
+            if (defaultSerifUrl != null) break
+            val hit = sysFiles.firstOrNull { f ->
+                val l = f.name.lowercase(Locale.ROOT)
+                l.contains(needle) && (l.contains("regular") || !l.contains("bold"))
+            }
+            if (hit != null) {
+                defaultSerifUrl = "https://appassets.androidplatform.net/sysfont/${Uri.encode(hit.name)}"
+            }
+        }
+        val monoHit = sysFiles.firstOrNull { f ->
+            val l = f.name.lowercase(Locale.ROOT)
+            (l.contains("mono") || l.contains("courier")) && (l.contains("regular") || !l.contains("bold"))
+        }
+        if (monoHit != null) {
+            defaultMonoUrl = "https://appassets.androidplatform.net/sysfont/${Uri.encode(monoHit.name)}"
+        }
+
+        sysFiles.sortedBy { it.name.lowercase(Locale.ROOT) }.forEach { f ->
+            if (!isUsefulReadingSystemFont(f.name)) return@forEach
+            val displayName = formatSystemFontDisplayName(f.name)
+            val key = displayName.lowercase(Locale.ROOT)
+            if (!seen.containsKey(key)) {
+                seen[key] = JSONObject().apply {
+                    put("name", displayName)
+                    put("fileName", f.name)
+                    put("url", "https://appassets.androidplatform.net/sysfont/${Uri.encode(f.name)}")
+                    put("source", "system")
+                }
+            }
+        }
+
+        val arr = JSONArray()
+        seen.values.forEach { arr.put(it) }
+        return JSONObject().apply {
+            put("fonts", arr)
+            put("defaultSerifUrl", defaultSerifUrl ?: JSONObject.NULL)
+            put("defaultMonoUrl", defaultMonoUrl ?: JSONObject.NULL)
+        }
+    }
+
+    private fun serveSystemFont(fileName: String): WebResourceResponse {
+        val clean = File(fileName).name
+        for (dir in systemFontDirs) {
+            if (!dir.exists()) continue
+            val candidate = File(dir, clean).canonicalFile
+            val dirPath = dir.canonicalFile.toPath()
+            if (candidate.toPath().startsWith(dirPath) && candidate.exists() && candidate.isFile) {
+                val headers = mapOf(
+                    "Access-Control-Allow-Origin" to "*",
+                    "Cache-Control" to "public, max-age=31536000"
+                )
+                return WebResourceResponse(guessMimeType(candidate.name), null, 200, "OK", headers, FileInputStream(candidate))
+            }
+        }
+        return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+    }
+
+    private fun serveUserFont(fileName: String): WebResourceResponse {
+        val fontsDir = File(dataRootDir, "files/fonts").canonicalFile
+        val candidate = File(fontsDir, File(fileName).name).canonicalFile
+        if (!candidate.toPath().startsWith(fontsDir.toPath()) || !candidate.exists() || !candidate.isFile) {
+            return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        }
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "public, max-age=31536000"
+        )
+        return WebResourceResponse(guessMimeType(candidate.name), null, 200, "OK", headers, FileInputStream(candidate))
+    }
+
+    private fun serveUserAsset(relPath: String): WebResourceResponse {
+        val target = File(dataRootDir, relPath).canonicalFile
+        val captures = db.capturesDir.canonicalFile.toPath()
+        val files = db.filesDir.canonicalFile.toPath()
+        val tPath = target.toPath()
+        val allowed = (tPath != captures && tPath.startsWith(captures)) ||
+            (tPath != files && tPath.startsWith(files) && Regex("^[^/\\\\]+-assets[/\\\\]").containsMatchIn(files.relativize(tPath).toString()))
+        if (!allowed || !target.exists() || !target.isFile) {
+            return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        }
+        val headers = mapOf("Access-Control-Allow-Origin" to "*")
+        return WebResourceResponse(guessMimeType(target.name), null, 200, "OK", headers, FileInputStream(target))
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun resolveDisplayName(uri: Uri): String {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                val name = c.getString(0)
+                if (!name.isNullOrBlank()) return name
+            }
+        }
+        return uri.lastPathSegment?.substringAfterLast('/') ?: "document.txt"
+    }
+
+    private fun extToFormat(fileName: String, mimeType: String?): Pair<String, String>? {
+        val lower = fileName.lowercase(Locale.ROOT)
+        return when {
+            lower.endsWith(".pdf") -> "pdf" to ".pdf"
+            lower.endsWith(".md") || lower.endsWith(".markdown") -> "md" to ".md"
+            lower.endsWith(".docx") -> "docx" to ".docx"
+            lower.endsWith(".txt") -> "txt" to ".txt"
+            lower.endsWith(".epub") -> "epub" to ".epub"
+            mimeType == "application/pdf" -> "pdf" to ".pdf"
+            mimeType == "text/markdown" -> "md" to ".md"
+            mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx" to ".docx"
+            mimeType == "application/epub+zip" -> "epub" to ".epub"
+            mimeType == "text/plain" -> "txt" to ".txt"
+            else -> null
+        }
+    }
+
+    private fun importContentUris(uris: List<Uri>): JSONObject {
+        val imported = JSONArray()
+        val skipped = JSONArray()
+        for (uri in uris) {
+            var temp: File? = null
+            try {
+                val fileName = resolveDisplayName(uri)
+                val mime = contentResolver.getType(uri)
+                val fmtPair = extToFormat(fileName, mime)
+                if (fmtPair == null) {
+                    skipped.put(JSONObject().apply {
+                        put("filePath", fileName)
+                        put("reason", "未找到受支持的文档格式")
+                    })
+                    continue
+                }
+                // Stream to disk while hashing so a large document never has to fit in memory.
+                val staged = File(db.filesDir, "import-${UUID.randomUUID()}.tmp")
+                temp = staged
+                val digest = MessageDigest.getInstance("SHA-256")
+                (contentResolver.openInputStream(uri) ?: throw IllegalStateException("无法读取文件流")).use { input ->
+                    staged.outputStream().use { output ->
+                        val buffer = ByteArray(1 shl 16)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                }
+                val hash = digest.digest().joinToString("") { "%02x".format(it) }
+                val existing = db.findDocumentByHash(hash)
+                if (existing != null) {
+                    if (fmtPair.first == "epub") {
+                        val existingId = existing.getString("id")
+                        val bookJson = File(db.filesDir, "$existingId-assets/book.json")
+                        val archivedEpub = File(dataRootDir, existing.optString("filePath", ""))
+                        if (!bookJson.exists() && archivedEpub.exists()) {
+                            try {
+                                EpubArchive.extractAndArchive(archivedEpub.readBytes(), existingId, db.filesDir)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    db.touchDocument(existing.getString("id"))
+                    imported.put(db.getDocument(existing.getString("id")) ?: existing)
+                    continue
+                }
+                val docId = UUID.randomUUID().toString()
+                val relPath = "files/$docId${fmtPair.second}"
+                val target = File(dataRootDir, relPath)
+                if (!staged.renameTo(target)) staged.copyTo(target, overwrite = true)
+                var title = fileName.substringBeforeLast('.').ifBlank { "未命名文档" }
+                var epubCoverBytes: ByteArray? = null
+                if (fmtPair.first == "epub") {
+                    val parsed = EpubArchive.extractAndArchive(target.readBytes(), docId, db.filesDir)
+                    if (!parsed.title.isNullOrBlank()) title = parsed.title
+                    epubCoverBytes = parsed.coverBytes
+                }
+                val record = db.insertDocument(docId, title, fmtPair.first, relPath, hash)
+                if (epubCoverBytes != null) {
+                    val coverPng = EpubArchive.convertCoverToPng(epubCoverBytes)
+                    if (coverPng != null) {
+                        try {
+                            db.setDocumentCover(docId, coverPng)
+                            imported.put(db.getDocument(docId) ?: record)
+                        } catch (_: Exception) {
+                            imported.put(record)
+                        }
+                    } else {
+                        imported.put(record)
+                    }
+                } else {
+                    imported.put(record)
+                }
+            } catch (e: Exception) {
+                skipped.put(JSONObject().apply {
+                    put("filePath", uri.toString())
+                    put("reason", e.message ?: "导入失败")
+                })
+            } catch (e: OutOfMemoryError) {
+                skipped.put(JSONObject().apply {
+                    put("filePath", uri.toString())
+                    put("reason", "文件过大，内存不足，无法导入")
+                })
+            } finally {
+                temp?.delete()
+            }
+        }
+        return JSONObject().apply {
+            put("imported", imported)
+            put("skipped", skipped)
+        }
+    }
+
+    private fun importSampleDocument(): JSONObject {
+        val bytes = SampleDoc.CONTENT.toByteArray(Charsets.UTF_8)
+        val hash = sha256Hex(bytes)
+        val existing = db.findDocumentByHash(hash)
+        if (existing != null) {
+            db.touchDocument(existing.getString("id"))
+            return db.getDocument(existing.getString("id")) ?: existing
+        }
+        val docId = UUID.randomUUID().toString()
+        val relPath = "files/$docId.md"
+        File(dataRootDir, relPath).writeBytes(bytes)
+        return db.insertDocument(docId, SampleDoc.TITLE, "md", relPath, hash)
+    }
+
+    private fun sanitizeFilename(name: String): String {
+        return name.replace(Regex("[<>:\"/\\\\|?*\\u0000-\\u001f]"), "_").trim().ifEmpty { "notes" }
+    }
+
+    private fun buildNotesExportMarkdown(doc: JSONObject, notes: JSONArray): String {
+        val fmt = SimpleDateFormat("yyyy/MM/dd HH:mm:ss", Locale.CHINA)
+        val colorLabels = mapOf(
+            "amber" to "琥珀黄", "green" to "青草绿", "blue" to "晴空蓝", "rose" to "玫瑰粉",
+            "purple" to "丁香紫", "teal" to "青黛绿", "orange" to "落日橙", "gray" to "云雾灰"
+        )
+        val title = doc.optString("title", "未命名文档")
+        val format = doc.optString("format", "").uppercase(Locale.ROOT)
+        val lines = mutableListOf(
+            "# $title — MoonBeam 笔记",
+            "",
+            "- **文档格式**：`$format`",
+            "- **笔记数量**：${notes.length()}",
+            "- **导出时间**：${fmt.format(Date())}",
+            ""
+        )
+        if (!doc.isNull("outlineMd")) {
+            val outline = doc.optString("outlineMd", "").trim()
+            if (outline.isNotEmpty()) {
+                lines.addAll(listOf("## 全文脉络导读", "", outline, ""))
+            }
+        }
+        lines.addAll(listOf("## 阅读摘录与思考", ""))
+        if (notes.length() == 0) {
+            lines.add("_暂无笔记。_")
+            return lines.joinToString("\n")
+        }
+        val list = (0 until notes.length()).map { notes.getJSONObject(it) }
+            .sortedBy { it.optLong("createdAt", 0L) }
+        list.forEachIndexed { idx, note ->
+            val timeStr = fmt.format(Date(note.optLong("createdAt", System.currentTimeMillis())))
+            val colorId = note.optString("highlightColor", "amber")
+            val colorLabel = colorLabels[colorId] ?: colorId
+            val locParts = mutableListOf<String>()
+            val anchor = note.optJSONObject("anchor")
+            if (anchor != null && anchor.optString("kind") == "pdf") {
+                locParts.add("第 ${anchor.optInt("pageNumber", 1)} 页")
+            }
+            locParts.add(colorLabel)
+            locParts.add(timeStr)
+            lines.addAll(listOf("### ${idx + 1}. ${locParts.joinToString(" · ")}", ""))
+            if (!note.isNull("quoteText")) {
+                val q = note.optString("quoteText", "")
+                if (q.isNotEmpty()) {
+                    lines.add(q.split(Regex("\\r?\\n")).joinToString("\n") { "> $it" })
+                    lines.add("")
+                }
+            }
+            if (!note.isNull("imagePath")) {
+                val imgPath = note.optString("imagePath", "")
+                val imgFile = File(dataRootDir, imgPath).canonicalFile
+                val capturesRoot = db.capturesDir.canonicalFile
+                val insideCaptures = imgFile.toPath() != capturesRoot.toPath() && imgFile.toPath().startsWith(capturesRoot.toPath())
+                if (insideCaptures && imgFile.exists() && imgFile.isFile && imgFile.length() <= 2 * 1024 * 1024) {
+                    val encoded = Base64.encodeToString(imgFile.readBytes(), Base64.NO_WRAP)
+                    lines.add("![公式/图表截图](data:image/png;base64,$encoded)")
+                } else {
+                    lines.add("> _[附带公式/图表截图]_")
+                }
+                lines.add("")
+            }
+            val content = note.optString("contentMd", "").trim()
+            if (content.isNotEmpty()) {
+                lines.add(content)
+                lines.add("")
+            }
+            lines.addAll(listOf("---", ""))
+        }
+        return lines.joinToString("\n")
+    }
+
+    private fun captureWebViewRegion(callId: String, rect: JSONObject) {
+        runOnUiThread {
+            var full: Bitmap? = null
+            var cropped: Bitmap? = null
+            var handedOff = false
+            try {
+                val density = resources.displayMetrics.density
+                val vw = webView.width
+                val vh = webView.height
+                if (vw <= 0 || vh <= 0) throw IllegalStateException("页面不可用，无法截取画面")
+                val rawFull = Bitmap.createBitmap(vw, vh, Bitmap.Config.ARGB_8888)
+                full = rawFull
+                val canvas = Canvas(rawFull)
+                webView.draw(canvas)
+
+                val px = (rect.optDouble("x", 0.0) * density).roundToInt().coerceIn(0, vw - 1)
+                val py = (rect.optDouble("y", 0.0) * density).roundToInt().coerceIn(0, vh - 1)
+                val pw = (rect.optDouble("width", 1.0) * density).roundToInt().coerceIn(1, vw - px)
+                val ph = (rect.optDouble("height", 1.0) * density).roundToInt().coerceIn(1, vh - py)
+                val rawCropped = Bitmap.createBitmap(rawFull, px, py, pw, ph)
+                cropped = rawCropped
+                if (rawCropped !== rawFull) {
+                    rawFull.recycle()
+                    full = null
+                }
+
+                handedOff = true
+                ioExecutor.execute {
+                    try {
+                        val out = ByteArrayOutputStream()
+                        rawCropped.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        val pngBytes = out.toByteArray()
+                        val id = UUID.randomUUID().toString()
+                        val rel = "captures/$id.png"
+                        File(dataRootDir, rel).writeBytes(pngBytes)
+                        val dataUrl = "data:image/png;base64," + Base64.encodeToString(pngBytes, Base64.NO_WRAP)
+                        sendNativeResponse(
+                            callId,
+                            true,
+                            JSONObject().apply {
+                                put("imagePath", rel)
+                                put("dataUrl", dataUrl)
+                            }.toString()
+                        )
+                    } catch (e: Exception) {
+                        val err = JSONObject().apply { put("message", e.message ?: "截图保存失败") }
+                        sendNativeResponse(callId, false, err.toString())
+                    } catch (_: OutOfMemoryError) {
+                        val err = JSONObject().apply { put("message", "内存不足，无法保存截图") }
+                        sendNativeResponse(callId, false, err.toString())
+                    } finally {
+                        if (!rawCropped.isRecycled) rawCropped.recycle()
+                    }
+                }
+            } catch (e: Exception) {
+                val err = JSONObject().apply { put("message", e.message ?: "截取画面失败") }
+                sendNativeResponse(callId, false, err.toString())
+            } catch (_: OutOfMemoryError) {
+                val err = JSONObject().apply { put("message", "内存不足，无法截取画面") }
+                sendNativeResponse(callId, false, err.toString())
+            } finally {
+                val f = full
+                if (f != null && !f.isRecycled) f.recycle()
+                if (!handedOff) {
+                    val c = cropped
+                    if (c != null && !c.isRecycled) c.recycle()
+                }
+            }
+        }
+    }
+
+    private fun importAndNotifyExternal(uri: Uri) {
+        ioExecutor.execute {
+            val res = importContentUris(listOf(uri))
+            val imported = res.optJSONArray("imported")
+            if (imported != null && imported.length() > 0) {
+                sendNativeEvent("app:open-document", imported.getJSONObject(0).toString())
+            }
+        }
+    }
+
+    private fun sendNativeResponse(callId: String, ok: Boolean, payloadJson: String) {
+        val js = "window.__onMoonbeamNativeResponse && window.__onMoonbeamNativeResponse(${JSONObject.quote(callId)}, $ok, ${JSONObject.quote(payloadJson)});"
+        runOnUiThread { webView.evaluateJavascript(js, null) }
+    }
+
+    private fun sendNativeEvent(channel: String, payloadJson: String) {
+        val js = "window.__onMoonbeamNativeEvent && window.__onMoonbeamNativeEvent(${JSONObject.quote(channel)}, ${JSONObject.quote(payloadJson)});"
+        runOnUiThread { webView.evaluateJavascript(js, null) }
+    }
+
+    inner class NativeBridge {
+        @JavascriptInterface
+        fun setCaptureMode(active: Boolean) {
+            runOnUiThread {
+                try {
+                    if (!active) {
+                        ViewCompat.setSystemGestureExclusionRects(webView, emptyList())
+                        return@runOnUiThread
+                    }
+                    val density = resources.displayMetrics.density
+                    val w = webView.width
+                    val h = webView.height
+                    if (w <= 0 || h <= 0) return@runOnUiThread
+                    val stripW = (48 * density).toInt().coerceAtMost(w / 3)
+                    val stripH = (200 * density).toInt().coerceAtMost(h)
+                    val top = ((h - stripH) / 2).coerceAtLeast(0)
+                    val bottom = (top + stripH).coerceAtMost(h)
+                    val rects = listOf(
+                        android.graphics.Rect(0, top, stripW, bottom),
+                        android.graphics.Rect(w - stripW, top, w, bottom)
+                    )
+                    ViewCompat.setSystemGestureExclusionRects(webView, rects)
+                } catch (_: Exception) {
+                    // ignore gesture exclusion failures
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun syncSystemBars(isDark: Boolean, bgColorHex: String) {
+            runOnUiThread {
+                try {
+                    val color = Color.parseColor(bgColorHex)
+                    window.decorView.setBackgroundColor(color)
+                    val ctrl = WindowInsetsControllerCompat(window, window.decorView)
+                    ctrl.isAppearanceLightStatusBars = !isDark
+                    ctrl.isAppearanceLightNavigationBars = !isDark
+                } catch (_: Exception) {
+                    // ignore invalid color
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun showNativeToast(message: String) {
+            runOnUiThread { Toast.makeText(this@MainActivity, message, Toast.LENGTH_SHORT).show() }
+        }
+
+        @JavascriptInterface
+        fun invoke(callId: String, method: String, argsJson: String) {
+            if (method == "doc:open-dialog") {
+                runOnUiThread {
+                    pendingImportCallId = callId
+                    openDocsLauncher.launch(
+                        arrayOf(
+                            "application/pdf",
+                            "text/markdown",
+                            "text/plain",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "application/epub+zip",
+                            "*/*"
+                        )
+                    )
+                }
+                return
+            }
+
+            if (method == "doc:choose-cover") {
+                val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
+                val docId = args.getString(0)
+                runOnUiThread {
+                    pendingCoverCall = callId to docId
+                    chooseCoverLauncher.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                }
+                return
+            }
+
+            if (method == "note:export") {
+                val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
+                val docId = args.getString(0)
+                ioExecutor.execute {
+                    val doc = db.getDocument(docId)
+                    if (doc == null) {
+                        val err = JSONObject().apply { put("message", "未找到文档") }
+                        sendNativeResponse(callId, false, err.toString())
+                        return@execute
+                    }
+                    val defaultName = "${sanitizeFilename(doc.optString("title", "notes"))}-MoonBeam-notes.md"
+                    runOnUiThread {
+                        pendingExportCall = callId to docId
+                        exportNotesLauncher.launch(defaultName)
+                    }
+                }
+                return
+            }
+
+            if (method == "font:import") {
+                runOnUiThread {
+                    pendingFontImportCallId = callId
+                    importFontLauncher.launch(arrayOf("font/*", "application/x-font-ttf", "application/x-font-otf", "*/*"))
+                }
+                return
+            }
+
+            if (method == "plugin:install-local-dialog") {
+                runOnUiThread {
+                    pendingPluginInstallCallId = callId
+                    installLocalPluginLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                }
+                return
+            }
+
+            if (method == "capture:page-region") {
+                val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
+                captureWebViewRegion(callId, args.getJSONObject(0))
+                return
+            }
+
+            (if (method in networkMethods) netExecutor else ioExecutor).execute {
+                try {
+                    val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
+                    val result: Any? = when (method) {
+                        "font:list" -> listInstalledFonts()
+                        "doc:list" -> db.listDocuments()
+                        "doc:import-sample" -> importSampleDocument()
+                        "doc:read-cover" -> db.readDocumentCover(args.getString(0), args.getString(1))
+                        "doc:reset-cover" -> { db.resetDocumentCover(args.getString(0)); null }
+                        "doc:set-favorite" -> { db.setDocumentFavorite(args.getString(0), args.getBoolean(1)); null }
+                        "doc:mark-opened" -> db.markDocumentOpened(args.getString(0))
+                        "reading:record-interval" -> {
+                            db.recordReadingInterval(args.getString(0), args.getLong(1), args.getLong(2))
+                            null
+                        }
+                        "reading:list-days" -> db.listReadingDays(args.getString(0))
+                        "doc:get-chunks" -> db.getChunks(args.getString(0))
+                        "doc:save-chunks" -> { db.replaceChunks(args.getString(0), args.getJSONArray(1)); null }
+                        "doc:search-chunks" -> db.searchChunks(args.getString(0), args.getString(1), args.optInt(2, 5))
+                        "doc:update-scroll" -> {
+                            val pdfPage = if (args.isNull(2)) null else args.getInt(2)
+                            val pct = if (args.isNull(3)) null else args.getInt(3)
+                            db.updateScrollPos(args.getString(0), args.getDouble(1), pdfPage, pct)
+                            null
+                        }
+                        "doc:update-outline" -> { db.updateOutline(args.getString(0), args.getString(1)); null }
+                        "doc:delete" -> { db.deleteDocument(args.getString(0)); null }
+                        "capture:save" -> {
+                            val dataUrl = args.getString(0)
+                            val b64 = dataUrl.substringAfter("base64,", "")
+                            if (b64.isEmpty()) throw IllegalArgumentException("无效截图数据")
+                            val id = UUID.randomUUID().toString()
+                            val rel = "captures/$id.png"
+                            File(dataRootDir, rel).writeBytes(Base64.decode(b64, Base64.DEFAULT))
+                            rel
+                        }
+                        "note:list" -> db.listNotes(args.getString(0))
+                        "note:create" -> db.createNote(args.getJSONObject(0))
+                        "note:update" -> db.updateNote(args.getJSONObject(0))
+                        "note:delete" -> { db.deleteNote(args.getString(0)); null }
+                        "doc:rename" -> db.renameDocument(args.getString(0), args.getString(1))
+                        "doc:pdf-index-next-page" -> db.getPdfIndexNextPage(args.getString(0))
+                        "doc:pdf-index-append" -> db.appendPdfIndexBatch(args.getString(0), args.getInt(1), args.getJSONArray(2), args.getInt(3))
+                        "doc:pdf-outline-context" -> db.getPdfOutlineContext(args.getString(0))
+                        "chat:sessions" -> db.listChatSessions(args.getString(0))
+                        "chat:create" -> db.createChatSession(args.getString(0))
+                        "chat:archive" -> {
+                            val sessionId = args.getString(0)
+                            llmClient.abortSession(sessionId)
+                            db.setChatSessionArchived(sessionId, args.getBoolean(1))
+                            null
+                        }
+                        "chat:delete" -> {
+                            val sessionId = args.getString(0)
+                            llmClient.abortSession(sessionId, false)
+                            db.deleteChatSession(sessionId)
+                            null
+                        }
+                        "chat:list" -> db.listChatMessages(args.getString(0))
+                        "chat:add" -> db.addChatMessage(args.getJSONObject(0))
+                        "chat:clear" -> { db.clearChatMessages(args.getString(0)); null }
+                        "chat:start" -> {
+                            llmClient.startTutorChat(args.getJSONObject(0), db) { ev ->
+                                sendNativeEvent("llm:stream-event", ev.toString())
+                            }
+                            null
+                        }
+                        "settings:get" -> settingsStore.getPublicSettings()
+                        "settings:save" -> settingsStore.saveSettings(args.getJSONObject(0))
+                        "settings:test-llm" -> llmClient.testConnection(args.optJSONObject(0) ?: JSONObject())
+                        "settings:fetch-llm-models" -> llmClient.fetchModels(args.optJSONObject(0) ?: JSONObject())
+                        "settings:get-data-dir" -> dataRootDir.absolutePath
+                        "app:get-version" -> BuildConfig.VERSION_NAME
+                        "app:check-updates" -> {
+                            val force = args.length() > 0 && !args.isNull(0) && args.optBoolean(0, false)
+                            val autoEnabled = settingsStore.getPublicSettings().optBoolean("autoCheckUpdates", true)
+                            if (!force && !autoEnabled) {
+                                JSONObject().apply {
+                                    put("status", "up-to-date")
+                                    put("currentVersion", BuildConfig.VERSION_NAME)
+                                    put("checkedAt", settingsStore.getPublicSettings().optLong("lastUpdateCheckAt", 0L))
+                                    put("skippedByCooldown", true)
+                                }
+                            } else {
+                                val res = llmClient.checkForUpdates(BuildConfig.VERSION_NAME)
+                                if (res.optString("status", "") != "error") {
+                                    settingsStore.saveSettings(JSONObject().apply {
+                                        put("lastUpdateCheckAt", System.currentTimeMillis())
+                                    })
+                                }
+                                res
+                            }
+                        }
+                        "app:get-contributors" -> llmClient.fetchContributors()
+                        "app:get-update-state" -> appUpdater.getState()
+                        "app:download-update" -> {
+                            val assetObj = args.optJSONObject(0) ?: JSONObject()
+                            val ver = if (args.length() > 1 && !args.isNull(1)) args.optString(1, "") else ""
+                            appUpdater.download(assetObj, ver.ifBlank { null }) { stateObj ->
+                                sendNativeEvent("app:update-state", stateObj.toString())
+                            }
+                        }
+                        "app:cancel-update-download" -> {
+                            appUpdater.cancelDownload { stateObj ->
+                                sendNativeEvent("app:update-state", stateObj.toString())
+                            }
+                            null
+                        }
+                        "app:install-update" -> appUpdater.install(this@MainActivity) { stateObj ->
+                            sendNativeEvent("app:update-state", stateObj.toString())
+                        }
+                        "plugin:list" -> pluginStore.listInstalled()
+                        "plugin:read-bundle" -> pluginStore.readBundle(args.getString(0))
+                        "plugin:read-cover" -> pluginStore.readPluginCover(args.getString(0), args.optBoolean(1, false))
+                        "plugin:marketplace-index" -> pluginStore.fetchMarketplaceIndex()
+                        "plugin:install-marketplace" -> pluginStore.installFromMarketplace(args.getJSONObject(0))
+                        "plugin:install-github" -> pluginStore.installFromGithubRepo(args.getString(0))
+                        "plugin:set-enabled" -> pluginStore.setEnabled(args.getString(0), args.getBoolean(1))
+                        "plugin:uninstall" -> pluginStore.uninstall(args.getString(0))
+                        "plugin:get-config" -> pluginStore.getConfig(args.getString(0))
+                        "plugin:save-config" -> { pluginStore.saveConfig(args.getString(0), args.getJSONObject(1)); null }
+                        "plugin:http-fetch" -> pluginStore.proxyFetch(args.getString(0), args.getString(1), if (args.length() <= 2 || args.isNull(2)) null else args.optJSONObject(2))
+                        "plugin:ai-complete" -> pluginStore.proxyAiComplete(args.getString(0), args.getString(1), if (args.length() <= 2 || args.isNull(2)) null else args.optJSONObject(2), llmClient)
+                        "plugin:check-updates" -> pluginStore.checkPluginUpdates(if (args.length() == 0 || args.isNull(0)) null else args.getString(0))
+                        "plugin:update" -> pluginStore.updateInstalledPlugin(args.getString(0))
+                        "shell:open-external" -> {
+                            val rawUrl = args.getString(0)
+                            val parsed = Uri.parse(rawUrl)
+                            val internal = parsed.host.equals("appassets.androidplatform.net", ignoreCase = true)
+                            if (!internal && parsed.scheme in setOf("http", "https", "mailto")) {
+                                runOnUiThread {
+                                    try {
+                                        startActivity(Intent(Intent.ACTION_VIEW, parsed))
+                                    } catch (_: Exception) {}
+                                }
+                            }
+                            null
+                        }
+                        "llm:stream-start" -> {
+                            llmClient.streamChat(args.getJSONObject(0)) { ev ->
+                                sendNativeEvent("llm:stream-event", ev.toString())
+                            }
+                            null
+                        }
+                        "llm:stream-abort" -> llmClient.abort(args.getString(0))
+                        "app:renderer-ready" -> {
+                            rendererReady = true
+                            val ext = pendingExternalUri
+                            pendingExternalUri = null
+                            if (ext != null) importAndNotifyExternal(ext)
+                            null
+                        }
+                        else -> null
+                    }
+                    val encoded = when (result) {
+                        null -> ""
+                        is JSONObject, is JSONArray, is Number, is Boolean -> result.toString()
+                        else -> JSONObject.quote(result.toString())
+                    }
+                    sendNativeResponse(callId, true, encoded)
+                } catch (e: Exception) {
+                    val err = JSONObject().apply { put("message", e.message ?: e.javaClass.simpleName) }
+                    sendNativeResponse(callId, false, err.toString())
+                }
+            }
+        }
+    }
+}

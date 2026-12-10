@@ -1,256 +1,274 @@
 <div align="center">
-  <img src="./resources/icon.png" width="88" alt="MoonBeam Logo" />
-  <h1>MoonBeam</h1>
-  <p><strong>A local-first, paper-first AI study reader for research papers, technical docs, and long-form reading.</strong></p>
-  <p>Point-and-ask in place · Capture equations &amp; figures · Keep notes anchored to the text · Dismiss without friction</p>
 
-  <p>
-    <a href="https://github.com/yelle233/MoonBeam/releases">
-      <img src="https://img.shields.io/github/v/release/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="Latest Release" />
-    </a>
-    <a href="https://github.com/yelle233/MoonBeam/actions/workflows/build.yml">
-      <img src="https://img.shields.io/github/actions/workflow/status/yelle233/MoonBeam/build.yml?branch=main&amp;label=build&amp;style=flat-square" alt="Build Status" />
-    </a>
-    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Ubuntu-2f5e4e?style=flat-square" alt="Platform" />
-    <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" />
-    <img src="https://img.shields.io/badge/React-19-20232A?style=flat-square" alt="React 19" />
-    <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
-  </p>
+<img src="./resources/icon.png" width="84" alt="MoonBeam 图标" />
 
-  <p>
-    <a href="https://moonbeamapp.app/"><strong>Website &amp; Docs</strong></a> ·
-    <a href="https://github.com/yelle233/MoonBeam/releases"><strong>Download</strong></a> ·
-    <a href="https://github.com/yelle233/MoonBeam-Plugins"><strong>Plugin Registry</strong></a> ·
-    <a href="#features">Features</a> ·
-    <a href="#quick-start">Quick Start</a> ·
-    <a href="#shortcuts">Shortcuts</a> ·
-    <a href="#architecture">Architecture</a> ·
-    <a href="#development">Development</a> ·
-    <a href="./README.zh-CN.md"><strong>简体中文</strong></a>
-  </p>
+<h1>MoonBeam（月光）</h1>
+
+**本地优先、纸张至上的跨端 AI 精读工作空间（桌面端 & Android）。**
+
+简体中文 · [English](./README.en.md)
+
+<p><a href="https://github.com/yelle233/MoonBeam/releases"><img src="https://img.shields.io/github/v/release/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="最新版本" /></a> <a href="https://github.com/yelle233/MoonBeam/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/yelle233/MoonBeam/build.yml?branch=main&amp;label=build&amp;style=flat-square" alt="构建状态" /></a> <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-2f5e4e?style=flat-square" alt="支持平台" /> <img src="https://img.shields.io/badge/Electron-35-47848F?style=flat-square" alt="Electron 35" /> <img src="https://img.shields.io/badge/React-19-20232A?style=flat-square" alt="React 19" /> <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-2f5e4e?style=flat-square" alt="MIT 许可证" /></a> <a href="#star-history"><img src="https://img.shields.io/github/stars/yelle233/MoonBeam?color=2f5e4e&amp;style=flat-square" alt="GitHub Stars" /></a></p>
+
+<br />
+
+<img src="./docs/readme/hero-zh-CN.svg" width="100%" alt="MoonBeam 划词精读动图：划选梯度饱和区原位弹出微气泡，点击释流式写出解释，收进笔记保留琥珀高亮，按 Esc 回到干净纸面" />
+
+<br /><br />
+
+<p><a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-windows-zh-CN.svg" height="56" alt="下载 MoonBeam Windows 版：x64 安装程序" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-macos-zh-CN.svg" height="56" alt="下载 MoonBeam macOS 版：Apple 芯片与 Intel" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-linux-zh-CN.svg" height="56" alt="下载 MoonBeam Linux 版：Ubuntu amd64 DEB" /></a>&nbsp;&nbsp;<a href="https://github.com/yelle233/MoonBeam/releases/latest"><img src="./docs/readme/download-android-zh-CN.svg" height="56" alt="下载 MoonBeam Android 版：Android 8.0+ APK" /></a></p>
+
+<br />
+
+[官网文档](https://moonbeamapp.app/) · [插件市场](https://github.com/yelle233/MoonBeam-Plugins) · [贡献者](#contributors)
+
 </div>
 
-<p align="center">
-  <img src="./docs/screenshots/01-overview-light.png" alt="MoonBeam warm-paper reader showing Callouts, KaTeX formulas, CJK typography, highlights, and Mermaid diagrams" width="96%" />
-  <br />
-  <sub><strong>Paper-first, tools-hidden reading</strong> — rich Markdown with KaTeX, Mermaid diagrams, Callouts, and anchored highlights on a calm warm-paper sheet.</sub>
-</p>
+<br />
+
+**MoonBeam（月光）** 为论文、技术文档与电子书深度阅读而生——平时只留一张安静纸面，需要时原位划词问答、框选公式识图、锚定批注，用完即隐。
+
+| 纸张优先，五格式合一 | 原位 AI，用完即隐 | 本地优先，开放扩展 |
+| --- | --- | --- |
+| 原生支持 **PDF / Markdown / DOCX / TXT / EPUB**，内置 KaTeX、Mermaid 与 Callout。 | 划词原位译/释/记/问，<kbd>Alt</kbd> 拖拽框选识图，按 <kbd>Esc</kbd> 退回正文。 | 数据全留本地 SQLite，支持 BYOK 与本机免密模型，按需安装社区插件。 |
 
 ---
 
-## Overview
+<a name="in-place"></a>
 
-Reading papers, specs, and textbooks breaks down in small moments: an unfamiliar term, a dense equation, a diagram that cannot be copied, or a note detached from its source paragraph. Switching between a PDF viewer, translator, browser, AI chat, and note app repeatedly disrupts focus.
+## 一划即问
 
-**MoonBeam (月光)** brings **multi-format reading, in-place AI lookup, multimodal region capture, multi-session document Q&A, anchored annotations, and reading history** into a single local-first desktop workspace — built with Electron, React, and SQLite FTS5, with no cloud lock-in and full BYOK (Bring Your Own Key) / local model support.
+选中任意词句，翻译、解释、记笔记与多轮追问就在段落旁浮现，不必切换窗口：
+
+<p align="center">
+  <img src="./docs/screenshots/05-selection-popover.png" width="84%" alt="MoonBeam 原位划词微气泡：翻译、解释、记笔记与追问、流式 KaTeX 解释与 8 色标记工具栏" />
+</p>
+
+| `译` / `释` / `记` / `问` | 三角色模型路由 |
+| --- | --- |
+| 划词原位流式输出 Markdown 与公式，一键收进笔记或继续追问。 | **快速模型**管翻译，**主力模型**管解释与问答，**视觉模型**可独立配置。 |
+| **内联多轮追问** | **按 Esc 即隐** |
+| 气泡内结合本地索引多轮追问，也可一键移至右侧栏延续长对话。 | 查找栏、划词气泡、笔记卡片与框选模式按 <kbd>Esc</kbd> 依次退场。 |
+
+---
+
+<a name="highlights"></a>
+
+## 精读亮点
+
+### 框选公式与图表识图
+<p align="center">
+  <img src="./docs/screenshots/10-region-capture.png" width="84%" alt="MoonBeam PDF 框选公式识图截图" />
+  <br />
+  <sub>按住 <kbd>Alt</kbd>（macOS <kbd>⌥</kbd>）拖拽，在任意格式（含扫描 PDF）直接框选公式或图表交给视觉模型拆解、翻译或存为笔记。</sub>
+</p>
+
+### 双向锚定笔记
+<p align="center">
+  <img src="./docs/screenshots/06-note-hover.png" width="84%" alt="MoonBeam 锚定笔记悬停卡片" />
+  <br />
+  <sub>8 色荧光/下划线标记，悬停即看含公式批注与原地编辑，跨分段/跨页精准跳回原文并支持带图导出 <code>.md</code>。</sub>
+</p>
+
+### 多会话问答与联网查证
+<p align="center">
+  <img src="./docs/readme/chat-zh-CN.svg" width="100%" alt="MoonBeam 多会话文档问答与联网查证动图" />
+  <br />
+  <sub>每篇文档独立多会话与前缀复用，支持自动上下文、7 种联网搜索引擎、原文依据定位，右侧栏还可切换为自由悬浮窗。</sub>
+</p>
+
+### 暖纸配色与独立排版
+<p align="center">
+  <img src="./docs/readme/themes-zh-CN.svg" width="100%" alt="MoonBeam 纸色、强调色、深色模式与字号纸宽调节动图" />
+  <br />
+  <sub>浅/深色同步 Mermaid，5 套纸张底色、7 套强调色 + 自由取色、界面字号独立缩放（50%–200%）与视口锚定缩放。</sub>
+</p>
 
 ---
 
 <a name="features"></a>
 
-## Features
+## 功能一览
 
-### Reading & Document Engine
-- **Unified Multi-Format Support** — Read `.pdf`, `.md` / `.markdown`, `.docx`, and `.txt` in one library.
-- **Rich Markdown Rendering** — Built-in **KaTeX** inline & block math, **Mermaid** diagrams (auto-themed for Light/Dark), Obsidian-style **Callouts** (`[!note]`, `[!tip]`, `[!example]-/+`, etc.), **CJK bold boundary parsing**, local image bundling on import, and clickable `[[#Heading]]` / `#anchor` internal jumps.
-- **High-Performance Long Documents** — Viewport virtualization for large Markdown/DOCX/TXT documents; off-screen canvas recycling, continuous & single-page modes, fit-width scaling, smooth horizontal panning, and incremental FTS5 indexing for large PDFs.
-- **Calm, Customizable Typography** — Synchronized Light Warm-Paper and Dark Ink themes, 5 paper tints, custom accent colors, system/custom fonts, and adjustable paper width & margins.
-
-### In-Place AI & Multimodal Tutoring
-- **Zero-Friction Selection Popover** — Select any term or paragraph for instant **Translate (`译`)**, **Explain (`释`)**, **Annotate (`记`)**, or **Inline Follow-up (`问`)** right beside the text.
-- **Region Vision Capture (`Alt + Drag`)** — Drag over any equation, chart, table, or scanned PDF area to capture and send directly to a vision-capable model.
-- **Multi-Session Document Q&A** — Independent persistent chat sessions per document with prompt-cache-friendly context budgeting, incremental PDF retrieval, optional **Web Search** (DuckDuckGo, Baidu, Tavily, Serper, Bocha, SearXNG, or custom AI search), and one-click provider switching.
-- **Dual-Model Routing & 12+ Providers** — Route lightweight translations to a fast model and deep reasoning/vision to your primary model across OpenAI, DeepSeek, Gemini, Claude, Qwen, GLM, Kimi, SiliconFlow, Volcengine, OpenRouter, Groq, custom gateways, and keyless local **Ollama / LM Studio**.
-
-### Knowledge Loop & Organization
-- **Bidirectional Anchored Notes** — 8 highlight colors, highlight or underline styles, instant hover preview cards, jump-back-to-source flashing (even across virtualized sections), and one-click Markdown export with image assets.
-- **Bookshelf, Outline & Reading Calendar** — Hardcover bookshelf with custom covers, favorites, search, filtering/sorting; collapsible nested outline tree + AI full-document reading guides; local Reading Calendar tracking daily reading time across documents.
-- **Open Plugin Ecosystem & Community Registry** — Install `.zip` plugin packages locally, install directly from any `owner/repo` GitHub URL, or browse the independent [MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins) registry (Issue-driven auto-PR validation, 6-hour metadata/Release `.zip` sync, and built-in jsDelivr fallback). See the [Plugin Tutorial](./docs/plugins/TUTORIAL.md) and [Documentation Site](https://moonbeamapp.app/).
-- **Local-First Privacy** — All documents, FTS5 indexes, notes, sessions, and reading logs live locally in SQLite. API keys are encrypted with OS-native credential storage (`safeStorage`).
+| 领域 | 核心能力 |
+| --- | --- |
+| **阅读引擎** | `.pdf` / `.md` / `.docx` / `.txt` / `.epub` 五格式统一书库；EPUB 封面/图片/多级目录解析；8 种编码自动识别；KaTeX、Mermaid、Callout、中文加粗修复、本地图片与 `.md` 双链导入；长文虚拟化、PDF 连续/单页与懒回收；<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd> 全格式查找与锚定缩放。 |
+| **AI 精读** | 划词微气泡、全格式框选识图、多会话文档问答、7 种联网搜索（DuckDuckGo / 百度 / 自定义 AI / Tavily / Serper / 博查 / SearXNG）、12 个内置 OpenAI 兼容服务商 + 自定义服务商 + 本机免密 Ollama / LM Studio、主力/快速/视觉分流与 5 套自定义提示词。 |
+| **笔记与书架** | 8 色双样式高亮、悬停卡编辑、双向闪烁定位与带图 `.md` 导出；精装书架（自定义封面、重命名、筛选排序、文件夹拖入去重）、层级目录树、AI 全文导读与月度阅读日历。 |
+| **外观与布局** | 浅/深色同步、5 纸色、7 强调色 + 取色器、本机字体选择、独立界面字号、可调宽抽屉、自由浮动右栏与统一下拉菜单。 |
+| **插件与更新** | 社区插件市场（含 jsDelivr/离线回退）、GitHub 直装与本地 `.zip` 安装、8 项显式权限声明与插件设置面板（见 [开发教程](./docs/plugins/TUTORIAL.md) 与 [SDK 参考](./docs/plugins/SDK_REFERENCE.md)）；启动静默检查 GitHub Releases 更新，全局远程请求遵循系统代理。 |
 
 ---
 
-## Interface Tour
+<a name="tour"></a>
 
-### Bookshelf & Library Management
+## 界面一览
+
 <p align="center">
-  <img src="./docs/screenshots/02-bookshelf.png" alt="MoonBeam Bookshelf with continue reading banner, hardcover cards, favorites, and progress" width="94%" />
+  <img src="./docs/screenshots/01-overview-light.png" width="94%" alt="MoonBeam 暖纸精读界面" />
   <br />
-  <sub>Resume your last read in one click, customize book covers, filter by format, and track reading progress across PDF, Markdown, Word, and TXT.</sub>
+  <sub><strong>暖纸正文</strong> —— Callout、KaTeX 公式、中文加粗、锚定高亮与 Mermaid 流程图。</sub>
 </p>
 
-### In-Place Selection Popover & Anchored Note Cards
+<p align="center">
+  <img src="./docs/screenshots/02-bookshelf.png" width="94%" alt="MoonBeam 五格式精装书架" />
+  <br />
+  <sub><strong>精装书架</strong> —— 继续阅读横幅、EPUB/PDF 封面、五格式管理与阅读日历入口。</sub>
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/09-epub-reader.png" width="94%" alt="MoonBeam 原生 EPUB 阅读与目录树" />
+  <br />
+  <sub><strong>原生 EPUB 阅读</strong> —— 自动解包内嵌插图与多级章节目录。</sub>
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/03-workspace-light.png" width="94%" alt="MoonBeam 浅色三栏工作区" />
+  <br />
+  <sub><strong>浅色工作区</strong> —— 左侧书库、正文、右侧多会话联网问答与脉络目录。</sub>
+</p>
+
+<p align="center">
+  <img src="./docs/screenshots/04-workspace-dark.png" width="94%" alt="MoonBeam 深色工作区与阅读日历" />
+  <br />
+  <sub><strong>深色工作区与日历</strong> —— 全界面与 Mermaid 同步暗色，底栏回看每日阅读时长。</sub>
+</p>
+
 <table>
   <tr>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/05-selection-popover.png" alt="Selection Popover with Translate, Explain, Note, and Ask" width="100%" /><br />
-      <sub><strong>In-place micro-popover</strong> — translate, explain, annotate, or ask follow-ups without leaving the paragraph.</sub>
+      <img src="./docs/screenshots/07-settings.png" width="100%" alt="MoonBeam 多服务商模型接口设置" /><br />
+      <sub><strong>模型接口</strong> —— 12 个内置服务商 + 自定义与独立视觉模型。</sub>
     </td>
     <td width="50%" align="center">
-      <img src="./docs/screenshots/06-note-hover.png" alt="Anchored Note Hover Card" width="100%" /><br />
-      <sub><strong>Hover note card</strong> — preview Markdown &amp; math notes, switch 8 colors or underline style, and jump back anytime.</sub>
+      <img src="./docs/screenshots/08-plugins.png" width="100%" alt="MoonBeam 社区插件市场" /><br />
+      <sub><strong>社区插件市场</strong> —— 分类筛选、权限声明与 <code>owner/repo</code> 直装。</sub>
     </td>
   </tr>
 </table>
-
-### Full Study Workspace — Light & Dark Themes
-<p align="center">
-  <img src="./docs/screenshots/03-workspace-light.png" alt="MoonBeam Light Workspace with Library, Reader, Multi-Session Q&A, and Outline" width="94%" />
-  <br />
-  <sub><strong>Light Warm-Paper Workspace</strong> — resizable library drawer, multi-session AI Q&amp;A with web sources &amp; KaTeX rendering, and docked nested outline tree.</sub>
-</p>
-
-<p align="center">
-  <img src="./docs/screenshots/04-workspace-dark.png" alt="MoonBeam Dark Ink Workspace with Mermaid diagram and Reading Calendar" width="94%" />
-  <br />
-  <sub><strong>Dark Ink Workspace &amp; Reading Calendar</strong> — synchronized dark theme across paper, Mermaid diagrams, and daily reading history dock.</sub>
-</p>
-
-### Multi-Provider Model Settings
-<p align="center">
-  <img src="./docs/screenshots/07-settings.png" alt="MoonBeam Settings modal with independent provider profiles, Fetch Models, and Test Connection" width="88%" />
-  <br />
-  <sub><strong>Independent Model Providers</strong> — per-provider OS-encrypted API keys, one-click model discovery, connection testing, custom prompts, and keyless local Ollama/LM Studio.</sub>
-</p>
 
 ---
 
 <a name="quick-start"></a>
 
-## Quick Start
+## 快速上手
 
-### 1. Download & Install
-
-Grab the installer for your platform from [GitHub Releases](https://github.com/yelle233/MoonBeam/releases):
-
-| Platform | Artifact | Installation |
-| :--- | :--- | :--- |
-| **Windows 10/11 (x64)** | `MoonBeam-1.0.6-windows-x64.exe` | Run the NSIS installer and follow the wizard. |
-| **macOS Apple Silicon** | `MoonBeam-1.0.6-macos-arm64.dmg` / `.zip` | Open the DMG (or extract ZIP) and move `MoonBeam.app` to `Applications`. |
-| **macOS Intel (x64)** | `MoonBeam-1.0.6-macos-x64.dmg` / `.zip` | Open the DMG (or extract ZIP) and move `MoonBeam.app` to `Applications`. |
-| **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)** | `MoonBeam-1.0.6-linux-amd64.deb` | Run `sudo apt install ./MoonBeam-1.0.6-linux-amd64.deb` in your download directory. |
-
-> Reading, highlighting, manual note-taking, outline navigation, and Markdown export work completely offline without configuring an AI model.
-
-### 2. Import a Document
-- Drag and drop `.pdf`, `.md`, `.docx`, or `.txt` files onto the window, click **Import (`导入文档`)**, or open the built-in sample guide from an empty bookshelf.
-
-### 3. Connect Your AI Model (Optional)
-1. Open **Settings (`设置`) → Model API (`模型接口`)**.
-2. Pick a built-in provider (or click **+ Add Provider**) and enter your **Base URL** and **API Key** *(local loopback `Ollama` / `LM Studio` require no key)*.
-3. Click **Fetch Models (`获取模型`)** or enter your **Primary Model** and **Fast Model** IDs, click **Test Connection (`测试连接`)**, then **Save (`保存设置`)**.
+1. **安装**：在 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases/latest) 下载对应安装包：
+   - **Windows (x64)**：`MoonBeam-*-windows-x64.exe`
+   - **macOS (Apple / Intel)**：`MoonBeam-*-macos-arm64.dmg` / `x64.dmg`（或 `.zip`）
+   - **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)**：`sudo apt install ./MoonBeam-*-linux-amd64.deb`
+   - **Android 8.0+**：`MoonBeam-*-android.apk`（下载后直接安装，支持系统分享导入文档）
+2. **导入**：拖入 `.pdf` / `.md` / `.docx` / `.txt` / `.epub` 文件或文件夹，或在空书架点 **「阅读示例」**。
+3. **连接模型（可选）**：打开 **「设置 → 模型接口」**，选服务商（或 `+ 新增服务商`），填 Base URL 与 Key（本机 Ollama / LM Studio 免密），获取模型并测试连接后保存；离线阅读、高亮笔记、查找与导出无需配置模型。
 
 ---
 
 <a name="shortcuts"></a>
 
-## Keyboard Shortcuts
+## 快捷键
 
-| Action | Windows / Linux | macOS |
+| 操作 | Windows / Linux | macOS |
 | :--- | :--- | :--- |
-| Import document | `Ctrl + O` | `⌘ + O` |
-| Toggle left library drawer | `Ctrl + B` | `⌘ + B` |
-| Toggle right Q&A & notes drawer | `Ctrl + L` | `⌘ + L` |
-| Zoom reader viewport | `Ctrl + Mouse Wheel` | `⌘ + Mouse Wheel` |
-| Capture region for vision AI | `Alt + Mouse Drag` | `⌥ + Mouse Drag` |
-| Pan zoomed PDF | `Space + Drag` / `Middle Drag` / `Shift + Wheel` | `Space + Drag` / `Middle Drag` / `Shift + Wheel` |
-| Toggle full screen | `F11` | `⌃ + ⌘ + F` |
-| Open settings | Top bar gear icon | `⌘ + ,` |
-| Dismiss popover / exit capture | `Esc` | `Esc` |
+| 导入文档 | <kbd>Ctrl</kbd>+<kbd>O</kbd> | <kbd>⌘</kbd>+<kbd>O</kbd> |
+| 开关左侧栏 / 右侧栏 | <kbd>Ctrl</kbd>+<kbd>B</kbd> / <kbd>Ctrl</kbd>+<kbd>L</kbd> | <kbd>⌘</kbd>+<kbd>B</kbd> / <kbd>⌘</kbd>+<kbd>L</kbd> |
+| 文档内查找（<kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd> 跳转） | <kbd>Ctrl</kbd>+<kbd>F</kbd> | <kbd>⌘</kbd>+<kbd>F</kbd> |
+| 锚定缩放 / 框选识图 | <kbd>Ctrl</kbd>+滚轮 / <kbd>Alt</kbd>+拖拽 | <kbd>⌘</kbd>+滚轮 / <kbd>⌥</kbd>+拖拽 |
+| PDF 平移 / 单页翻页 | <kbd>Space</kbd>+拖拽 / <kbd>←</kbd> <kbd>→</kbd> | <kbd>Space</kbd>+拖拽 / <kbd>←</kbd> <kbd>→</kbd> |
+| 浮窗保存笔记 / 全屏 / 收起弹层 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> / <kbd>F11</kbd> / <kbd>Esc</kbd> | <kbd>⌘</kbd>+<kbd>Enter</kbd> / <kbd>⌃⌘F</kbd> / <kbd>Esc</kbd> |
+
+---
+
+## 隐私与本地数据
+
+| Windows | macOS | Linux | Android |
+| :--- | :--- | :--- | :--- |
+| `%APPDATA%\MoonBeam\` | `~/Library/Application Support/MoonBeam/` | `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` | 应用私有数据目录 |
+
+- 文档、索引、笔记、会话与日历均存在本地（桌面端可用 `MOONBEAM_DATA_DIR` 重定向；窗口布局与单文档编码存在 `localStorage`）。
+- 无账号、无遥测；API Key 仅留在本地配置中（桌面端支持时由 Electron `safeStorage` 加密，Android 端存于应用私有存储）。
+- 桌面端出站请求经 Electron `net` 遵循系统代理（本机回环直连），仅发生在：触发 AI/测试连接、开启「联网搜索」（发送文档标题与问题）、启动检查 GitHub 更新（可关）与「关于月光」拉取贡献者、以及使用插件市场或含网络/AI 权限的插件。
 
 ---
 
 <a name="architecture"></a>
-
-## Tech Stack & Architecture
-
-| Layer | Technologies |
-| :--- | :--- |
-| **Desktop Runtime** | Electron 35, electron-vite 3, electron-builder |
-| **Frontend & Rendering** | React 19, TypeScript, Vite 6, `pdfjs-dist`, `marked`, `katex`, `mermaid`, `mammoth`, `lucide-react` |
-| **Local Storage & Search** | Node built-in `node:sqlite` (WAL + FTS5 full-text search & CJK bigram scoring), Electron `safeStorage` |
-
-```text
-MoonBeam/
-├── src/
-│   ├── main/           # Electron main process: SQLite DB, IPC, LLM streaming, web search, settings, asset bundling
-│   ├── preload/        # Context-isolated window.api bridge
-│   ├── shared/         # Shared TypeScript types, model providers, appearance tokens, prompts, highlight colors
-│   └── renderer/src/
-│       ├── components/ # Bookshelf, FlowReader, PdfReader, RightDrawer, SelectionPopover, ReaderDock, SettingsModal
-│       ├── engine/     # docParser, flowVirtualizer, mermaidRenderer, anchorUtils, prompts, readingClock
-│       └── styles/     # Theme tokens, warm-paper typography, PDF, bookshelf, and global styles
-├── tests/              # Automated Node smoke & regression test suite (41 tests)
-├── scripts/            # Icon generation, Linux AppArmor scripts, CI package validation
-└── .github/workflows/  # 4-platform CI build, parallel Ubuntu .deb verification, and tag release pipeline
-```
-
----
-
-## Privacy & Local Data
-
-All imported documents, notes, chat sessions, FTS5 indexes, and reading history are stored exclusively on your machine:
-
-| Platform | Default Data Directory |
-| :--- | :--- |
-| **Windows** | `%APPDATA%\MoonBeam\` |
-| **macOS** | `~/Library/Application Support/MoonBeam/` |
-| **Linux** | `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` |
-
-- Override the location at any time via the `MOONBEAM_DATA_DIR` environment variable.
-- Importing or syncing a documentation site fetches content within its selected scope. Self-hosted sites can be imported by private IPv4 or IPv6 ULA address. If a system HTTP(S) proxy uses Fake-IP DNS, MoonBeam queries Google Public DNS through the proxy for the site hostname, not the page path or its contents.
-- AI actions send the relevant context/selection/screenshot to your configured endpoint; **Web Search** sends the query to your chosen search provider.
-
----
-
 <a name="development"></a>
 
-## Development & Building
+## 源码构建与技术栈
 
-Requires **Node.js 22+**.
+基于 **Electron 35 + React 19 + TypeScript + Vite 6 + Node 内置 `node:sqlite`**（桌面端）与 **Kotlin + Android WebView + Gradle**（Android 端），文档渲染使用 `pdfjs-dist`、`marked`、`katex`、`mermaid`、`mammoth`，推荐使用 **Node.js 22**：
 
 ```bash
-git clone https://github.com/yelle233/MoonBeam.git
-cd MoonBeam
-npm ci
-npm run dev
+git clone https://github.com/yelle233/MoonBeam.git && cd MoonBeam
+npm ci && npm run dev
 ```
 
-### Verification & Platform Packaging
-
 ```bash
-npm run typecheck         # TypeScript checks for main, preload, and renderer
-npm test                  # Run smoke & regression test suite
-npm run build             # Build production bundles into out/
-
-npm run build:win         # Windows x64 NSIS installer (.exe)
-npm run build:mac:apple   # macOS Apple Silicon (.dmg & .zip)
-npm run build:mac:intel   # macOS Intel x64 (.dmg & .zip)
-npm run build:linux       # Ubuntu/Debian amd64 package (.deb)
+npm run typecheck && npm test   # 类型检查（含移动端）+ 自动化测试
+npm run build:win               # 或 build:mac:apple / build:mac:intel / build:linux / build:android
 ```
 
 <details>
-<summary><strong>CI &amp; Release Pipeline Details</strong></summary>
+<summary><strong>目录结构与 CI 发布流程</strong></summary>
 
-- Pushes to `main`, `dev`, or `fix/**` and pull requests targeting `main` or `dev` automatically run `typecheck`, `npm test`, and builds across Windows x64, macOS arm64, macOS x64, and Ubuntu amd64 (with parallel Docker install/AppArmor/purge verification on Ubuntu 22.04, 24.04, and 26.04).
-- To publish a release, bump `version` in `package.json` and `package-lock.json` and push a matching tag (e.g. `v1.0.7`) on `main`. GitHub Actions verifies all 6 platform artifacts before publishing the GitHub Release.
+```text
+MoonBeam/
+├── src/main/           # 桌面主进程：SQLite/FTS5、EPUB 解析、IPC、LLM 网关、联网搜索、更新、代理、插件管理
+├── src/preload/        # 上下文隔离 window.api 桥接
+├── src/shared/         # 桌面与移动共享类型、12 个服务商预设、外观令牌、8 色高亮、编码识别与插件权限
+├── src/renderer/src/   # 桌面界面组件 + 阅读/虚拟化/锚定缩放/查找/插件引擎
+├── src/mobile/         # Android 移动端 React 界面与原生桥接层
+├── android/            # Kotlin Android 原生壳、SQLite 存储、AI 网关、插件管理与 Gradle 工程
+├── examples/           # 官方示例插件（reading-companion-plugin）
+├── tests/smoke.mjs     # 自动化冒烟与回归测试
+└── .github/workflows/  # 五端构建（Win/macOS×2/Linux/Android）、Ubuntu 容器校验、APK 签名校验与 Tag 发布（7 安装包 + latest.json）
+```
 
 </details>
 
 ---
 
-## FAQ
+## 常见问题
 
-- **Why isn't AI responding even though reading works?** — Check your **Base URL**, **API Key**, and **Model ID** in **Settings → Model API**, then click **Test Connection**. If screenshot recognition fails while text Q&A succeeds, switch your **Primary Model** to a vision-capable model (e.g. `gpt-4o`, `gemini-2.5-flash`, `claude-3-5-sonnet`, `qwen-vl-max`).
-- **Cannot select text in a scanned PDF?** — Use **Capture Region (`框选识别`)** in the top bar (or `Alt + Drag`) to box formulas, tables, or scanned paragraphs for direct vision translation/explanation.
-- **Ubuntu close behavior & uninstall:** — Closing the window quits by default (configurable to minimize-to-tray in **Settings → Web & Window**). Uninstall cleanly with `sudo apt purge moonbeam` (your personal library in `~/.config/MoonBeam/` is preserved).
+- **文本问答正常但框选识图报错？** — 在「设置 → 模型接口 → 视觉模型」单独指定多模态模型，无需替换主力模型。
+- **扫描版 PDF 无法划词？** — 按住 <kbd>Alt</kbd>（macOS <kbd>⌥</kbd>）拖拽或点顶栏「框选识别」直接框选识图。
+- **Ubuntu 关闭行为与卸载？** — 默认直接退出（可在「设置 → 联网与窗口」改托盘）；`sudo apt purge moonbeam` 卸载时保留个人数据。
 
 ---
 
-## Contributing & License
+<a name="contributors"></a>
 
-Issues, bug reports, and pull requests are welcome! Please run `npm run typecheck && npm test` before submitting a PR.
+## 贡献者
 
-Licensed under the **MIT License** (see `package.json`).
+欢迎提 [Issue](https://github.com/yelle233/MoonBeam/issues) 或 PR（提交前请运行 `npm run typecheck && npm test`）。
 
-<sub>Transparency note: Portions of MoonBeam's architecture, UI implementation, and bilingual documentation were developed with AI assistance.</sub>
+<a href="https://github.com/yelle233/MoonBeam/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=yelle233/MoonBeam" alt="MoonBeam 贡献者头像墙" />
+</a>
+
+---
+
+<a name="star-history"></a>
+
+## Star History
+
+<a href="https://www.star-history.com/#yelle233/MoonBeam&amp;Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=yelle233/MoonBeam&amp;type=date&amp;theme=dark&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=yelle233/MoonBeam&amp;type=date&amp;legend=top-left" />
+    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=yelle233/MoonBeam&amp;type=date&amp;legend=top-left" />
+  </picture>
+</a>
+
+---
+
+## 致谢
+
+感谢 [Electron](https://www.electronjs.org/)、[electron-vite](https://electron-vite.org/)、[React](https://react.dev/)、[PDF.js](https://mozilla.github.io/pdf.js/)、[marked](https://marked.js.org/)、[KaTeX](https://katex.org/)、[Mermaid](https://mermaid.js.org/)、[mammoth.js](https://github.com/mwilliamson/mammoth.js) 与 [Lucide](https://lucide.dev/)。
+
+---
+
+## 许可证
+
+基于 [MIT License](./LICENSE) 开源。
+
+<sub>说明：MoonBeam 的部分架构脚手架、界面实现与双语文档在开发过程中使用了 AI 辅助。</sub>

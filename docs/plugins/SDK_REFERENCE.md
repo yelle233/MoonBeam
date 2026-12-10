@@ -1,6 +1,6 @@
 # MoonBeam Plugin SDK v1 接口参考文档
 
-MoonBeam（月光）的插件使用统一的 Web 渲染层。现有桌面端支持 Windows、macOS 和 Linux，Android 客户端仍在开发中。用 `platforms` 声明插件适配的平台。
+MoonBeam（月光）的插件使用统一的 Web 渲染层，覆盖 Windows、macOS、Linux 桌面端与 Android 客户端。用 `platforms` 声明插件适配的平台。
 
 ---
 
@@ -32,7 +32,7 @@ my-plugin/
 | `permissions` | `string[]` | 是 | 插件声明的权限清单，见第 2 节 |
 | `homepage` | `string` | 否 | 主页或源码仓库 HTTPS 地址 |
 | `categories` | `string[]` | 否 | `functionality` 功能拓展、`appearance` 外观样式、`entertainment` 休闲娱乐、`productivity` 效率提升 |
-| `platforms` | `string[]` | 否 | `windows`、`macos`、`linux`、`android`（Android 客户端开发中） |
+| `platforms` | `string[]` | 否 | `windows`、`macos`、`linux`、`android` |
 | `cover` | `string` | 否 | 插件包中的 PNG、JPEG 或 WebP 相对路径，最大 512 KiB |
 
 市场索引接受同样的 `categories` 和 `platforms`，并可用 `coverUrl` 指定 GitHub Raw 或 jsDelivr 上的公开 HTTPS 封面。旧索引中可识别的用途标签和桌面标记仍会参与筛选。平台为兼容性声明，官方收录或审核不保证社区插件的稳定性或安全性。
