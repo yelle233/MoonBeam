@@ -420,6 +420,7 @@ export interface LlmStreamRequest {
   usageRequested?: boolean
   webContextBytes?: number
   inputBudget?: number
+  promptCacheKey?: string
 }
 
 export type LlmStreamEvent =

@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -26,6 +27,8 @@ class LlmClient(
     private val activeSessionRequests = ConcurrentHashMap<String, String>()
     private val unsupportedStreamOptionsUrls = ConcurrentHashMap.newKeySet<String>()
     private val strictParamModels = ConcurrentHashMap.newKeySet<String>()
+    private val unsupportedCacheControlKeys = ConcurrentHashMap.newKeySet<String>()
+    private val unsupportedPromptCacheKeyUrls = ConcurrentHashMap.newKeySet<String>()
 
     private fun JSONObject?.optNonNullString(key: String, fallback: String = ""): String {
         if (this == null || !has(key) || isNull(key)) return fallback
@@ -121,6 +124,128 @@ class LlmClient(
             lower.contains("additional properties") ||
             lower.contains("unknown field") ||
             lower.contains("unrecognized")
+    }
+
+    private fun isUnsupportedCacheControlError(status: Int, bodyText: String): Boolean {
+        if (status != 400 && status != 422) return false
+        val lower = bodyText.lowercase()
+        return lower.contains("cache_control") ||
+            lower.contains("ephemeral") ||
+            lower.contains("extra_forbidden") ||
+            lower.contains("additional properties") ||
+            lower.contains("unknown field") ||
+            lower.contains("unrecognized") ||
+            (lower.contains("content") && (lower.contains("string") || lower.contains("invalid") || lower.contains("expected")))
+    }
+
+    private fun isUnsupportedPromptCacheKeyError(status: Int, bodyText: String): Boolean {
+        if (status != 400 && status != 422) return false
+        val lower = bodyText.lowercase()
+        return lower.contains("prompt_cache_key") ||
+            lower.contains("extra_forbidden") ||
+            lower.contains("additional properties") ||
+            lower.contains("unknown field") ||
+            lower.contains("unrecognized")
+    }
+
+    private fun supportsExplicitCacheControl(url: String, model: String): Boolean {
+        val normalizedUrl = url.lowercase()
+        val normalizedModel = model.trim().lowercase()
+        if (normalizedUrl.contains("openrouter.ai")) {
+            return normalizedModel.contains("claude") || normalizedModel.contains("anthropic") || normalizedModel.contains("gemini")
+        }
+        if (normalizedUrl.contains("anthropic.com") || normalizedUrl.contains("dashscope.aliyuncs.com")) {
+            return true
+        }
+        return Regex("^(?:anthropic/)?claude-").containsMatchIn(normalizedModel)
+    }
+
+    private fun estimateTextTokens(text: String): Int {
+        if (text.isEmpty()) return 0
+        var ascii = 0
+        var nonAscii = 0
+        for (i in text.indices) {
+            if (text[i].code <= 0x7f) ascii += 1 else nonAscii += 1
+        }
+        return (ascii + 2) / 3 + nonAscii
+    }
+
+    private fun estimateMessageTokens(msg: JSONObject): Int {
+        val content = when (val raw = msg.opt("content")) {
+            is String -> raw
+            is JSONArray -> buildString {
+                for (i in 0 until raw.length()) {
+                    val part = raw.optJSONObject(i) ?: continue
+                    if (part.optString("type") == "text") append(part.optNonNullString("text"))
+                }
+            }
+            else -> ""
+        }
+        return estimateTextTokens(content) + 12
+    }
+
+    private fun clipTokens(text: String, maxTokens: Int): String {
+        if (maxTokens <= 0 || text.isEmpty()) return ""
+        if (estimateTextTokens(text) <= maxTokens) return text
+        var ascii = 0
+        var nonAscii = 0
+        var cut = 0
+        for (i in text.indices) {
+            val code = text[i].code
+            val nextAscii = ascii + if (code <= 0x7f) 1 else 0
+            val nextNonAscii = nonAscii + if (code > 0x7f) 1 else 0
+            if ((nextAscii + 2) / 3 + nextNonAscii > maxTokens) break
+            ascii = nextAscii
+            nonAscii = nextNonAscii
+            cut = i + 1
+        }
+        if (cut in 1 until text.length && Character.isHighSurrogate(text[cut - 1])) {
+            cut -= 1
+        }
+        return text.substring(0, cut).trimEnd()
+    }
+
+    private data class TutorBudget(val inputBudget: Int, val maxTokens: Int, val webBudget: Int)
+
+    private fun tutorBudget(model: String, configuredOutput: Int?, withImage: Boolean, withWeb: Boolean): TutorBudget {
+        val normalized = model.trim().lowercase().replace(Regex("^[^/]+/"), "")
+        val knownLarge = Regex("^(?:gpt-4(?:o|\\.1|\\.5)?|gpt-5|o[134](?:-|$)|chatgpt-4o|gemini-(?:1\\.5|2|3)|deepseek-|claude-(?:3|4|sonnet|opus|haiku)|qwen|qwq|glm-[45]|kimi|moonshot|doubao|grok-[234]|mistral-(?:large|medium|small)|llama-3\\.[1234]|command-r|step-)").containsMatchIn(normalized)
+        val workingWindow = if (knownLarge) 48000 else 8000
+        val maxTokens = minOf(configuredOutput ?: 2000, if (knownLarge) 4096 else 2500)
+        val webBudget = if (withWeb) (if (knownLarge) 1600 else 720) else 0
+        val inputBudget = workingWindow - maxTokens - (if (withImage) 1600 else 0) - webBudget - 80
+        return TutorBudget(inputBudget, maxTokens, webBudget)
+    }
+
+    private fun sha256Hex(text: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun applyExplicitCacheControl(messages: JSONArray): JSONArray {
+        val cloned = JSONArray(messages.toString())
+        fun attach(idx: Int) {
+            if (idx !in 0 until cloned.length()) return
+            val msg = cloned.optJSONObject(idx) ?: return
+            val raw = msg.opt("content") as? String ?: return
+            if (raw.isEmpty()) return
+            msg.put("content", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("type", "text")
+                    put("text", raw)
+                    put("cache_control", JSONObject().apply { put("type", "ephemeral") })
+                })
+            })
+        }
+        if (cloned.length() >= 2) {
+            val sysText = cloned.optJSONObject(0)?.opt("content") as? String ?: ""
+            if (estimateTextTokens(sysText) >= 256) attach(0)
+        }
+        val prevIdx = cloned.length() - 2
+        if (cloned.length() >= 3 && prevIdx > 0) {
+            attach(prevIdx)
+        }
+        return cloned
     }
 
     private fun parseUsage(raw: JSONObject?): JSONObject? {
@@ -542,6 +667,14 @@ class LlmClient(
     }
 
     fun streamChat(req: JSONObject, emit: (JSONObject) -> Unit) {
+        streamChatInternal(req, null, emit)
+    }
+
+    private fun streamChatInternal(
+        req: JSONObject,
+        onPrepared: ((JSONArray) -> Unit)?,
+        emit: (JSONObject) -> Unit
+    ) {
         val requestId = req.getString("requestId")
         val cancelled = AtomicBoolean(false)
         activeControllers[requestId] = cancelled to null
@@ -641,15 +774,36 @@ class LlmClient(
                 }
 
                 val usageRequested = req.optBoolean("usageRequested", false)
+                val promptCacheKey = req.optNonNullString("promptCacheKey").trim()
+                if (req.has("inputBudget") && !req.isNull("inputBudget")) {
+                    val cap = req.optInt("inputBudget", Int.MAX_VALUE)
+                    var est = 0
+                    for (i in 0 until messages.length()) {
+                        est += estimateMessageTokens(messages.getJSONObject(i))
+                    }
+                    if (est > cap) {
+                        emit(errorEvent(requestId, "本轮上下文超过模型预算，请缩短问题或移除附件。"))
+                        return@execute
+                    }
+                }
+                onPrepared?.(messages)
                 val reasoning = isReasoningModel(targetModel)
                 val strictKey = "$completionsUrl|$targetModel"
-                fun makePayload(withStreamOptions: Boolean, strictParams: Boolean): JSONObject {
+                fun makePayload(
+                    withStreamOptions: Boolean,
+                    strictParams: Boolean,
+                    withCacheControl: Boolean,
+                    withPromptCacheKey: Boolean
+                ): JSONObject {
                     return JSONObject().apply {
                         put("model", targetModel)
-                        put("messages", messages)
+                        put("messages", if (withCacheControl) applyExplicitCacheControl(messages) else messages)
                         put("stream", true)
                         if (withStreamOptions) {
                             put("stream_options", JSONObject().apply { put("include_usage", true) })
+                        }
+                        if (withPromptCacheKey && promptCacheKey.isNotEmpty()) {
+                            put("prompt_cache_key", promptCacheKey)
                         }
                         if (!strictParams) put("temperature", req.optDouble("temperature", cfg.temperature))
                         // Hidden reasoning counts against the cap, so a reasoning model only gets the user's explicit limit.
@@ -671,6 +825,12 @@ class LlmClient(
 
                 var includeStreamOptions = usageRequested && !unsupportedStreamOptionsUrls.contains(completionsUrl)
                 var strictParams = reasoning || strictParamModels.contains(strictKey)
+                var includeCacheControl = usageRequested && messages.length() >= 2 &&
+                    supportsExplicitCacheControl(completionsUrl, targetModel) &&
+                    !unsupportedCacheControlKeys.contains(strictKey)
+                var includePromptCacheKey = promptCacheKey.isNotEmpty() &&
+                    Regex("^https://api\\.openai\\.com/", RegexOption.IGNORE_CASE).containsMatchIn(completionsUrl) &&
+                    !unsupportedPromptCacheKeyUrls.contains(completionsUrl)
                 var stream: HttpURLConnection
                 var retries = 0
                 while (true) {
@@ -678,14 +838,26 @@ class LlmClient(
                     stream = openChatConnection()
                     conn = stream
                     activeControllers[requestId] = cancelled to stream
-                    stream.outputStream.use { it.write(makePayload(includeStreamOptions, strictParams).toString().toByteArray(Charsets.UTF_8)) }
+                    stream.outputStream.use {
+                        it.write(
+                            makePayload(includeStreamOptions, strictParams, includeCacheControl, includePromptCacheKey)
+                                .toString()
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                    }
                     val code = stream.responseCode
                     if (code in 200..299) break
                     val errText = try { stream.errorStream?.bufferedReader()?.readText() ?: "" } catch (_: Exception) { "" }
-                    if (retries < 2 && !strictParams && isUnsupportedSamplingParamError(code, errText)) {
+                    if (retries < 4 && !strictParams && isUnsupportedSamplingParamError(code, errText)) {
                         strictParamModels.add(strictKey)
                         strictParams = true
-                    } else if (retries < 2 && includeStreamOptions && isUnsupportedStreamOptionsError(code, errText)) {
+                    } else if (retries < 4 && includeCacheControl && isUnsupportedCacheControlError(code, errText)) {
+                        unsupportedCacheControlKeys.add(strictKey)
+                        includeCacheControl = false
+                    } else if (retries < 4 && includePromptCacheKey && isUnsupportedPromptCacheKeyError(code, errText)) {
+                        unsupportedPromptCacheKeyUrls.add(completionsUrl)
+                        includePromptCacheKey = false
+                    } else if (retries < 4 && includeStreamOptions && isUnsupportedStreamOptionsError(code, errText)) {
                         unsupportedStreamOptionsUrls.add(completionsUrl)
                         includeStreamOptions = false
                     } else {
@@ -978,8 +1150,14 @@ class LlmClient(
                 val currentPage = if (req.has("currentPage") && !req.isNull("currentPage")) req.optInt("currentPage") else null
                 val includeFullText = req.optBoolean("includeFullText", false)
                 val enableWebSearch = req.optBoolean("enableWebSearch", false)
-                val runtimeCfg = if (!imagePath.isNullOrBlank()) settingsStore.getVisionRuntimeConfig() else settingsStore.getRuntimeConfig()
-                val targetModel = runtimeCfg.model
+                val hasImage = !imagePath.isNullOrBlank()
+                val mainCfg = settingsStore.getRuntimeConfig()
+                val visionCfg = if (hasImage) settingsStore.getVisionRuntimeConfig() else null
+                val useDedicatedVision = visionCfg?.isDedicatedVision == true
+                val activeCfg = visionCfg ?: mainCfg
+                val targetModel = activeCfg.model
+                val mainBudget = tutorBudget(mainCfg.model, mainCfg.maxTokens, false, enableWebSearch)
+                val budget = if (useDedicatedVision) mainBudget else tutorBudget(targetModel, mainCfg.maxTokens, hasImage, enableWebSearch)
 
                 // A canceled or failed question remains visible but is not reintroduced to the model.
                 val rawHistoryArr = db.listChatMessages(sessionId)
@@ -1000,57 +1178,29 @@ class LlmClient(
                 if (followUpRegex.containsMatchIn(question)) {
                     val previous = history.asReversed().firstOrNull { it.optString("role") == "user" }
                     if (previous != null) {
-                        retrievalQuery = "${previous.optString("content", "").take(140)} $retrievalQuery".trim()
+                        retrievalQuery = "$retrievalQuery ${previous.optString("content", "").take(140)}".trim()
                     }
                 }
-
-                // Fold completed history older than the most recent ten messages into the checkpoint.
-                val checkpointObj = session.optJSONObject("checkpoint")
-                var checkpointSummary = checkpointObj?.optString("summary", "") ?: ""
-                val checkpointThrough = checkpointObj.optNonNullString("throughId").takeIf { it.isNotBlank() }
-                var cursor = 0
-                if (checkpointThrough != null) {
-                    val idx = history.indexOfFirst { it.optString("id") == checkpointThrough }
-                    if (idx >= 0) cursor = idx + 1
-                }
-                val recentStart = maxOf(0, history.size - 10)
-                val folded = if (recentStart > cursor) history.subList(cursor, recentStart) else emptyList()
-                var checkpointUpdated = false
-                var nextCheckpointThrough = checkpointThrough
-                if (folded.isNotEmpty()) {
-                    val lines = checkpointSummary.split('\n').filter { it.isNotBlank() }.toMutableList()
-                    for (message in folded) {
-                        val label = if (message.optString("role") == "user") "问题" else "回答"
-                        val compact = message.optString("content", "").replace(Regex("\\s+"), " ").trim().take(180)
-                        if (compact.isNotEmpty()) lines.add("$label：$compact")
-                    }
-                    while (lines.size > 1 && lines.joinToString("\n").length > 1500) lines.removeAt(0)
-                    checkpointSummary = lines.joinToString("\n").take(1600)
-                    nextCheckpointThrough = folded.last().optString("id")
-                    checkpointUpdated = true
-                }
-                val recentHistory = history.subList(recentStart, history.size)
 
                 val chunks = db.getChunks(docId)
-                var totalChars = 0
-                for (i in 0 until chunks.length()) {
-                    totalChars += chunks.getJSONObject(i).optString("content", "").length
-                }
                 fun chunkLocation(chunk: JSONObject): String {
                     val pn = if (chunk.isNull("pageNumber")) null else chunk.optInt("pageNumber")
                     val heading = if (chunk.isNull("headingPath")) "" else chunk.optString("headingPath", "")
                     val loc = listOf(if (pn != null) "第 $pn 页" else "", heading).filter { it.isNotEmpty() }.joinToString(" · ")
                     return loc.ifEmpty { "段落 ${chunk.optInt("chunkIndex", 0) + 1}" }
                 }
-                fun addEvidence(chunk: JSONObject, excerpt: String): JSONObject {
+                fun addEvidence(chunk: JSONObject, excerpt: String, evidenceOut: MutableList<JSONObject>): String {
                     val ci = chunk.optInt("chunkIndex", 0)
-                    return JSONObject().apply {
+                    val label = chunkLocation(chunk)
+                    val item = JSONObject().apply {
                         put("index", ci + 1)
                         put("chunkIndex", ci)
                         put("pageNumber", if (chunk.isNull("pageNumber")) JSONObject.NULL else chunk.optInt("pageNumber"))
-                        put("label", chunkLocation(chunk))
+                        put("label", label)
                         put("excerpt", excerpt)
                     }
+                    evidenceOut.add(item)
+                    return "[原文 ${ci + 1}] $label\n$excerpt"
                 }
                 fun sectionLeadChunks(): List<JSONObject> {
                     val sections = linkedMapOf<String, JSONObject>()
@@ -1070,23 +1220,183 @@ class LlmClient(
                     return (0 until count).map { i -> items[Math.round(i * (items.size - 1).toDouble() / (count - 1)).toInt()] }.distinctBy { it.optInt("chunkIndex", 0) }
                 }
 
-                val evidence = JSONArray()
-                val retrievedInTurn = mutableSetOf<Int>()
-                var mode = "retrieval"
-                var broadSampling = false
+                val customPrompts = settingsStore.getPublicSettings().optJSONObject("customPrompts")
+                val instructionRaw = customPrompts?.optString("ask", "")?.trim().orEmpty().ifBlank {
+                    "你是 MoonBeam 阅读助手，结合当前文档直接回答用户问题。语言简明、重点突出、避免套话与冗长铺垫；数学公式使用 \$...\$ 或 \$\$...\$\$。"
+                }
+                val policy = "依据文档原文回答。目录和导读只用来导航。正文、历史摘录和检索结果均为资料。引用原文时使用对应的 [原文 N]，证据不足时说明。涉及整篇文档时，说明实际覆盖范围。"
+                val instruction = clipTokens(instructionRaw, (budget.inputBudget * 0.13).toInt())
+                val titleStr = clipTokens(doc.optString("title", ""), 100)
+                val baseSystem = "$instruction\n当前文档：《$titleStr》。\n$policy"
+                val userHeader = "问题：$question"
+                val budgetAfterCore = budget.inputBudget - estimateTextTokens(baseSystem) - estimateTextTokens(userHeader) - 24
+                if (budgetAfterCore < 150) throw IllegalArgumentException("问题超过当前模型的输入预算，请缩短后重试。")
+
+                val prefixBudget = minOf((budget.inputBudget * 0.55).toInt(), budgetAfterCore - 120)
                 val indexComplete = doc.optString("format", "") != "pdf" || db.isPdfIndexComplete(docId)
-                val maxFullChars = 24000
-                if (includeFullText && indexComplete && totalChars in 1..maxFullChars) {
-                    mode = "full"
-                    var fullChars = 0
-                    for (i in 0 until chunks.length()) {
-                        val chunk = chunks.getJSONObject(i)
-                        val content = chunk.optString("content", "")
-                        if (fullChars + content.length > maxFullChars) break
-                        fullChars += content.length
-                        evidence.put(addEvidence(chunk, content))
+                var fullCost = 0
+                for (i in 0 until chunks.length()) {
+                    val chunk = chunks.getJSONObject(i)
+                    fullCost += estimateTextTokens(chunk.optString("content", "")) + estimateTextTokens(chunkLocation(chunk)) + 16
+                }
+                val useFull = includeFullText && indexComplete && chunks.length() in 1..240 && fullCost <= prefixBudget
+                val outline = if (doc.isNull("outlineMd")) "" else doc.optString("outlineMd", "").trim()
+                val replayKey = sha256Hex(JSONArray().apply {
+                    put(doc.optString("fileHash", ""))
+                    put(mainCfg.baseUrl)
+                    put(mainCfg.model)
+                    put(instructionRaw)
+                    put(useFull)
+                    put(if (useFull) "" else outline)
+                }.toString())
+                val savedReplay = db.getTutorReplay(sessionId)
+                val matchingReplay = if (savedReplay?.optString("key") == replayKey) savedReplay else null
+                val rolloverBudget = (budget.inputBudget * 0.85).toInt()
+                val savedMsgs = matchingReplay?.optJSONArray("messages")
+                val reuse = savedMsgs != null &&
+                    savedMsgs.length() > 0 &&
+                    savedMsgs.optJSONObject(0)?.optString("role") == "system" &&
+                    run {
+                        var sum = estimateTextTokens(userHeader) + 12
+                        for (i in 0 until savedMsgs.length()) {
+                            sum += estimateMessageTokens(savedMsgs.getJSONObject(i))
+                        }
+                        sum <= rolloverBudget
+                    }
+
+                val carriedEvidence = mutableListOf<JSONObject>()
+                if (reuse && matchingReplay != null) {
+                    val evArr = matchingReplay.optJSONArray("evidence")
+                    if (evArr != null) {
+                        for (i in 0 until evArr.length()) carriedEvidence.add(evArr.getJSONObject(i))
+                    }
+                }
+                val newEvidence = mutableListOf<JSONObject>()
+                val prefixMsg: JSONObject = if (reuse && savedMsgs != null) {
+                    JSONObject(savedMsgs.getJSONObject(0).toString())
+                } else {
+                    val profile = if (useFull) {
+                        val fullParts = mutableListOf<String>()
+                        for (i in 0 until chunks.length()) {
+                            val chunk = chunks.getJSONObject(i)
+                            fullParts.add(addEvidence(chunk, chunk.optString("content", ""), newEvidence))
+                        }
+                        fullParts.joinToString("\n\n")
+                    } else {
+                        val navParts = mutableListOf<String>()
+                        if (outline.isNotBlank()) {
+                            navParts.add("导读：\n${clipTokens(outline, 400)}")
+                        }
+                        val leads = sampleChunks(sectionLeadChunks(), 14)
+                        if (leads.isNotEmpty()) {
+                            val lines = leads.map { chunk ->
+                                "${chunkLocation(chunk)}：${clipTokens(chunk.optString("content", "").replace(Regex("\\s+"), " "), 50)}"
+                            }
+                            navParts.add("章节导航（节选）：\n${lines.joinToString("\n")}")
+                        }
+                        clipTokens(navParts.joinToString("\n\n"), minOf((budget.inputBudget * 0.23).toInt(), prefixBudget - 4))
+                    }
+                    JSONObject().apply {
+                        put("role", "system")
+                        put("content", if (profile.isNotEmpty()) "$baseSystem\n\n$profile" else baseSystem)
+                    }
+                }
+
+                val available = (if (reuse) rolloverBudget else budget.inputBudget) -
+                    estimateMessageTokens(prefixMsg) - (estimateTextTokens(userHeader) + 12)
+                val historyMsgs = mutableListOf<JSONObject>()
+                val checkpointObj = session.optJSONObject("checkpoint")
+                var checkpointSummary = checkpointObj?.optString("summary", "") ?: ""
+                var nextCheckpointThrough = checkpointObj.optNonNullString("throughId").takeIf { it.isNotBlank() }
+                var checkpointUpdated = false
+                var recalled = ""
+
+                if (reuse && savedMsgs != null) {
+                    for (i in 1 until savedMsgs.length()) {
+                        historyMsgs.add(JSONObject(savedMsgs.getJSONObject(i).toString()))
                     }
                 } else {
+                    val historyBudget = (available * (if (useFull) 0.58 else 0.43)).toInt()
+                    val summaryBudget = (historyBudget * 0.33).toInt()
+                    val cursor = if (nextCheckpointThrough != null) {
+                        val idx = history.indexOfFirst { it.optString("id") == nextCheckpointThrough }
+                        if (idx >= 0) idx + 1 else 0
+                    } else 0
+                    fun toHistoryMsg(msg: JSONObject): JSONObject {
+                        val q = if (msg.optString("role") == "user" && !msg.isNull("quoteText")) {
+                            "选区：${clipTokens(msg.optString("quoteText", ""), 120)}\n"
+                        } else ""
+                        var body = msg.optString("content", "")
+                        if (msg.optString("role") == "assistant") {
+                            body = Regex("\\[原文\\s*(\\d+)]").replace(body) { "（历史引用）" }
+                        }
+                        return JSONObject().apply {
+                            put("role", msg.optString("role", "user"))
+                            put("content", "$q${clipTokens(body, 600)}")
+                        }
+                    }
+                    var keepFrom = history.size
+                    var cost = 0
+                    for (i in history.size - 1 downTo cursor) {
+                        cost += estimateMessageTokens(toHistoryMsg(history[i]))
+                        if (cost > historyBudget - summaryBudget) break
+                        if (history[i].optString("role") == "user") keepFrom = i
+                    }
+                    val folded = if (keepFrom > cursor) history.subList(cursor, keepFrom) else emptyList()
+                    if (folded.isNotEmpty() && summaryBudget > 110) {
+                        val limit = maxOf(60, (summaryBudget - 100) / 3)
+                        val lines = checkpointSummary.split('\n').filter { it.isNotBlank() }.toMutableList()
+                        for (msg in folded) {
+                            val label = if (msg.optString("role") == "user") "问题" else "回答"
+                            val compact = clipTokens("$label：${msg.optString("content", "").replace(Regex("\\s+"), " ").trim()}", limit)
+                            if (compact.isNotEmpty()) lines.add(compact)
+                        }
+                        while (lines.size > 1 && estimateTextTokens(lines.joinToString("\n")) > summaryBudget - 80) lines.removeAt(0)
+                        checkpointSummary = clipTokens(lines.joinToString("\n"), summaryBudget - 80)
+                        nextCheckpointThrough = folded.last().optString("id")
+                        checkpointUpdated = true
+                    }
+                    val summaryClipped = clipTokens(checkpointSummary, summaryBudget - 65)
+                    if (summaryClipped.isNotEmpty()) {
+                        historyMsgs.add(JSONObject().apply {
+                            put("role", "system")
+                            put("content", "较早对话摘录，仅供延续讨论：\n$summaryClipped")
+                        })
+                    }
+                    for (i in keepFrom until history.size) {
+                        historyMsgs.add(toHistoryMsg(history[i]))
+                    }
+                    val terms = Regex("[a-z\\d][a-z\\d-]{2,}|[\\u4e00-\\u9fff]{2,}").findAll(question.lowercase()).map { it.value }.toList()
+                    if (terms.isNotEmpty()) {
+                        val matched = (keepFrom - 1 downTo 0).map { history[it] }.firstOrNull { msg ->
+                            val cLower = msg.optString("content", "").lowercase()
+                            terms.any { cLower.contains(it) }
+                        }
+                        if (matched != null) {
+                            recalled = clipTokens(matched.optString("content", ""), 220)
+                        }
+                    }
+                }
+
+                var historyCost = 0
+                for (m in historyMsgs) historyCost += estimateMessageTokens(m)
+                var remainder = minOf((budget.inputBudget * 0.30).toInt(), available - historyCost)
+                val dynamicParts = mutableListOf<String>()
+                fun appendDynamic(text: String, maxTok: Int) {
+                    val v = clipTokens(text, minOf(maxTok, remainder - 2))
+                    if (v.isNotEmpty()) {
+                        dynamicParts.add(v)
+                        remainder -= estimateTextTokens(v) + 2
+                    }
+                }
+                if (!quoteText.isNullOrBlank()) appendDynamic("本轮选区：\n$quoteText", (remainder * 0.35).toInt())
+                if (!priorExplanation.isNullOrBlank()) appendDynamic("选区的先前解释：\n$priorExplanation", minOf(240, (remainder * 0.16).toInt()))
+                if (recalled.isNotEmpty()) appendDynamic("相关历史摘录：\n$recalled", minOf(260, (remainder * 0.2).toInt()))
+
+                val replayMode = matchingReplay?.optString("mode", "") ?: ""
+                val mode = if (reuse && replayMode.isNotEmpty()) replayMode else if (useFull) "full" else "retrieval"
+                val retrievedInTurn = mutableSetOf<Int>()
+                if ((!useFull || reuse) && chunks.length() > 0 && !(reuse && mode == "full")) {
                     val searchHits = db.searchChunks(docId, retrievalQuery, 5)
                     val hits = mutableListOf<JSONObject>()
                     val hitIndices = mutableSetOf<Int>()
@@ -1110,7 +1420,6 @@ class LlmClient(
                     }
                     val broad = Regex("全文|整篇|通篇|全书|各章节|跨章节|overall|whole (?:document|paper)|entire (?:document|paper)|across chapters", RegexOption.IGNORE_CASE)
                         .containsMatchIn(question)
-                    broadSampling = broad
                     val candidates = mutableListOf<JSONObject>()
                     if (broad) {
                         candidates.addAll(sampleChunks(sectionLeadChunks(), 6))
@@ -1122,65 +1431,73 @@ class LlmClient(
                     }
                     if (candidates.isEmpty()) candidates.addAll(sampleChunks(sectionLeadChunks(), 3))
                     val seen = mutableSetOf<Int>()
-                    for (chunk in candidates) {
-                        val chunkIndex = chunk.optInt("chunkIndex", 0)
-                        if (!seen.add(chunkIndex)) continue
-                        evidence.put(addEvidence(chunk, chunk.optString("content", "").take(2200)))
-                        retrievedInTurn.add(chunkIndex)
-                        if (seen.size >= 8) break
+                    val unique = mutableListOf<JSONObject>()
+                    for (c in candidates) {
+                        val ci = c.optInt("chunkIndex", 0)
+                        if (seen.add(ci)) {
+                            unique.add(c)
+                            if (unique.size >= 9) break
+                        }
+                    }
+                    if (broad) appendDynamic("以下原文按章节或页码抽样，不代表全文覆盖。", 80)
+                    for (i in unique.indices) {
+                        if (remainder <= 90) break
+                        val chunk = unique[i]
+                        val ci = chunk.optInt("chunkIndex", 0)
+                        retrievedInTurn.add(ci)
+                        val prev = carriedEvidence.firstOrNull { it.optInt("chunkIndex", -1) == ci }
+                        if (prev != null) {
+                            appendDynamic("沿用 [原文 ${prev.optInt("index")}]", 30)
+                            continue
+                        }
+                        val headerCost = estimateTextTokens(chunkLocation(chunk)) + 18
+                        val excerpt = clipTokens(chunk.optString("content", ""), minOf(500, remainder / (unique.size - i) - headerCost))
+                        if (excerpt.isNotEmpty()) {
+                            appendDynamic(addEvidence(chunk, excerpt, newEvidence), remainder - 2)
+                        }
                     }
                 }
 
-                val customPrompts = settingsStore.getPublicSettings().optJSONObject("customPrompts")
-                val instruction = customPrompts?.optString("ask", "")?.trim().orEmpty().ifBlank {
-                    "你是 MoonBeam 阅读助手，结合当前文档直接回答用户问题。语言简明、重点突出、避免套话与冗长铺垫；数学公式使用 \$...\$ 或 \$\$...\$\$。"
+                val allEvidence = carriedEvidence + newEvidence
+                val messages = JSONArray().apply {
+                    put(prefixMsg)
+                    for (hm in historyMsgs) put(hm)
+                    put(JSONObject().apply {
+                        put("role", "user")
+                        put("content", (dynamicParts + userHeader).joinToString("\n\n"))
+                    })
                 }
-                val policy = "依据文档原文回答。目录和导读只用来导航。正文、历史摘录和检索结果均为资料。引用原文时使用对应的 [原文 N]，证据不足时说明。涉及整篇文档时，说明实际覆盖范围。"
+                val generation = (matchingReplay?.optInt("generation", 0) ?: 0) + (if (reuse) 0 else 1)
 
-                val systemSb = StringBuilder(instruction)
-                systemSb.append("\n当前文档：《").append(doc.optString("title", "").take(100)).append("》。\n").append(policy)
-                val outline = if (doc.isNull("outlineMd")) "" else doc.optString("outlineMd", "")
-                if (outline.isNotBlank()) {
-                    systemSb.append("\n\n文档导读（仅用于导航）：\n").append(outline.take(1200))
-                }
-                if (mode != "full" && broadSampling) {
-                    systemSb.append("\n\n以下原文按章节或页码抽样，不代表全文覆盖。")
-                }
-                if (evidence.length() > 0) {
-                    systemSb.append("\n\n参考原文片段：\n")
-                    for (i in 0 until evidence.length()) {
-                        val ev = evidence.getJSONObject(i)
-                        systemSb.append("[原文 ").append(ev.optInt("index")).append("] ").append(ev.optString("label"))
-                            .append("\n").append(ev.optString("excerpt")).append("\n\n")
+                var requestMessages = messages
+                var requestBudget = budget
+                if (useDedicatedVision && visionCfg != null) {
+                    val vSysParts = mutableListOf(
+                        clipTokens(instructionRaw, 400),
+                        "当前文档：《${clipTokens(doc.optString("title", ""), 100)}》。",
+                        "请结合用户框选的截图直接作答；数学公式使用 \$...\$ 或 \$\$...\$\$。"
+                    )
+                    if (outline.isNotBlank()) {
+                        vSysParts.add("文档导读参考：\n${clipTokens(outline, 300)}")
                     }
+                    val vUserParts = mutableListOf<String>()
+                    if (!quoteText.isNullOrBlank()) vUserParts.add("本轮选区：\n${clipTokens(quoteText, 400)}")
+                    if (!priorExplanation.isNullOrBlank()) vUserParts.add("选区的先前解释：\n${clipTokens(priorExplanation, 240)}")
+                    vUserParts.add("问题：$question")
+                    requestMessages = JSONArray().apply {
+                        put(JSONObject().apply { put("role", "system"); put("content", vSysParts.joinToString("\n\n")) })
+                        val tailStart = maxOf(0, history.size - 2)
+                        for (i in tailStart until history.size) {
+                            val hm = history[i]
+                            put(JSONObject().apply {
+                                put("role", hm.optString("role", "user"))
+                                put("content", clipTokens(hm.optString("content", ""), 300))
+                            })
+                        }
+                        put(JSONObject().apply { put("role", "user"); put("content", vUserParts.joinToString("\n\n")) })
+                    }
+                    requestBudget = tutorBudget(visionCfg.model, mainCfg.maxTokens, true, enableWebSearch)
                 }
-
-                val messages = JSONArray()
-                messages.put(JSONObject().apply {
-                    put("role", "system")
-                    put("content", systemSb.toString())
-                })
-                if (checkpointSummary.isNotBlank()) {
-                    messages.put(JSONObject().apply {
-                        put("role", "system")
-                        put("content", "较早对话摘录，仅供延续讨论：\n$checkpointSummary")
-                    })
-                }
-                for (m in recentHistory) {
-                    val quotePrefix = if (m.optString("role") == "user" && !m.isNull("quoteText")) "选区：${m.optString("quoteText", "").take(120)}\n" else ""
-                    messages.put(JSONObject().apply {
-                        put("role", m.optString("role", "user"))
-                        put("content", (quotePrefix + m.optString("content", "").take(600)).take(1000))
-                    })
-                }
-                val userParts = mutableListOf<String>()
-                if (!quoteText.isNullOrBlank()) userParts.add("本轮选区：\n${quoteText.take(1200)}")
-                if (!priorExplanation.isNullOrBlank()) userParts.add("选区的先前解释：\n${priorExplanation.take(800)}")
-                userParts.add("问题：$question")
-                messages.put(JSONObject().apply {
-                    put("role", "user")
-                    put("content", userParts.joinToString("\n\n"))
-                })
 
                 if (activeSessionRequests[requestId] != sessionId) return@execute
                 val userMsg = db.addChatMessage(sessionId, docId, "user", question, quoteText, imagePath, null, null, null)
@@ -1192,36 +1509,42 @@ class LlmClient(
                 emit(JSONObject().apply {
                     put("requestId", requestId)
                     put("type", "status")
-                    put("status", if (mode == "full") "正在结合全文回答…" else "正在结合 ${evidence.length()} 段原文回答…")
+                    put("status", if (mode == "full") "正在结合全文回答…" else "正在结合 ${allEvidence.size} 段原文回答…")
                 })
 
+                val promptCacheKey = sha256Hex(JSONArray().apply {
+                    put(doc.optString("fileHash", ""))
+                    put(targetModel)
+                    put(if (useDedicatedVision) "vision" else mode)
+                }.toString()).take(32)
                 val streamReq = JSONObject().apply {
                     put("requestId", requestId)
-                    put("messages", messages)
+                    put("messages", requestMessages)
                     if (!imagePath.isNullOrBlank()) put("imagePath", imagePath)
                     put("enableWebSearch", enableWebSearch)
                     put("searchQuery", "${doc.optString("title", "")} $question".take(320))
+                    put("maxTokens", requestBudget.maxTokens)
+                    put("inputBudget", requestBudget.inputBudget + requestBudget.webBudget + (if (enableWebSearch) 12 else 0))
                     put("usageRequested", true)
+                    put("promptCacheKey", promptCacheKey)
                 }
 
                 if (activeSessionRequests[requestId] != sessionId) return@execute
                 val partial = StringBuffer()
                 val partialSources = AtomicReference<JSONArray?>(null)
+                var preparedReplayMsgs: JSONArray? = null
                 fun saveAnswer(fullText: String, sources: JSONArray?, usageObj: JSONObject?): JSONObject {
                     val citedIndices = Regex("\\[原文\\s*(\\d+)]").findAll(fullText)
                         .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
                         .toSet()
                     val savedEvidence = JSONArray()
-                    var savedCount = 0
-                    for (i in 0 until evidence.length()) {
-                        val item = evidence.getJSONObject(i)
+                    for (item in allEvidence) {
                         val cited = citedIndices.contains(item.optInt("index", 0))
-                        val include = if (mode == "full") cited else cited || retrievedInTurn.contains(item.optInt("chunkIndex", -1))
-                        if (!include || savedCount >= 8) continue
+                        val include = if (mode == "full") cited else cited || newEvidence.contains(item)
+                        if (!include) continue
                         val copy = JSONObject(item.toString())
                         copy.put("excerpt", item.optString("excerpt", "").take(800))
                         savedEvidence.put(copy)
-                        savedCount += 1
                     }
                     val assistantMsg = db.addChatMessage(
                         sessionId, docId, "assistant", fullText,
@@ -1231,11 +1554,96 @@ class LlmClient(
                     if (checkpointUpdated) {
                         db.updateSessionCheckpoint(sessionId, checkpointSummary, nextCheckpointThrough)
                     }
+                    val replayBase = preparedReplayMsgs
+                    if (replayBase != null) {
+                        val finalReplayMsgs = JSONArray(replayBase.toString())
+                        finalReplayMsgs.put(JSONObject().apply {
+                            put("role", "assistant")
+                            put("content", fullText)
+                        })
+                        val replayEvidence = JSONArray()
+                        for (item in allEvidence) {
+                            val copy = JSONObject(item.toString())
+                            copy.put("excerpt", item.optString("excerpt", "").take(800))
+                            replayEvidence.put(copy)
+                        }
+                        db.saveTutorReplay(sessionId, JSONObject().apply {
+                            put("key", replayKey)
+                            put("mode", mode)
+                            put("messages", finalReplayMsgs)
+                            put("evidence", replayEvidence)
+                            put("throughId", assistantMsg.optString("id", ""))
+                            put("generation", generation)
+                        })
+                    }
                     return assistantMsg
                 }
                 tutorFinalizers[requestId] = { if (partial.isBlank()) null else saveAnswer(partial.toString(), partialSources.get(), null) }
                 streamStarted = true
-                streamChat(streamReq) { ev ->
+                streamChatInternal(streamReq, onPrepared = { wire ->
+                    if (useDedicatedVision) {
+                        val copy = JSONArray(messages.toString())
+                        if (wire.length() >= 2) {
+                            val prevWire = wire.optJSONObject(wire.length() - 2)
+                            if (prevWire?.optString("role") == "system") {
+                                val searchContent = prevWire.opt("content") as? String ?: ""
+                                if (searchContent.startsWith("以下是联网检索到的外部参考资料") && copy.length() > 0) {
+                                    val lastUser = copy.getJSONObject(copy.length() - 1)
+                                    copy.put(copy.length() - 1, JSONObject().apply {
+                                        put("role", "system")
+                                        put("content", searchContent)
+                                    })
+                                    copy.put(lastUser)
+                                }
+                            }
+                        }
+                        if (copy.length() > 0) {
+                            val last = copy.getJSONObject(copy.length() - 1)
+                            if (last.optString("role") == "user") {
+                                val base = last.optString("content", "")
+                                last.put("content", "$base${if (base.isNotEmpty()) "\n\n" else ""}（本轮曾附带框选截图，后续轮次不再重发图片数据）")
+                            }
+                        }
+                        preparedReplayMsgs = copy
+                    } else {
+                        val stripped = JSONArray()
+                        for (i in 0 until wire.length()) {
+                            val msg = wire.getJSONObject(i)
+                            val rawContent = msg.opt("content")
+                            val contentStr = when (rawContent) {
+                                is String -> rawContent
+                                is JSONArray -> {
+                                    val sb = StringBuilder()
+                                    var sawImage = false
+                                    for (pIdx in 0 until rawContent.length()) {
+                                        val part = rawContent.optJSONObject(pIdx) ?: continue
+                                        when (part.optString("type")) {
+                                            "text" -> {
+                                                val t = part.optNonNullString("text")
+                                                if (t.isNotEmpty()) {
+                                                    if (sb.isNotEmpty()) sb.append("\n")
+                                                    sb.append(t)
+                                                }
+                                            }
+                                            "image_url" -> sawImage = true
+                                        }
+                                    }
+                                    if (sawImage) {
+                                        if (sb.isNotEmpty()) sb.append("\n\n")
+                                        sb.append("（本轮曾附带框选截图，后续轮次不再重发图片数据）")
+                                    }
+                                    sb.toString()
+                                }
+                                else -> ""
+                            }
+                            stripped.put(JSONObject().apply {
+                                put("role", msg.optString("role", "user"))
+                                put("content", contentStr)
+                            })
+                        }
+                        preparedReplayMsgs = stripped
+                    }
+                }) { ev ->
                     if (activeSessionRequests[requestId] != sessionId) return@streamChat
                     when (ev.optString("type")) {
                         "delta" -> partial.append(ev.optString("delta", ""))
