@@ -786,7 +786,7 @@ class LlmClient(
                         return@execute
                     }
                 }
-                onPrepared?.(messages)
+                onPrepared?.invoke(messages)
                 val reasoning = isReasoningModel(targetModel)
                 val strictKey = "$completionsUrl|$targetModel"
                 fun makePayload(
@@ -1644,7 +1644,7 @@ class LlmClient(
                         preparedReplayMsgs = stripped
                     }
                 }) { ev ->
-                    if (activeSessionRequests[requestId] != sessionId) return@streamChat
+                    if (activeSessionRequests[requestId] != sessionId) return@streamChatInternal
                     when (ev.optString("type")) {
                         "delta" -> partial.append(ev.optString("delta", ""))
                         "sources" -> partialSources.set(ev.optJSONArray("sources"))
@@ -1655,10 +1655,10 @@ class LlmClient(
                                 val fullText = ev.optString("fullText", "")
                                 if (fullText.isBlank()) {
                                     fail("模型未返回正文，请重试。")
-                                    return@streamChat
+                                    return@streamChatInternal
                                 }
                                 // A concurrent stop may already have saved this answer.
-                                if (tutorFinalizers.remove(requestId) == null) return@streamChat
+                                if (tutorFinalizers.remove(requestId) == null) return@streamChatInternal
                                 val usageObj = ev.optJSONObject("usage")
                                 usageObj?.put("model", targetModel)
                                 val assistantMsg = saveAnswer(fullText, ev.optJSONArray("sources"), usageObj)
