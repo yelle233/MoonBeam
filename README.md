@@ -265,6 +265,8 @@ MoonBeam/
 
 感谢 [Electron](https://www.electronjs.org/)、[electron-vite](https://electron-vite.org/)、[React](https://react.dev/)、[PDF.js](https://mozilla.github.io/pdf.js/)、[marked](https://marked.js.org/)、[KaTeX](https://katex.org/)、[Mermaid](https://mermaid.js.org/)、[mammoth.js](https://github.com/mwilliamson/mammoth.js) 与 [Lucide](https://lucide.dev/)。
 
+同时感谢 [LINUX DO](https://linux.do) 社区提供的交流与反馈平台。
+
 ---
 
 ## 许可证
