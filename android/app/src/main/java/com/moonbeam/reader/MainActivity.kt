@@ -51,6 +51,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settingsStore: SettingsStore
     private lateinit var llmClient: LlmClient
     private lateinit var pluginStore: PluginStore
+    private lateinit var appUpdater: AppUpdater
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
     // Network-bound bridge calls run on their own pool so a slow request cannot stall local data calls.
@@ -58,7 +59,8 @@ class MainActivity : AppCompatActivity() {
     private val networkMethods = setOf(
         "plugin:read-cover", "plugin:marketplace-index", "plugin:install-marketplace", "plugin:install-github",
         "plugin:check-updates", "plugin:update", "plugin:http-fetch", "plugin:ai-complete",
-        "settings:test-llm", "settings:fetch-llm-models", "app:check-updates", "app:get-contributors"
+        "settings:test-llm", "settings:fetch-llm-models", "app:check-updates", "app:download-update",
+        "app:get-contributors"
     )
     private var pendingImportCallId: String? = null
     private var pendingCoverCall: Pair<String, String>? = null
@@ -241,6 +243,7 @@ class MainActivity : AppCompatActivity() {
         settingsStore = SettingsStore(this, dataRootDir)
         llmClient = LlmClient(settingsStore, dataRootDir)
         pluginStore = PluginStore(this, dataRootDir, settingsStore)
+        appUpdater = AppUpdater(this)
 
         extractExternalUri(intent)?.let { pendingExternalUri = it }
 
@@ -265,6 +268,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        appUpdater.cancelDownload {}
         llmClient.abortAll()
         llmClient.shutdown()
         ioExecutor.shutdownNow()
@@ -1157,6 +1161,23 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         "app:get-contributors" -> llmClient.fetchContributors()
+                        "app:get-update-state" -> appUpdater.getState()
+                        "app:download-update" -> {
+                            val assetObj = args.optJSONObject(0) ?: JSONObject()
+                            val ver = if (args.length() > 1 && !args.isNull(1)) args.optString(1, "") else ""
+                            appUpdater.download(assetObj, ver.ifBlank { null }) { stateObj ->
+                                sendNativeEvent("app:update-state", stateObj.toString())
+                            }
+                        }
+                        "app:cancel-update-download" -> {
+                            appUpdater.cancelDownload { stateObj ->
+                                sendNativeEvent("app:update-state", stateObj.toString())
+                            }
+                            null
+                        }
+                        "app:install-update" -> appUpdater.install(this@MainActivity) { stateObj ->
+                            sendNativeEvent("app:update-state", stateObj.toString())
+                        }
                         "plugin:list" -> pluginStore.listInstalled()
                         "plugin:read-bundle" -> pluginStore.readBundle(args.getString(0))
                         "plugin:read-cover" -> pluginStore.readPluginCover(args.getString(0), args.optBoolean(1, false))

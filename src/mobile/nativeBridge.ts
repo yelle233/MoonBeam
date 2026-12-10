@@ -5,7 +5,8 @@ import type {
   AppSettings,
   BanduApi,
   DocumentRecord,
-  LlmStreamEvent
+  LlmStreamEvent,
+  UpdateDownloadState
 } from '../shared/types'
 
 interface AndroidNativeBridge {
@@ -34,6 +35,7 @@ let callSeq = 0
 
 const llmListeners = new Set<(ev: LlmStreamEvent) => void>()
 const openDocListeners = new Set<(doc: DocumentRecord) => void>()
+const updateStateListeners = new Set<(state: UpdateDownloadState) => void>()
 
 interface MobileBackEntry {
   handler: () => boolean
@@ -231,6 +233,8 @@ export function installMobileApi(): void {
         for (const fn of llmListeners) fn(payload as LlmStreamEvent)
       } else if (channel === 'app:open-document' && payload) {
         for (const fn of openDocListeners) fn(payload as DocumentRecord)
+      } else if (channel === 'app:update-state' && payload) {
+        for (const fn of updateStateListeners) fn(payload as UpdateDownloadState)
       }
     } catch {
       // ignore malformed native event
@@ -378,6 +382,40 @@ export function installMobileApi(): void {
       nativeAvailable
         ? invokeNative('app:check-updates', [Boolean(force)])
         : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.7', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
+    getUpdateDownloadState: () =>
+      nativeAvailable
+        ? invokeNative<UpdateDownloadState>('app:get-update-state')
+        : Promise.resolve({
+            phase: 'idle' as const,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            bytesPerSecond: 0,
+            percent: 0
+          }),
+    downloadUpdate: (asset, version) =>
+      nativeAvailable
+        ? invokeNative<UpdateDownloadState>('app:download-update', [asset, version ?? null])
+        : Promise.resolve({
+            phase: 'error' as const,
+            downloadedBytes: 0,
+            totalBytes: asset.size || 0,
+            bytesPerSecond: 0,
+            percent: 0,
+            error: '当前环境不支持应用内下载更新',
+            needsManualInstall: true
+          }),
+    cancelUpdateDownload: () =>
+      nativeAvailable ? invokeNative('app:cancel-update-download') : Promise.resolve(),
+    installDownloadedUpdate: () =>
+      nativeAvailable
+        ? invokeNative('app:install-update')
+        : Promise.resolve({ ok: false, needsManualInstall: true, message: '当前环境不支持应用内安装' }),
+    onUpdateStateChanged: (callback) => {
+      updateStateListeners.add(callback)
+      return () => {
+        updateStateListeners.delete(callback)
+      }
+    },
     getContributors: () =>
       nativeAvailable ? invokeNative('app:get-contributors') : Promise.resolve([]),
     openExternal: (url) => {

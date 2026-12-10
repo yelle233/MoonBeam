@@ -1848,11 +1848,15 @@ class LlmClient(
                             val a = metaAssets.optJSONObject(i) ?: continue
                             val name = a.optNonNullString("name")
                             val url = a.optNonNullString("browser_download_url").ifBlank { a.optNonNullString("url") }
+                            val sha256 = a.optNonNullString("sha256").trim().lowercase()
                             if (name.endsWith(".apk", ignoreCase = true) && url.startsWith("https://")) {
                                 asset = JSONObject().apply {
                                     put("name", name)
                                     put("url", url)
                                     put("size", a.optLong("size", 0L))
+                                    if (Regex("^[0-9a-f]{64}$").matches(sha256)) {
+                                        put("sha256", sha256)
+                                    }
                                 }
                                 break
                             }
@@ -1875,6 +1879,7 @@ class LlmClient(
                 put("htmlUrl", htmlUrl)
                 put("publishedAt", publishedAt)
                 put("asset", asset)
+                put("installAsset", asset)
                 put("checkedAt", checkedAt)
             }
         } catch (e: Exception) {

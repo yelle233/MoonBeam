@@ -4784,3 +4784,302 @@ test('P1 cache optimizations: popover stable system prefix, LRU translation cach
   assert.ok(llmKt.includes('unsupportedPromptCacheKeyUrls') && llmKt.includes('unsupportedCacheControlKeys'))
   assert.ok(llmKt.includes('if (useDedicatedVision && visionCfg != null)'), 'Android Tutor routes vision turns with slim prompt')
 })
+
+test('#73 CI manifest embeds sha256 checksums and updater selects platform auto-update assets', async () => {
+  const { createHash } = await import('node:crypto')
+  const { buildUpdateManifest, computeFileSha256, packageNames } = await import('../scripts/ci-packages.mjs')
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sha-'))
+  try {
+    const sampleFile = path.join(tmpDir, 'sample.bin')
+    fs.writeFileSync(sampleFile, 'moonbeam-update-payload')
+    const expectedHash = createHash('sha256').update('moonbeam-update-payload').digest('hex')
+    assert.equal(computeFileSha256(sampleFile), expectedHash)
+
+    const version = '1.0.8'
+    const tag = `v${version}`
+    const targets = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64', 'android']
+    const names = targets.flatMap((t) => packageNames(t, version))
+    const checksums = Object.fromEntries(names.map((n) => [n, expectedHash]))
+    const assets = names.map((name) => ({ name, size: 2048, state: 'uploaded' }))
+    const manifest = buildUpdateManifest({ tagName: tag, name: `MoonBeam ${tag}`, body: 'notes', assets }, version, 'yelle233/MoonBeam', { checksums })
+    assert.equal(manifest.assets.length, 7)
+    for (const item of manifest.assets) {
+      assert.equal(item.sha256, expectedHash, `${item.name} must carry sha256`)
+    }
+
+    const { selectAutoUpdateAsset, selectPlatformReleaseAsset, checkLatestRelease } = await server.ssrLoadModule('/src/main/updater.ts')
+    assert.equal(selectPlatformReleaseAsset(manifest.assets, 'darwin', 'arm64')?.name, 'MoonBeam-1.0.8-macos-arm64.dmg')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'darwin', 'arm64')?.name, 'MoonBeam-1.0.8-macos-arm64.zip')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'darwin', 'x64')?.name, 'MoonBeam-1.0.8-macos-x64.zip')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'win32', 'x64')?.name, 'MoonBeam-1.0.8-windows-x64.exe')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'linux', 'x64')?.name, 'MoonBeam-1.0.8-linux-amd64.deb')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'android', 'arm64')?.name, 'MoonBeam-1.0.8-android.apk')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'darwin', 'arm64')?.sha256, expectedHash)
+
+    const checked = await checkLatestRelease({
+      currentVersion: '1.0.7',
+      platform: 'darwin',
+      arch: 'arm64',
+      fetchImpl: async (url, init) => {
+        if (init?.method === 'HEAD') {
+          const resp = new Response(null, { status: 200 })
+          Object.defineProperty(resp, 'url', { value: 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.8' })
+          return resp
+        }
+        assert.ok(String(url).endsWith('/download/v1.0.8/latest.json'))
+        return new Response(JSON.stringify(manifest), { status: 200 })
+      }
+    })
+    assert.equal(checked.status, 'update-available')
+    assert.equal(checked.asset?.name, 'MoonBeam-1.0.8-macos-arm64.dmg')
+    assert.equal(checked.installAsset?.name, 'MoonBeam-1.0.8-macos-arm64.zip')
+    assert.equal(checked.installAsset?.sha256, expectedHash)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('#73 DesktopUpdateInstaller validates URLs, streams with sha256 check, handles cancel, and builds native install flows', async () => {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-upd-'))
+  try {
+    const {
+      DesktopUpdateInstaller,
+      isAllowedUpdateDownloadUrl,
+      sanitizeUpdateFileName,
+      resolveMacAppBundlePath,
+      buildLinuxDebInstallScript,
+      buildMacAtomicSwapScript,
+      buildMacAdminOsascriptArgs,
+      buildWindowsInstallScript
+    } = await server.ssrLoadModule('/src/main/updateInstaller.ts')
+
+    assert.equal(isAllowedUpdateDownloadUrl('https://github.com/yelle233/MoonBeam/releases/download/v1.0.8/MoonBeam-1.0.8-linux-amd64.deb'), true)
+    assert.equal(isAllowedUpdateDownloadUrl('http://github.com/yelle233/MoonBeam/releases/download/v1.0.8/x.deb'), false)
+    assert.equal(isAllowedUpdateDownloadUrl('https://evil.example.com/MoonBeam-1.0.8-linux-amd64.deb'), false)
+    assert.equal(sanitizeUpdateFileName('MoonBeam-1.0.8-linux-amd64.deb'), 'MoonBeam-1.0.8-linux-amd64.deb')
+    assert.equal(sanitizeUpdateFileName('../evil.deb'), null)
+    assert.equal(sanitizeUpdateFileName('MoonBeam-1.0.8.sh'), null)
+
+    assert.deepEqual(resolveMacAppBundlePath('/Applications/MoonBeam.app/Contents/MacOS/MoonBeam'), {
+      targetApp: '/Applications/MoonBeam.app',
+      isTranslocatedOrReadOnly: false
+    })
+    assert.deepEqual(resolveMacAppBundlePath('/Volumes/MoonBeam 1.0.7/MoonBeam.app/Contents/MacOS/MoonBeam'), {
+      targetApp: '/Applications/MoonBeam.app',
+      isTranslocatedOrReadOnly: true
+    })
+    assert.deepEqual(resolveMacAppBundlePath('/private/var/folders/xx/AppTranslocation/abc/d/MoonBeam.app/Contents/MacOS/MoonBeam'), {
+      targetApp: '/Applications/MoonBeam.app',
+      isTranslocatedOrReadOnly: true
+    })
+
+    const linuxScript = buildLinuxDebInstallScript()
+    assert.ok(linuxScript.includes('sha256sum') && linuxScript.includes('dpkg -i --no-triggers') && linuxScript.includes('apt-get install -y --reinstall') && linuxScript.includes('dpkg-query'))
+    assert.ok(buildMacAtomicSwapScript().includes('moonbeam-old') && buildMacAtomicSwapScript().includes('com.apple.quarantine'))
+    assert.ok(buildMacAdminOsascriptArgs('/tmp/s.sh', '/tmp/a.app', '/Applications/MoonBeam.app').some((a) => a.includes('with administrator privileges')))
+    assert.ok(buildWindowsInstallScript().includes('Start-Process') && buildWindowsInstallScript().includes('/S'))
+
+    // Real streaming download with progress + sha256 verification
+    const { createHash } = await import('node:crypto')
+    const payload = Buffer.from('A'.repeat(65536) + 'B'.repeat(65536))
+    const goodSha = createHash('sha256').update(payload).digest('hex')
+    const phases = []
+    let quitCalled = false
+    const spawned = []
+    const ran = []
+
+    const installer = new DesktopUpdateInstaller({
+      platform: 'linux',
+      execPath: '/opt/MoonBeam/moonbeam',
+      pid: 4242,
+      updatesDir: tmpDir,
+      allowDownloadUrl: () => true,
+      fetchImpl: async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(payload.subarray(0, 65536))
+              controller.enqueue(payload.subarray(65536))
+              controller.close()
+            }
+          }),
+          { status: 200, headers: { 'content-length': String(payload.length) } }
+        ),
+      spawnImpl: (cmd, args, opts) => {
+        spawned.push({ cmd, args, opts })
+        return { unref() {} }
+      },
+      runCommandImpl: async (cmd, args) => {
+        ran.push({ cmd, args })
+        if (ran.length === 1) return { code: 126, stdout: '', stderr: 'Request dismissed' }
+        return { code: 0, stdout: 'ok', stderr: '' }
+      },
+      prepareForQuit: () => { quitCalled = true },
+      onStateChange: (st) => { phases.push(st.phase) }
+    })
+
+    // Bad SHA-256 must fail and leave no file
+    const badRes = await installer.download({
+      name: 'MoonBeam-1.0.8-linux-amd64.deb',
+      url: 'https://example.invalid/bad.deb',
+      size: payload.length,
+      sha256: '0'.repeat(64)
+    }, '1.0.8')
+    assert.equal(badRes.phase, 'error')
+    assert.match(badRes.error, /SHA-256/)
+    assert.equal(fs.existsSync(path.join(tmpDir, 'MoonBeam-1.0.8-linux-amd64.deb')), false)
+
+    // Valid SHA-256 downloads cleanly to ready
+    const okRes = await installer.download({
+      name: 'MoonBeam-1.0.8-linux-amd64.deb',
+      url: 'https://example.invalid/good.deb',
+      size: payload.length,
+      sha256: goodSha
+    }, '1.0.8')
+    assert.equal(okRes.phase, 'ready')
+    assert.equal(okRes.percent, 100)
+    assert.ok(phases.includes('downloading') && phases.includes('verifying') && phases.includes('ready'))
+
+    // Linux pkexec cancel keeps app running & returns to ready state
+    const canceled = await installer.install()
+    assert.equal(canceled.ok, false)
+    assert.equal(canceled.canceled, true)
+    assert.equal(quitCalled, false)
+    assert.equal(installer.getState().phase, 'ready')
+
+    // Linux pkexec success spawns unprivileged relaunch helper and quits
+    const installed = await installer.install()
+    assert.equal(installed.ok, true)
+    assert.equal(ran[1].cmd, 'pkexec')
+    assert.equal(ran[1].args[3], goodSha)
+    assert.equal(spawned[0].cmd, '/bin/sh')
+    assert.equal(quitCalled, true)
+
+    // macOS osascript cancel keeps app open without quitting
+    let macQuit = false
+    const macDir = path.join(tmpDir, 'mac')
+    fs.mkdirSync(macDir, { recursive: true })
+    const fakeZip = path.join(macDir, 'MoonBeam-1.0.8-macos-arm64.zip')
+    fs.writeFileSync(fakeZip, payload)
+    const macInstaller = new DesktopUpdateInstaller({
+      platform: 'darwin',
+      execPath: '/Applications/MoonBeam.app/Contents/MacOS/MoonBeam',
+      pid: 5151,
+      updatesDir: macDir,
+      allowDownloadUrl: () => true,
+      fetchImpl: async () => new Response(payload, { status: 200 }),
+      runCommandImpl: async (cmd, args) => {
+        if (cmd === 'ditto') {
+          fs.mkdirSync(path.join(args[3], 'MoonBeam.app'), { recursive: true })
+          return { code: 0, stdout: '', stderr: '' }
+        }
+        if (cmd === 'codesign') return { code: 0, stdout: '', stderr: '' }
+        if (cmd === 'osascript' || cmd === '/bin/sh') {
+          return { code: 1, stdout: '', stderr: 'User canceled. (-128)' }
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      prepareForQuit: () => { macQuit = true }
+    })
+    await macInstaller.download({
+      name: 'MoonBeam-1.0.8-macos-arm64.zip',
+      url: 'https://example.invalid/mac.zip',
+      size: payload.length,
+      sha256: goodSha
+    }, '1.0.8')
+    // Non-writable /Applications triggers osascript; if running in an environment where /Applications is missing,
+    // swap returns canceled or error without quitting.
+    const macRes = await macInstaller.install()
+    assert.equal(macRes.ok, false)
+    assert.equal(macQuit, false)
+
+    // Windows NSIS install spawns detached PowerShell helper and quits
+    let winQuit = false
+    const winSpawned = []
+    const winDir = path.join(tmpDir, 'win')
+    fs.mkdirSync(winDir, { recursive: true })
+    const fakeExe = path.join(winDir, 'MoonBeam-1.0.8-windows-x64.exe')
+    fs.writeFileSync(fakeExe, payload)
+    const winInstaller = new DesktopUpdateInstaller({
+      platform: 'win32',
+      execPath: 'C:\\Users\\test\\AppData\\Local\\Programs\\MoonBeam\\MoonBeam.exe',
+      pid: 6161,
+      updatesDir: winDir,
+      allowDownloadUrl: () => true,
+      fetchImpl: async () => new Response(payload, { status: 200 }),
+      spawnImpl: (cmd, args, opts) => {
+        winSpawned.push({ cmd, args, opts })
+        return { unref() {} }
+      },
+      prepareForQuit: () => { winQuit = true }
+    })
+    await winInstaller.download({
+      name: 'MoonBeam-1.0.8-windows-x64.exe',
+      url: 'https://example.invalid/win.exe',
+      size: payload.length,
+      sha256: goodSha
+    }, '1.0.8')
+    const winRes = await winInstaller.install()
+    assert.equal(winRes.ok, true)
+    assert.equal(winQuit, true)
+    assert.equal(winSpawned[0].cmd, 'powershell.exe')
+    assert.ok(winSpawned[0].args.includes('-ParentPid') && winSpawned[0].args.includes('6161'))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('#73 Android APK updater, FileProvider permissions, and desktop/mobile update UI are wired', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const manifest = read('android/app/src/main/AndroidManifest.xml')
+  assert.ok(manifest.includes('android.permission.REQUEST_INSTALL_PACKAGES'))
+  assert.ok(manifest.includes('androidx.core.content.FileProvider'))
+  assert.ok(manifest.includes('@xml/update_file_paths'))
+  assert.ok(read('android/app/src/main/res/xml/update_file_paths.xml').includes('path="updates/"'))
+
+  const appUpdater = read('android/app/src/main/java/com/moonbeam/reader/AppUpdater.kt')
+  assert.ok(appUpdater.includes('SHA-256') && appUpdater.includes('canRequestPackageInstalls') && appUpdater.includes('FileProvider.getUriForFile'))
+  assert.ok(appUpdater.includes('ACTION_MANAGE_UNKNOWN_APP_SOURCES') && appUpdater.includes('application/vnd.android.package-archive'))
+
+  const mainAct = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+  assert.ok(mainAct.includes('"app:download-update"') && mainAct.includes('"app:install-update"') && mainAct.includes('"app:cancel-update-download"') && mainAct.includes('"app:get-update-state"'))
+
+  const bridge = read('src/mobile/nativeBridge.ts')
+  assert.ok(bridge.includes("'app:update-state'") && bridge.includes("'app:download-update'") && bridge.includes("'app:install-update'"))
+
+  const desktopSettings = read('src/renderer/src/components/SettingsModal.tsx')
+  assert.ok(desktopSettings.includes('downloadUpdate') && desktopSettings.includes('installDownloadedUpdate') && desktopSettings.includes('安装并重启'))
+
+  const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
+  assert.ok(mobileSettings.includes('downloadUpdate') && mobileSettings.includes('installDownloadedUpdate') && mobileSettings.includes('立即安装'))
+})
+
+test('#72 Android settings remove manual Save button and persist all edits immediately with debounce and flush', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
+  assert.ok(!mobileSettings.includes('<span>保存设置</span>'), 'top-right manual save button must be removed')
+  assert.ok(!mobileSettings.includes('handleSaveAll'), 'legacy batch save handler must be removed')
+  assert.ok(mobileSettings.includes('persistPatch') && mobileSettings.includes('scheduleSave') && mobileSettings.includes('flushAllPending'))
+  assert.ok(mobileSettings.includes("window.addEventListener('pagehide', flushAllPending)"))
+  assert.ok(mobileSettings.includes("document.addEventListener('visibilitychange'"))
+  assert.ok(mobileSettings.includes('persistPatch({ activeProviderId: p.id })'))
+  assert.ok(mobileSettings.includes('persistPatch({ searchProvider: next })'))
+  assert.ok(mobileSettings.includes('persistPatch({ customPrompts: nextPrompts })'))
+  assert.ok(mobileSettings.includes("onBlur={() => flushKey('provider-base-url')}"))
+
+  const mobileApp = read('src/mobile/MobileApp.tsx')
+  assert.ok(mobileApp.includes('settingsSaveChainRef'), 'MobileApp must serialize settings saves')
+  assert.ok(!mobileApp.includes("showToast('设置已保存')"), 'silent auto-save must not spam save toast')
+})

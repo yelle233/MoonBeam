@@ -1,18 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CheckCircle2,
   Download,
   Eye,
   EyeOff,
   Github,
-  Loader2,
   Pipette,
   Plus,
   Puzzle,
   RefreshCw,
   RotateCcw,
-  Save,
+  ShieldCheck,
   Trash2,
+  X,
   XCircle
 } from 'lucide-react'
 import {
@@ -36,7 +36,8 @@ import type {
   NoteMarkStyle,
   PaperBgPreset,
   SearchProvider,
-  UpdateCheckResult
+  UpdateCheckResult,
+  UpdateDownloadState
 } from '../../shared/types'
 import type { LoadedPluginSnapshot } from '../../renderer/src/engine/pluginRuntime'
 import type { MobileFontItem } from '../nativeBridge'
@@ -129,7 +130,6 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   const [fetchMsg, setFetchMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [testing, setTesting] = useState(false)
   const [testMsg, setTestMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const [saving, setSaving] = useState(false)
 
   const [searchProvider, setSearchProvider] = useState<SearchProvider>(settings.searchProvider)
   const [searchApiKey, setSearchApiKey] = useState('')
@@ -153,6 +153,14 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   const [pluginsOpen, setPluginsOpen] = useState(false)
   const [updateChecking, setUpdateChecking] = useState(false)
   const [updateResult, setUpdateResultState] = useState<UpdateCheckResult | null>(initialUpdateResult)
+  const [updateDownloadState, setUpdateDownloadState] = useState<UpdateDownloadState>({
+    phase: 'idle',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    bytesPerSecond: 0,
+    percent: 0
+  })
+  const [installFeedback, setInstallFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const setUpdateResult = (res: UpdateCheckResult | null): void => {
     setUpdateResultState(res)
     onUpdateResultChange?.(res)
@@ -162,11 +170,123 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
     if (initialUpdateResult) setUpdateResultState(initialUpdateResult)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialUpdateResult])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.api?.getUpdateDownloadState) return
+    let cancelled = false
+    void window.api
+      .getUpdateDownloadState()
+      .then((st) => {
+        if (!cancelled && st) setUpdateDownloadState(st)
+      })
+      .catch(() => undefined)
+    const unsub = window.api.onUpdateStateChanged?.((st) => {
+      if (!cancelled) setUpdateDownloadState(st)
+    })
+    return () => {
+      cancelled = true
+      unsub?.()
+    }
+  }, [])
   const [contributors, setContributors] = useState<ContributorInfo[]>([])
   const [registryUrlDraft, setRegistryUrlDraft] = useState(settings.pluginRegistryUrl ?? '')
 
+  const providersRef = useRef<ProviderDraft[]>(providers)
+  providersRef.current = providers
+  const promptsRef = useRef<CustomPrompts>(prompts)
+  promptsRef.current = prompts
+  const onSaveRef = useRef(onSave)
+  onSaveRef.current = onSave
+  const onNoticeRef = useRef(onNotice)
+  onNoticeRef.current = onNotice
+
+  const pendingPatchRef = useRef<AppSettingsUpdate | null>(null)
+  const saveLoopRef = useRef<Promise<void> | null>(null)
+  const debounceTimersRef = useRef<Map<string, { timer: number; flush: () => void }>>(new Map())
+
+  const serializeProviders = (list: ProviderDraft[]): NonNullable<AppSettingsUpdate['modelProviders']> =>
+    list.map((p) => ({
+      id: p.id,
+      label: p.label,
+      baseUrl: p.baseUrl.trim(),
+      model: p.model.trim(),
+      fastModel: p.fastModel.trim(),
+      visionModel: (p.visionModel ?? '').trim(),
+      apiKey: p.apiKeyInput.trim() || undefined,
+      clearApiKey: p.clearApiKey,
+      builtin: p.builtin
+    }))
+
+  const parseMaxTokens = (raw: string): number | null => {
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : null
+  }
+
+  const persistPatch = useCallback((patch: AppSettingsUpdate) => {
+    pendingPatchRef.current = { ...(pendingPatchRef.current ?? {}), ...patch }
+    if (saveLoopRef.current) return
+    saveLoopRef.current = (async () => {
+      while (pendingPatchRef.current) {
+        const next = pendingPatchRef.current
+        pendingPatchRef.current = null
+        try {
+          await onSaveRef.current(next)
+        } catch (err) {
+          onNoticeRef.current(err instanceof Error ? err.message : '保存设置失败')
+        }
+      }
+    })().finally(() => {
+      saveLoopRef.current = null
+    })
+  }, [])
+
+  const scheduleSave = useCallback(
+    (key: string, buildPatch: () => AppSettingsUpdate, delayMs = 380) => {
+      const existing = debounceTimersRef.current.get(key)
+      if (existing) window.clearTimeout(existing.timer)
+      const flush = (): void => {
+        const entry = debounceTimersRef.current.get(key)
+        if (entry) {
+          window.clearTimeout(entry.timer)
+          debounceTimersRef.current.delete(key)
+        }
+        persistPatch(buildPatch())
+      }
+      const timer = window.setTimeout(flush, delayMs)
+      debounceTimersRef.current.set(key, { timer, flush })
+    },
+    [persistPatch]
+  )
+
+  const flushKey = useCallback((key: string) => {
+    const entry = debounceTimersRef.current.get(key)
+    if (entry) entry.flush()
+  }, [])
+
+  const flushAllPending = useCallback(() => {
+    const entries = Array.from(debounceTimersRef.current.values())
+    for (const entry of entries) entry.flush()
+  }, [])
+
   useEffect(() => {
-    setRegistryUrlDraft(settings.pluginRegistryUrl ?? '')
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') flushAllPending()
+    }
+    window.addEventListener('pagehide', flushAllPending)
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.removeEventListener('pagehide', flushAllPending)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      flushAllPending()
+    }
+  }, [flushAllPending])
+
+  useEffect(() => {
+    if (!debounceTimersRef.current.has('plugin-registry-url')) {
+      setRegistryUrlDraft(settings.pluginRegistryUrl ?? '')
+    }
   }, [settings.pluginRegistryUrl])
 
   useEffect(() => {
@@ -198,7 +318,34 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   useEffect(() => {
     if (lastSyncedFormKeyRef.current === formSettingsKey) return
     lastSyncedFormKeyRef.current = formSettingsKey
-    setProviders(toDrafts(settings.modelProviders))
+
+    // Always keep masked API key preview fresh without interrupting active editing.
+    const metaById = new Map(settings.modelProviders.map((p) => [p.id, p]))
+    const hasPendingLocalEdit =
+      debounceTimersRef.current.size > 0 || Boolean(saveLoopRef.current) || Boolean(pendingPatchRef.current)
+    if (hasPendingLocalEdit) {
+      setProviders((prev) =>
+        prev.map((p) => {
+          const remote = metaById.get(p.id)
+          if (!remote) return p
+          return {
+            ...p,
+            hasApiKey: remote.hasApiKey,
+            apiKeyPreview: remote.apiKeyPreview,
+            clearApiKey: remote.hasApiKey ? false : p.clearApiKey
+          }
+        })
+      )
+      return
+    }
+
+    setProviders((prev) => {
+      const prevById = new Map(prev.map((p) => [p.id, p]))
+      return toDrafts(settings.modelProviders).map((fresh) => {
+        const prevItem = prevById.get(fresh.id)
+        return prevItem && prevItem.apiKeyInput ? { ...fresh, apiKeyInput: prevItem.apiKeyInput } : fresh
+      })
+    })
     setActiveProviderId(settings.activeProviderId)
     setSearchProvider(settings.searchProvider)
     setSearxngUrl(settings.searxngUrl)
@@ -224,17 +371,29 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
       !isLocalModelEndpoint(selected.baseUrl) ||
       selected.hasApiKey)
 
-  const updateSelected = (patch: Partial<ProviderDraft>): void => {
+  const updateSelected = (
+    patch: Partial<ProviderDraft>,
+    saveMode: 'immediate' | 'debounced' | 'none' = 'debounced',
+    debounceKey = 'provider-fields',
+    delayMs = 380
+  ): void => {
     if (!selected) return
-    setProviders((prev) => prev.map((p) => (p.id === selected.id ? { ...p, ...patch } : p)))
+    const next = providersRef.current.map((p) => (p.id === selected.id ? { ...p, ...patch } : p))
+    providersRef.current = next
+    setProviders(next)
+    if (saveMode === 'immediate') {
+      persistPatch({ modelProviders: serializeProviders(next) })
+    } else if (saveMode === 'debounced') {
+      scheduleSave(debounceKey, () => ({ modelProviders: serializeProviders(providersRef.current) }), delayMs)
+    }
   }
 
   const handleAddCustom = (): void => {
     const label = customName.trim()
     if (!label) return
     const id = `custom-${Date.now()}`
-    setProviders((prev) => [
-      ...prev,
+    const next: ProviderDraft[] = [
+      ...providersRef.current,
       {
         id,
         label,
@@ -247,13 +406,16 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         clearApiKey: false,
         builtin: false
       }
-    ])
+    ]
+    providersRef.current = next
+    setProviders(next)
     setActiveProviderId(id)
     setCustomName('')
     setAddingCustom(false)
     setFetchedModels([])
     setFetchMsg(null)
     setTestMsg(null)
+    persistPatch({ activeProviderId: id, modelProviders: serializeProviders(next) })
   }
 
   const handleFetchModels = async (): Promise<void> => {
@@ -351,64 +513,10 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
     }
   }
 
-  const handleSaveAll = async (): Promise<void> => {
-    setSaving(true)
-    try {
-      const parsedMaxTokens = maxTokensInput.trim() ? Number(maxTokensInput.trim()) : null
-      await onSave({
-        activeProviderId,
-        modelProviders: providers.map((p) => ({
-          id: p.id,
-          label: p.label,
-          baseUrl: p.baseUrl.trim(),
-          model: p.model.trim(),
-          fastModel: p.fastModel.trim(),
-          visionModel: (p.visionModel ?? '').trim(),
-          apiKey: p.apiKeyInput.trim() || undefined,
-          clearApiKey: p.clearApiKey,
-          builtin: p.builtin
-        })),
-        visionProviderId,
-        visionModelOverride: visionProviderId ? visionModelOverride.trim() : '',
-        searchProvider,
-        searchApiKey: searchApiKey.trim() || undefined,
-        clearSearchApiKey: clearSearchKey,
-        searxngUrl: searxngUrl.trim(),
-        aiSearchBaseUrl: aiSearchBaseUrl.trim(),
-        aiSearchModel: aiSearchModel.trim(),
-        aiSearchApiKey: aiSearchApiKey.trim() || undefined,
-        clearAiSearchApiKey,
-        aiSearchExtraBody: aiSearchExtraBody.trim(),
-        pluginSafeMode: false,
-        pluginRegistryUrl: registryUrlDraft.trim(),
-        customPrompts: prompts,
-        temperature,
-        maxTokens: parsedMaxTokens && Number.isFinite(parsedMaxTokens) && parsedMaxTokens > 0 ? Math.round(parsedMaxTokens) : null
-      })
-      setSearchApiKey('')
-      setClearSearchKey(false)
-      setAiSearchApiKey('')
-      setClearAiSearchApiKey(false)
-    } catch (err) {
-      onNotice(err instanceof Error ? err.message : '保存设置失败')
-    } finally {
-      setSaving(false)
-    }
-  }
-
   return (
     <div style={{ padding: 'calc(var(--safe-top) + 12px) 16px 14px' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
         <h1 className="m-settings-title">设置</h1>
-        <button
-          type="button"
-          className="m-btn m-btn-primary m-btn-sm"
-          disabled={saving}
-          onClick={() => void handleSaveAll()}
-        >
-          {saving ? <Loader2 size={15} /> : <Save size={15} />}
-          <span>保存设置</span>
-        </button>
       </div>
 
       {/* Model Provider Config */}
@@ -471,10 +579,15 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                     }))
                 ]}
                 onChange={(val) => {
+                  const target = providersRef.current.find((p) => p.id === val)
+                  const nextOverride = target?.visionModel ?? ''
                   setVisionProviderId(val)
-                  const target = providers.find((p) => p.id === val)
-                  setVisionModelOverride(target?.visionModel ?? '')
+                  setVisionModelOverride(nextOverride)
                   setVisionTestMsg(null)
+                  persistPatch({
+                    visionProviderId: val,
+                    visionModelOverride: val ? nextOverride.trim() : ''
+                  })
                 }}
               />
             </div>
@@ -484,7 +597,15 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 <input
                   className="m-input"
                   value={visionModelOverride}
-                  onChange={(e) => setVisionModelOverride(e.target.value)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value
+                    setVisionModelOverride(nextVal)
+                    scheduleSave('vision-model', () => ({
+                      visionProviderId,
+                      visionModelOverride: nextVal.trim()
+                    }))
+                  }}
+                  onBlur={() => flushKey('vision-model')}
                   placeholder="留空使用服务商视觉模型或主力模型"
                 />
               </div>
@@ -538,6 +659,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 setFetchedModels([])
                 setFetchMsg(null)
                 setTestMsg(null)
+                persistPatch({ activeProviderId: p.id })
               }}
             >
               {p.label}
@@ -568,13 +690,21 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                   type="button"
                   className="m-btn m-btn-danger m-btn-sm"
                   onClick={() => {
-                    const next = providers.filter((p) => p.id !== selected.id)
+                    const next = providersRef.current.filter((p) => p.id !== selected.id)
+                    const nextActive = next[0]?.id ?? activeProviderId
+                    providersRef.current = next
                     setProviders(next)
                     if (next[0]) setActiveProviderId(next[0].id)
-                    if (visionProviderId === selected.id) {
+                    const clearVision = visionProviderId === selected.id
+                    if (clearVision) {
                       setVisionProviderId('')
                       setVisionModelOverride('')
                     }
+                    persistPatch({
+                      activeProviderId: nextActive,
+                      modelProviders: serializeProviders(next),
+                      ...(clearVision ? { visionProviderId: '', visionModelOverride: '' } : {})
+                    })
                   }}
                 >
                   <Trash2 size={14} />
@@ -589,7 +719,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 className="m-input"
                 type="url"
                 value={selected.baseUrl}
-                onChange={(e) => updateSelected({ baseUrl: e.target.value })}
+                onChange={(e) => updateSelected({ baseUrl: e.target.value }, 'debounced', 'provider-base-url')}
+                onBlur={() => flushKey('provider-base-url')}
                 placeholder="https://api.openai.com/v1"
               />
             </div>
@@ -605,7 +736,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                       type="button"
                       className="m-fs-12"
                       style={{ color: 'var(--danger)' }}
-                      onClick={() => updateSelected({ clearApiKey: true, apiKeyInput: '' })}
+                      onClick={() => updateSelected({ clearApiKey: true, apiKeyInput: '' }, 'immediate')}
                     >
                       清除
                     </button>
@@ -617,7 +748,15 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                     style={{ paddingRight: 44 }}
                     type={showKey ? 'text' : 'password'}
                     value={selected.apiKeyInput}
-                    onChange={(e) => updateSelected({ apiKeyInput: e.target.value, clearApiKey: false })}
+                    onChange={(e) =>
+                      updateSelected({ apiKeyInput: e.target.value, clearApiKey: false }, 'debounced', 'provider-api-key', 500)
+                    }
+                    onBlur={() => {
+                      flushKey('provider-api-key')
+                      if (selected.apiKeyInput.trim()) {
+                        updateSelected({ apiKeyInput: '' }, 'none')
+                      }
+                    }}
                     placeholder={selected.hasApiKey && !selected.clearApiKey ? '留空保持原密钥不变' : 'sk-...'}
                   />
                   <button
@@ -638,7 +777,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
               <input
                 className="m-input"
                 value={selected.model}
-                onChange={(e) => updateSelected({ model: e.target.value })}
+                onChange={(e) => updateSelected({ model: e.target.value }, 'debounced', 'provider-model')}
+                onBlur={() => flushKey('provider-model')}
                 placeholder="gpt-4o / deepseek-chat / qwen-plus"
               />
             </div>
@@ -648,7 +788,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
               <input
                 className="m-input"
                 value={selected.fastModel}
-                onChange={(e) => updateSelected({ fastModel: e.target.value })}
+                onChange={(e) => updateSelected({ fastModel: e.target.value }, 'debounced', 'provider-fast-model')}
+                onBlur={() => flushKey('provider-fast-model')}
                 placeholder="gpt-4o-mini / deepseek-chat"
               />
             </div>
@@ -658,7 +799,8 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
               <input
                 className="m-input"
                 value={selected.visionModel ?? ''}
-                onChange={(e) => updateSelected({ visionModel: e.target.value })}
+                onChange={(e) => updateSelected({ visionModel: e.target.value }, 'debounced', 'provider-vision-model')}
+                onBlur={() => flushKey('provider-vision-model')}
                 placeholder="gpt-4o / qwen-vl-plus（留空不支持识图）"
               />
             </div>
@@ -674,7 +816,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                     searchable
                     searchPlaceholder="搜索模型名称…"
                     options={fetchedModels.map((m) => ({ value: m, label: m }))}
-                    onChange={(val) => updateSelected({ model: val })}
+                    onChange={(val) => updateSelected({ model: val }, 'immediate')}
                   />
                   <MobileSelect
                     title="选择快速模型"
@@ -683,7 +825,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                     searchable
                     searchPlaceholder="搜索模型名称…"
                     options={fetchedModels.map((m) => ({ value: m, label: m }))}
-                    onChange={(val) => updateSelected({ fastModel: val })}
+                    onChange={(val) => updateSelected({ fastModel: val }, 'immediate')}
                   />
                   <MobileSelect
                     title="选择视觉模型"
@@ -692,7 +834,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                     searchable
                     searchPlaceholder="搜索模型名称…"
                     options={fetchedModels.map((m) => ({ value: m, label: m }))}
-                    onChange={(val) => updateSelected({ visionModel: val })}
+                    onChange={(val) => updateSelected({ visionModel: val }, 'immediate')}
                   />
                 </div>
               </div>
@@ -921,7 +1063,11 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             title="联网搜索引擎"
             value={searchProvider}
             options={SEARCH_PROVIDER_OPTIONS}
-            onChange={(val) => setSearchProvider(val as SearchProvider)}
+            onChange={(val) => {
+              const next = val as SearchProvider
+              setSearchProvider(next)
+              persistPatch({ searchProvider: next })
+            }}
           />
         </div>
 
@@ -937,13 +1083,29 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 type="password"
                 value={searchApiKey}
                 onChange={(e) => {
-                  setSearchApiKey(e.target.value)
+                  const nextVal = e.target.value
+                  setSearchApiKey(nextVal)
                   setClearSearchKey(false)
+                  if (nextVal.trim()) {
+                    scheduleSave('search-api-key', () => ({ searchApiKey: nextVal.trim(), clearSearchApiKey: false }), 500)
+                  }
+                }}
+                onBlur={() => {
+                  flushKey('search-api-key')
+                  if (searchApiKey.trim()) setSearchApiKey('')
                 }}
                 placeholder="输入搜索服务 API Key"
               />
               {settings.hasSearchApiKey && !clearSearchKey && (
-                <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => { setSearchApiKey(''); setClearSearchKey(true) }}>
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  onClick={() => {
+                    setSearchApiKey('')
+                    setClearSearchKey(true)
+                    persistPatch({ clearSearchApiKey: true })
+                  }}
+                >
                   清除
                 </button>
               )}
@@ -955,24 +1117,82 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           <>
             <div className="m-field">
               <label className="m-label">AI 搜索 Base URL</label>
-              <input className="m-input" value={aiSearchBaseUrl} onChange={(e) => setAiSearchBaseUrl(e.target.value)} placeholder="留空沿用主力服务商" />
+              <input
+                className="m-input"
+                value={aiSearchBaseUrl}
+                onChange={(e) => {
+                  const nextVal = e.target.value
+                  setAiSearchBaseUrl(nextVal)
+                  scheduleSave('ai-search-url', () => ({ aiSearchBaseUrl: nextVal.trim() }))
+                }}
+                onBlur={() => flushKey('ai-search-url')}
+                placeholder="留空沿用主力服务商"
+              />
             </div>
             <div className="m-field">
               <label className="m-label">AI 搜索模型</label>
-              <input className="m-input" value={aiSearchModel} onChange={(e) => setAiSearchModel(e.target.value)} placeholder="留空沿用主力模型" />
+              <input
+                className="m-input"
+                value={aiSearchModel}
+                onChange={(e) => {
+                  const nextVal = e.target.value
+                  setAiSearchModel(nextVal)
+                  scheduleSave('ai-search-model', () => ({ aiSearchModel: nextVal.trim() }))
+                }}
+                onBlur={() => flushKey('ai-search-model')}
+                placeholder="留空沿用主力模型"
+              />
             </div>
             <div className="m-field">
               <label className="m-label">AI 搜索 API Key {settings.hasAiSearchApiKey && !clearAiSearchApiKey ? `（已保存 ${settings.aiSearchApiKeyPreview}）` : ''}</label>
               <div style={{ display: 'flex', gap: 8 }}>
-                <input className="m-input" style={{ flex: 1 }} type="password" value={aiSearchApiKey} onChange={(e) => { setAiSearchApiKey(e.target.value); setClearAiSearchApiKey(false) }} placeholder="留空沿用主力密钥" />
+                <input
+                  className="m-input"
+                  style={{ flex: 1 }}
+                  type="password"
+                  value={aiSearchApiKey}
+                  onChange={(e) => {
+                    const nextVal = e.target.value
+                    setAiSearchApiKey(nextVal)
+                    setClearAiSearchApiKey(false)
+                    if (nextVal.trim()) {
+                      scheduleSave('ai-search-key', () => ({ aiSearchApiKey: nextVal.trim(), clearAiSearchApiKey: false }), 500)
+                    }
+                  }}
+                  onBlur={() => {
+                    flushKey('ai-search-key')
+                    if (aiSearchApiKey.trim()) setAiSearchApiKey('')
+                  }}
+                  placeholder="留空沿用主力密钥"
+                />
                 {settings.hasAiSearchApiKey && !clearAiSearchApiKey && (
-                  <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => { setAiSearchApiKey(''); setClearAiSearchApiKey(true) }}>清除</button>
+                  <button
+                    type="button"
+                    className="m-btn m-btn-secondary m-btn-sm"
+                    onClick={() => {
+                      setAiSearchApiKey('')
+                      setClearAiSearchApiKey(true)
+                      persistPatch({ clearAiSearchApiKey: true })
+                    }}
+                  >
+                    清除
+                  </button>
                 )}
               </div>
             </div>
             <div className="m-field">
               <label className="m-label">额外请求参数 JSON（可选）</label>
-              <textarea className="m-textarea" value={aiSearchExtraBody} onChange={(e) => setAiSearchExtraBody(e.target.value)} placeholder='{"search_type":"auto"}' />
+              <textarea
+                className="m-textarea"
+                value={aiSearchExtraBody}
+                onChange={(e) => {
+                  const nextVal = e.target.value
+                  setAiSearchExtraBody(nextVal)
+                  scheduleSave('ai-search-extra', () => ({ aiSearchExtraBody: nextVal.trim() }))
+                }}
+                onBlur={() => flushKey('ai-search-extra')}
+                placeholder='{"search_type":"auto"}'
+              />
             </div>
           </>
         )}
@@ -983,7 +1203,12 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             <input
               className="m-input"
               value={searxngUrl}
-              onChange={(e) => setSearxngUrl(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value
+                setSearxngUrl(nextVal)
+                scheduleSave('searxng-url', () => ({ searxngUrl: nextVal.trim() }))
+              }}
+              onBlur={() => flushKey('searxng-url')}
               placeholder="http://192.168.1.10:8080"
             />
           </div>
@@ -997,7 +1222,13 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             max={1.2}
             step={0.05}
             value={temperature}
-            onChange={(e) => setTemperature(Number(e.target.value))}
+            onChange={(e) => {
+              const nextVal = Number(e.target.value)
+              setTemperature(nextVal)
+              scheduleSave('temperature', () => ({ temperature: nextVal }), 180)
+            }}
+            onPointerUp={() => flushKey('temperature')}
+            onBlur={() => flushKey('temperature')}
           />
         </div>
 
@@ -1009,7 +1240,12 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             min={128}
             max={65536}
             value={maxTokensInput}
-            onChange={(e) => setMaxTokensInput(e.target.value)}
+            onChange={(e) => {
+              const nextVal = e.target.value
+              setMaxTokensInput(nextVal)
+              scheduleSave('max-tokens', () => ({ maxTokens: parseMaxTokens(nextVal) }))
+            }}
+            onBlur={() => flushKey('max-tokens')}
             placeholder="例如：4096"
           />
         </div>
@@ -1042,9 +1278,12 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                       type="button"
                       className="m-fs-12"
                       style={{ color: 'var(--accent)' }}
-                      onClick={() =>
-                        setPrompts((prev) => ({ ...prev, [item.key]: DEFAULT_PROMPTS[item.key] }))
-                      }
+                      onClick={() => {
+                        const nextPrompts = { ...promptsRef.current, [item.key]: DEFAULT_PROMPTS[item.key] }
+                        promptsRef.current = nextPrompts
+                        setPrompts(nextPrompts)
+                        persistPatch({ customPrompts: nextPrompts })
+                      }}
                     >
                       重置
                     </button>
@@ -1053,7 +1292,13 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
                 <textarea
                   className="m-textarea"
                   value={prompts[item.key]}
-                  onChange={(e) => setPrompts((prev) => ({ ...prev, [item.key]: e.target.value }))}
+                  onChange={(e) => {
+                    const nextPrompts = { ...promptsRef.current, [item.key]: e.target.value }
+                    promptsRef.current = nextPrompts
+                    setPrompts(nextPrompts)
+                    scheduleSave(`prompt-${item.key}`, () => ({ customPrompts: promptsRef.current }), 450)
+                  }}
+                  onBlur={() => flushKey(`prompt-${item.key}`)}
                 />
               </div>
             ))}
@@ -1090,11 +1335,16 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
               style={{ flex: 1, minWidth: 0 }}
               value={registryUrlDraft}
               placeholder="https://…/registry.json"
-              onChange={(e) => setRegistryUrlDraft(e.target.value)}
+              onChange={(e) => {
+                const nextVal = e.target.value
+                setRegistryUrlDraft(nextVal)
+                scheduleSave('plugin-registry-url', () => ({ pluginRegistryUrl: nextVal.trim() }), 450)
+              }}
               onBlur={() => {
+                flushKey('plugin-registry-url')
                 const val = registryUrlDraft.trim()
                 if (val !== (settings.pluginRegistryUrl ?? '')) {
-                  void onSave({ pluginRegistryUrl: val })
+                  persistPatch({ pluginRegistryUrl: registryUrlDraft.trim() })
                 }
               }}
             />
@@ -1103,7 +1353,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
               className="m-btn m-btn-secondary m-btn-sm"
               onClick={() => {
                 setRegistryUrlDraft(DEFAULT_PLUGIN_REGISTRY_URL)
-                void onSave({ pluginRegistryUrl: DEFAULT_PLUGIN_REGISTRY_URL })
+                persistPatch({ pluginRegistryUrl: DEFAULT_PLUGIN_REGISTRY_URL })
               }}
             >
               重置
@@ -1158,7 +1408,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             border: 'none',
             cursor: 'pointer'
           }}
-          onClick={() => void onSave({ autoCheckUpdates: !settings.autoCheckUpdates })}
+          onClick={() => persistPatch({ autoCheckUpdates: !settings.autoCheckUpdates })}
         >
           <span className="m-settings-row-toggle">启动时自动静默检查更新</span>
           <span className={`m-switch ${settings.autoCheckUpdates !== false ? 'active' : ''}`}>
@@ -1176,58 +1426,161 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
           >
             {updateResult.status === 'update-available' ? (
               <>
-                <div className="m-fs-13-5" style={{ fontWeight: 600, marginBottom: 4 }}>
-                  发现新版本 v{updateResult.latestVersion}
+                <div className="m-fs-13-5" style={{ fontWeight: 600, marginBottom: 6, color: 'var(--accent)' }}>
+                  v{updateResult.latestVersion}
                 </div>
-                {updateResult.releaseName && (
-                  <div className="m-fs-12-5" style={{ color: 'var(--text-secondary)', marginBottom: 6 }}>
-                    {updateResult.releaseName}
-                  </div>
-                )}
                 {updateResult.releaseNotes && (
                   <div className="m-about-release-notes">
                     <MarkdownView content={updateResult.releaseNotes} />
                   </div>
                 )}
-                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="m-btn m-btn-primary m-btn-sm"
-                    onClick={() =>
-                      void window.api.openExternal(
-                        updateResult.asset?.url ??
-                          updateResult.htmlUrl ??
-                          'https://github.com/yelle233/MoonBeam/releases'
-                      )
+                {(() => {
+                  const targetAsset = updateResult.installAsset ?? updateResult.asset ?? null
+                  const dl = updateDownloadState
+                  const isSameVersion = !dl.version || !updateResult.latestVersion || dl.version === updateResult.latestVersion
+                  const phase = isSameVersion ? dl.phase : 'idle'
+                  const fmtSize = (n: number): string =>
+                    n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+                  const stepIdx =
+                    phase === 'downloading' ? 0 : phase === 'verifying' ? 1 : phase === 'ready' || phase === 'installing' ? 2 : -1
+
+                  const startDownload = async (): Promise<void> => {
+                    if (!targetAsset) return
+                    setInstallFeedback(null)
+                    const res = await window.api.downloadUpdate(targetAsset, updateResult.latestVersion)
+                    setUpdateDownloadState(res)
+                  }
+
+                  const runInstall = async (): Promise<void> => {
+                    setInstallFeedback(null)
+                    const res = await window.api.installDownloadedUpdate()
+                    if (res.message) {
+                      setInstallFeedback({ ok: res.ok, text: res.message })
+                      onNotice(res.message)
                     }
-                  >
-                    <Download size={13} />
-                    {updateResult.asset ? '下载 APK' : '前往发布页'}
-                  </button>
-                  {updateResult.latestVersion && settings.ignoredUpdateVersion !== updateResult.latestVersion && (
-                    <button
-                      type="button"
-                      className="m-btn m-btn-secondary m-btn-sm"
-                      onClick={() => void onSave({ ignoredUpdateVersion: updateResult.latestVersion })}
-                    >
-                      忽略此版本
-                    </button>
-                  )}
-                  {settings.ignoredUpdateVersion === updateResult.latestVersion && (
-                    <span className="m-fs-12" style={{ color: 'var(--text-muted)', alignSelf: 'center' }}>
-                      已忽略此版本
-                    </span>
-                  )}
-                </div>
+                  }
+
+                  return (
+                    <>
+                      {phase !== 'idle' && phase !== 'error' && (
+                        <div className="m-update-progress-box">
+                          <div className="m-update-stepper">
+                            <span className={`m-update-step ${stepIdx > 0 ? 'is-done' : stepIdx === 0 ? 'is-active' : ''}`}>
+                              {stepIdx > 0 ? <CheckCircle2 size={12} /> : <Download size={12} />}
+                              <span>下载</span>
+                            </span>
+                            <span className={`m-update-step-line ${stepIdx > 0 ? 'is-done' : ''}`} />
+                            <span className={`m-update-step ${stepIdx > 1 ? 'is-done' : stepIdx === 1 ? 'is-active' : ''}`}>
+                              {stepIdx > 1 ? <CheckCircle2 size={12} /> : <ShieldCheck size={12} />}
+                              <span>校验</span>
+                            </span>
+                            <span className={`m-update-step-line ${stepIdx > 1 ? 'is-done' : ''}`} />
+                            <span className={`m-update-step ${phase === 'installing' ? 'is-active' : phase === 'ready' ? 'is-ready' : ''}`}>
+                              <Download size={12} />
+                              <span>安装</span>
+                            </span>
+                            {phase === 'downloading' && (
+                              <span className="m-update-progress-num">
+                                {dl.totalBytes > 0 ? `${dl.percent}%` : fmtSize(dl.downloadedBytes)}
+                              </span>
+                            )}
+                          </div>
+                          {phase !== 'ready' && (
+                            <div className="m-update-progress-track">
+                              <div
+                                className={`m-update-progress-fill${phase !== 'downloading' ? ' is-indeterminate' : ''}`}
+                                style={{ width: phase === 'downloading' ? `${Math.max(4, dl.percent)}%` : '100%' }}
+                              />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {phase === 'error' && dl.error && (
+                        <div className="m-fs-12-5" style={{ color: 'var(--danger)', marginBottom: 8 }}>
+                          {dl.error}
+                        </div>
+                      )}
+                      {installFeedback && (
+                        <div
+                          className="m-fs-12-5"
+                          style={{ color: installFeedback.ok ? 'var(--accent)' : 'var(--text-secondary)', marginBottom: 8 }}
+                        >
+                          {installFeedback.text}
+                        </div>
+                      )}
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                        {targetAsset && (phase === 'idle' || phase === 'error') && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-primary m-btn-sm"
+                            onClick={() => void startDownload()}
+                          >
+                            <Download size={13} />
+                            {phase === 'error' ? '重试' : '下载更新'}
+                          </button>
+                        )}
+                        {phase === 'downloading' && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-secondary m-btn-sm"
+                            onClick={() => void window.api.cancelUpdateDownload()}
+                          >
+                            <X size={13} />
+                            取消
+                          </button>
+                        )}
+                        {phase === 'ready' && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-primary m-btn-sm"
+                            onClick={() => void runInstall()}
+                          >
+                            <Download size={13} />
+                            立即安装
+                          </button>
+                        )}
+                        {(!targetAsset || phase === 'error' || phase === 'ready') && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-secondary m-btn-sm"
+                            onClick={() =>
+                              void window.api.openExternal(
+                                updateResult.asset?.url ??
+                                  updateResult.htmlUrl ??
+                                  'https://github.com/yelle233/MoonBeam/releases'
+                              )
+                            }
+                          >
+                            {targetAsset ? '手动下载' : '发布页'}
+                          </button>
+                        )}
+                        {updateResult.latestVersion && settings.ignoredUpdateVersion !== updateResult.latestVersion && (
+                          <button
+                            type="button"
+                            className="m-btn m-btn-secondary m-btn-sm"
+                            onClick={() => persistPatch({ ignoredUpdateVersion: updateResult.latestVersion })}
+                          >
+                            忽略
+                          </button>
+                        )}
+                        {settings.ignoredUpdateVersion === updateResult.latestVersion && (
+                          <span className="m-fs-12" style={{ color: 'var(--text-muted)', alignSelf: 'center' }}>
+                            已忽略
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  )
+                })()}
               </>
             ) : updateResult.status === 'up-to-date' ? (
               <div className="m-fs-13" style={{ color: 'var(--accent)', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <CheckCircle2 size={15} />
-                当前已是最新版本
+                已是最新
               </div>
             ) : (
               <div className="m-fs-13" style={{ color: 'var(--danger)' }}>
-                {updateResult.error || '检查更新失败，请稍后重试'}
+                {updateResult.error || '检查失败'}
               </div>
             )}
           </div>
