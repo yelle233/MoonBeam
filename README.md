@@ -253,9 +253,9 @@ MoonBeam/
 
 <a href="https://www.star-history.com/#yelle233/MoonBeam&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=yelle233/MoonBeam&amp;type=date&amp;theme=dark&amp;legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=yelle233/MoonBeam&amp;type=date&amp;legend=top-left" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=yelle233/MoonBeam&amp;type=date&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yelle233/moonbeam&amp;type=date&amp;theme=dark&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yelle233/moonbeam&amp;type=date&amp;legend=top-left" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=yelle233/moonbeam&amp;type=date&amp;legend=top-left" />
   </picture>
 </a>
 
