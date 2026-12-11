@@ -878,17 +878,31 @@ async function extractPage(
     else if (ONLY_DARK_CLASS_RE.test(cls)) onlyDarkImgs.add(imgEl);
   }
   const cardLinks = normalizeCardLayout(body, doc);
-  const calloutEls = new Set<Element>();
+  const calloutEls = new Map<Element, string | null>();
+  const calloutTitleEls = new Set<Element>();
+  const detectCalloutVariant = (cls: string): string | null => {
+    const tokens = new Set(cls.toLowerCase().split(/\s+/).filter(Boolean));
+    const has = (...names: string[]) => names.some((n) => tokens.has(n));
+    if (has("danger", "error", "alert--danger", "theme-admonition-danger")) return "mb-callout-danger";
+    if (has("warning", "caution", "attention", "alert--warning", "theme-admonition-warning", "theme-admonition-caution")) return "mb-callout-warning";
+    if (has("tip", "hint", "success", "alert--success", "theme-admonition-tip")) return "mb-callout-tip";
+    if (has("important", "example")) return "mb-callout-important";
+    if (has("info", "seealso", "alert--info", "theme-admonition-info")) return "mb-callout-info";
+    return null;
+  };
   if (profile.callouts) {
     try {
       for (const el of Array.from(body.querySelectorAll(profile.callouts))) {
+        const variant = detectCalloutVariant(el.getAttribute("class") || "");
+        const titleEl = el.querySelector(".admonition-title, .custom-block-title, [class*='admonitionHeading']");
+        if (titleEl) calloutTitleEls.add(titleEl);
         if (!allowedTags.has(el.localName.toLowerCase())) {
           const box = doc.createElement("div");
           box.append(...Array.from(el.childNodes));
           el.replaceWith(box);
-          calloutEls.add(box);
+          calloutEls.set(box, variant);
         } else {
-          calloutEls.add(el);
+          calloutEls.set(el, variant);
         }
       }
     } catch {
@@ -930,7 +944,12 @@ async function extractPage(
     }
     const preservedClasses: string[] = [];
     if (cardLinks.has(el)) preservedClasses.push("mb-card");
-    if (calloutEls.has(el)) preservedClasses.push("mb-callout");
+    if (calloutEls.has(el)) {
+      preservedClasses.push("mb-callout");
+      const calloutVariant = calloutEls.get(el);
+      if (calloutVariant) preservedClasses.push(calloutVariant);
+    }
+    if (calloutTitleEls.has(el)) preservedClasses.push("mb-callout-title");
     if (onlyLightImgs.has(el)) preservedClasses.push("mb-only-light");
     if (onlyDarkImgs.has(el)) preservedClasses.push("mb-only-dark");
     if (preservedClasses.length)

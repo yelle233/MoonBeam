@@ -208,6 +208,11 @@
   padding: 10px 14px;
 }
 
+[data-docsite] .prose-paper .mb-callout > .mb-callout-title {
+  padding: 0;
+  margin-bottom: 6px;
+}
+
 [data-docsite] .prose-paper .mb-callout > :first-child {
   margin-top: 0;
 }

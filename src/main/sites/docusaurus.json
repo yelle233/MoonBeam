@@ -2,6 +2,7 @@
   "id": "docusaurus",
   "marker": "meta[name=generator][content^='Docusaurus'], meta[name='docsearch:docusaurus_tag'][content]",
   "body": "article .theme-doc-markdown, [class*='generatedIndexPage'], main article",
+  "callouts": ".theme-admonition, .admonition",
   "switcher": "nav .dropdown__link[href]",
   "sidebar": ".theme-doc-sidebar-menu, aside nav.menu > ul.menu__list",
   "next": "a.pagination-nav__link--next",
