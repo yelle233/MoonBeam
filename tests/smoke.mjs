@@ -3758,7 +3758,7 @@ test('Docsite: Docusaurus sitemap and page metadata isolate the same snapshot lo
         assert.equal(JSON.parse(db.siteSnapshot(id).pages.find(p => p.id === app.id).inputs).imagesComplete, false)
       }
       await resyncDocSite(id, temp, db); assert.equal(db.siteSnapshot(id).revision, 0)
-      if (source.root === build) continue
+      if (!source.root.startsWith('https:')) continue
       files['api/app.html'] = page('API 中文', 'zh'); files['old.html'] = '<html>Service unavailable</html>'
       await assert.rejects(resyncDocSite(id, temp, db), /无法确认/)
       assert.equal(db.siteSnapshot(id).revision, 0); assert.ok(db.getDocument(app.id))
