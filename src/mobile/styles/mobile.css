@@ -153,6 +153,11 @@ button {
   background: var(--bg-hover);
 }
 
+.m-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .m-icon-btn.active {
   color: var(--accent);
   background: var(--accent-soft);

@@ -99,6 +99,19 @@ button {
   -webkit-app-region: no-drag;
 }
 
+body:has(.modal-backdrop) .topbar,
+body:has(dialog[open]) .topbar,
+.modal-backdrop,
+.modal-panel,
+.modal-header,
+.modal-panel button,
+.plugin-dialog,
+.plugin-dialog-surface,
+.plugin-dialog-header,
+.plugin-dialog button {
+  -webkit-app-region: no-drag;
+}
+
 .window-controls {
   display: flex;
   align-items: center;
@@ -2056,6 +2069,10 @@ button {
   flex-wrap: wrap;
 }
 
+.plugin-dialog-actions {
+  flex-shrink: 0;
+}
+
 .plugin-section-icon {
   display: grid;
   width: 36px;
@@ -2313,6 +2330,9 @@ button {
 }
 
 .plugin-dialog-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
