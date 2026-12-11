@@ -50,7 +50,6 @@ const api: BanduApi = {
   // Documents
   listDocuments: () => ipcRenderer.invoke('doc:list'),
   openFileDialog: () => ipcRenderer.invoke('doc:open-dialog'),
-  openFolderDialog: () => ipcRenderer.invoke('doc:open-folder'),
   importPaths: (paths: string[]) => ipcRenderer.invoke('doc:import-paths', paths),
   importSampleDocument: () => ipcRenderer.invoke('doc:import-sample'),
   readDocumentBytes: (docId: string) => ipcRenderer.invoke('doc:read-file', docId),

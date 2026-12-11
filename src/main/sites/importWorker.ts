@@ -1,9 +1,9 @@
 import { parentPort, workerData } from 'node:worker_threads'
 import { LibraryDatabase } from '../db'
 import { importDocSite, resyncDocSite } from './docSite'
-import { httpSiteSource, localSiteSource, type SiteRenderRequest, type SiteRenderResult } from './siteSource'
+import { httpSiteSource, type SiteRenderRequest, type SiteRenderResult } from './siteSource'
 
-const { directory, url, archiveRoot, dbPath, siteId, deleteSiteId, cancel, signal, profiles, lazyAssets } = workerData
+const { url, archiveRoot, dbPath, siteId, deleteSiteId, cancel, signal, profiles, lazyAssets } = workerData
 const db = new LibraryDatabase(dbPath, archiveRoot)
 const flag = cancel ? new Int32Array(cancel) : null
 
@@ -60,12 +60,11 @@ async function run() {
       if (flag && Atomics.load(flag, 0)) throw new Error('同步已取消，仍使用原版本')
     }
   })
-  const source = url !== undefined ? httpSiteSource(url, resolveProxy, signal) : await localSiteSource(directory, resolveProxy)
-  return importDocSite(source, archiveRoot, db,
+  return importDocSite(httpSiteSource(url, resolveProxy, signal), archiveRoot, db,
     progress => parentPort!.postMessage({ progress }),
-    url !== undefined ? activity => parentPort!.postMessage({ activity }) : undefined,
+    activity => parentPort!.postMessage({ activity }),
     signal,
-    { profiles, renderPage: url !== undefined ? renderPage : undefined, lazyAssets: Boolean(lazyAssets) })
+    { profiles, renderPage, lazyAssets: Boolean(lazyAssets) })
 }
 void run().then(id => parentPort!.postMessage({ id }), error => parentPort!.postMessage(signal?.aborted && error === signal.reason ? { cancelled: true } : { error: String(error.message ?? error) }))
   .finally(() => { db.close(); parentPort!.close() })

@@ -1,8 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { transferableAbortController } from 'node:util'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, session, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type {
   AppSettingsUpdate,
@@ -18,12 +17,12 @@ import type {
   PageRegionRect,
   ReleaseAssetInfo,
   ShelfOwner,
-  SiteImportActivity,
   TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
 import { decodeTextBytes } from '../shared/textEncoding'
-import { cleanupSiteFilesAsync, type LibraryDatabase } from './db'
+import type { LibraryDatabase } from './db'
+import { registerSiteIpc } from './sites/siteIpc'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
 import { extractAndArchiveEpub, isEpubArchiveCurrent } from './epubArchive'
@@ -339,97 +338,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   } = deps
 
   const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
-  const resolveSiteProxy = (url: string) => session.defaultSession.resolveProxy(url)
-  const syncAbortControllers = new Map<string, AbortController>()
-  async function importSite(source: { directory: string } | { url: string }, activity?: (event: SiteImportActivity) => void, signal?: AbortSignal) {
-    const [{ importSiteSource }, { createElectronSiteBrowser }] = await Promise.all([
-      import('./sites/siteTasks'),
-      import('./sites/siteBrowser')
-    ])
-    const browser = 'url' in source ? createElectronSiteBrowser(resolveSiteProxy, signal) : null
-    try {
-      const id = await importSiteSource(source, paths, site => {
-        const win = getMainWindow()
-        if (win && !win.isDestroyed()) win.webContents.send('site:progress', site)
-      }, resolveSiteProxy, activity, signal, {
-        profiles: pluginManager.listEnabledSiteProfiles(),
-        renderPage: browser?.render,
-        lazyAssets: 'url' in source
-      })
-      return db.listDocSites(id)[0]
-    } finally {
-      await browser?.dispose()
-    }
-  }
-  ipcMain.handle('site:resync', async (_e, siteId: string) => {
-    await assetCache.cancelSiteCache(siteId)
-    const [{ resyncSite }, { createElectronSiteBrowser }] = await Promise.all([
-      import('./sites/siteTasks'),
-      import('./sites/siteBrowser')
-    ])
-    const abortCtrl = new AbortController()
-    syncAbortControllers.set(siteId, abortCtrl)
-    const browser = createElectronSiteBrowser(resolveSiteProxy, abortCtrl.signal)
-    try {
-      await resyncSite(siteId, paths, resolveSiteProxy, {
-        profiles: pluginManager.listEnabledSiteProfiles(),
-        renderPage: browser.render
-      })
-      const site = db.listDocSites(siteId)[0]
-      getMainWindow()?.webContents.send('site:progress', site)
-      return site
-    } finally {
-      syncAbortControllers.delete(siteId)
-      await browser.dispose()
-    }
-  })
-  ipcMain.handle('site:cancel', async (_e, siteId: string) => {
-    const { cancelSiteSync } = await import('./sites/siteTasks')
-    cancelSiteSync(siteId)
-    syncAbortControllers.get(siteId)?.abort(new Error('同步已取消'))
-  })
-  ipcMain.handle('site:cache-assets', (_e, siteId: string) => assetCache.cacheSiteAssets(siteId))
-  ipcMain.handle('site:cancel-cache', (_e, siteId: string) => assetCache.cancelSiteCache(siteId))
-  ipcMain.handle('site:delete-summary', (_e, id: string) => db.getSiteDeleteSummary(id))
-  ipcMain.handle('site:delete', async (_e, id: string) => {
-    const { cancelSiteSync, waitForSiteWriters } = await import('./sites/siteTasks')
-    cancelSiteSync(id)
-    syncAbortControllers.get(id)?.abort(new Error('文档站已删除'))
-    await assetCache.cancelSiteCache(id, 150)
-    await waitForSiteWriters()
-    const cleanup = db.deleteSiteRecords(id)
-    void cleanupSiteFilesAsync(cleanup)
-  })
-  ipcMain.handle('site:list', () => db.listDocSites())
-  ipcMain.handle('site:pages', (_e, siteId: string) => db.listSitePages(siteId))
-  ipcMain.handle('site:nav-trail', (_e, siteId: string, docId: string, fragment: string) => db.siteNavTrail(siteId, docId, fragment))
-  ipcMain.handle('site:nav-children', (_e, siteId: string, parent: number | null) => db.siteNavChildren(siteId, parent))
-  ipcMain.handle('site:neighbors', (_e, id: string) => db.siteNeighbors(id))
-  ipcMain.handle('site:search', (_e, siteId: string, query: string, limit?: number) =>
-    db.searchSiteChunks(siteId, query, limit)
-  )
-  ipcMain.handle('site:toc-summary', (_e, siteId: string, query?: string) =>
-    db.getSiteTocSummary(siteId, query)
-  )
-  const urlImports = new Map<string, AbortController>()
-  ipcMain.handle('site:cancel-import', ({ sender }, requestId: string) => {
-    urlImports.get(`${sender.id}:${requestId}`)?.abort(new Error('已取消添加'))
-  })
-  ipcMain.handle('site:import-url', async ({ sender }, url: string, requestId: string) => {
-    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) throw new Error('请输入 HTTP(S) 文档站地址')
-    const key = `${sender.id}:${requestId}`
-    if (urlImports.has(key)) throw new Error('该导入任务已存在')
-    const controller = transferableAbortController()
-    urlImports.set(key, controller)
-    try {
-      return await importSite({ url }, event => {
-        if (!sender.isDestroyed()) sender.send('site:import-activity', requestId, event)
-      }, controller.signal)
-    } catch (error) {
-      if (controller.signal.aborted && error === controller.signal.reason) return null
-      throw error
-    } finally { urlImports.delete(key) }
-  })
+  registerSiteIpc({ db, paths, assetCache, pluginManager, getMainWindow })
   ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
 
   const updateInstaller = new DesktopUpdateInstaller({
@@ -467,27 +376,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return importLocalFiles(result.filePaths, db, paths)
   })
 
-  // A picked folder and a dropped folder must produce the same library items.
-  async function importPaths(rawPaths: string[]): Promise<ImportResult> {
-    const ordinary: string[] = []
-    const result: ImportResult = { imported: [], skipped: [], siteCount: 0 }
-    for (const input of rawPaths ?? []) {
-      if (!fs.existsSync(path.join(input, 'index.html')) || !['searchindex.js', 'sitemap.xml'].some(index => fs.existsSync(path.join(input, index)))) {
-        ordinary.push(input)
-        continue
-      }
-      try { await importSite({ directory: input }); result.siteCount!++ }
-      catch (error) { result.skipped.push({ filePath: input, reason: String(error) }) }
-    }
-    const files = importLocalFiles(ordinary, db, paths)
-    return { ...result, imported: files.imported, skipped: [...result.skipped, ...files.skipped] }
-  }
-  ipcMain.handle('doc:import-paths', (_e, rawPaths: string[]) => importPaths(rawPaths))
-  ipcMain.handle('doc:open-folder', async () => {
-    const options: OpenDialogOptions = { title: '选择文件夹', properties: ['openDirectory'] }
-    const win = getMainWindow()
-    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
-    return result.canceled ? { imported: [], skipped: [] } : importPaths(result.filePaths)
+  ipcMain.handle('doc:import-paths', (_e, rawPaths: string[]) => {
+    return importLocalFiles(rawPaths ?? [], db, paths)
   })
 
   ipcMain.handle('doc:import-sample', () => {

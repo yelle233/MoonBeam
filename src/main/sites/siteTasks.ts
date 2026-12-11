@@ -15,7 +15,6 @@ function enqueue(
   paths: AppPaths,
   task:
     | { deleteSiteId: string }
-    | { directory: string; profiles?: SiteProfile[] }
     | { url: string; profiles?: SiteProfile[]; lazyAssets?: boolean }
     | { siteId: string; cancel: SharedArrayBuffer; profiles?: SiteProfile[] },
   resolveProxy?: ProxyResolver,
@@ -80,7 +79,7 @@ export async function waitForSiteWriters(): Promise<void> {
   await pending;
 }
 export function importSiteSource(
-  source: { directory: string } | { url: string },
+  url: string,
   paths: AppPaths,
   progress: (site: DocSite) => void,
   resolveProxy: ProxyResolver,
@@ -90,7 +89,7 @@ export function importSiteSource(
 ) {
   return enqueue(
     paths,
-    { ...source, profiles: options?.profiles, ...(options?.lazyAssets !== undefined ? { lazyAssets: options.lazyAssets } : {}) },
+    { url, profiles: options?.profiles, ...(options?.lazyAssets !== undefined ? { lazyAssets: options.lazyAssets } : {}) },
     resolveProxy,
     progress,
     activity,

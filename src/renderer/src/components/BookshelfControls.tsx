@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Check, ChevronLeft, FileText, FolderOpen, Link2, Paintbrush, Palette, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
+import { Check, ChevronLeft, FileText, Link2, Paintbrush, Palette, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
 import type { DocFormat, SiteImportActivity } from '../../../shared/types'
 import { formatLabels } from '../engine/formatLabels'
 import { AppearanceControls } from './AppearanceControls'
@@ -97,7 +97,6 @@ interface BookshelfControlsProps {
   onFiltersChange: (filters: BookshelfFilters) => void
   onAppearanceChange: (patch: Partial<AppearanceSettings>) => void
   onImport: () => void
-  onImportFolder: () => void
   onImportUrl: (url: string) => Promise<boolean>
   onCancelImport: () => void
   siteImport: ShelfLinkImport | null
@@ -111,7 +110,7 @@ export function BookshelfControls({
   onQueryChange,
   onFiltersChange,
   onAppearanceChange,
-  onImport, onImportFolder, onImportUrl, onCancelImport, siteImport, onNotice
+  onImport, onImportUrl, onCancelImport, siteImport, onNotice
 }: BookshelfControlsProps) {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [searchOpen, setSearchOpen] = useState(false)
@@ -276,7 +275,6 @@ export function BookshelfControls({
         ) : (
           <>
             <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImport() }}><FileText /><span>选择文件…</span><kbd>{isMac ? '⌘O' : 'Ctrl+O'}</kbd></button>
-            <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportFolder() }}><FolderOpen /><span>选择文件夹…</span></button>
             <button type="button" className="shelf-add-choice" onClick={() => setEnteringLink(true)}><Link2 /><span>{siteImport ? '查看链接导入进度…' : '粘贴链接…'}</span></button>
           </>
         )}

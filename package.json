@@ -29,7 +29,7 @@
     "build:mac:intel:dir": "electron-vite build && electron-builder --mac --x64 --dir",
     "build:linux": "electron-vite build && electron-builder --linux deb",
     "build:linux:dir": "electron-vite build && electron-builder --linux --dir",
-    "test": "node --test tests/smoke.mjs"
+    "test": "node --test tests/smoke.mjs tests/docsite.test.mjs"
   },
   "dependencies": {
     "https-proxy-agent": "7.0.6",

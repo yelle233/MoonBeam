@@ -47,7 +47,7 @@ export const PLUGIN_PERMISSION_META: Record<
   },
   'sites:profile': {
     label: '文档站框架画像扩展',
-    description: '挂载额外文档站框架的识别、枚举与正文提取规则（不含可执行脚本）'
+    description: '挂载额外文档站框架的识别、枚举与正文提取扩展（支持声明式画像与适配器脚本）'
   }
 }
 
@@ -64,43 +64,20 @@ export interface SiteProfileBrowser {
   expandSelector?: string
 }
 
-export interface SiteProfileEnum {
-  mode: 'sitemap' | 'search-json' | 'nav-links' | 'render-links'
-  path?: string
-  itemsKey?: string
-  locationKey?: string
-  stripPrefix?: string
-  stripSuffix?: string
-  pathPrefix?: string
-  excludePrefixes?: string[]
-}
-
-export interface SiteProfileDetect {
-  all?: string[]
-  fileExists?: string[]
-}
-
 export interface SiteProfile {
   id: string
   name?: string
   marker: string
-  detect?: SiteProfileDetect
-  landingLinkSelector?: string
   body: string
   remove?: string
   callouts?: string
   tree?: string
   sidebar?: string
-  mergeSidebar?: boolean
   next?: string
   title?: string
-  scope?: {
-    meta?: string[]
-    langAttr?: boolean
-    switcherSelector?: string
-  }
-  enum: SiteProfileEnum | SiteProfileEnum[]
   browser?: SiteProfileBrowser
+  adapter: string
+  adapterCode?: string
 }
 
 export const PLUGIN_CATEGORIES = {
@@ -352,8 +329,7 @@ export function validatePluginManifest(
   }
 }
 
-const RESERVED_SITE_PROFILES = new Set(['sphinx', 'docusaurus'])
-const VALID_ENUM_MODES = new Set(['sitemap', 'search-json', 'nav-links', 'render-links'])
+const RESERVED_SITE_PROFILES = new Set(['sphinx'])
 const VALID_BROWSER_MODES = new Set(['static', 'structure', 'auto', 'render'])
 
 function cleanSelector(raw: unknown, label: string, required = false): string | undefined {
@@ -392,106 +368,11 @@ export function validateSiteProfile(
     const title = cleanSelector(rec.title, 'title')
     const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim().slice(0, 80) : undefined
 
-    const landingLinkSelector = cleanSelector(rec.landingLinkSelector, 'landingLinkSelector')
+    if (typeof rec.adapter !== 'string' || !isSafeRelativeAsset(rec.adapter) || !/\.js$/i.test(rec.adapter.trim())) {
+      return { ok: false, error: '站点画像必须声明安全的相对 .js 适配器路径（adapter）' }
+    }
+    const adapter = rec.adapter.trim().replace(/\\/g, '/')
     const callouts = cleanSelector(rec.callouts, 'callouts')
-    const mergeSidebar = rec.mergeSidebar === undefined ? undefined : Boolean(rec.mergeSidebar)
-
-    let detect: SiteProfileDetect | undefined
-    if (rec.detect !== undefined) {
-      if (!rec.detect || typeof rec.detect !== 'object') {
-        return { ok: false, error: '站点画像 detect 必须是对象' }
-      }
-      const d = rec.detect as Record<string, unknown>
-      const all = Array.isArray(d.all)
-        ? d.all.map((sel, i) => cleanSelector(sel, `detect.all[${i}]`, true)!).slice(0, 8)
-        : undefined
-      const fileExists = Array.isArray(d.fileExists)
-        ? d.fileExists
-            .map((f) => (typeof f === 'string' ? f.trim() : ''))
-            .filter((f) => {
-              if (!f || !isSafeRelativeAsset(f)) throw new Error(`detect.fileExists 路径无效：${f}`)
-              return true
-            })
-            .slice(0, 4)
-        : undefined
-      if (all?.length || fileExists?.length) {
-        detect = { ...(all?.length ? { all } : {}), ...(fileExists?.length ? { fileExists } : {}) }
-      }
-    }
-
-    const parseOneEnum = (rawItem: unknown): SiteProfileEnum => {
-      if (!rawItem || typeof rawItem !== 'object') {
-        throw new Error('站点画像必须声明合法的 enum 枚举规则对象')
-      }
-      const enumRec = rawItem as Record<string, unknown>
-      const enumMode = typeof enumRec.mode === 'string' ? enumRec.mode.trim() : ''
-      if (!VALID_ENUM_MODES.has(enumMode)) {
-        throw new Error(`不支持的站点枚举模式：${String(enumRec.mode)}`)
-      }
-      const cfg: SiteProfileEnum = { mode: enumMode as SiteProfileEnum['mode'] }
-      if (cfg.mode === 'search-json') {
-        const jsonPath = typeof enumRec.path === 'string' ? enumRec.path.trim() : ''
-        const itemsKey = typeof enumRec.itemsKey === 'string' ? enumRec.itemsKey.trim() : ''
-        const locationKey = typeof enumRec.locationKey === 'string' ? enumRec.locationKey.trim() : ''
-        if (!jsonPath || !isSafeRelativeAsset(jsonPath)) {
-          throw new Error('search-json 枚举缺少合法的相对 path')
-        }
-        if (!itemsKey || !locationKey) {
-          throw new Error('search-json 枚举必须提供 itemsKey 与 locationKey')
-        }
-        cfg.path = jsonPath
-        cfg.itemsKey = itemsKey
-        cfg.locationKey = locationKey
-        if (typeof enumRec.stripPrefix === 'string' && enumRec.stripPrefix.length > 0 && enumRec.stripPrefix.length <= 64) {
-          cfg.stripPrefix = enumRec.stripPrefix
-        }
-        if (typeof enumRec.stripSuffix === 'string' && enumRec.stripSuffix.length > 0 && enumRec.stripSuffix.length <= 64) {
-          cfg.stripSuffix = enumRec.stripSuffix
-        }
-      }
-      if (typeof enumRec.pathPrefix === 'string' && enumRec.pathPrefix.trim()) {
-        const prefix = enumRec.pathPrefix.trim()
-        if (!prefix.startsWith('/') || prefix.includes('..')) {
-          throw new Error('enum.pathPrefix 必须是以 / 开头的安全路径前缀')
-        }
-        cfg.pathPrefix = prefix
-      }
-      if (enumRec.excludePrefixes !== undefined) {
-        if (!Array.isArray(enumRec.excludePrefixes) || enumRec.excludePrefixes.some((item) => typeof item !== 'string' || item.includes('..'))) {
-          throw new Error('enum.excludePrefixes 必须是安全字符串数组')
-        }
-        cfg.excludePrefixes = enumRec.excludePrefixes.map((item) => item.trim()).filter(Boolean).slice(0, 32)
-      }
-      return cfg
-    }
-
-    const rawEnum = rec.enum
-    let enumCfg: SiteProfileEnum | SiteProfileEnum[]
-    if (Array.isArray(rawEnum)) {
-      if (rawEnum.length === 0 || rawEnum.length > 4) {
-        return { ok: false, error: 'enum 枚举回退链必须包含 1 到 4 个规则' }
-      }
-      enumCfg = rawEnum.map(parseOneEnum)
-    } else {
-      enumCfg = parseOneEnum(rawEnum)
-    }
-
-    let scope: SiteProfile['scope']
-    if (rec.scope !== undefined) {
-      if (!rec.scope || typeof rec.scope !== 'object') {
-        return { ok: false, error: '站点画像 scope 必须是对象' }
-      }
-      const sc = rec.scope as Record<string, unknown>
-      const meta = Array.isArray(sc.meta)
-        ? sc.meta.filter((m): m is string => typeof m === 'string' && /^[a-z0-9_.:-]+$/i.test(m.trim())).map((m) => m.trim()).slice(0, 8)
-        : undefined
-      const switcherSelector = cleanSelector(sc.switcherSelector, 'scope.switcherSelector')
-      scope = {
-        ...(meta?.length ? { meta } : {}),
-        ...(sc.langAttr !== undefined ? { langAttr: Boolean(sc.langAttr) } : {}),
-        ...(switcherSelector ? { switcherSelector } : {})
-      }
-    }
 
     let browser: SiteProfileBrowser | undefined
     if (rec.browser !== undefined) {
@@ -524,19 +405,15 @@ export function validateSiteProfile(
         id,
         ...(name ? { name } : {}),
         marker,
-        ...(detect ? { detect } : {}),
-        ...(landingLinkSelector ? { landingLinkSelector } : {}),
         body,
         ...(remove ? { remove } : {}),
         ...(callouts ? { callouts } : {}),
         ...(tree ? { tree } : {}),
         ...(sidebar ? { sidebar } : {}),
-        ...(mergeSidebar !== undefined ? { mergeSidebar } : {}),
         ...(next ? { next } : {}),
         ...(title ? { title } : {}),
-        ...(scope ? { scope } : {}),
-        enum: enumCfg,
-        ...(browser ? { browser } : {})
+        ...(browser ? { browser } : {}),
+        adapter
       }
     }
   } catch (err) {

@@ -1,4 +1,4 @@
-import type { SidebarItem } from './docusaurusNavigation'
+import type { SidebarItem } from './sidebarMerge'
 import type { SphinxNavData } from './sphinxNavigation'
 import { createHash } from 'node:crypto'
 

@@ -13,11 +13,8 @@ import type {
   AppSettingsUpdate,
   DocChunk,
   DocChunkInput,
-  DocSite,
   DocumentAnchor,
-  DocumentEvidence,
   DocumentRecord,
-  SiteNeighbors,
   HighlightColor,
   ImportResult,
   NoteMarkStyle,
@@ -30,12 +27,12 @@ import type { AppearanceSettings } from './components/AppearanceControls'
 import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
 import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
-import type { BookshelfFilters, ShelfLinkImport } from './components/BookshelfControls'
+import type { BookshelfFilters } from './components/BookshelfControls'
 import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
 import type { ZoomFocalPoint } from './engine/zoomAnchor'
 import { LeftDrawer } from './components/LeftDrawer'
-import type { SiteSearchHit } from './components/SiteNavigation'
+import { useDocSite } from './hooks/useDocSite'
 import { NoteHoverCard } from './components/NoteHoverCard'
 import { PdfReader } from './components/PdfReader'
 import { ReaderDock } from './components/ReaderDock'
@@ -144,8 +141,6 @@ export const App: React.FC = () => {
   const [shelfView, setShelfView] = useState<BookshelfView>('all')
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
-  const [sites, setSites] = useState<DocSite[]>([])
-  const [siteImport, setSiteImport] = useState<ShelfLinkImport | null>(null)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
   const readingRevision = useReadingHistory(activeDoc?.id ?? null)
   const [notes, setNotes] = useState<NoteRecord[]>([])
@@ -213,24 +208,6 @@ export const App: React.FC = () => {
   const [tocJumpTarget, setTocJumpTarget] = useState<{ headingId: string; nonce: number } | null>(
     null
   )
-  const [activeChunkIndex, setActiveChunkIndex] = useState<number | undefined>(undefined)
-  const [siteNeighbors, setSiteNeighbors] = useState<SiteNeighbors | null>(null)
-  const [evidenceJumpTarget, setEvidenceJumpTarget] = useState<{
-    docId: string
-    evidence: DocumentEvidence
-    nonce: number
-  } | null>(null)
-  const evidenceNonceRef = useRef(0)
-  const pendingEvidenceJumpRef = useRef<{
-    docId: string
-    evidence: DocumentEvidence
-    nonce: number
-    resolve: (result: { ok: boolean; reason?: 'removed' | 'changed' }) => void
-  } | null>(null)
-  const activeEvidenceResolveRef = useRef<{
-    nonce: number
-    resolve: (result: { ok: boolean; reason?: 'removed' | 'changed' }) => void
-  } | null>(null)
   const [focusedNoteId, setFocusedNoteId] = useState<string | null>(null)
   const [hoveredNote, setHoveredNote] = useState<{
     noteId: string
@@ -281,6 +258,37 @@ export const App: React.FC = () => {
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200)
   }, [])
+
+  const openDocRef = useRef<(doc: DocumentRecord) => Promise<void>>(async () => {})
+  const {
+    sites,
+    setSites,
+    activeSite,
+    siteImport,
+    syncingSites,
+    cachingSites,
+    activeChunkIndex,
+    setActiveChunkIndex,
+    siteNeighbors,
+    evidenceJumpTarget,
+    resetSiteReader,
+    abortPendingEvidenceJump,
+    flushPendingEvidenceJump,
+    markSitePageOpened,
+    refreshSites,
+    cacheSiteAssets,
+    syncSite,
+    importSiteUrl,
+    cancelSiteImport,
+    toggleSiteFavorite,
+    deleteSite,
+    updateSiteCover,
+    updateSiteFavorite,
+    updateSiteTitle,
+    handleEvidenceJumpResult,
+    handleJumpToEvidence,
+    handleOpenSiteSearchHit
+  } = useDocSite({ activeDoc, activeDocIdRef, openDocRef, setPdfPageJump, showToast })
 
   const effectiveSettings = useMemo<AppSettings>(
     () => ({ ...settings, ...quickAppearance, ...previewAppearance }),
@@ -486,26 +494,18 @@ export const App: React.FC = () => {
     setPdfPageJump(null)
     setJumpTarget(null)
     setTocJumpTarget(null)
-    setActiveChunkIndex(undefined)
-    setEvidenceJumpTarget(null)
-    if (activeEvidenceResolveRef.current) {
-      activeEvidenceResolveRef.current.resolve({ ok: false, reason: 'changed' })
-      activeEvidenceResolveRef.current = null
-    }
+    resetSiteReader()
     setCaptureMode(false)
     setFindOpen(false)
     setFindActiveIndex(0)
     setFindTotalMatches(0)
     setDetectedEncoding(undefined)
-  }, [])
+  }, [resetSiteReader])
 
   const openDoc = useCallback(
     async (doc: DocumentRecord) => {
       if (activeDocIdRef.current === doc.id) return
-      if (pendingEvidenceJumpRef.current && pendingEvidenceJumpRef.current.docId !== doc.id) {
-        pendingEvidenceJumpRef.current.resolve({ ok: false, reason: 'changed' })
-        pendingEvidenceJumpRef.current = null
-      }
+      abortPendingEvidenceJump(doc.id)
       const navigation = ++navigationRef.current
       activeDocIdRef.current = doc.id
       resetReader()
@@ -514,7 +514,7 @@ export const App: React.FC = () => {
       const openedAt = Date.now()
       const openedDoc: DocumentRecord = { ...freshDoc, lastOpenedAt: openedAt }
       setActiveDoc(openedDoc)
-      if (doc.siteId && !doc.sourceRemoved) setSites(prev => prev.map(s => s.id === doc.siteId ? { ...s, openPageId: doc.id, openPageTitle: doc.title, lastOpenedAt: openedAt } : s))
+      markSitePageOpened(doc, openedAt)
       setDocs((prev) => prev.map((d) => (d.id === doc.id ? { ...d, lastOpenedAt: openedAt } : d)))
 
       void window.api
@@ -537,22 +537,20 @@ export const App: React.FC = () => {
         if (navigation === navigationRef.current) showToast('无法加载笔记')
       }
     },
-    [resetReader, showToast]
+    [abortPendingEvidenceJump, markSitePageOpened, resetReader, showToast]
   )
+  openDocRef.current = openDoc
 
   const returnToBookshelf = useCallback(() => {
     navigationRef.current += 1
     activeDocIdRef.current = null
-    if (pendingEvidenceJumpRef.current) {
-      pendingEvidenceJumpRef.current.resolve({ ok: false, reason: 'changed' })
-      pendingEvidenceJumpRef.current = null
-    }
+    abortPendingEvidenceJump()
     resetReader()
     setTopbarRevealed(false)
     setActiveDoc(null)
-    if (activeDoc?.siteId) void window.api.listDocSites().then(setSites).catch(() => showToast('无法刷新文档站进度'))
+    if (activeDoc?.siteId) void refreshSites('无法刷新文档站进度')
     requestAnimationFrame(() => document.getElementById('bookshelf-title')?.focus())
-  }, [activeDoc?.siteId, resetReader, showToast])
+  }, [abortPendingEvidenceJump, activeDoc?.siteId, refreshSites, resetReader])
 
   const getDocumentById = useCallback((docId: string) =>
     docsRef.current.find(item => item.id === docId) ?? window.api.getDocument(docId), [])
@@ -573,68 +571,6 @@ export const App: React.FC = () => {
     setSites(sites)
     return list
   }, [])
-
-  const [syncingSites, setSyncingSites] = useState<Set<string>>(() => new Set())
-  const [cachingSites, setCachingSites] = useState<Set<string>>(() => new Set())
-  const cacheSiteAssets = useCallback(async (site: DocSite) => {
-    try {
-      if (cachingSites.has(site.id)) {
-        await window.api.cancelSiteAssetCache(site.id)
-        return
-      }
-      setCachingSites(prev => new Set(prev).add(site.id))
-      try {
-        const res = await window.api.cacheSiteAssets(site.id)
-        setSites(prev => prev.map(s => s.id === res.site.id ? res.site : s))
-        if (res.cancelled) showToast(`已暂停缓存《${site.title}》，已离线保存 ${res.cached} 张图片`)
-        else if (res.failed > 0) showToast(`《${site.title}》已离线缓存 ${res.cached} 张图片（${res.failed} 张远端图片不可用）`)
-        else showToast(`《${site.title}》全部图片已离线缓存`)
-      } finally {
-        setCachingSites(prev => { const next = new Set(prev); next.delete(site.id); return next })
-      }
-    } catch (err) { showToast(String(err)) }
-  }, [cachingSites, showToast])
-
-  const syncSite = async (site: DocSite) => {
-    try {
-      if (syncingSites.has(site.id)) { await window.api.cancelSiteSync(site.id); return }
-      setSyncingSites(prev => new Set(prev).add(site.id))
-      try {
-        const updated = await window.api.resyncSite(site.id)
-        showToast(updated.revision === site.revision ? '站点已是最新版本' : '站点同步完成')
-      } finally { setSyncingSites(prev => { const next = new Set(prev); next.delete(site.id); return next }) }
-    } catch (err) { showToast(String(err)) }
-  }
-
-  const importSiteUrl = async (url: string) => {
-    const id = crypto.randomUUID()
-    setSiteImport({ id, url, cancelling: false, activity: { phase: 'queued' } })
-    try {
-      const site = await window.api.importSiteUrl(url, id, activity =>
-        setSiteImport(current => current?.id === id && !current.cancelling ? { ...current, activity } : current))
-      if (!site) {
-        setSites(await window.api.listDocSites())
-        showToast('已取消添加')
-        return false
-      }
-      setSites(prev => prev.some(s => s.id === site.id) ? prev.map(s => s.id === site.id ? site : s) : [site, ...prev])
-      showToast(`文档站《${site.title}》已导入`)
-      return true
-    } finally {
-      setSiteImport(null)
-    }
-  }
-
-  const cancelSiteImport = async () => {
-    if (!siteImport || siteImport.cancelling) return
-    const { id } = siteImport
-    setSiteImport(current => current?.id === id ? { ...current, cancelling: true } : current)
-    try { await window.api.cancelSiteImport(id) }
-    catch (error) {
-      setSiteImport(current => current?.id === id ? { ...current, cancelling: false } : current)
-      showToast(String(error))
-    }
-  }
 
   const reloadPlugins = useCallback(
     async (_safeModeFlag?: boolean) => {
@@ -661,11 +597,11 @@ export const App: React.FC = () => {
   }, [])
 
   const handleImported = useCallback(async (result: ImportResult, fromReader: number | null) => {
-    if (result.siteCount || result.imported.length > 0) {
+    if (result.imported.length > 0) {
       await refreshLibrary()
       if (fromReader === navigationRef.current && result.imported[0]) void openDoc(result.imported[0])
       showToast(
-        result.siteCount ? `已导入 ${result.siteCount} 个文档站` : result.imported.length === 1
+        result.imported.length === 1
           ? `已导入《${result.imported[0].title}》`
           : `已导入 ${result.imported.length} 份文档`
       )
@@ -674,11 +610,10 @@ export const App: React.FC = () => {
     }
   }, [openDoc, refreshLibrary, showToast])
 
-  const handleImportDialog = useCallback(async (source: 'file' | 'folder' = 'file') => {
+  const handleImportDialog = useCallback(async () => {
     const fromReader = activeDocIdRef.current ? navigationRef.current : null
     try {
-      const result = source === 'folder' ? await window.api.openFolderDialog() : await window.api.openFileDialog()
-      await handleImported(result, fromReader)
+      await handleImported(await window.api.openFileDialog(), fromReader)
     } catch {
       showToast('无法导入文档')
     }
@@ -710,9 +645,6 @@ export const App: React.FC = () => {
       }
     })()
 
-    const unsubSite = window.api.onSiteProgress(site => {
-      setSites(previous => [...previous.filter(s => s.id !== site.id), site])
-    })
     const unsubOpen = window.api.onOpenDocumentFromOS((doc) => {
       void refreshLibrary()
       void openDoc(doc)
@@ -749,7 +681,6 @@ export const App: React.FC = () => {
       cancelled = true
       window.clearTimeout(updateTimer)
       unsubOpen()
-      unsubSite()
       unsubFs()
       unsubMax()
       unsubImport()
@@ -847,12 +778,7 @@ export const App: React.FC = () => {
           setTocJumpTarget({ headingId: hit?.id ?? pendingLink.headingTarget, nonce: Date.now() })
         }
       }
-      const pendingEv = pendingEvidenceJumpRef.current
-      if (pendingEv && pendingEv.docId === docId) {
-        pendingEvidenceJumpRef.current = null
-        activeEvidenceResolveRef.current = { nonce: pendingEv.nonce, resolve: pendingEv.resolve }
-        setEvidenceJumpTarget({ docId: pendingEv.docId, evidence: pendingEv.evidence, nonce: pendingEv.nonce })
-      }
+      flushPendingEvidenceJump(docId)
       if (parsedChunks === null) return
       const materialized: DocChunk[] = parsedChunks.map((c, idx) => ({
         id: `${docId}-${idx}`,
@@ -966,91 +892,6 @@ export const App: React.FC = () => {
       showToast('已保存到笔记')
     },
     [activeDoc, effectiveSettings.defaultMarkStyle, showToast]
-  )
-
-  const handleEvidenceJumpResult = useCallback(
-    (nonce: number, result: { ok: boolean; reason?: 'removed' | 'changed' }) => {
-      if (activeEvidenceResolveRef.current?.nonce === nonce) {
-        activeEvidenceResolveRef.current.resolve(result)
-        activeEvidenceResolveRef.current = null
-      }
-    },
-    []
-  )
-
-  const handleJumpToEvidence = useCallback(
-    async (ev: DocumentEvidence): Promise<{ ok: boolean; reason?: 'removed' | 'changed' }> => {
-      if (ev.pageNumber != null && !ev.docId) {
-        setPdfPageJump({ page: ev.pageNumber, nonce: Date.now() })
-        return { ok: true }
-      }
-      if (!ev.docId) return { ok: false, reason: 'removed' }
-
-      if (pendingEvidenceJumpRef.current) {
-        pendingEvidenceJumpRef.current.resolve({ ok: false, reason: 'changed' })
-        pendingEvidenceJumpRef.current = null
-      }
-      if (activeEvidenceResolveRef.current) {
-        activeEvidenceResolveRef.current.resolve({ ok: false, reason: 'changed' })
-        activeEvidenceResolveRef.current = null
-      }
-
-      const targetDoc =
-        (await window.api.getDocument(ev.docId)) ??
-        (activeDocIdRef.current === ev.docId ? activeDoc : null)
-      if (!targetDoc || targetDoc.sourceRemoved || !targetDoc.filePath) {
-        return { ok: false, reason: 'removed' }
-      }
-
-      if (targetDoc.format === 'pdf') {
-        if (targetDoc.id !== activeDocIdRef.current) await openDoc(targetDoc)
-        if (ev.pageNumber != null) setPdfPageJump({ page: ev.pageNumber, nonce: Date.now() })
-        return { ok: true }
-      }
-
-      const nonce = ++evidenceNonceRef.current
-      return new Promise((resolve) => {
-        if (targetDoc.id === activeDocIdRef.current) {
-          activeEvidenceResolveRef.current = { nonce, resolve }
-          setEvidenceJumpTarget({ docId: targetDoc.id, evidence: ev, nonce })
-          return
-        }
-        pendingEvidenceJumpRef.current = { docId: targetDoc.id, evidence: ev, nonce, resolve }
-        void openDoc(targetDoc)
-          .then(() => {
-            if (
-              pendingEvidenceJumpRef.current?.nonce === nonce &&
-              activeDocIdRef.current !== targetDoc.id
-            ) {
-              pendingEvidenceJumpRef.current = null
-              resolve({ ok: false, reason: 'changed' })
-            }
-          })
-          .catch(() => {
-            if (pendingEvidenceJumpRef.current?.nonce === nonce) {
-              pendingEvidenceJumpRef.current = null
-              resolve({ ok: false, reason: 'changed' })
-            }
-          })
-      })
-    },
-    [activeDoc, openDoc]
-  )
-
-  const handleOpenSiteSearchHit = useCallback(
-    (hit: SiteSearchHit) => {
-      void handleJumpToEvidence({
-        index: 0,
-        docId: hit.docId,
-        docTitle: hit.docTitle,
-        chunkIndex: hit.chunkIndex,
-        pageNumber: hit.pageNumber,
-        headingPath: hit.headingPath,
-        label: hit.headingPath ? `${hit.docTitle} · ${hit.headingPath}` : hit.docTitle,
-        excerpt: hit.content.slice(0, 180)
-      })
-    },
-    [handleJumpToEvidence]
   )
 
   const handleUpdateNote = useCallback(
@@ -1278,20 +1119,6 @@ export const App: React.FC = () => {
     }
   }
 
-  const activeSite = activeDoc?.siteId ? sites.find(s => s.id === activeDoc.siteId) : undefined
-
-  useEffect(() => {
-    if (!activeDoc?.siteId) {
-      setSiteNeighbors(null)
-      return
-    }
-    let active = true
-    void window.api.getSiteNeighbors(activeDoc.id).then(
-      (value) => { if (active) setSiteNeighbors(value) },
-      () => { if (active) setSiteNeighbors(null) }
-    )
-    return () => { active = false }
-  }, [activeDoc?.id, activeDoc?.siteId, activeSite?.readyCount, activeSite?.revision])
   const isPdf = activeDoc?.format === 'pdf'
   const isFullscreenReading = isFullscreen && activeDoc !== null
   const availableUpdateVersion =
@@ -1392,13 +1219,8 @@ export const App: React.FC = () => {
           onImport={() => void handleImportDialog()}
           onToggleTheme={() => saveQuickAppearance({ theme: effectiveSettings.theme === 'light' ? 'dark' : 'light' })}
           onToggleFavorite={() => {
-            if (activeSite) {
-              const next = !activeSite.isFavorite
-              void window.api.setDocumentFavorite(activeSite.id, next, 'site').then(() => {
-                setSites(prev => prev.map(s => s.id === activeSite.id ? { ...s, isFavorite: next } : s))
-                showToast(next ? '文档站已添加到收藏' : '已取消收藏')
-              }).catch(() => showToast('无法更新收藏'))
-            } else if (activeDoc) void handleToggleFavorite(activeDoc.id)
+            if (activeSite) toggleSiteFavorite(activeSite)
+            else if (activeDoc) void handleToggleFavorite(activeDoc.id)
           }}
           onOpenSettings={() => {
             setSettingsInitialTab('model')
@@ -1441,7 +1263,6 @@ export const App: React.FC = () => {
           siteImport={siteImport}
           onImportUrl={importSiteUrl}
           onCancelImport={cancelSiteImport}
-          onImportFolder={() => void handleImportDialog('folder')}
           loading={libraryLoading}
           view={shelfView}
           sidebarExpanded={shelfSidebarExpanded}
@@ -1461,27 +1282,21 @@ export const App: React.FC = () => {
           onOpen={(doc) => void openDoc(doc)}
           onNotice={showToast}
           onCoverChange={(docId, coverId) => {
-            setSites(prev => prev.map(s => s.id === docId ? { ...s, coverId } : s))
+            updateSiteCover(docId, coverId)
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, coverId } : doc))
           }}
           onFavoriteChange={(docId, isFavorite) => {
-            setSites(prev => prev.map(s => s.id === docId ? { ...s, isFavorite } : s))
+            updateSiteFavorite(docId, isFavorite)
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, isFavorite } : doc))
             setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, isFavorite } : cur))
           }}
           onRename={async (docId, title, owner) => {
             const savedTitle = await window.api.renameDocument(docId, title, owner)
-            if (owner === 'site') { setSites(prev => prev.map(s => s.id === docId ? { ...s, title: savedTitle } : s)); return }
+            if (owner === 'site') { updateSiteTitle(docId, savedTitle); return }
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, title: savedTitle } : doc))
             setActiveDoc((current) => current?.id === docId ? { ...current, title: savedTitle } : current)
           }}
-          onDelete={async (id, owner) => {
-            if (owner !== 'site') return handleDeleteDoc(id)
-            await window.api.deleteSite(id)
-            setSites(prev => prev.filter(s => s.id !== id))
-            showToast('已删除文档站')
-            requestAnimationFrame(() => document.getElementById('bookshelf-title')?.focus())
-          }}
+          onDelete={(id, owner) => owner === 'site' ? deleteSite(id) : handleDeleteDoc(id)}
         />
       ) : (
         <div

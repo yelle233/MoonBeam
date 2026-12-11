@@ -326,7 +326,6 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing
   syncingSites: ReadonlySet<string>
   cachingSites?: ReadonlySet<string>
   sites: DocSite[]
-  onImportFolder: () => void
   onImportUrl: (url: string) => Promise<boolean>
   onCancelImport: () => void
   siteImport: ShelfLinkImport | null
@@ -392,7 +391,7 @@ function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpe
 }
 
 export function Bookshelf({
-  sites = [], syncingSites, onSync, cachingSites, onCacheAssets, onImportFolder, onImportUrl, onCancelImport, siteImport,
+  sites = [], syncingSites, onSync, cachingSites, onCacheAssets, onImportUrl, onCancelImport, siteImport,
   docs,
   loading,
   view,
@@ -487,7 +486,6 @@ export function Bookshelf({
               onFiltersChange={onFiltersChange}
               onAppearanceChange={onAppearanceChange}
               onImport={onImport}
-              onImportFolder={onImportFolder}
               onImportUrl={onImportUrl}
               onCancelImport={onCancelImport}
               siteImport={siteImport}

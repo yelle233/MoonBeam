@@ -1,4 +1,3 @@
-import profile from "./docusaurus.json";
 import type { NavEntry } from "./siteNavigation";
 
 // The static HTML contains the siblings of a collapsed category, but may omit its children.
@@ -9,50 +8,6 @@ export interface SidebarItem {
   children?: SidebarItem[];
 }
 
-type ResolveLink = (
-  href: string,
-) => { relative: string; fragment: string } | null;
-
-export function readDocusaurusSidebar(
-  doc: Document,
-  resolve: ResolveLink,
-): SidebarItem[] {
-  const menu = doc.querySelector(profile.sidebar);
-  function readList(list: Element): SidebarItem[] {
-    const items: SidebarItem[] = [];
-    for (const li of list.children) {
-      if (li.localName !== "li") continue;
-      const label = li.querySelector(".menu__link");
-      if (!label || label.closest("li") !== li) continue;
-      const title = label.textContent?.replace(/\s+/g, " ").trim();
-      if (!title) continue;
-      const children = Array.from(li.children).find(
-        (el) => el.localName === "ul",
-      );
-      const category =
-        !!children ||
-        label.classList.contains("menu__link--sublist") ||
-        li.classList.contains("theme-doc-sidebar-item-category");
-      const href = label.getAttribute("href");
-      // Docusaurus uses the first child's href on category toggles for non-JS browsers.
-      const target =
-        href && href !== "#" && label.getAttribute("role") !== "button"
-          ? resolve(href)
-          : null;
-      if (!category && !target) continue;
-      const item: SidebarItem = { title };
-      if (target) {
-        item.path = target.relative;
-        if (target.fragment) item.fragment = target.fragment;
-      }
-      if (category) item.children = children ? readList(children) : [];
-      items.push(item);
-    }
-    return items;
-  }
-  return menu ? readList(menu) : [];
-}
-
 interface Branch {
   title: string;
   path?: string;
@@ -61,7 +16,7 @@ interface Branch {
 }
 
 // Collect in sitemap order. Within each sidebar, sibling order comes from the source menu.
-export class DocusaurusNavigation {
+export class SidebarMerge {
   private readonly roots = new Map<string, Branch>();
   private readonly pages = new Map<string, string>();
 

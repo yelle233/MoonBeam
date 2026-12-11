@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import fs from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import zlib from "node:zlib";
@@ -8,7 +7,6 @@ import type { HttpsProxyAgent } from "https-proxy-agent";
 import { createSiteConnection, publicIP, type ProxyResolver } from "./siteConnection";
 import { downloadSlots, limitActive, waitWithSignal } from "./importConcurrency";
 import { imageExtension } from "./siteImage";
-import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 export interface Resource {
@@ -60,7 +58,6 @@ export interface SiteSource {
   read(relative: string, previous?: string): Promise<Resource>;
 }
 
-const localBase = new URL("https://local.invalid/");
 export const encodePath = (p: string) =>
   p.split("/").map(encodeURIComponent).join("/");
 function safePath(url: URL) {
@@ -101,54 +98,6 @@ export function resolveSiteRef(root: URL, page: string, href: string) {
 const notFound = (error: unknown) =>
   (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
-export async function localSiteSource(directory: string, resolveProxy?: ProxyResolver): Promise<SiteSource> {
-  const root = await fs.realpath(directory);
-  const file = async (relative: string) => {
-    const candidate = path.resolve(root, relative);
-    const inside = (p: string) => {
-      const r = path.relative(root, p);
-      return (
-        r && r !== ".." && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r)
-      );
-    };
-    if (!inside(candidate)) throw new Error("文档站引用超出所选目录");
-    const actual = await fs.realpath(candidate);
-    if (!inside(actual)) throw new Error("文档站引用超出所选目录");
-    return actual;
-  };
-  const transport = createHttpTransport(resolveProxy);
-  const source: SiteSource = {
-    root,
-    readSitemap(child?: string) {
-      if (!child) return source.read("sitemap.xml");
-      const rel = child.startsWith("http")
-        ? decodeURIComponent(new URL(child).pathname).replace(/^\/+/, "")
-        : child.replace(/^\/+/, "");
-      if (!/\.xml$/i.test(rel)) throw new Error("请求超出文档站 sitemap 范围");
-      return source.read(rel);
-    },
-    externalImages: externalImageReader(localBase, transport),
-    resolve: (p, href) => resolveSiteRef(localBase, p, href),
-    async exists(p) {
-      try {
-        return (await fs.stat(await file(p))).isFile();
-      } catch (e) {
-        if (notFound(e)) return false;
-        throw e;
-      }
-    },
-    async read(p, previous) {
-      const target = await file(p),
-        info = await fs.stat(target, { bigint: true });
-      const stamp = `${info.size}:${info.mtimeNs}`;
-      return {
-        stamp,
-        bytes: previous === stamp ? undefined : await fs.readFile(target),
-      };
-    },
-  };
-  return source;
-}
 
 const maxBytes = 32 * 1024 * 1024;
 type RequestKind = "page" | "entry" | "origin-image" | "external-image" | "sitemap";
@@ -233,99 +182,10 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
   const connections = new Map<string, ReturnType<typeof createSiteConnection>>();
   const sharedProxies = new Map<string, HttpsProxyAgent<string>>();
   const run = limitActive(downloadSlots);
-  type OriginThrottle = {
-    until: number;
-    active: number;
-    limit: number;
-    successStreak: number;
-    waiters: (() => void)[];
-  };
-  const HEALTHY_ORIGIN_SLOTS = 8;
-  const RECOVERED_ORIGIN_SLOTS = 4;
-  const RECOVERY_STREAK = 20;
-  const originStates = new Map<string, OriginThrottle>();
-  const throttledOrigins = new Set<string>();
-  function getOriginState(origin: string): OriginThrottle {
-    let state = originStates.get(origin);
-    if (!state) {
-      state = { until: 0, active: 0, limit: HEALTHY_ORIGIN_SLOTS, successStreak: 0, waiters: [] };
-      originStates.set(origin, state);
-    }
-    return state;
-  }
-  function noteOriginSuccess(origin: string) {
-    if (!throttledOrigins.has(origin)) return;
-    const state = getOriginState(origin);
-    if (state.limit >= RECOVERED_ORIGIN_SLOTS) return;
-    state.successStreak++;
-    if (state.successStreak >= RECOVERY_STREAK) {
-      state.successStreak = 0;
-      state.limit = Math.min(RECOVERED_ORIGIN_SLOTS, state.limit * 2);
-      while (state.active < state.limit && state.waiters.length > 0) {
-        state.active++;
-        state.waiters.shift()!();
-      }
-    }
-  }
-  async function acquireOriginTurn(
-    origin: string,
-    signal: AbortSignal,
-    priority = false,
-  ) {
-    const state = getOriginState(origin);
-    if (state.active >= state.limit) {
-      let waiter!: () => void;
-      let acquired = false;
-      await waitWithSignal(
-        new Promise<void>((resolve) => {
-          waiter = () => {
-            acquired = true;
-            resolve();
-          };
-          if (priority) state.waiters.unshift(waiter);
-          else state.waiters.push(waiter);
-        }),
-        signal,
-      ).catch((err) => {
-        const idx = state.waiters.indexOf(waiter);
-        if (idx >= 0) state.waiters.splice(idx, 1);
-        else if (acquired) {
-          const next = state.active <= state.limit ? state.waiters.shift() : undefined;
-          if (next) next();
-          else state.active = Math.max(0, state.active - 1);
-        }
-        throw err;
-      });
-    } else {
-      state.active++;
-    }
-    const release = () => {
-      if (state.active <= state.limit) {
-        const next = state.waiters.shift();
-        if (next) {
-          next();
-          return;
-        }
-      }
-      state.active = Math.max(0, state.active - 1);
-      while (state.active < state.limit && state.waiters.length > 0) {
-        state.active++;
-        state.waiters.shift()!();
-      }
-    };
-    try {
-      const now = performance.now();
-      const targetAt = Math.max(state.until, now);
-      if (throttledOrigins.has(origin)) {
-        const paceMs = state.limit <= 1 ? 120 : state.limit === 2 ? 60 : 0;
-        if (paceMs > 0) state.until = targetAt + paceMs;
-      }
-      if (targetAt > now) await delay(targetAt - now, undefined, { signal });
-      return release;
-    } catch (err) {
-      release();
-      throw err;
-    }
+  const originBackoffUntil = new Map<string, number>();
+  async function waitOriginBackoff(origin: string, signal: AbortSignal) {
+    const wait = (originBackoffUntil.get(origin) ?? 0) - performance.now();
+    if (wait > 0) await delay(wait, undefined, { signal });
   }
   async function request(
     scopeRoot: URL,
@@ -373,31 +233,16 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
           connections.set(connKey, connection);
         }
         const options = await waitWithSignal(connection(url, signal), signal);
-        const releaseOriginTurn = await acquireOriginTurn(
-          url.origin,
-          signal,
-          attempt > 0,
-        );
-        let res: http.IncomingMessage;
-        try {
-          res = await new Promise<http.IncomingMessage>((ok, fail) => {
-            const req = (url.protocol === "https:" ? https : http).request(
-              url,
-              {
-                ...options,
-                method,
-                signal,
-                headers: { ...headers, host: url.host },
-              },
-              ok,
-            );
-            req.once("error", fail);
-            req.end();
-          });
-        } catch (err) {
-          releaseOriginTurn();
-          throw err;
-        }
+        await waitOriginBackoff(url.origin, signal);
+        const res = await new Promise<http.IncomingMessage>((ok, fail) => {
+          const req = (url.protocol === "https:" ? https : http).request(
+            url,
+            { ...options, method, signal, headers: { ...headers, host: url.host } },
+            ok,
+          );
+          req.once("error", fail);
+          req.end();
+        });
         const status = res.statusCode;
         try {
           const redirect = status && [301, 302, 303, 307, 308].includes(status) && res.headers.location;
@@ -432,11 +277,7 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
                     )
                   : 250 * (attempt + 1);
             if (status === 429 && retrySec !== 0) {
-              throttledOrigins.add(url.origin);
-              const state = getOriginState(url.origin);
-              state.limit = 1;
-              state.successStreak = 0;
-              state.until = Math.max(state.until, performance.now() + waitMs);
+              originBackoffUntil.set(url.origin, Math.max(originBackoffUntil.get(url.origin) ?? 0, performance.now() + waitMs));
             }
             throw Object.assign(new Error(`无法读取 ${label}（HTTP ${status}）`), {
               retryAfterMs: waitMs,
@@ -456,7 +297,6 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
             (headers["If-None-Match"] || headers["If-Modified-Since"])
           ) {
             await drainBodyless();
-            noteOriginSuccess(url.origin);
             return { resource: { stamp: previous! } };
           }
           if (method === "HEAD" && (status === 405 || status === 501)) {
@@ -467,7 +307,6 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
             throw new Error(`无法读取 ${label}（HTTP ${status}）`);
           if (method === "HEAD") {
             await drainBodyless();
-            noteOriginSuccess(url.origin);
             return {
               resource: {
                 stamp: "",
@@ -486,7 +325,6 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
               ? ["date", res.headers["last-modified"]]
               : ["hash", createHash("sha256").update(bytes).digest("hex")];
           const stamp = JSON.stringify([url.href, ...validator]);
-          noteOriginSuccess(url.origin);
           return {
             resource: {
               bytes: previous === stamp ? undefined : bytes,
@@ -497,7 +335,6 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
             },
           };
         } finally {
-          releaseOriginTurn();
           // Let bodyless responses finish normally so the next request can reuse
           // this connection. Discard unread redirect/error bodies without pooling.
           if (method === "HEAD" || status === 304) res.resume();
@@ -506,77 +343,10 @@ function createHttpTransport(resolveProxy?: ProxyResolver, importSignal?: AbortS
       };
       for (let attempt = 0; attempt < 6; attempt++) {
         importSignal?.throwIfAborted();
-        const runAttempt = (): Promise<AttemptOutcome> => {
-          if (method !== "GET" || attempt !== 0 || throttledOrigins.has(url.origin)) {
-            const timeout = AbortSignal.timeout(30_000);
-            return executeAttempt(
-              importSignal ? AbortSignal.any([timeout, importSignal]) : timeout,
-              attempt,
-            );
-          }
-          const primaryCtrl = new AbortController();
-          const hedgeCtrl = new AbortController();
-          let settled = false;
-          let hedgeStarted = false;
-          let timer: ReturnType<typeof setTimeout> | undefined;
-          const sigFor = (ctrl: AbortController) => {
-            const timeout = AbortSignal.timeout(30_000);
-            return importSignal
-              ? AbortSignal.any([timeout, ctrl.signal, importSignal])
-              : AbortSignal.any([timeout, ctrl.signal]);
-          };
-          return new Promise<AttemptOutcome>((resolve, reject) => {
-            const cleanup = () => {
-              if (timer) clearTimeout(timer);
-              importSignal?.removeEventListener("abort", onImportAbort);
-            };
-            const finish = (outcome: AttemptOutcome, winner: "primary" | "hedge") => {
-              if (settled) return;
-              settled = true;
-              cleanup();
-              if (winner === "primary") hedgeCtrl.abort();
-              else primaryCtrl.abort();
-              resolve(outcome);
-            };
-            let primaryErr: unknown;
-            let primaryFailed = false;
-            let hedgeFailed = false;
-            const failIfDone = (err: unknown) => {
-              if (settled) return;
-              settled = true;
-              cleanup();
-              reject(err);
-            };
-            const onImportAbort = () => failIfDone(importSignal!.reason);
-            importSignal?.addEventListener("abort", onImportAbort, { once: true });
-            executeAttempt(sigFor(primaryCtrl), attempt).then(
-              (outcome) => finish(outcome, "primary"),
-              (err) => {
-                primaryFailed = true;
-                primaryErr = err;
-                const isTimeout = err instanceof Error && err.name === "TimeoutError";
-                if (!hedgeStarted || (!isTransientNetworkError(err) && !isTimeout) || hedgeFailed) {
-                  hedgeCtrl.abort();
-                  failIfDone(err);
-                }
-              },
-            );
-            // Race a single backup GET if the primary stream stalls past 8s on a slow proxy path.
-            timer = setTimeout(() => {
-              if (settled || importSignal?.aborted || throttledOrigins.has(url.origin)) return;
-              hedgeStarted = true;
-              executeAttempt(sigFor(hedgeCtrl), attempt).then(
-                (outcome) => finish(outcome, "hedge"),
-                (err) => {
-                  hedgeFailed = true;
-                  if (primaryFailed) failIfDone(primaryErr ?? err);
-                },
-              );
-            }, 8_000);
-          });
-        };
+        const timeout = AbortSignal.timeout(30_000);
+        const attemptSignal = importSignal ? AbortSignal.any([timeout, importSignal]) : timeout;
         try {
-          const outcome = await runAttempt();
+          const outcome = await executeAttempt(attemptSignal, attempt);
           if ("fallbackGet" in outcome) {
             return request(scopeRoot, url, label, "GET", previous, kind, allowed);
           }
@@ -888,54 +658,15 @@ export function httpSiteSource(
   return bindHttpScope(root, createHttpTransport(resolveProxy, importSignal), raw);
 }
 
-export function createSiteAssetFetcher(
-  resolveProxy?: ProxyResolver,
-  importSignal?: AbortSignal,
-) {
+export function createSiteAssetFetcher(resolveProxy?: ProxyResolver, importSignal?: AbortSignal) {
   const transport = createHttpTransport(resolveProxy, importSignal);
-  return async (
-    siteRoot: string,
-    remoteUrl: string,
-    kind: "site" | "origin" | "external",
-    priority = 1,
-  ): Promise<Resource> => {
-    const root = new URL(siteRoot);
-    const target = new URL(remoteUrl);
-    if (kind === "site") {
-      return transport.run(
-        () =>
-          transport.request(root, target, remoteUrl, "GET", undefined, "origin-image", (u) =>
-            inScope(root, u),
-          ),
-        priority,
-      );
-    }
-    if (kind === "origin") {
-      return transport.run(
-        () =>
-          transport.request(root, target, remoteUrl, "GET", undefined, "origin-image", (u) =>
-            u.origin === root.origin && !u.username && !u.password && safePath(u),
-          ),
-        priority,
-      );
-    }
-    return transport.run(
-      () =>
-        transport.request(
-          root,
-          target,
-          remoteUrl,
-          "GET",
-          undefined,
-          "external-image",
-          (u) =>
-            u.protocol === "https:" &&
-            !u.username &&
-            !u.password &&
-            !u.port &&
-            u.hostname !== root.hostname,
-        ),
-      priority,
-    );
+  return async (siteRoot: string, remoteUrl: string, kind: "site" | "origin" | "external", priority = 1): Promise<Resource> => {
+    const root = new URL(siteRoot), target = new URL(remoteUrl);
+    const reqKind: RequestKind = kind === "external" ? "external-image" : "origin-image";
+    const allowed =
+      kind === "site" ? (u: URL) => inScope(root, u)
+      : kind === "origin" ? (u: URL) => u.origin === root.origin && !u.username && !u.password && safePath(u)
+      : (u: URL) => u.protocol === "https:" && !u.username && !u.password && !u.port && u.hostname !== root.hostname;
+    return transport.run(() => transport.request(root, target, remoteUrl, "GET", undefined, reqKind, allowed), priority);
   };
 }

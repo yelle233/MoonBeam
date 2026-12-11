@@ -56,7 +56,7 @@ MoonBeam 安装与加载插件时遵循**最小权限原则**：
 - `notes:export`：注册自定义笔记导出格式
 - `network:fetch`：通过宿主代理发送免 CORS HTTP/HTTPS 请求
 - `ai:chat`：通过宿主 AI 网关请求补全结果
-- `sites:profile`：挂载第三方文档站框架画像 JSON（内置仅原生维护 Sphinx 与 Docusaurus，其余框架通过该权限由插件声明式挂载）
+- `sites:profile`：挂载第三方文档站框架扩展（内置仅原生维护 Sphinx，其余框架通过声明式画像 JSON 或可选 `adapter` 适配器脚本挂载）
 
 ---
 
@@ -111,15 +111,15 @@ module.exports = {
 
 ## 3.3 文档站框架画像扩展（`sites:profile` + `siteProfiles`）
 
-MoonBeam 核心仅内置 **Sphinx** 与 **Docusaurus**。其他静态或前端文档框架（如 VitePress、MkDocs、GitBook 或自定义 SPA 文档站）应通过插件包以**纯声明式 JSON** 挂载：
+MoonBeam 核心仅内置 **Sphinx**。其他静态或前端文档框架（如 Docusaurus、VitePress、MkDocs、GitBook 或自定义 SPA 文档站）通过插件包的 `siteProfiles` 挂载，既支持纯声明式 JSON，也支持通过 `adapter` 字段挂载 CommonJS `.js` 适配器脚本（与普通插件保持一致的权限与安全模式约束）：
 
-- 插件包仍必须包含合法 `main.js` 与 `manifest.json`（不得构造无脚本纯 JSON 包），但宿主解析文档站时**直接读取校验通过的画像 JSON，不依赖执行 `main.js`**。
-- 开启「安全模式」或停用插件后，第三方站点画像自动失效（内置 Sphinx/Docusaurus 保持可用）。
-- 画像 JSON 字段契约：
-  - `id`（必填，不能使用保留字 `sphinx` / `docusaurus`）、`name`（可选）、`marker`（必填 CSS 选择器，用于识别入口页）、`detect`（可选多条件识别 `{ all?: string[], fileExists?: string[] }`，全部满足才命中）、`landingLinkSelector`（可选，当入口为营销落地页且无正文时，自动顺着 CTA 链接进入真实文档首页）。
-  - `body`（必填正文容器选择器）、`remove`（可选剔除选择器）、`callouts`（可选提示框选择器，宿主会安全映射为统一的 `.mb-callout` 样式）。
-  - `enum`（必填枚举方式，支持单个对象或最多 4 项的回退数组，按顺序尝试直到成功）：`"sitemap"`（兼容 `<urlset>` 与 `<sitemapindex>`，可选 `pathPrefix` / `excludePrefixes`）、`"search-json"`（支持点路径 `itemsKey`、以及 `stripPrefix`/`stripSuffix` 剥离简单 JS 包装后解析 JSON）、`"nav-links"`（从入口 `sidebar`/`tree` 链接枚举）或 `"render-links"`（结构期走沙箱浏览器后按链接枚举）。
-  - `tree` / `sidebar` / `next` / `title`（可选选择器，提取导航层级、下一页与标题）、`mergeSidebar`（可选布尔值，设为 `true` 时按每页侧栏合并构建完整跨页目录树）与 `scope`（可选 `{ meta?, langAttr?, switcherSelector? }`，除版本/语言标识外还可根据切换器链接自动排除其他版本或语言路径前缀）。
+- 插件包仍必须包含合法 `main.js` 与 `manifest.json`；画像 JSON 若声明 `adapter`（安全的相对 `.js` 路径，≤ 512 KB），宿主会在导入 Worker 中以 CommonJS `module.exports = { readSite(ctx) }` 加载，并注入宿主工具 `host`（`parseHTML`、`resolveSiteRef`、`readSitemapUrls`、`selectProfileBody`、`SidebarMerge`、`indexNavigation`、`pageKey`、`createHash`）。
+- 适配器 `readSite(ctx)` 可返回可选钩子：`readSidebar(doc, resolve)`、`fallbackBody(doc)`、`checkPageScope(doc, pagePath, hasPrior)`、`transformBody(body, doc)`。其中 `transformBody` 在宿主 HTML 白名单清洗之前执行，用于把框架/主题专属 DOM（如卡片、暗亮双图、提示框）标记为宿主白名单类名（`mb-card`、`mb-only-light`、`mb-only-dark`、`mb-callout`、`mb-callout-title`、`mb-callout-danger/warning/tip/important/info`），其余未授权类名、样式与属性仍由宿主统一剥离。
+- 开启「安全模式」或停用插件后，第三方站点画像与适配器脚本自动失效（内置 Sphinx 保持可用）。
+- 极简声明式 JSON 字段契约（落地页 CTA 跳转、多级枚举回退、版本/语言切换器隔离、跨页侧栏合并或主题 DOM 预处理请通过 `adapter` 实现）：
+  - `id`（必填，不能使用保留字 `sphinx`）、`name`（可选）、`marker`（必填入口识别 CSS 选择器）、`adapter`（可选相对 `.js` 适配器路径）。
+  - `body`（必填正文容器选择器）、`remove`（可选剔除选择器）、`callouts`（可选提示框选择器，宿主映射为 `.mb-callout`）、`tree` / `sidebar` / `next` / `title`（可选选择器）。
+  - `enum`（必填单策略对象）：`"sitemap"`（兼容 `<urlset>` 与 `<sitemapindex>`，可选 `excludePrefixes`）、`"search-json"`（读取标准 JSON 索引顶层 `itemsKey` 与 `locationKey`）、`"nav-links"` 或 `"render-links"`。
   - `browser`（可选，默认 `"static"`）：`{ mode: "static" | "structure" | "auto" | "render", readySelector?, settleMs?, expandSelector? }`。`"structure"` 仅在入口缺少静态正文或枚举失败时开启一次无痕隔离沙箱探测；`"auto"` 对单页静态正文为空时启用单页沙箱渲染兜底；网络同源限制、私网黑洞拦截与 HTML 清洗均由宿主强制执行，画像无法放宽权限。
 
 ---

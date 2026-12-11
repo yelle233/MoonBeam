@@ -282,7 +282,6 @@ export function installMobileApi(): void {
     cacheSiteAssets: () => unsupportedDocSite(),
     cancelSiteAssetCache: () => Promise.resolve(),
     getDocument: () => Promise.resolve(null),
-    openFolderDialog: () => Promise.resolve({ imported: [], skipped: [] }),
     listDocuments: () =>
       nativeAvailable ? invokeNative('doc:list') : Promise.resolve([]),
     openFileDialog: () =>

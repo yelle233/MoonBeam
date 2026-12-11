@@ -530,7 +530,6 @@ export type LlmStreamEvent =
   | { requestId: string; type: 'error'; error: string }
 
 export interface ImportResult {
-  siteCount?: number
   imported: DocumentRecord[]
   skipped: Array<{ filePath: string; reason: string }>
 }
@@ -574,7 +573,6 @@ export interface BanduApi {
   getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>
   openFileDialog: () => Promise<ImportResult>
-  openFolderDialog: () => Promise<ImportResult>
   importPaths: (paths: string[]) => Promise<ImportResult>
   importSampleDocument: () => Promise<DocumentRecord>
   readDocumentBytes: (docId: string) => Promise<Uint8Array>

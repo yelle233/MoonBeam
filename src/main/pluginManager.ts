@@ -358,6 +358,18 @@ function validateProfileAssets(
       throw new Error(`文档站画像 ${rel} 校验失败：${check.error}`)
     }
     result.push({ rel, buf: Buffer.from(JSON.stringify(check.profile, null, 2), 'utf8') })
+    if (check.profile.adapter) {
+      const adapterBuf = readAsset(check.profile.adapter)
+      if (!adapterBuf) {
+        throw new Error(`插件缺少文档站适配器脚本 ${check.profile.adapter}`)
+      }
+      if (adapterBuf.length > MAX_PLUGIN_ASSET_BYTES) {
+        throw new Error(`文档站适配器脚本 ${check.profile.adapter} 超过 512KB 限制`)
+      }
+      if (!result.some((item) => item.rel === check.profile.adapter)) {
+        result.push({ rel: check.profile.adapter, buf: adapterBuf })
+      }
+    }
   }
   return result
 }
@@ -490,8 +502,16 @@ export class PluginManager {
           const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''))
           const checked = validateSiteProfile(parsed)
           if (checked.ok && !seenIds.has(checked.profile.id)) {
-            seenIds.add(checked.profile.id)
-            profiles.push(checked.profile)
+            const prof: SiteProfile = { ...checked.profile }
+            if (prof.adapter) {
+              const adapterPath = path.resolve(pluginRoot, prof.adapter)
+              if (!isInsideDir(adapterPath, pluginRoot) || !fs.existsSync(adapterPath)) continue
+              const adapterStat = fs.statSync(adapterPath)
+              if (adapterStat.size > MAX_PLUGIN_ASSET_BYTES) continue
+              prof.adapterCode = fs.readFileSync(adapterPath, 'utf8')
+            }
+            seenIds.add(prof.id)
+            profiles.push(prof)
           }
         } catch {
           // ignore broken profile JSON
@@ -785,6 +805,18 @@ export class PluginManager {
       const profileUrl = new URL(rel.replace(/^\/+/, ''), entry.manifestUrl).href
       const profileText = await fetchText(profileUrl)
       profileBuffers.set(rel, Buffer.from(profileText, 'utf8'))
+      try {
+        const parsed = JSON.parse(profileText.replace(/^\uFEFF/, '')) as { adapter?: unknown }
+        if (typeof parsed?.adapter === 'string' && parsed.adapter.trim()) {
+          const adapterRel = parsed.adapter.trim().replace(/\\/g, '/')
+          if (!profileBuffers.has(adapterRel)) {
+            const adapterUrl = new URL(adapterRel.replace(/^\/+/, ''), entry.manifestUrl).href
+            profileBuffers.set(adapterRel, Buffer.from(await fetchText(adapterUrl), 'utf8'))
+          }
+        }
+      } catch {
+        // Invalid JSON will be reported by validateProfileAssets below.
+      }
     }
     const profileAssets = validateProfileAssets(
       validated.manifest.siteProfiles,
