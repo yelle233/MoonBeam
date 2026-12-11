@@ -5386,3 +5386,34 @@ test('Plugin SDK v2 permissions, loopback long timeout, base64 fetch, vision/str
     await server.close()
   }
 })
+
+test('Plugin dialog close button resists topbar drag hit-testing and plugin settings buttons stay persistent (#74, #75)', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const globalCss = read('src/renderer/src/styles/global.css')
+  assert.ok(globalCss.includes('body:has(.modal-backdrop) .topbar'), 'modals disable topbar drag region')
+  assert.ok(globalCss.includes('body:has(dialog[open]) .topbar'), 'open dialogs disable topbar drag region')
+  assert.ok(globalCss.includes('.plugin-dialog') && globalCss.includes('-webkit-app-region: no-drag'))
+  const headerStart = globalCss.indexOf('.plugin-dialog-header {')
+  const headerBlock = globalCss.slice(headerStart, globalCss.indexOf('}', headerStart) + 1)
+  assert.ok(headerBlock.includes('position: sticky') && headerBlock.includes('top: 0'),
+    '.plugin-dialog-header stays sticky inside scrollable plugin dialogs')
+
+  const settingsModal = read('src/renderer/src/components/SettingsModal.tsx')
+  assert.ok(settingsModal.includes('window.api.setPluginEnabled(pluginId, nextEnabled)') &&
+    settingsModal.includes('await onPluginsChanged?.()'),
+    'toggling a plugin applies immediately and reloads plugin runtime without requiring save & reopen')
+  assert.ok(!settingsModal.includes('{hasSettings &&'),
+    'desktop plugin card always renders the settings button regardless of enabled state')
+  assert.ok(settingsModal.includes('disabled={!canOpenSettings}'),
+    'desktop plugin settings button stays visible as disabled when unavailable')
+  assert.ok(settingsModal.includes('pluginEnabledDraft') && settingsModal.includes('hasPluginToggleChanges'),
+    'preserves draft tracking compatibility')
+
+  const mobileSheet = read('src/mobile/components/MobilePluginsSheet.tsx')
+  assert.ok(!mobileSheet.includes('{pluginSettingsPanels.some((panel) => panel.pluginId === rec.manifest.id) &&'),
+    'mobile plugin card always renders the settings button regardless of enabled state')
+  assert.ok(mobileSheet.includes('disabled={!canOpenSettings}'))
+
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  assert.ok(mobileCss.includes('.m-icon-btn:disabled'), 'mobile icon button styles disabled state')
+})

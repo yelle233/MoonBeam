@@ -343,6 +343,7 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
 
   const handleToggleEnabled = useCallback(
     async (pluginId: string, enabled: boolean) => {
+      if (!enabled) setSettingsPanelPluginId((cur) => (cur === pluginId ? null : cur))
       try {
         const list = await window.api.setPluginEnabled(pluginId, enabled)
         if (mountedRef.current) setInstalled(list)
@@ -587,6 +588,16 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
     const item = updateMap[rec.manifest.id]
     const homepage = homepageFor(rec)
     const busy = busyId === rec.manifest.id || updatingIds.has(rec.manifest.id)
+    const error = pluginErrors[rec.manifest.id]
+    const hasRegisteredSettings = pluginSettingsPanels.some((panel) => panel.pluginId === rec.manifest.id)
+    const canOpenSettings = rec.enabled && !error && hasRegisteredSettings
+    const settingsBtnTitle = !rec.enabled
+      ? '请先启用插件后再打开设置'
+      : error
+        ? '插件加载失败，暂不可打开设置'
+        : hasRegisteredSettings
+          ? '插件设置'
+          : '该插件暂无可配置项'
     const marketMatch = marketEntries.find((entry) => entry.id === rec.manifest.id)
     const manifestCls = getPluginClassification(rec.manifest)
     const marketCls = marketMatch ? getPluginClassification(marketMatch) : null
@@ -645,16 +656,18 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
               <Github size={17} />
             </button>
           )}
-          {pluginSettingsPanels.some((panel) => panel.pluginId === rec.manifest.id) && (
-            <button
-              type="button"
-              className="m-icon-btn"
-              aria-label="插件设置"
-              onClick={() => setSettingsPanelPluginId(rec.manifest.id)}
-            >
-              <Settings2 size={17} />
-            </button>
-          )}
+          <button
+            type="button"
+            className="m-icon-btn"
+            title={settingsBtnTitle}
+            aria-label="插件设置"
+            disabled={!canOpenSettings}
+            onClick={() => {
+              if (canOpenSettings) setSettingsPanelPluginId(rec.manifest.id)
+            }}
+          >
+            <Settings2 size={17} />
+          </button>
           {item?.status === 'update-available' ? (
             <button
               type="button"

@@ -294,6 +294,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     newPermissions: PluginPermission[]
   } | null>(null)
   const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null)
+  const [togglingPluginIds, setTogglingPluginIds] = useState<Record<string, boolean>>({})
   const [pluginActionBusy, setPluginActionBusy] = useState(false)
   const [marketOpen, setMarketOpen] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -351,6 +352,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setCheckingPluginIds({})
     setPendingPluginUpdate(null)
     setConfirmUninstallId(null)
+    setTogglingPluginIds({})
     setMarketOpen(false)
     if (typeof window !== 'undefined' && window.api) {
       void window.api.getDataDir().then(setDataDir)
@@ -569,13 +571,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const reloadInstalledPlugins = async (): Promise<void> => {
     const list = await window.api.listPlugins()
     setInstalledPlugins(list)
-    setPluginEnabledDraft((prev) => {
-      const next: Record<string, boolean> = {}
-      for (const p of list) {
-        next[p.manifest.id] = p.manifest.id in prev ? prev[p.manifest.id] : p.enabled
-      }
-      return next
-    })
+    setPluginEnabledDraft(Object.fromEntries(list.map((p) => [p.manifest.id, p.enabled])))
     await onPluginsChanged?.()
   }
 
@@ -714,9 +710,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void runPluginUpdates(updatablePluginIds)
   }
 
-  const handleTogglePlugin = (pluginId: string, nextEnabled: boolean): void => {
+  const handleTogglePlugin = async (pluginId: string, nextEnabled: boolean): Promise<void> => {
+    if (togglingPluginIds[pluginId]) return
     if (!nextEnabled) setSettingsPluginId((current) => (current === pluginId ? null : current))
+    setTogglingPluginIds((prev) => ({ ...prev, [pluginId]: true }))
     setPluginEnabledDraft((prev) => ({ ...prev, [pluginId]: nextEnabled }))
+    setPluginOpMsg(null)
+    try {
+      const nextList = await window.api.setPluginEnabled(pluginId, nextEnabled)
+      setInstalledPlugins(nextList)
+      setPluginEnabledDraft(Object.fromEntries(nextList.map((p) => [p.manifest.id, p.enabled])))
+      await onPluginsChanged?.()
+    } catch (err) {
+      setPluginEnabledDraft((prev) => ({ ...prev, [pluginId]: !nextEnabled }))
+      setPluginOpMsg({ ok: false, text: err instanceof Error ? err.message : '切换插件状态失败' })
+    } finally {
+      setTogglingPluginIds((prev) => {
+        const next = { ...prev }
+        delete next[pluginId]
+        return next
+      })
+    }
   }
 
   const handleUninstallPlugin = async (pluginId: string): Promise<void> => {
@@ -1726,7 +1740,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   })
                   const error = pluginErrors[manifest.id]
                   const draftEnabled = pluginEnabledDraft[manifest.id] ?? enabled
-                  const hasSettings = enabled && draftEnabled && !error && pluginSettingsPanels.some((panel) => panel.pluginId === manifest.id)
+                  const toggling = Boolean(togglingPluginIds[manifest.id])
+                  const hasRegisteredSettings = pluginSettingsPanels.some((panel) => panel.pluginId === manifest.id)
+                  const canOpenSettings = enabled && draftEnabled && !toggling && !error && hasRegisteredSettings
+                  const settingsBtnTitle = toggling
+                    ? '正在切换插件状态…'
+                    : !draftEnabled || !enabled
+                      ? '请先启用插件后再打开设置'
+                      : error
+                        ? '插件加载失败，暂不可打开设置'
+                        : hasRegisteredSettings
+                          ? '插件设置'
+                          : '该插件暂无可配置项'
                   const classification = getPluginClassification(manifest)
                   const marketClassification = marketMatch ? getPluginClassification(marketMatch) : classification
                   const categories = classification.categories.length ? classification.categories : marketClassification.categories
@@ -1748,29 +1773,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <PluginClassification categories={categories} platforms={platforms} />
                         </div>
                         <div className="plugin-toolbar-actions">
-                          {hasSettings && (
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="插件设置"
-                              aria-label={`${manifest.name}设置`}
-                              aria-haspopup="dialog"
-                              onClick={() => {
-                                setPluginSettingsNotice('')
-                                setSettingsPluginId(manifest.id)
-                              }}
-                            >
-                              <Settings2 size={17} aria-hidden="true" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title={settingsBtnTitle}
+                            aria-label={`${manifest.name}设置`}
+                            aria-haspopup="dialog"
+                            disabled={!canOpenSettings}
+                            onClick={() => {
+                              if (!canOpenSettings) return
+                              setPluginSettingsNotice('')
+                              setSettingsPluginId(manifest.id)
+                            }}
+                          >
+                            <Settings2 size={17} aria-hidden="true" />
+                          </button>
                           <button
                             type="button"
                             role="switch"
                             aria-checked={draftEnabled}
                             aria-label={`${draftEnabled ? '停用' : '启用'}插件 ${manifest.name}`}
                             title={draftEnabled ? '已启用' : '已禁用'}
+                            disabled={toggling}
                             className={`mb-switch${draftEnabled ? ' is-checked' : ''}`}
-                            onClick={() => handleTogglePlugin(manifest.id, !draftEnabled)}
+                            onClick={() => void handleTogglePlugin(manifest.id, !draftEnabled)}
                           >
                             <span className="mb-switch-thumb" />
                           </button>
