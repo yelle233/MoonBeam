@@ -6,6 +6,7 @@ import type {
   BanduApi,
   DocumentRecord,
   LlmStreamEvent,
+  PluginAiStreamEvent,
   UpdateDownloadState
 } from '../shared/types'
 
@@ -36,6 +37,7 @@ let callSeq = 0
 const llmListeners = new Set<(ev: LlmStreamEvent) => void>()
 const openDocListeners = new Set<(doc: DocumentRecord) => void>()
 const updateStateListeners = new Set<(state: UpdateDownloadState) => void>()
+const pluginAiStreamListeners = new Set<(ev: PluginAiStreamEvent) => void>()
 
 interface MobileBackEntry {
   handler: () => boolean
@@ -235,6 +237,8 @@ export function installMobileApi(): void {
         for (const fn of openDocListeners) fn(payload as DocumentRecord)
       } else if (channel === 'app:update-state' && payload) {
         for (const fn of updateStateListeners) fn(payload as UpdateDownloadState)
+      } else if (channel === 'plugin:ai-stream-event' && payload) {
+        for (const fn of pluginAiStreamListeners) fn(payload as PluginAiStreamEvent)
       }
     } catch {
       // ignore malformed native event
@@ -463,6 +467,18 @@ export function installMobileApi(): void {
       invokeNative('plugin:http-fetch', [pluginId, url, init ?? null]),
     pluginAiComplete: (pluginId, prompt, options) =>
       invokeNative('plugin:ai-complete', [pluginId, prompt, options ?? null]),
+    startPluginAiStream: (pluginId, requestId, prompt, options) =>
+      nativeAvailable
+        ? invokeNative('plugin:ai-stream-start', [pluginId, requestId, prompt, options ?? null])
+        : Promise.resolve({ ok: false, error: '当前环境不支持插件 AI 流式调用' }),
+    abortPluginAiStream: (requestId) =>
+      nativeAvailable ? invokeNative('plugin:ai-stream-abort', [requestId]) : Promise.resolve(),
+    onPluginAiStreamEvent: (callback) => {
+      pluginAiStreamListeners.add(callback)
+      return () => {
+        pluginAiStreamListeners.delete(callback)
+      }
+    },
     checkPluginUpdates: (pluginId) =>
       nativeAvailable
         ? invokeNative('plugin:check-updates', [pluginId ?? null])

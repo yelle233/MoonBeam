@@ -526,19 +526,124 @@ export const App: React.FC = () => {
     return list
   }, [])
 
+  const activeDocRef = useRef<DocumentRecord | null>(null)
+  const notesRef = useRef<NoteRecord[]>([])
+  const pdfPageRef = useRef<number>(1)
+  const pdfTotalPagesRef = useRef<number>(0)
+  activeDocRef.current = activeDoc
+  notesRef.current = notes
+  pdfPageRef.current = pdfPage
+  pdfTotalPagesRef.current = pdfTotalPages
+
+  const syncPluginHostBridge = useCallback(() => {
+    if (!pluginRuntimeRef.current) {
+      pluginRuntimeRef.current = new PluginRuntimeManager()
+    }
+    pluginRuntimeRef.current.setHostBridge({
+      getActiveDoc: () => activeDocRef.current,
+      getNotes: () => notesRef.current,
+      getReaderState: () => {
+        const cur = activeDocRef.current
+        return {
+          docId: cur?.id ?? null,
+          title: cur?.title ?? '',
+          format: cur?.format ?? null,
+          currentPage: cur?.format === 'pdf' ? pdfPageRef.current : cur?.lastPdfPage ?? 1,
+          totalPages: cur?.format === 'pdf' ? pdfTotalPagesRef.current : 0
+        }
+      },
+      openDocument: async (docId: string) => {
+        const target =
+          docsRef.current.find((d) => d.id === docId) ??
+          (await window.api.listDocuments()).find((d) => d.id === docId)
+        if (!target) return false
+        await openDoc(target)
+        return true
+      },
+      jumpToPage: (page: number) => {
+        if (activeDocRef.current?.format === 'pdf') {
+          setPdfPageJump({ page, nonce: Date.now() })
+        }
+      },
+      jumpToNote: (noteId: string) => {
+        const target = notesRef.current.find((n) => n.id === noteId)
+        if (!target?.anchor) return false
+        setFocusedNoteId(target.id)
+        setJumpTarget({ anchor: target.anchor, noteId: target.id, nonce: Date.now() })
+        return true
+      },
+      scrollToText: (query: string) => {
+        if (!activeDocRef.current) return false
+        setFindOpen(true)
+        setFindQuery(query)
+        setFindActiveIndex(0)
+        setFindNavNonce((n) => n + 1)
+        return true
+      },
+      onNotesMutated: async (docId: string) => {
+        if (activeDocRef.current?.id === docId) {
+          const fresh = await window.api.listNotes(docId)
+          setNotes(fresh)
+        }
+      }
+    })
+  }, [openDoc])
+
   const reloadPlugins = useCallback(
     async (_safeModeFlag?: boolean) => {
-      if (!pluginRuntimeRef.current) {
-        pluginRuntimeRef.current = new PluginRuntimeManager()
-      }
-      const snapshot = await pluginRuntimeRef.current.reload({
+      syncPluginHostBridge()
+      const snapshot = await pluginRuntimeRef.current!.reload({
         safeMode: false,
         showToast
       })
       setPluginSnapshot(snapshot)
     },
-    [showToast]
+    [showToast, syncPluginHostBridge]
   )
+
+  useEffect(() => {
+    syncPluginHostBridge()
+  }, [syncPluginHostBridge])
+
+  const prevPluginDocIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    const prevId = prevPluginDocIdRef.current
+    const nextId = activeDoc?.id ?? null
+    if (prevId === nextId) return
+    if (prevId) {
+      pluginRuntimeRef.current?.emitEvent('document:close', { docId: prevId })
+    }
+    if (activeDoc) {
+      pluginRuntimeRef.current?.emitEvent('document:open', { doc: activeDoc })
+    }
+    prevPluginDocIdRef.current = nextId
+  }, [activeDoc])
+
+  useEffect(() => {
+    if (!activeDoc || activeDoc.format !== 'pdf') return
+    pluginRuntimeRef.current?.emitEvent('page:change', {
+      docId: activeDoc.id,
+      page: pdfPage,
+      totalPages: pdfTotalPages
+    })
+  }, [activeDoc, pdfPage, pdfTotalPages])
+
+  useEffect(() => {
+    if (!activeDoc) return
+    if (!selection) {
+      pluginRuntimeRef.current?.emitEvent('selection:change', null)
+      return
+    }
+    pluginRuntimeRef.current?.emitEvent('selection:change', {
+      kind: selection.kind,
+      quote: selection.quote,
+      docId: activeDoc.id,
+      docTitle: activeDoc.title,
+      surroundingText: selection.surroundingExplain || selection.surroundingTranslate,
+      pageNumber: selection.anchor.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+      imageDataUrl: selection.imageDataUrl
+    })
+  }, [activeDoc, selection])
 
   useEffect(() => {
     void reloadPlugins(false)
@@ -837,6 +942,7 @@ export const App: React.FC = () => {
       })
       setNotes((prev) => [created, ...prev])
       setFocusedNoteId(created.id)
+      pluginRuntimeRef.current?.emitEvent('note:create', { note: created })
       showToast('已保存到笔记')
     },
     [activeDoc, effectiveSettings.defaultMarkStyle, showToast]
@@ -849,13 +955,16 @@ export const App: React.FC = () => {
     ) => {
       const updated = await window.api.updateNote({ id, ...patch })
       setNotes((prev) => prev.map((n) => (n.id === id ? updated : n)))
+      pluginRuntimeRef.current?.emitEvent('note:update', { note: updated })
     },
     []
   )
 
   const handleDeleteNote = useCallback(async (id: string) => {
+    const docId = activeDocRef.current?.id ?? null
     await window.api.deleteNote(id)
     setNotes((prev) => prev.filter((n) => n.id !== id))
+    pluginRuntimeRef.current?.emitEvent('note:delete', { noteId: id, docId })
   }, [])
 
   const handleExportNotes = useCallback(async () => {

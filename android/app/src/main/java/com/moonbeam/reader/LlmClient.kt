@@ -1701,7 +1701,14 @@ class LlmClient(
      * Synchronous one-shot completion for plugin ai:chat proxying.
      * Never exposes API keys; returns { ok, text } or { ok, error }.
      */
-    fun completeOnce(prompt: String, systemPrompt: String?, useFastModel: Boolean): JSONObject {
+    fun completeOnce(
+        prompt: String,
+        systemPrompt: String?,
+        useFastModel: Boolean,
+        imageDataUrl: String? = null,
+        temperature: Double? = null,
+        maxTokens: Int? = null
+    ): JSONObject {
         val cleaned = prompt.trim()
         if (cleaned.isEmpty()) {
             return JSONObject().apply { put("ok", false); put("error", "prompt 不能为空") }
@@ -1724,6 +1731,9 @@ class LlmClient(
             put("requestId", requestId)
             put("messages", messages)
             put("useFastModel", useFastModel)
+            if (!imageDataUrl.isNullOrBlank()) put("imageBase64", imageDataUrl)
+            if (temperature != null) put("temperature", temperature)
+            if (maxTokens != null && maxTokens > 0) put("maxTokens", maxTokens)
         }
         streamChat(req) { ev ->
             when (ev.optString("type")) {

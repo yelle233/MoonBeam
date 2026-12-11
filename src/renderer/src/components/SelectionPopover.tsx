@@ -469,7 +469,9 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         quote: selection.quote,
         docId,
         docTitle,
-        surroundingText: selection.surroundingExplain || selection.surroundingTranslate
+        surroundingText: selection.surroundingExplain || selection.surroundingTranslate,
+        pageNumber: selection.anchor.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+        imageDataUrl: selection.imageDataUrl
       })
       if (typeof result === 'string' && result.trim()) {
         setTurns([{ role: 'assistant', content: result }])
@@ -492,7 +494,9 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         quote: selection.quote,
         docId,
         docTitle,
-        surroundingText: selection.surroundingExplain || selection.surroundingTranslate
+        surroundingText: selection.surroundingExplain || selection.surroundingTranslate,
+        pageNumber: selection.anchor.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+        imageDataUrl: selection.imageDataUrl
       })
     } catch {
       return false

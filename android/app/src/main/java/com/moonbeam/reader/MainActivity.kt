@@ -58,7 +58,7 @@ class MainActivity : AppCompatActivity() {
     private val netExecutor = Executors.newCachedThreadPool()
     private val networkMethods = setOf(
         "plugin:read-cover", "plugin:marketplace-index", "plugin:install-marketplace", "plugin:install-github",
-        "plugin:check-updates", "plugin:update", "plugin:http-fetch", "plugin:ai-complete",
+        "plugin:check-updates", "plugin:update", "plugin:http-fetch", "plugin:ai-complete", "plugin:ai-stream-start",
         "settings:test-llm", "settings:fetch-llm-models", "app:check-updates", "app:download-update",
         "app:get-contributors"
     )
@@ -1190,6 +1190,19 @@ class MainActivity : AppCompatActivity() {
                         "plugin:save-config" -> { pluginStore.saveConfig(args.getString(0), args.getJSONObject(1)); null }
                         "plugin:http-fetch" -> pluginStore.proxyFetch(args.getString(0), args.getString(1), if (args.length() <= 2 || args.isNull(2)) null else args.optJSONObject(2))
                         "plugin:ai-complete" -> pluginStore.proxyAiComplete(args.getString(0), args.getString(1), if (args.length() <= 2 || args.isNull(2)) null else args.optJSONObject(2), llmClient)
+                        "plugin:ai-stream-start" -> pluginStore.proxyAiStreamStart(
+                            args.getString(0),
+                            args.getString(1),
+                            args.getString(2),
+                            if (args.length() <= 3 || args.isNull(3)) null else args.optJSONObject(3),
+                            llmClient
+                        ) { ev ->
+                            sendNativeEvent("plugin:ai-stream-event", ev.toString())
+                        }
+                        "plugin:ai-stream-abort" -> {
+                            pluginStore.proxyAiStreamAbort(args.getString(0), llmClient)
+                            null
+                        }
                         "plugin:check-updates" -> pluginStore.checkPluginUpdates(if (args.length() == 0 || args.isNull(0)) null else args.getString(0))
                         "plugin:update" -> pluginStore.updateInstalledPlugin(args.getString(0))
                         "shell:open-external" -> {

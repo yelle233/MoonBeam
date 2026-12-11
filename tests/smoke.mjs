@@ -5083,3 +5083,306 @@ test('#72 Android settings remove manual Save button and persist all edits immed
   assert.ok(mobileApp.includes('settingsSaveChainRef'), 'MobileApp must serialize settings saves')
   assert.ok(!mobileApp.includes("showToast('设置已保存')"), 'silent auto-save must not spam save toast')
 })
+
+test('Plugin SDK v2 permissions, loopback long timeout, base64 fetch, vision/stream AI proxy, and cross-platform runtime APIs', async () => {
+  const { ALL_PLUGIN_PERMISSIONS, validatePluginManifest } = await importTypeScript('../src/shared/plugins.ts')
+  for (const perm of ['ai:vision', 'library:read', 'notes:write', 'reader:control']) {
+    assert.ok(ALL_PLUGIN_PERMISSIONS.has(perm), `ALL_PLUGIN_PERMISSIONS must include ${perm}`)
+  }
+  const v2ManifestCheck = validatePluginManifest({
+    id: 'sdk-v2-demo',
+    name: 'SDK v2 Demo',
+    version: '2.0.0',
+    description: 'v2 test plugin',
+    author: 'tester',
+    permissions: ['network:fetch', 'ai:chat', 'ai:vision', 'library:read', 'notes:write', 'reader:control']
+  })
+  assert.equal(v2ManifestCheck.ok, true)
+
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub-sdk-v2',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron-sdk-v2' : null },
+      load(id) {
+        return id === '\0test-electron-sdk-v2'
+          ? 'export const app = { getAppPath: () => process.cwd() }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sdk-v2-'))
+  try {
+    const { PluginManager, resolvePluginProxyTimeoutMs, isLoopbackHostname } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    assert.equal(isLoopbackHostname('127.0.0.1'), true)
+    assert.equal(isLoopbackHostname('localhost'), true)
+    assert.equal(isLoopbackHostname('[::1]'), true)
+    assert.equal(isLoopbackHostname('api.example.com'), false)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('http://127.0.0.1:8765/anki'), 90_000), 90_000)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('http://localhost:8000/ocr'), 999_000), 120_000)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('https://api.example.com/v1'), 90_000), 30_000)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('https://api.example.com/v1')), 15_000)
+
+    // Install two local plugins on disk: one with ai:chat only, one with full v2 permissions
+    const installStub = (id, perms) => {
+      const dir = path.join(tmpDir, id)
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({
+        id,
+        name: id,
+        version: '1.0.0',
+        description: 'test',
+        author: 'tester',
+        permissions: perms
+      }))
+      fs.writeFileSync(path.join(dir, 'main.js'), 'module.exports = { onload() {} }')
+    }
+    installStub('chat-only', ['network:fetch', 'ai:chat'])
+    installStub('full-v2', ['network:fetch', 'ai:chat', 'ai:vision', 'library:read', 'notes:write', 'reader:control'])
+
+    const llmCalls = []
+    const abortedIds = []
+    const fakeLlm = {
+      async streamChat(req, onEvent) {
+        llmCalls.push(req)
+        onEvent({ requestId: req.requestId, type: 'delta', delta: 'Hello ' })
+        onEvent({ requestId: req.requestId, type: 'delta', delta: 'SDKv2' })
+        onEvent({ requestId: req.requestId, type: 'done', fullText: 'Hello SDKv2' })
+      },
+      abort(requestId) {
+        abortedIds.push(requestId)
+      }
+    }
+    const fakeSettings = { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) }
+    const pm = new PluginManager(tmpDir, fakeSettings, fakeLlm)
+
+    // Base64 binary fetch + headers
+    const binPayload = Uint8Array.from([0x89, 0x50, 0x4e, 0x47])
+    const fetchRes = await pm.proxyFetch(
+      'full-v2',
+      'http://127.0.0.1:8000/img.png',
+      { responseType: 'base64', timeoutMs: 60_000 },
+      async () => new Response(binPayload, { status: 200, headers: { 'Content-Type': 'image/png', 'X-Worker': 'py' } })
+    )
+    assert.equal(fetchRes.ok, true)
+    assert.equal(fetchRes.bodyBase64, Buffer.from(binPayload).toString('base64'))
+    assert.equal(fetchRes.contentType, 'image/png')
+    assert.equal(fetchRes.headers['x-worker'], 'py')
+
+    // Vision permission guard: chat-only plugin cannot pass imageDataUrl
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgo='
+    const deniedVision = await pm.proxyAiComplete('chat-only', 'describe', { imageDataUrl: tinyPng })
+    assert.equal(deniedVision.ok, false)
+    assert.match(deniedVision.error, /ai:vision/)
+
+    // full-v2 plugin passes imageDataUrl -> routed with imageBase64 and useFastModel=false
+    const okVision = await pm.proxyAiComplete('full-v2', 'describe', { imageDataUrl: tinyPng, temperature: 0.2, maxTokens: 512 })
+    assert.equal(okVision.ok, true)
+    assert.equal(okVision.text, 'Hello SDKv2')
+    assert.equal(llmCalls.at(-1).imageBase64, tinyPng)
+    assert.equal(llmCalls.at(-1).useFastModel, false)
+    assert.equal(llmCalls.at(-1).temperature, 0.2)
+    assert.equal(llmCalls.at(-1).maxTokens, 512)
+
+    // Streaming AI proxy emits delta & done
+    const streamEvs = []
+    const started = pm.proxyAiStreamStart('full-v2', 'req-v2-1', 'stream me', { useFastModel: true }, (ev) => streamEvs.push(ev))
+    assert.equal(started.ok, true)
+    await new Promise((r) => setTimeout(r, 15))
+    assert.deepEqual(streamEvs.map((e) => e.type), ['delta', 'delta', 'done'])
+    assert.equal(streamEvs[2].fullText, 'Hello SDKv2')
+
+    // Runtime Manager end-to-end test: library, notes CRUD, reader control, events + unload cleanup, ai.stream
+    const { PluginRuntimeManager, PLUGIN_SDK_VERSION } = await server.ssrLoadModule('/src/renderer/src/engine/pluginRuntime.ts')
+    assert.equal(PLUGIN_SDK_VERSION, '2.0')
+
+    const prevWindow = globalThis.window
+    const runtimeEvents = []
+    const streamListeners = new Set()
+    const createdNotes = []
+    let jumpedPage = 0
+    let jumpedNote = ''
+    let scrolledQuery = ''
+    let openedDocId = ''
+    let notesMutatedDocId = ''
+
+    const sampleDoc = { id: 'doc-1', title: 'Attention Paper', format: 'pdf', totalPages: 12, lastPdfPage: 3 }
+    const sampleNote = { id: 'note-1', docId: 'doc-1', contentMd: 'init', quoteText: 'q', highlightColor: 'amber', markStyle: 'highlight', anchor: { type: 'pdf', pageNumber: 3 } }
+
+    globalThis.window = {
+      api: {
+        platform: 'linux',
+        listPlugins: async () => [
+          {
+            manifest: {
+              id: 'v2-runtime-test',
+              name: 'V2 Runtime Test',
+              version: '1.0.0',
+              description: 'test',
+              author: 'tester',
+              permissions: ['ai:chat', 'ai:vision', 'library:read', 'notes:write', 'reader:control', 'ui:commands']
+            },
+            enabled: true
+          },
+          {
+            manifest: {
+              id: 'readonly-plugin',
+              name: 'Readonly Plugin',
+              version: '1.0.0',
+              description: 'test',
+              author: 'tester',
+              permissions: ['library:read', 'ui:commands']
+            },
+            enabled: true
+          }
+        ],
+        readPluginBundle: async (id) => {
+          if (id === 'v2-runtime-test') {
+            return {
+              mainCode: `
+                module.exports = {
+                  onload(ctx) {
+                    globalThis.__SDK_V2_META__ = { sdkVersion: ctx.sdkVersion, platform: ctx.platform };
+                    ctx.events.on('document:open', (p) => globalThis.__SDK_V2_EVENTS__.push('open:' + p.doc.id));
+                    ctx.events.on('note:create', (p) => globalThis.__SDK_V2_EVENTS__.push('note:' + p.note.id));
+                    ctx.registerCommand({
+                      id: 'exercise',
+                      title: 'Exercise v2',
+                      async run() {
+                        const docs = await ctx.library.listDocuments();
+                        const text = await ctx.library.getDocumentText('doc-1');
+                        const hits = await ctx.library.searchChunks('doc-1', 'attention', 5);
+                        const created = await ctx.notes.create({ contentMd: 'from plugin', quoteText: 'q' });
+                        const updated = await ctx.notes.update(created.id, { contentMd: 'updated' });
+                        await ctx.notes.delete(updated.id);
+                        const st = ctx.reader.getState();
+                        await ctx.reader.openDocument('doc-1');
+                        ctx.reader.jumpToPage(7);
+                        ctx.reader.jumpToNote('note-1');
+                        ctx.reader.scrollToText('softmax');
+                        const chunks = [];
+                        const handle = ctx.ai.stream('hi', { useFastModel: true }, { onDelta: (d) => chunks.push(d) });
+                        const finalRes = await handle.promise;
+                        globalThis.__SDK_V2_RUN__ = { docsCount: docs.length, text, hitsCount: hits.length, statePage: st.currentPage, chunks, finalText: finalRes.text };
+                      }
+                    });
+                  }
+                };
+              `
+            }
+          }
+          return {
+            mainCode: `
+              module.exports = {
+                onload(ctx) {
+                  ctx.registerCommand({
+                    id: 'denied',
+                    title: 'Should Deny Write',
+                    async run() {
+                      await ctx.notes.create({ contentMd: 'forbidden' });
+                    }
+                  });
+                }
+              };
+            `
+          }
+        },
+        listDocuments: async () => [sampleDoc],
+        getDocChunks: async () => [{ id: 'c1', docId: 'doc-1', chunkIndex: 0, pageNumber: 1, headingPath: null, content: 'Attention is all you need' }],
+        searchDocChunks: async () => [{ id: 'c1', docId: 'doc-1', chunkIndex: 0, pageNumber: 1, headingPath: null, content: 'Attention is all you need' }],
+        listNotes: async () => [sampleNote],
+        createNote: async (input) => {
+          const rec = { id: 'note-new', ...input }
+          createdNotes.push(rec)
+          return rec
+        },
+        updateNote: async (input) => ({ ...sampleNote, id: input.id, contentMd: input.contentMd }),
+        deleteNote: async () => undefined,
+        startPluginAiStream: async (_pid, requestId) => {
+          setTimeout(() => {
+            for (const fn of streamListeners) fn({ requestId, type: 'delta', delta: 'Tok1' })
+            for (const fn of streamListeners) fn({ requestId, type: 'done', fullText: 'Tok1' })
+          }, 5)
+          return { ok: true }
+        },
+        abortPluginAiStream: async () => undefined,
+        onPluginAiStreamEvent: (cb) => {
+          streamListeners.add(cb)
+          return () => streamListeners.delete(cb)
+        }
+      }
+    }
+    globalThis.__SDK_V2_EVENTS__ = runtimeEvents
+
+    try {
+      const runtime = new PluginRuntimeManager()
+      runtime.setHostBridge({
+        getActiveDoc: () => sampleDoc,
+        getNotes: () => [sampleNote],
+        getReaderState: () => ({ docId: 'doc-1', title: 'Attention Paper', format: 'pdf', currentPage: 5, totalPages: 12 }),
+        openDocument: async (id) => { openedDocId = id; return true },
+        jumpToPage: (p) => { jumpedPage = p },
+        jumpToNote: (id) => { jumpedNote = id; return true },
+        scrollToText: (q) => { scrolledQuery = q; return true },
+        onNotesMutated: (id) => { notesMutatedDocId = id }
+      })
+      const snap = await runtime.reload({ safeMode: false, showToast: () => undefined })
+      assert.deepEqual(snap.errors, {})
+      assert.deepEqual(globalThis.__SDK_V2_META__, { sdkVersion: '2.0', platform: 'linux' })
+
+      runtime.emitEvent('document:open', { doc: sampleDoc })
+      assert.deepEqual(runtimeEvents, ['open:doc-1'])
+
+      const exerciseCmd = snap.commands.find((c) => c.id === 'v2-runtime-test:exercise')
+      assert.ok(exerciseCmd)
+      await exerciseCmd.run({ getActiveDoc: () => sampleDoc, getNotes: () => [sampleNote], showToast: () => undefined })
+      assert.deepEqual(globalThis.__SDK_V2_RUN__, {
+        docsCount: 1,
+        text: 'Attention is all you need',
+        hitsCount: 1,
+        statePage: 5,
+        chunks: ['Tok1'],
+        finalText: 'Tok1'
+      })
+      assert.equal(openedDocId, 'doc-1')
+      assert.equal(jumpedPage, 7)
+      assert.equal(jumpedNote, 'note-1')
+      assert.equal(scrolledQuery, 'softmax')
+      assert.equal(notesMutatedDocId, 'doc-1')
+      assert.ok(runtimeEvents.includes('note:note-new'))
+
+      // Permission isolation: readonly-plugin cannot call notes.create
+      const deniedCmd = snap.commands.find((c) => c.id === 'readonly-plugin:denied')
+      await assert.rejects(() => deniedCmd.run({ getActiveDoc: () => sampleDoc, getNotes: () => [], showToast: () => undefined }), /notes:write/)
+
+      // unloadAll automatically removes all plugin event listeners
+      runtime.unloadAll()
+      const countBefore = runtimeEvents.length
+      runtime.emitEvent('document:open', { doc: sampleDoc })
+      assert.equal(runtimeEvents.length, countBefore, 'unloaded plugin must no longer receive host events')
+    } finally {
+      globalThis.window = prevWindow
+      delete globalThis.__SDK_V2_EVENTS__
+      delete globalThis.__SDK_V2_META__
+      delete globalThis.__SDK_V2_RUN__
+    }
+
+    // Verify Android native parity wiring
+    const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+    const pluginStoreKt = read('android/app/src/main/java/com/moonbeam/reader/PluginStore.kt')
+    assert.ok(pluginStoreKt.includes('"ai:vision"') && pluginStoreKt.includes('"library:read"') && pluginStoreKt.includes('"notes:write"') && pluginStoreKt.includes('"reader:control"'))
+    assert.ok(pluginStoreKt.includes('MAX_LOCAL_PROXY_TIMEOUT_MS = 120_000') && pluginStoreKt.includes('fun proxyAiStreamStart('))
+    const mainActKt = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+    assert.ok(mainActKt.includes('"plugin:ai-stream-start"') && mainActKt.includes('"plugin:ai-stream-abort"') && mainActKt.includes('"plugin:ai-stream-event"'))
+    const bridgeTs = read('src/mobile/nativeBridge.ts')
+    assert.ok(bridgeTs.includes("'plugin:ai-stream-event'") && bridgeTs.includes('startPluginAiStream'))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    await server.close()
+  }
+})

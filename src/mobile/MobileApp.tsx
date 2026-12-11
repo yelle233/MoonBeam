@@ -686,6 +686,7 @@ export const MobileApp: React.FC = () => {
         contentMd: params.contentMd
       })
       setNotes((prev) => [created, ...prev])
+      pluginRuntimeRef.current?.emitEvent('note:create', { note: created })
       showToast('已保存到笔记')
     },
     [activeDoc, showToast]
@@ -698,14 +699,85 @@ export const MobileApp: React.FC = () => {
     ) => {
       const updated = await window.api.updateNote({ id, ...patch })
       setNotes((prev) => prev.map((n) => (n.id === id ? updated : n)))
+      pluginRuntimeRef.current?.emitEvent('note:update', { note: updated })
     },
     []
   )
 
   const handleDeleteNote = useCallback(async (id: string) => {
+    const docId = activeDoc?.id ?? null
     await window.api.deleteNote(id)
     setNotes((prev) => prev.filter((n) => n.id !== id))
-  }, [])
+    pluginRuntimeRef.current?.emitEvent('note:delete', { noteId: id, docId })
+  }, [activeDoc])
+
+  const mobileDocsRef = useRef(docs)
+  const mobileActiveDocRef = useRef(activeDoc)
+  const mobileNotesRef = useRef(notes)
+  const mobileReaderControlRef = useRef<{
+    getCurrentPage: () => number
+    getTotalPages: () => number
+    jumpToPage: (page: number) => void
+    jumpToNote: (noteId: string) => boolean
+    scrollToText: (query: string) => boolean
+  } | null>(null)
+  mobileDocsRef.current = docs
+  mobileActiveDocRef.current = activeDoc
+  mobileNotesRef.current = notes
+
+  useEffect(() => {
+    pluginRuntimeRef.current?.setHostBridge({
+      getActiveDoc: () => mobileActiveDocRef.current,
+      getNotes: () => mobileNotesRef.current,
+      getReaderState: () => {
+        const cur = mobileActiveDocRef.current
+        return {
+          docId: cur?.id ?? null,
+          title: cur?.title ?? '',
+          format: cur?.format ?? null,
+          currentPage:
+            cur?.format === 'pdf'
+              ? (mobileReaderControlRef.current?.getCurrentPage() ?? cur?.lastPdfPage ?? 1)
+              : (cur?.lastPdfPage ?? 1),
+          totalPages:
+            cur?.format === 'pdf' ? (mobileReaderControlRef.current?.getTotalPages() ?? 0) : 0
+        }
+      },
+      openDocument: async (docId: string) => {
+        const target =
+          mobileDocsRef.current.find((d) => d.id === docId) ??
+          (await window.api.listDocuments()).find((d) => d.id === docId)
+        if (!target) return false
+        await openDoc(target)
+        return true
+      },
+      jumpToPage: (page: number) => {
+        mobileReaderControlRef.current?.jumpToPage(page)
+      },
+      jumpToNote: (noteId: string) => mobileReaderControlRef.current?.jumpToNote(noteId) ?? false,
+      scrollToText: (query: string) => mobileReaderControlRef.current?.scrollToText(query) ?? false,
+      onNotesMutated: async (docId: string) => {
+        if (mobileActiveDocRef.current?.id === docId) {
+          const fresh = await window.api.listNotes(docId)
+          setNotes(fresh)
+        }
+      }
+    })
+  }, [openDoc])
+
+  const prevMobilePluginDocIdRef = useRef<string | null>(null)
+  useEffect(() => {
+    const prevId = prevMobilePluginDocIdRef.current
+    const nextId = activeDoc?.id ?? null
+    if (prevId === nextId) return
+    if (prevId) {
+      pluginRuntimeRef.current?.emitEvent('document:close', { docId: prevId })
+    }
+    if (activeDoc) {
+      pluginRuntimeRef.current?.emitEvent('document:open', { doc: activeDoc })
+    }
+    prevMobilePluginDocIdRef.current = nextId
+  }, [activeDoc])
 
   return (
     <div className="m-app">
@@ -732,6 +804,19 @@ export const MobileApp: React.FC = () => {
           pluginNoteExporters={pluginSnapshot.noteExporters}
           pluginActions={pluginSnapshot.popoverActions}
           markdownHooks={pluginSnapshot.markdownHooks}
+          pluginReaderControlRef={mobileReaderControlRef}
+          onPluginPageChange={(page, totalPages) => {
+            if (activeDoc) {
+              pluginRuntimeRef.current?.emitEvent('page:change', {
+                docId: activeDoc.id,
+                page,
+                totalPages
+              })
+            }
+          }}
+          onPluginSelectionChange={(sel) => {
+            pluginRuntimeRef.current?.emitEvent('selection:change', sel)
+          }}
           onBack={handleCloseReader}
           onSwitchDoc={(nextDoc) => void openDoc(nextDoc)}
           onToggleFavorite={() => void handleToggleFavorite(activeDoc.id, !activeDoc.isFavorite)}

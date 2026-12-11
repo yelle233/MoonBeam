@@ -107,6 +107,23 @@ interface MobileReaderProps {
   pluginNoteExporters?: RegisteredNoteExporter[]
   pluginActions?: RegisteredPopoverAction[]
   markdownHooks?: MarkdownRenderHooks
+  pluginReaderControlRef?: React.MutableRefObject<{
+    getCurrentPage: () => number
+    getTotalPages: () => number
+    jumpToPage: (page: number) => void
+    jumpToNote: (noteId: string) => boolean
+    scrollToText: (query: string) => boolean
+  } | null>
+  onPluginPageChange?: (page: number, totalPages: number) => void
+  onPluginSelectionChange?: (selection: {
+    kind: 'text' | 'capture'
+    quote: string
+    docId: string
+    docTitle: string
+    surroundingText: string
+    pageNumber?: number
+    imageDataUrl?: string
+  } | null) => void
   onBack: () => void
   onSwitchDoc: (doc: DocumentRecord) => void
   onToggleFavorite: () => void
@@ -195,6 +212,9 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   pluginNoteExporters,
   pluginActions,
   markdownHooks,
+  pluginReaderControlRef,
+  onPluginPageChange,
+  onPluginSelectionChange,
   onBack,
   onSwitchDoc,
   onToggleFavorite,
@@ -314,6 +334,62 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   const chatStickRef = useRef(true)
   const docIdRef = useRef(doc.id)
   docIdRef.current = doc.id
+  const pdfPageRef = useRef(pdfPage)
+  pdfPageRef.current = pdfPage
+  const pdfTotalPagesRef = useRef(pdfTotalPages)
+  pdfTotalPagesRef.current = pdfTotalPages
+  const notesListRef = useRef(notes)
+  notesListRef.current = notes
+
+  useEffect(() => {
+    if (!pluginReaderControlRef) return
+    pluginReaderControlRef.current = {
+      getCurrentPage: () => pdfPageRef.current,
+      getTotalPages: () => pdfTotalPagesRef.current,
+      jumpToPage: (page: number) => {
+        if (doc.format === 'pdf') {
+          setPdfPageJump({ page, nonce: Date.now() })
+        }
+      },
+      jumpToNote: (noteId: string) => {
+        const target = notesListRef.current.find((n) => n.id === noteId)
+        if (!target?.anchor) return false
+        setJumpTarget({ anchor: target.anchor, noteId: target.id, nonce: Date.now() })
+        return true
+      },
+      scrollToText: (query: string) => {
+        setFindOpen(true)
+        setFindQuery(query)
+        setFindActiveIndex(0)
+        setFindJumpNonce((n) => n + 1)
+        return true
+      }
+    }
+    return () => {
+      pluginReaderControlRef.current = null
+    }
+  }, [doc.format, pluginReaderControlRef])
+
+  useEffect(() => {
+    if (doc.format !== 'pdf') return
+    onPluginPageChange?.(pdfPage, pdfTotalPages)
+  }, [doc.format, onPluginPageChange, pdfPage, pdfTotalPages])
+
+  useEffect(() => {
+    if (!selection) {
+      onPluginSelectionChange?.(null)
+      return
+    }
+    onPluginSelectionChange?.({
+      kind: selection.kind ?? 'text',
+      quote: selection.quote,
+      docId: doc.id,
+      docTitle: doc.title,
+      surroundingText: selection.surroundingExplain || selection.surroundingTranslate || '',
+      pageNumber: selection.anchor?.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+      imageDataUrl: selection.imageDataUrl
+    })
+  }, [doc.id, doc.title, onPluginSelectionChange, selection])
 
   // Hardware/Gesture back stack inside Reader
   const readerBackActionRef = useRef<() => boolean>(() => false)

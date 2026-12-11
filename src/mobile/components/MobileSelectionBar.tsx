@@ -101,7 +101,9 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     quote: selection.quote,
     docId,
     docTitle,
-    surroundingText: selection.surroundingExplain || selection.surroundingTranslate || ''
+    surroundingText: selection.surroundingExplain || selection.surroundingTranslate || '',
+    pageNumber: selection.anchor?.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+    imageDataUrl: selection.imageDataUrl
   }
   const visiblePluginActions = (pluginActions ?? []).filter((action) => {
     try {
