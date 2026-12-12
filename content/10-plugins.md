@@ -1,247 +1,382 @@
-# 插件开发
+# 插件开发（SDK v2）
 
-插件由 `manifest.json`、`main.js` 与可选的样式和封面组成，打包为 `.zip` 即可分发。
+MoonBeam（月光）自 `v1.0.8` 起内置 **Plugin SDK v2**，一套代码同时运行于 Windows、macOS、Linux 桌面端与 Android 客户端，并 **100% 向下兼容 SDK v1 插件**。插件打包为 `.zip` 即可离线安装，或托管到 GitHub 提交至 [MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins) 社区市场分发。
+
+![插件市场界面](../assets/screenshots/08-plugins.png)
 
 :::cards
-- **最小权限** | 只能调用已声明的能力
-- **密钥隔离** | 无法读取 API Key，AI 请求由宿主代理
-- **免跨域请求** | 网络请求经宿主转发
-- **HTML 净化** | 插件输出的 HTML 自动过滤脚本
+- **最小权限隔离** | 未在 `manifest.json` 声明的权限调用会立即拒绝，不拖垮宿主
+- **密钥零暴露** | 插件无法读取用户 API Key，文本与视觉 AI 一律由宿主安全代理
+- **免跨域网络代理** | `ctx.http.fetch` 支持本机回环 120s 长超时与 4 MiB 二进制读取
+- **自动卸载清理** | 停用、卸载或重载插件时自动取消 AI 流、移除事件监听并清理注入样式
 :::
 
-## 目录结构
+> [!tip] 相关章节
+> 本文聚焦开发实战；全量参数签名、返回值与事件负载请查阅 [SDK v2 接口参考](./plugin-sdk)，完整源码示例见官方仓库 [reading-companion-plugin](https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin)。
+
+---
+
+## 一、目录结构与 Manifest
+
+新建插件目录（例如 `my-reading-plugin/`），至少包含 `manifest.json` 与 `main.js`：
 
 ```text
-my-plugin/
-├── manifest.json   # 元数据与权限
-├── main.js         # 入口脚本
-├── styles.css      # 可选样式
-└── cover.webp      # 可选封面
+my-reading-plugin/
+├── manifest.json   # 必填：插件元数据、平台与权限声明
+├── main.js         # 必填：CommonJS 入口，导出 onload(ctx) / onunload()
+├── styles.css      # 可选：自定义样式（需声明 ui:styles 权限）
+└── cover.webp      # 可选：16:9 封面图（≤ 512 KiB，PNG / JPEG / WebP）
 ```
 
-## manifest.json
+一份标准 SDK v2 `manifest.json` 示例：
 
 ```json
 {
   "id": "my-vocab-helper",
-  "name": "生词速查",
-  "version": "1.0.0",
-  "description": "划词生成释义与例句卡片",
+  "name": "智能精读助手",
+  "version": "2.0.0",
+  "description": "划词速查、框选公式识图并自动回写锚定笔记。",
   "author": "your-github-id",
-  "minAppVersion": "1.0.4",
+  "minAppVersion": "1.0.8",
   "categories": ["functionality", "productivity"],
-  "platforms": ["windows", "macos", "linux"],
+  "platforms": ["windows", "macos", "linux", "android"],
   "cover": "cover.webp",
   "main": "main.js",
   "styles": "styles.css",
-  "permissions": ["ui:popover", "ui:styles", "ai:chat"]
+  "permissions": [
+    "ui:popover",
+    "ui:panel",
+    "ui:styles",
+    "ai:chat",
+    "ai:vision",
+    "library:read",
+    "notes:write",
+    "reader:control"
+  ]
 }
 ```
 
-| 字段 | 必填 | 说明 |
-| :--- | :---: | :--- |
-| `id` | 是 | 唯一标识，2–63 位小写字母、数字、`.` `_` `-` |
-| `name` | 是 | 显示名称 |
-| `version` | 是 | 语义化版本 |
-| `description` | 是 | 简短描述 |
-| `author` | 是 | 作者或 GitHub 用户名 |
-| `permissions` | 是 | 权限数组 |
-| `minAppVersion` | 否 | 最低兼容版本 |
-| `categories` | 否 | 用途分类数组 |
-| `platforms` | 否 | 已适配的平台数组 |
-| `cover` | 否 | 插件包内封面图片相对路径 |
-| `isDesktopOnly` | 否 | 旧版桌面兼容性标记。新插件使用 `platforms` |
-| `main` | 否 | 入口路径，默认 `main.js` |
-| `styles` | 否 | 样式文件路径 |
-| `homepage` | 否 | 主页或仓库地址 |
+### 分类、平台与封面规范
 
-## 市场分类与封面
-
-插件市场可以组合筛选用途和平台。在 `manifest.json` 中使用 `categories` 和 `platforms` 声明，两个字段均可多选。
-
-| 用途 | 标识 | 示例 |
-| :--- | :--- | :--- |
-| 功能拓展 | `functionality` | 增加阅读、标注或导出功能 |
-| 外观样式 | `appearance` | 修改主题、配色或排版 |
-| 休闲娱乐 | `entertainment` | 小游戏、阅读间隙放松 |
-| 效率提升 | `productivity` | 提供快捷操作、批处理或自动化 |
-
-| 平台 | 标识 |
+| 配置项 | 可选值与约束 |
 | :--- | :--- |
-| Windows | `windows` |
-| macOS | `macos` |
-| Linux | `linux` |
-| Android | `android` |
+| `categories` | 多选：`functionality`（功能拓展）、`appearance`（外观样式）、`entertainment`（休闲娱乐）、`productivity`（效率提升） |
+| `platforms` | 多选：`windows`、`macos`、`linux`、`android`；请只填写实际验证通过的平台 |
+| `cover` | 包内相对路径（PNG / JPEG / WebP，最大 `512 KiB`，推荐 16:9 居中构图）；社区索引另可用公开 HTTPS `coverUrl` |
 
-按插件的实际兼容范围填写平台，支持桌面端与 Android 客户端。旧索引中可识别的标签仍会参与筛选，平台信息缺失时显示「未标注平台」。
+### 12 项权限速览
 
-在 `cover` 中填写插件包内的相对路径，例如 `cover.webp`，同时把图片放入 ZIP 包。支持 PNG、JPEG、WebP，单张最大 512 KiB。推荐使用 16:9 图片，将主要内容放在中间。市场会从清单读取封面，也支持索引中的 `coverUrl`，可填写来自 GitHub Raw 或 jsDelivr 的公开 HTTPS 图片地址。没有有效图片时，客户端会使用对应分类的默认图标。
-
-## 权限
-
-| 权限 | 能力 |
-| :--- | :--- |
-| `ui:popover` | 划词与框选浮窗按钮 |
-| `ui:panel` | 右侧栏或设置面板 |
-| `ui:styles` | 注入 `styles.css` |
-| `ui:commands` | 注册命令 |
-| `markdown:transform` | Markdown 预处理、代码块渲染、HTML 后处理 |
-| `notes:export` | 自定义笔记导出格式 |
-| `network:fetch` | 宿主代理网络请求 |
-| `ai:chat` | 宿主代理模型补全 |
-
-## API
-
-`main.js` 导出 `onload(ctx)` 与可选的 `onunload()`。
-
-### 扩展点
-
-| 方法 | 权限 | 参数 |
+| 权限分组 | 权限标识 | 解锁能力 |
 | :--- | :--- | :--- |
-| `ctx.registerPopoverAction(def)` | `ui:popover` | `id` `label` `badge` `when` `onTrigger` |
-| `ctx.registerPanel(def)` | `ui:panel` | `id` `title` `placement` `render` |
-| `ctx.registerMarkdownPreprocessor(fn)` | `markdown:transform` | `(markdown) => string` |
-| `ctx.registerCodeBlockRenderer(def)` | `markdown:transform` | `lang` `render` |
-| `ctx.registerHtmlPostprocessor(fn)` | `markdown:transform` | `(html) => string` |
-| `ctx.registerNoteExporter(def)` | `notes:export` | `id` `label` `extension` `format` |
-| `ctx.registerCommand(def)` | `ui:commands` | `id` `title` `run` |
+| 界面与语法 | `ui:popover` `ui:panel` `ui:styles` `ui:commands` | 划词/框选按钮、侧栏与设置面板、样式注入、命令动作 |
+| 文档与导出 | `markdown:transform` `notes:export` | Markdown 预处理、自定义代码块、HTML 后处理、笔记导出器 |
+| 网络与 AI | `network:fetch` `ai:chat` `ai:vision` | 宿主转发 HTTP/HTTPS、文本补全与流式生成、附带截图走视觉模型 |
+| 书库与阅读器 | `library:read` `notes:write` `reader:control` | 读取文档与检索片段、增删改阅读笔记、控制翻页跳转与事件订阅 |
 
-`onTrigger(input)` 接收 `{ kind, quote, docId, docTitle, surroundingText }`，返回字符串或 `{ title, markdown }`。`render(container, host)` 中的 `host` 提供 `getActiveDoc()`、`getNotes()`、`showToast(msg)`。
+> [!note] 权限校验边界
+> 宿主会在加载和实际调用两个阶段检查 `permissions` 数组。上线前建议只保留真正用到的权限，降低用户安装时的顾虑。
 
-### 宿主能力
+---
 
-| 方法 | 权限 | 返回 |
-| :--- | :--- | :--- |
-| `ctx.storage.get()` / `ctx.storage.set(data)` | — | 插件私有配置 |
-| `ctx.http.fetch(url, init)` | `network:fetch` | `{ ok, status, body, error }` |
-| `ctx.ai.complete(prompt, options)` | `ai:chat` | `{ ok, text, error }` |
-| `ctx.ui.showToast(msg)` | — | 轻提示 |
-| `ctx.utils.escapeHtml(text)` | — | 转义后的字符串 |
+## 二、入口生命周期
 
-`ctx.ai.complete` 的 `options` 支持 `systemPrompt` 与 `useFastModel`。
+`main.js` 使用 CommonJS 导出 `{ onload(ctx), onunload() }`（也兼容直接导出 `function activate(ctx)`）：
 
-### 主题变量
+```js
+module.exports = {
+  async onload(ctx) {
+    ctx.ui.showToast(`插件已加载（SDK ${ctx.sdkVersion} · ${ctx.platform}）`)
+  },
+  onunload() {
+    // 自定义定时器、DOM 等资源清理；事件与流式 AI 由宿主自动回收
+  }
+}
+```
 
-- **背景**：`--bg-app` `--bg-paper` `--bg-elevated` `--bg-muted` `--bg-hover`
-- **文字**：`--text-primary` `--text-secondary` `--text-muted`
-- **强调与边框**：`--accent` `--accent-soft` `--accent-ring` `--accent-text` `--border-subtle` `--border-strong` `--danger`
+- **`ctx.sdkVersion`**：当前固定为 `'2.0'`。
+- **`ctx.platform`**：运行平台标识 `'windows'` / `'macos'` / `'linux'` / `'android'`。
 
-## 示例
+---
+
+## 三、SDK v2 五大实战示例
+
+### 示例 1：划词速查 + 独立设置面板（`ui:popover` + `ui:panel` + `ctx.storage`）
+
+给划词气泡注册「速查」按钮，同时在「设置 → 插件」卡片右侧提供独立配置弹窗：
+
+```js
+module.exports = {
+  async onload(ctx) {
+    let config = (await ctx.storage.get()) || { useFastModel: true, targetLang: '简体中文' }
+
+    ctx.registerPanel({
+      id: 'settings',
+      title: '速查参数',
+      placement: 'settings',
+      render(container, host) {
+        const select = document.createElement('select')
+        select.className = 'form-input'
+        for (const lang of ['简体中文', 'English', '日本語']) {
+          const opt = document.createElement('option')
+          opt.value = lang
+          opt.textContent = lang
+          select.appendChild(opt)
+        }
+        select.value = config.targetLang || '简体中文'
+
+        const chk = document.createElement('input')
+        chk.type = 'checkbox'
+        chk.checked = config.useFastModel !== false
+
+        const label = document.createElement('label')
+        label.append(chk, ' 优先使用快速模型')
+
+        const saveBtn = document.createElement('button')
+        saveBtn.type = 'button'
+        saveBtn.className = 'btn-primary btn-sm'
+        saveBtn.textContent = '保存设置'
+
+        const onSave = async () => {
+          const next = { targetLang: select.value, useFastModel: chk.checked }
+          await ctx.storage.set(next)
+          config = next
+          host.showToast('插件配置已保存')
+        }
+        saveBtn.addEventListener('click', onSave)
+        container.append(select, label, saveBtn)
+        return () => saveBtn.removeEventListener('click', onSave)
+      }
+    })
+
+    ctx.registerPopoverAction({
+      id: 'vocab-lookup',
+      label: '速查',
+      badge: '词',
+      when: (input) => input.kind === 'text' && input.quote.length <= 120,
+      async onTrigger(input) {
+        const res = await ctx.ai.complete(
+          `请用${config.targetLang || '简体中文'}给出「${input.quote}」的精炼释义与 1 个双语例句。\n语境：${input.surroundingText}`,
+          { useFastModel: config.useFastModel !== false }
+        )
+        return res.ok
+          ? { title: '词汇卡片', markdown: res.text || '' }
+          : { title: '调用失败', markdown: res.error || '请检查模型配置' }
+      }
+    })
+  }
+}
+```
+
+### 示例 2：流式 AI 问答面板与中断控制（`ctx.ai.stream`）
+
+在右侧栏 / 手机端目录插件标签注册面板，实时流式输出全文要点，支持随时点击「停止生成」：
+
+```js
+module.exports = {
+  onload(ctx) {
+    let activeStream = null
+
+    ctx.registerPanel({
+      id: 'stream-brief',
+      title: '流式精读摘要',
+      placement: 'right-drawer',
+      render(container, host) {
+        const startBtn = document.createElement('button')
+        startBtn.className = 'btn-primary btn-sm'
+        startBtn.textContent = '生成当前页摘要'
+
+        const stopBtn = document.createElement('button')
+        stopBtn.className = 'btn-secondary btn-sm'
+        stopBtn.textContent = '停止'
+        stopBtn.disabled = true
+
+        const output = document.createElement('pre')
+        output.className = 'my-stream-output'
+
+        startBtn.onclick = async () => {
+          const doc = host.getActiveDoc()
+          if (!doc) return host.showToast('请先打开一篇文档')
+          const state = ctx.reader.getState()
+          const text = await ctx.library.getDocumentText(doc.id, 12000)
+
+          activeStream?.abort()
+          output.textContent = '正在生成…'
+          startBtn.disabled = true
+          stopBtn.disabled = false
+
+          activeStream = ctx.ai.stream(
+            `当前页码 ${state.currentPage}，请提炼下文核心要点：\n\n${text}`,
+            { temperature: 0.3 },
+            {
+              onDelta(_delta, accumulated) {
+                output.textContent = accumulated
+              },
+              onDone() {
+                startBtn.disabled = false
+                stopBtn.disabled = true
+                activeStream = null
+              },
+              onError(err) {
+                output.textContent = `生成失败：${err}`
+                startBtn.disabled = false
+                stopBtn.disabled = true
+                activeStream = null
+              }
+            }
+          )
+        }
+
+        stopBtn.onclick = () => {
+          activeStream?.abort()
+          activeStream = null
+          startBtn.disabled = false
+          stopBtn.disabled = true
+        }
+
+        container.append(startBtn, stopBtn, output)
+        return () => activeStream?.abort()
+      }
+    })
+  }
+}
+```
+
+### 示例 3：框选公式与图表视觉识图（`ai:vision`）
+
+当用户用 <kbd>Alt</kbd>+拖拽或手机端「框选识别」选中公式、架构图或扫描页区域时，`input.kind` 为 `'capture'` 且附带 PNG `imageDataUrl`。声明 `ai:vision` 后可直接送入宿主视觉模型路由：
 
 ```js
 module.exports = {
   onload(ctx) {
     ctx.registerPopoverAction({
-      id: 'lookup',
-      label: '速查',
-      badge: '查',
-      when: (input) => input.kind === 'text' && input.quote.length <= 80,
+      id: 'formula-latex',
+      label: '提取公式',
+      badge: '图',
+      when: (input) => input.kind === 'capture' && Boolean(input.imageDataUrl),
       async onTrigger(input) {
         const res = await ctx.ai.complete(
-          `请给出「${input.quote}」的中文释义、常见搭配及 1 个双语例句。`,
-          { useFastModel: true }
+          '请将图中数学公式还原为标准 LaTeX（使用 $$...$$），并一句话解释每个关键符号含义。',
+          { imageDataUrl: input.imageDataUrl, temperature: 0.2 }
         )
         return res.ok
-          ? { title: '生词卡片', markdown: res.text || '' }
-          : { title: '查询失败', markdown: res.error || '请检查模型设置' }
+          ? { title: 'LaTeX 公式还原', markdown: res.text || '' }
+          : { title: '识图失败', markdown: res.error || '请确认视觉模型已配置且支持图片输入' }
       }
     })
   }
 }
 ```
 
-完整示例见 [reading-companion-plugin](https://github.com/yelle233/MoonBeam/tree/main/examples/reading-companion-plugin)。
+### 示例 4：对接本机服务与二进制文件拉取（`network:fetch`）
 
-## 为插件添加设置界面
-
-在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示设置图标。点击图标即可在独立弹窗中修改插件参数。
-
-1. 在 `manifest.json` 的 `permissions` 中加入 `ui:panel`。下面的生词速查示例仍需要 `ui:popover` 和 `ai:chat`。
-2. 在 `onload(ctx)` 中调用 `ctx.registerPanel()`，将 `placement` 设为 `settings`。在 `render(container, host)` 中把表单控件插入 `container`。
-3. 用 `ctx.storage.get()` 读取当前插件的配置，用 `ctx.storage.set(data)` 保存整份配置。修改单个字段时，合并原配置，以保留其他字段。
-
-下面的 `main.js` 为生词速查插件增加「使用快速模型」选项。首次使用时默认开启，保存后下一次速查会使用新的设置。
+`ctx.http.fetch` 对本机回环地址（`127.0.0.1`、`localhost`、`::1`）最高放行 **120,000 ms（2 分钟）** 超时，非常适合连接本地 AnkiConnect、Python FastAPI OCR / TTS、Whisper 等本地服务，并支持以 `base64` 拉取音频或图片：
 
 ```js
 module.exports = {
-  async onload(ctx) {
-    let config = await ctx.storage.get()
-
-    ctx.registerPanel({
-      id: 'lookup-settings',
-      title: '速查设置',
-      placement: 'settings',
-      render(container, host) {
-        const checkbox = document.createElement('input')
-        checkbox.type = 'checkbox'
-        checkbox.checked = config.useFastModel !== false
-        const label = document.createElement('label')
-        label.append(checkbox, ' 使用快速模型')
-
-        const save = document.createElement('button')
-        save.type = 'button'
-        save.className = 'btn-secondary btn-sm'
-        save.textContent = '保存插件设置'
-
-        const saveConfig = async () => {
-          save.disabled = true
-          checkbox.disabled = true
-          const nextConfig = { ...config, useFastModel: checkbox.checked }
-          try {
-            await ctx.storage.set(nextConfig)
-            config = nextConfig
-            host.showToast('已保存插件设置')
-          } catch {
-            host.showToast('保存失败，请重试')
-          } finally {
-            save.disabled = false
-            checkbox.disabled = false
-          }
-        }
-
-        save.addEventListener('click', saveConfig)
-        container.append(label, ' ', save)
-        return () => save.removeEventListener('click', saveConfig)
-      }
-    })
-
+  onload(ctx) {
     ctx.registerPopoverAction({
-      id: 'lookup',
-      label: '速查',
-      when: (input) => input.kind === 'text' && input.quote.length <= 80,
+      id: 'send-to-local-ocr',
+      label: '本地识别',
+      when: (input) => input.kind === 'capture' && Boolean(input.imageDataUrl),
       async onTrigger(input) {
-        const result = await ctx.ai.complete(
-          `请解释「${input.quote}」，并给出一条例句。`,
-          { useFastModel: config.useFastModel !== false }
-        )
-        return result.ok ? result.text || '' : result.error || '请检查模型设置'
+        const res = await ctx.http.fetch('http://127.0.0.1:8765/ocr', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 90000,
+          body: JSON.stringify({
+            image: input.imageDataUrl,
+            docTitle: input.docTitle,
+            page: input.pageNumber
+          })
+        })
+        if (!res.ok) return { title: '本地服务未响应', markdown: res.error || `HTTP ${res.status}` }
+        const data = JSON.parse(res.body)
+        return { title: '本地 OCR 结果', markdown: data.markdown || '' }
       }
     })
   }
 }
 ```
 
-`render` 可以返回清理函数。设置弹窗关闭时，宿主会调用它，便于移除监听器或取消定时器。
+如需播放本机 TTS 返回的音频或读取图片，可传入 `responseType: 'base64'`（支持最大 `4 MiB`），随后使用 `res.bodyBase64` 与 `res.contentType` 拼装 `data:${res.contentType};base64,${res.bodyBase64}`。
 
-安装并启用插件后，打开它的「设置」，取消勾选「使用快速模型」并保存。重启 MoonBeam 后再次打开同一面板，确认选项仍为关闭。也可以参考已接入设置面板的 [月光伴读增强示例](https://github.com/yelle233/MoonBeam/tree/dev/examples/reading-companion-plugin)。
+### 示例 5：跨文档检索、写回笔记与订阅事件（`library:read` + `notes:write` + `reader:control`）
 
-## 安装调试
+声明书库、笔记与阅读器权限后，插件可直接写入带颜色的锚定批注、跨全文搜索，并在打开文档或翻页时响应事件：
+
+```js
+module.exports = {
+  onload(ctx) {
+    ctx.events.on('document:open', ({ doc }) => {
+      ctx.ui.showToast(`正在阅读《${doc.title}》`)
+    })
+
+    ctx.registerPopoverAction({
+      id: 'cite-and-note',
+      label: '存为定义',
+      when: (input) => input.kind === 'text' && input.quote.trim().length > 0,
+      async onTrigger(input) {
+        const hits = await ctx.library.searchChunks(input.docId, input.quote, 3)
+        await ctx.notes.create({
+          docId: input.docId,
+          quoteText: input.quote,
+          highlightColor: 'sky',
+          markStyle: 'highlight',
+          contentMd: `**核心术语**\n\n相关片段数：${hits.length}`
+        })
+        ctx.ui.showToast('已生成蓝色术语批注')
+      }
+    })
+  }
+}
+```
+
+---
+
+## 四、跨端适配与主题样式
+
+编写 `styles.css` 时请声明 `ui:styles` 权限并直接使用 MoonBeam 内置主题变量，即可自动适配 5 套纸张预设与浅/深色切换：
+
+```css
+.my-stream-output {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-width: 100%;
+}
+```
+
+### 跨端注意要点
+
+- **拒绝溢出宽度**：在 Android 小屏与桌面窄侧栏下，避免对面板容器写死宽像素，优先使用 `width: 100%; max-width: 100%; box-sizing: border-box;`。
+- **使用宿主辅助按钮类**：设置弹窗与插件面板中可直接复用 `btn-primary` / `btn-secondary`、`btn-sm`、`form-input`、`form-textarea` 与 `plugin-badge`。
+- **平台条件分支**：桌面与 Android 逻辑存在差异时，结合 `ctx.platform === 'android'` 判断，避免硬依赖浏览器桌面 API。
+
+---
+
+## 五、本地调试与打包安装
 
 :::steps
-- **打包** | 将 `manifest.json`、`main.js` 和使用的样式、封面一起压缩为 `.zip`
-- **安装** | 「设置 → 插件」中点击文件夹图标「本地安装 ZIP 插件」，选择压缩包
-- **启用** | 打开插件开关；如有设置面板，可点击条目上的设置图标
+- **压缩打包** | 将 `manifest.json`、`main.js` 及用到的 `styles.css`、`cover.webp` 直接打入 `.zip`（支持顶层单层子目录包装）
+- **本地安装** | 打开「设置 → 插件 → 本地安装 ZIP 插件」导入压缩包，桌面端与 Android 端操作一致
+- **即时生效** | 启用开关即刻重载插件运行时；修改代码后重新导入同 ID `.zip` 即可覆盖刷新，原 `ctx.storage` 配置保留不变
+- **快速排错** | 若卡片显示红色加载异常，检查 `manifest.json` 的 `id` 正则、安全相对路径及是否遗漏权限声明
 :::
 
-## 发布到插件市场
+---
 
-索引仓库：[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)，无需向主仓库提交代码。
+## 六、发布至社区插件市场
 
-社区插件可能存在稳定性或安全风险。即使经过官方审核，MoonBeam 也无法保证插件始终稳定运行或完全安全。安装前请查看来源和权限。
+MoonBeam 采用「开发者独立仓库 + 中央索引聚合（[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)）」架构，**无需向 MoonBeam 主仓库提交代码或 PR**：
 
 :::steps
-- **发布仓库** | 推送到公开 GitHub 仓库，推荐在 Releases 附带 `.zip`
-- **直装自测** | 在「社区插件市场」点击 GitHub 图标，输入 `owner/repo` 后点击「仓库安装」
-- **提交收录** | 点击 **提交插件**，填写仓库地址
-- **自动上架** | 校验通过后自动发起 PR，合并后每 6 小时同步版本与下载地址
+- **推送公开仓库** | 将插件源码置于 GitHub 公开仓库根目录，推荐在 GitHub Release 中上传构建好的 `.zip` 安装包
+- **仓库直装自测** | 在 MoonBeam「插件市场 → 社区市场」输入 `owner/repo` 点击「仓库安装」验证远程拉取与更新升级
+- **提交索引收录** | 在社区市场点击 **提交插件**，或打开 [MoonBeam-Plugins 提交表单](https://github.com/yelle233/MoonBeam-Plugins/issues/new?template=submit-plugin.yml) 填写仓库信息
+- **自动校验与同步** | GitHub Actions 自动校验清单、分类、平台与封面后生成收录 PR；合入后每 6 小时自动同步最新 Release 版本与下载地址
 :::

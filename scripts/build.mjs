@@ -5,7 +5,7 @@ const ROOT = path.resolve(import.meta.dirname, '..')
 const CONTENT_DIR = path.join(ROOT, 'content')
 const DOCS_DIR = path.join(ROOT, 'docs')
 const SEARCH_INDEX_PATH = path.join(ROOT, 'assets', 'search-index.json')
-const ASSET_VERSION = '20261213a'
+const ASSET_VERSION = '20261213b'
 const SITE_ORIGIN = 'https://moonbeamapp.app'
 
 const CHAPTERS = [
@@ -87,15 +87,23 @@ const CHAPTERS = [
     num: '10',
     category: '开发',
     title: '插件开发',
-    summary: 'Manifest、权限、API 与发布流程'
+    summary: 'SDK v2 从零开发、跨端实战与市场发布'
+  },
+  {
+    file: '12-plugin-sdk.md',
+    slug: 'plugin-sdk',
+    num: '11',
+    category: '开发',
+    title: 'SDK v2 接口参考',
+    summary: '12 项权限、ctx 全量 API、流式/视觉与事件字典'
   },
   {
     file: '09-development.md',
     slug: 'development',
-    num: '11',
+    num: '12',
     category: '开发',
     title: '源码构建',
-    summary: '技术栈、构建命令与贡献流程'
+    summary: '技术栈、五端构建、宿主源码与贡献流程'
   }
 ]
 
