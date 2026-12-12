@@ -8,7 +8,7 @@
     <title>书架与阅读 — MoonBeam 月光使用文档</title>
     <link rel="canonical" href="https://moonbeamapp.app/docs/reading" />
     <link rel="icon" type="image/png" href="../assets/icon.png" />
-    <link rel="stylesheet" href="../assets/site.css?v=20261208b" />
+    <link rel="stylesheet" href="../assets/site.css?v=20261213a" />
   </head>
   <body>
     <header class="topbar">
@@ -77,6 +77,7 @@
   </button>
   <div class="sidebar-group-items">
     <a class="sidebar-link " href="./quick-start">快速开始</a>
+<a class="sidebar-link " href="./usage-tutorial">使用教程</a>
   </div>
 </section>
 <section class="sidebar-group">
@@ -117,7 +118,7 @@
         <article class="paper-article prose">
           <div class="article-meta">
             <span class="article-category">核心功能</span>
-            <span>第 02 章</span>
+            <span>第 03 章</span>
           </div>
           <h1>书架与阅读</h1>
 <figure><img src="../assets/screenshots/02-bookshelf.png" alt="MoonBeam 书架" loading="lazy" /><figcaption>MoonBeam 书架</figcaption></figure>
@@ -127,17 +128,18 @@
 <h2 id="支持格式">支持格式<a class="heading-anchor" href="#支持格式" aria-label="锚点链接">#</a></h2>
 <div class="table-wrap"><table><thead><tr><th>格式</th><th>扩展名</th><th>特性</th></tr></thead><tbody><tr><td>PDF</td><td><code>.pdf</code></td><td>可选中文本层、书签大纲、后台增量索引</td></tr><tr><td>Markdown</td><td><code>.md</code> <code>.markdown</code></td><td>公式、Mermaid、Callout、图片打包、文档互链</td></tr><tr><td>Word</td><td><code>.docx</code></td><td>保留标题层级，自动生成目录</td></tr><tr><td>纯文本</td><td><code>.txt</code></td><td>自动识别 UTF-8、UTF-16、GBK/GB18030、Big5、Shift_JIS 等编码</td></tr><tr><td>EPUB</td><td><code>.epub</code></td><td>自动提取封面、内嵌插图与多级 Nav/NCX 目录</td></tr></tbody></table></div>
 <h2 id="pdf-阅读">PDF 阅读<a class="heading-anchor" href="#pdf-阅读" aria-label="锚点链接">#</a></h2>
-<ul><li><strong>视图</strong>：连续滚动与单页切换，支持适应宽度</li><li><strong>缩放</strong>：<kbd>Ctrl</kbd>+滚轮（锚定光标/视口位置不跳跃）</li><li><strong>平移</strong>：<kbd>Space</kbd>+拖拽、中键拖拽或 <kbd>Shift</kbd>+滚轮</li><li><strong>大文件</strong>：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑</li></ul>
-<h2 id="长文档">长文档<a class="heading-anchor" href="#长文档" aria-label="锚点链接">#</a></h2>
-<p>Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。</p>
+<ul><li><strong>视图</strong>：连续滚动与单页左右翻页切换，支持适应宽度</li><li><strong>缩放</strong>：<kbd>Ctrl</kbd>+滚轮（锚定光标/视口位置不跳跃）</li><li><strong>平移</strong>：<kbd>Space</kbd>+拖拽、中键拖拽或 <kbd>Shift</kbd>+滚轮</li><li><strong>大文件</strong>：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑</li></ul>
+<h2 id="长文档与翻页">长文档与翻页<a class="heading-anchor" href="#长文档与翻页" aria-label="锚点链接">#</a></h2>
+<figure><img src="../assets/screenshots/09-epub-reader.png" alt="EPUB 阅读与目录" loading="lazy" /><figcaption>EPUB 阅读与目录</figcaption></figure>
+<p>Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。桌面端可在外观面板切换「连续 / 翻页」并配合 <kbd>←</kbd>/<kbd>→</kbd> 翻页；手机端自动同时兼容上下滚动与左右滑翻、边缘点按翻页。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。</p>
 <h2 id="文档内查找">文档内查找<a class="heading-anchor" href="#文档内查找" aria-label="锚点链接">#</a></h2>
 <p>按 <kbd>Ctrl</kbd>+<kbd>F</kbd> 查找全文，高亮全部匹配并显示计数，支持上下跳转，<kbd>Esc</kbd> 关闭。</p>
 <h2 id="目录与阅读日历">目录与阅读日历<a class="heading-anchor" href="#目录与阅读日历" aria-label="锚点链接">#</a></h2>
 <ul><li><strong>目录树</strong>：按标题层级折叠展开</li><li><strong>AI 脉络</strong>：一键生成全文导读，超长文档分段汇总</li><li><strong>阅读日历</strong>：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停</li></ul>
 <figure><img src="../assets/screenshots/04-workspace-dark.png" alt="阅读日历" loading="lazy" /><figcaption>阅读日历</figcaption></figure>
           <nav class="pager" aria-label="章节翻页">
-          <a class="pager-link" href="./quick-start"><span class="pager-label">← 上一章</span><span class="pager-title">01 · 快速开始</span></a>
-          <a class="pager-link pager-next" href="./markdown-syntax"><span class="pager-label">下一章 →</span><span class="pager-title">03 · Markdown 增强</span></a>
+          <a class="pager-link" href="./usage-tutorial"><span class="pager-label">← 上一章</span><span class="pager-title">02 · 使用教程</span></a>
+          <a class="pager-link pager-next" href="./markdown-syntax"><span class="pager-label">下一章 →</span><span class="pager-title">04 · Markdown 增强</span></a>
         </nav>
         </article>
       </main>
@@ -147,7 +149,7 @@
           <li class="toc-item toc-h2"><a href="#书架">书架</a></li>
 <li class="toc-item toc-h2"><a href="#支持格式">支持格式</a></li>
 <li class="toc-item toc-h2"><a href="#pdf-阅读">PDF 阅读</a></li>
-<li class="toc-item toc-h2"><a href="#长文档">长文档</a></li>
+<li class="toc-item toc-h2"><a href="#长文档与翻页">长文档与翻页</a></li>
 <li class="toc-item toc-h2"><a href="#文档内查找">文档内查找</a></li>
 <li class="toc-item toc-h2"><a href="#目录与阅读日历">目录与阅读日历</a></li>
         </ul>
@@ -173,6 +175,6 @@
     <div id="searchResults" class="search-results"></div>
   </div>
 </div>
-    <script src="../assets/site.js?v=20261208b"></script>
+    <script src="../assets/site.js?v=20261213a"></script>
   </body>
 </html>

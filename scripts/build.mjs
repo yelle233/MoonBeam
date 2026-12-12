@@ -5,7 +5,7 @@ const ROOT = path.resolve(import.meta.dirname, '..')
 const CONTENT_DIR = path.join(ROOT, 'content')
 const DOCS_DIR = path.join(ROOT, 'docs')
 const SEARCH_INDEX_PATH = path.join(ROOT, 'assets', 'search-index.json')
-const ASSET_VERSION = '20261208b'
+const ASSET_VERSION = '20261213a'
 const SITE_ORIGIN = 'https://moonbeamapp.app'
 
 const CHAPTERS = [
@@ -18,9 +18,17 @@ const CHAPTERS = [
     summary: '安装、导入与接入模型'
   },
   {
+    file: '11-usage-tutorial.md',
+    slug: 'usage-tutorial',
+    num: '02',
+    category: '开始使用',
+    title: '使用教程',
+    summary: '从首次配置到桌面端、手机端与插件实战'
+  },
+  {
     file: '02-reading.md',
     slug: 'reading',
-    num: '02',
+    num: '03',
     category: '核心功能',
     title: '书架与阅读',
     summary: '书架、五种格式、查找与阅读日历'
@@ -28,7 +36,7 @@ const CHAPTERS = [
   {
     file: '03-markdown-syntax.md',
     slug: 'markdown-syntax',
-    num: '03',
+    num: '04',
     category: '核心功能',
     title: 'Markdown 增强',
     summary: '图片打包、文档互链、公式与图表'
@@ -36,7 +44,7 @@ const CHAPTERS = [
   {
     file: '04-ai-tutor.md',
     slug: 'ai-tutor',
-    num: '04',
+    num: '05',
     category: '核心功能',
     title: 'AI 伴读',
     summary: '划词气泡、框选识图与多会话问答'
@@ -44,7 +52,7 @@ const CHAPTERS = [
   {
     file: '06-notes-and-export.md',
     slug: 'notes-and-export',
-    num: '05',
+    num: '06',
     category: '核心功能',
     title: '笔记与导出',
     summary: '锚定标注、悬停编辑与 Markdown 导出'
@@ -52,7 +60,7 @@ const CHAPTERS = [
   {
     file: '05-models-and-search.md',
     slug: 'models-and-search',
-    num: '06',
+    num: '07',
     category: '配置',
     title: '模型与搜索',
     summary: '主力、快速与视觉模型，本地模型与联网搜索'
@@ -60,7 +68,7 @@ const CHAPTERS = [
   {
     file: '07-shortcuts-and-appearance.md',
     slug: 'shortcuts-and-appearance',
-    num: '07',
+    num: '08',
     category: '配置',
     title: '快捷键与外观',
     summary: '快捷键、纸张预设、排版与工作区'
@@ -68,7 +76,7 @@ const CHAPTERS = [
   {
     file: '08-privacy-and-faq.md',
     slug: 'privacy-and-faq',
-    num: '08',
+    num: '09',
     category: '配置',
     title: '数据与常见问题',
     summary: '数据目录、隐私与故障排查'
@@ -76,7 +84,7 @@ const CHAPTERS = [
   {
     file: '10-plugins.md',
     slug: 'plugins',
-    num: '09',
+    num: '10',
     category: '开发',
     title: '插件开发',
     summary: 'Manifest、权限、API 与发布流程'
@@ -84,7 +92,7 @@ const CHAPTERS = [
   {
     file: '09-development.md',
     slug: 'development',
-    num: '10',
+    num: '11',
     category: '开发',
     title: '源码构建',
     summary: '技术栈、构建命令与贡献流程'

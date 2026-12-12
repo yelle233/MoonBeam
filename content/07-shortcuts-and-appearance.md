@@ -8,6 +8,7 @@
 | 左侧栏 | <kbd>Ctrl</kbd>+<kbd>B</kbd> | <kbd>⌘</kbd>+<kbd>B</kbd> |
 | 右侧栏 | <kbd>Ctrl</kbd>+<kbd>L</kbd> | <kbd>⌘</kbd>+<kbd>L</kbd> |
 | 文档内查找 | <kbd>Ctrl</kbd>+<kbd>F</kbd> | <kbd>⌘</kbd>+<kbd>F</kbd> |
+| 翻页模式换页 | <kbd>←</kbd> / <kbd>→</kbd> 或 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> | <kbd>←</kbd> / <kbd>→</kbd> 或 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> |
 | 缩放 | <kbd>Ctrl</kbd>+滚轮 | <kbd>⌘</kbd>+滚轮 |
 | 框选识图 | <kbd>Alt</kbd>+拖拽 | <kbd>⌥</kbd>+拖拽 |
 | PDF 平移 | <kbd>Space</kbd>+拖拽 | <kbd>Space</kbd>+拖拽 |

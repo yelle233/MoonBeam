@@ -5,7 +5,7 @@
     "section": "",
     "url": "docs/quick-start",
     "summary": "安装、导入与接入模型",
-    "text": " 本地优先的 AI 精读工作空间。阅读、批注与导出全部离线可用，AI 功能按需接入。 MoonBeam 阅读界面 下载安装 前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 / 系统要求 安装包 Windows `x64` `.exe` macOS Apple Silicon `arm64` `.dmg` / `.zip` macOS Intel `x64` `.dmg` / `.zip` Ubuntu 22.04 / 24.04 / 26.04 `amd64` `.deb` Android Android 8.0+ `.apk` macOS 提示「已损坏」 先在「系统设置 → 隐私与安全性」点击「仍要打开」，无效时执行： xattr -cr /Applications/MoonBeam.app Ubuntu 安装与卸载 sudo apt install ./MoonBeam-*-linux-amd64.deb # 安装 sudo apt purge moonbeam # 卸载，保留个人数据 Android 安装 下载 `MoonBeam-*-android.apk` 直接安装（支持 Android 8.0 及以上），除本地文件选择器导入外，也可在系统文件管理或其他应用中通过「分享」直接将文档发送到 MoonBeam。 三步上手 导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT、EPUB 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search)。"
+    "text": " 本地优先的 AI 精读工作空间。阅读、批注与导出全部离线可用，AI 功能按需接入。 MoonBeam 阅读界面 下载安装 前往 [GitHub Releases](https://github.com/yelle233/MoonBeam/releases) 下载对应安装包。 平台 架构 / 系统要求 安装包 Windows `x64` `.exe` macOS Apple Silicon `arm64` `.dmg` / `.zip` macOS Intel `x64` `.dmg` / `.zip` Ubuntu 22.04 / 24.04 / 26.04 `amd64` `.deb` Android Android 8.0+ `.apk` macOS 提示「已损坏」 先在「系统设置 → 隐私与安全性」点击「仍要打开」，无效时执行： xattr -cr /Applications/MoonBeam.app Ubuntu 安装与卸载 sudo apt install ./MoonBeam-*-linux-amd64.deb # 安装 sudo apt purge moonbeam # 卸载，保留个人数据 Android 安装 下载 `MoonBeam-*-android.apk` 直接安装（支持 Android 8.0 及以上），除本地文件选择器导入外，也可在系统文件管理或其他应用中通过「分享」直接将文档发送到 MoonBeam。 三步上手 导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT、EPUB 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。完成以上准备后，可直接按 [完整使用教程](./usage-tutorial) 上手桌面端、手机端与插件功能。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search)。"
   },
   {
     "title": "快速开始",
@@ -45,19 +45,147 @@
     "section": "三步上手",
     "url": "docs/quick-start#三步上手",
     "summary": "导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT、EPUB 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 AP",
-    "text": "导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT、EPUB 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search)。"
+    "text": "导入文档 拖入窗口或按 Ctrl+O，支持 PDF、Markdown、DOCX、TXT、EPUB 划词或框选 选中文字弹出 译 / 释 / 记 / 问，按住 Alt 拖拽框选公式与图表 接入模型 「设置 → 模型接口」选择服务商，填入 API Key，测试连接后保存 macOS 下 Ctrl 对应 ⌘，Alt 对应 ⌥。完成以上准备后，可直接按 [完整使用教程](./usage-tutorial) 上手桌面端、手机端与插件功能。 本地模型免密钥 本机运行 Ollama 或 LM Studio 时可直接选用，详见 [模型与搜索](./models-and-search)。"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "",
+    "url": "docs/usage-tutorial",
+    "summary": "从首次配置到桌面端、手机端与插件实战",
+    "text": " 从零完成模型接入、文档导入、桌面端与 Android 端日常精读、笔记导出及插件扩展的完整上手路径。 一、首次配置模型 未接通模型前，阅读、书架、目录、查找与离线批注均可直接使用；接入任意 OpenAI 兼容接口或本地 Ollama 后即可启用翻译、解释、框选识图与多会话问答。 设置与模型接口 打开设置 点击书架右上角齿轮（macOS 按 ⌘+,），进入「模型接口」 切换模型槽位 在顶部开关选择配置「主力模型」或「视觉模型」，视觉模型默认沿用主力模型 填写密钥与获取模型 选择内置服务商或新建 `/v1` 自定义网关，粘贴 API Key 后点击 **获取模型** 测试并保存 分别为对话解释与划词翻译指定「主力模型」与「快速模型」，点击 **测试连接** 通过后保存 模型使用原则 右侧问答栏顶部可随时切换当前服务商，无需反复打开设置。若使用本机 Ollama，请先确认已在本地启动服务并拉取目标模型，本机地址免填 API Key。 二、导入与管理文档 MoonBeam 书架 桌面端导入 **拖拽导入**：将单个文件或整套资料文件夹直接拖入窗口，支持递归扫描 **快捷键导入**：在书架或阅读页按 Ctrl+O（macOS 按 ⌘+O）打开文件选择框 **自动打包**：导入 Markdown 时一并归档引用的本地图片与互链 `.md` 文档，离线打开完整可用 Android 端导入 点击书架右下角导入按钮，从系统文件选择器挑选文档 在文件管理器、微信或浏览器中选择用 **MoonBeam** 打开或「分享」直达书库 书架整理与阅读日历 **继续阅读横幅**：顶部一键直达最近一次退出前的页码或滚动位置 **筛选与封面**：按格式、收藏、标题与更新时间筛选，支持自定义封面与重命名 **阅读日历**：书架右侧点击日历图标，查看每日阅读时长分布与对应文档清单 内容哈希归档 导入后文档副本保存在本地数据目录中，原文件移动或删除不会失效；同一文档重复导入会自动复用已有条目，完整保留历史笔记与会话。 三、桌面端精读工作流  阅读与翻页 EPUB 与流式阅读界面 连续与翻页 顶栏外观面板可为 PDF 与文档分别切换「连续」与「翻页」模式 键盘翻页 翻页模式下按 ← / → 或 PageUp / PageDown 换页 锚定缩放 按住 Ctrl+滚轮缩放，视口锁定当前段落或公式不跳动 PDF 平移与查找 按住 Space+拖拽平移页面；Ctrl+F 全文高亮查找 读取传统中文 TXT 或 Markdown 若出现乱码，可在右上角切换文本编码（支持 UTF-8、GB18030、UTF-16、Big5、Shift_JIS 等），选择后自动记住当前文档偏好。 划词翻译与解释 划词微气泡 划选词句 在任意格式正文中拖选词句，段落旁立即弹出微气泡工具栏 译 / 释分流 点 **译** 调用快速模型直出译文；点 **释** 结合全文与周边语境解析作用 内联追问与收编 在气泡底部直接多轮追问，点击 **收进笔记** 保存，或点 **移至问答面板** 转入长对话 框选公式与图表识图 框选公式识图 触发框选 按住 Alt（macOS 按 ⌥）在正文或扫描版 PDF 上直接拖拽，或点击顶栏「框选识别」 选择处理方式 松手后可切换「识图解释」「识别翻译」「保存为图片笔记」或带图追问 视觉模型优先级 单独配置过「视觉模型」时自动调用视觉接口，未配置则无缝回退至主力模型 锚定笔记与导出 锚定笔记悬停卡片 **8 色双样式标记**：划词气泡点击 **记** 或选定高亮色后即可标为荧光高亮或下划线 **悬停编辑**：鼠标停在任意高亮段落上，即刻弹出支持 Markdown 与 KaTeX 渲染的卡片并可直接修改内容、换色或切换样式 **双向跳回**：在右侧「笔记」列表点击任意记录，左侧正文自动滚至对应位置并闪烁提示 **导出带图笔记**：点击右侧笔记栏顶部 **导出 Markdown**，生成包含原文摘录、批注与截图附件的完整 `.md` 文件 多会话问答与联网查证 多会话问答与工作区 按 Ctrl+L（macOS 按 ⌘+L）展开或收起右侧栏： **独立主题会话**：同一篇文档可为不同章节或问题新建多个会话，支持重命名、归档与删除 **原文依据跳转**：开启上下文检索后，回答内标注 `[原文 N]`，点击即可在左侧高亮定位出处段落 **联网查证**：在输入框工具栏勾选联网搜索即可结合外网结果作答并附带来源链接 **自由悬浮窗**：点击右侧栏右上角脱离按钮可转为可拖动、可缩放的独立悬浮卡片 四、Android 手机端教程  触摸阅读与手势 **沉浸呼出**：轻点屏幕中央呼出或隐藏顶部标题栏与底部工具坞 **PDF 模式**：点击底部「外观」可切换「连续滚动 / 左右翻页」，支持单指左右滑动或点击屏幕左/右边缘翻页、双指捏合锚定缩放，点击顶栏页码或外观滑块快速跳页 **Markdown / EPUB / DOCX / TXT**：同时兼容原生上下滚动与单指左右滑动、左/右边缘点按翻页；代码块、表格、公式与流程图区域保留独立横向滚动，互不冲突 手机端划词与框选 **长按划词**：长按正文选中文本，底部呼出划词工具条（翻译 / 解释 / 高亮 / 复制 / 记笔记 / 追问 / 插件动作），切入输入窗口时系统划词光标自动收起，输入框随软键盘完整上移 **两步框选识图**：点击顶栏 **框选识别** 进入截图模式，拖拽框选或点击 **默认选区** 生成选框，再拖动四角四边微调后发送识图 底部四大功能抽屉 **目录**：按层级浏览目录树、快速切换同库文档、一键生成 AI 全文导读 **问答**：多会话问答、引用划词或截图提问、勾选联网搜索 **笔记**：浏览批注、点按回跳或通过系统分享导出 Markdown **外观**：浅/深色、5 套纸张预设、字号、正文字体、界面字体与 `.ttf`/`.otf` 本地字体导入 五、安装与使用插件 插件市场界面 浏览社区市场 打开「设置 → 插件管理 → 社区市场」，直接搜索并点击安装 离线 .zip 或 GitHub 安装 支持输入 GitHub `owner/repo` 直装 Release，或在无网环境导入本地 `.zip` 插件包 启用与配置 切换开关即时生效；点插件卡片右侧设置图标即可修改该插件的自定义参数 已启用的插件可按权限在对应入口工作： 入口 说明 划词微气泡 / 手机划词栏 点击已注册的插件快捷按钮 阅读器侧栏 / 目录插件标签 查看插件自定义交互面板或触发工具命令 笔记导出菜单 使用插件注册的额外格式导出笔记 深入开发插件 如需编写或发布自己的插件，请继续阅读 [插件开发](./plugins)。 六、常见阅读场景搭配 场景 推荐设置 常用操作 **英文学术论文 PDF** PDF 适应宽度 + 开启快速翻译模型 + 独立视觉模型 <kbd>Alt</kbd>+拖拽拆解公式与图表、划词译释并导出 Markdown **Obsidian Markdown 库** 流式文档按需切为「翻页」或「连续」 直接点击文档内 `[[]]` 互链跳读、Callout 与 Mermaid 自动配色 **长篇 EPUB / 书籍** 护眼暖纸或暗色主题 + 调大纸宽与正文字号 用 AI 导读先抓脉络，日常随手通过阅读日历复盘时长 **纯本地隐私精读** 模型选用本机 Ollama + 关闭联网搜索 全程离线建库、划词解释、问答溯源与本地笔记归档"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "一、首次配置模型",
+    "url": "docs/usage-tutorial#一首次配置模型",
+    "summary": "未接通模型前，阅读、书架、目录、查找与离线批注均可直接使用；接入任意 OpenAI 兼容接口或本地 Ollama 后即可启用翻译、解释、框选识图与多会话问答。 设置与模型接口 打开设置 点击书架右上角齿轮（macOS 按 ⌘+,），进入「模",
+    "text": "未接通模型前，阅读、书架、目录、查找与离线批注均可直接使用；接入任意 OpenAI 兼容接口或本地 Ollama 后即可启用翻译、解释、框选识图与多会话问答。 设置与模型接口 打开设置 点击书架右上角齿轮（macOS 按 ⌘+,），进入「模型接口」 切换模型槽位 在顶部开关选择配置「主力模型」或「视觉模型」，视觉模型默认沿用主力模型 填写密钥与获取模型 选择内置服务商或新建 `/v1` 自定义网关，粘贴 API Key 后点击 **获取模型** 测试并保存 分别为对话解释与划词翻译指定「主力模型」与「快速模型」，点击 **测试连接** 通过后保存 模型使用原则 右侧问答栏顶部可随时切换当前服务商，无需反复打开设置。若使用本机 Ollama，请先确认已在本地启动服务并拉取目标模型，本机地址免填 API Key。"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "二、导入与管理文档",
+    "url": "docs/usage-tutorial#二导入与管理文档",
+    "summary": "MoonBeam 书架",
+    "text": "MoonBeam 书架"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "桌面端导入",
+    "url": "docs/usage-tutorial#桌面端导入",
+    "summary": "**拖拽导入**：将单个文件或整套资料文件夹直接拖入窗口，支持递归扫描 **快捷键导入**：在书架或阅读页按 Ctrl+O（macOS 按 ⌘+O）打开文件选择框 **自动打包**：导入 Markdown 时一并归档引用的本地图片与互链 `",
+    "text": "**拖拽导入**：将单个文件或整套资料文件夹直接拖入窗口，支持递归扫描 **快捷键导入**：在书架或阅读页按 Ctrl+O（macOS 按 ⌘+O）打开文件选择框 **自动打包**：导入 Markdown 时一并归档引用的本地图片与互链 `.md` 文档，离线打开完整可用"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "Android 端导入",
+    "url": "docs/usage-tutorial#android-端导入",
+    "summary": "点击书架右下角导入按钮，从系统文件选择器挑选文档 在文件管理器、微信或浏览器中选择用 **MoonBeam** 打开或「分享」直达书库",
+    "text": "点击书架右下角导入按钮，从系统文件选择器挑选文档 在文件管理器、微信或浏览器中选择用 **MoonBeam** 打开或「分享」直达书库"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "书架整理与阅读日历",
+    "url": "docs/usage-tutorial#书架整理与阅读日历",
+    "summary": "**继续阅读横幅**：顶部一键直达最近一次退出前的页码或滚动位置 **筛选与封面**：按格式、收藏、标题与更新时间筛选，支持自定义封面与重命名 **阅读日历**：书架右侧点击日历图标，查看每日阅读时长分布与对应文档清单 内容哈希归档 导入后",
+    "text": "**继续阅读横幅**：顶部一键直达最近一次退出前的页码或滚动位置 **筛选与封面**：按格式、收藏、标题与更新时间筛选，支持自定义封面与重命名 **阅读日历**：书架右侧点击日历图标，查看每日阅读时长分布与对应文档清单 内容哈希归档 导入后文档副本保存在本地数据目录中，原文件移动或删除不会失效；同一文档重复导入会自动复用已有条目，完整保留历史笔记与会话。"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "阅读与翻页",
+    "url": "docs/usage-tutorial#阅读与翻页",
+    "summary": "EPUB 与流式阅读界面 连续与翻页 顶栏外观面板可为 PDF 与文档分别切换「连续」与「翻页」模式 键盘翻页 翻页模式下按 ← / → 或 PageUp / PageDown 换页 锚定缩放 按住 Ctrl+滚轮缩放，视口锁定当前段落或公",
+    "text": "EPUB 与流式阅读界面 连续与翻页 顶栏外观面板可为 PDF 与文档分别切换「连续」与「翻页」模式 键盘翻页 翻页模式下按 ← / → 或 PageUp / PageDown 换页 锚定缩放 按住 Ctrl+滚轮缩放，视口锁定当前段落或公式不跳动 PDF 平移与查找 按住 Space+拖拽平移页面；Ctrl+F 全文高亮查找 读取传统中文 TXT 或 Markdown 若出现乱码，可在右上角切换文本编码（支持 UTF-8、GB18030、UTF-16、Big5、Shift_JIS 等），选择后自动记住当前文档偏好。"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "划词翻译与解释",
+    "url": "docs/usage-tutorial#划词翻译与解释",
+    "summary": "划词微气泡 划选词句 在任意格式正文中拖选词句，段落旁立即弹出微气泡工具栏 译 / 释分流 点 **译** 调用快速模型直出译文；点 **释** 结合全文与周边语境解析作用 内联追问与收编 在气泡底部直接多轮追问，点击 **收进笔记** 保",
+    "text": "划词微气泡 划选词句 在任意格式正文中拖选词句，段落旁立即弹出微气泡工具栏 译 / 释分流 点 **译** 调用快速模型直出译文；点 **释** 结合全文与周边语境解析作用 内联追问与收编 在气泡底部直接多轮追问，点击 **收进笔记** 保存，或点 **移至问答面板** 转入长对话"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "框选公式与图表识图",
+    "url": "docs/usage-tutorial#框选公式与图表识图",
+    "summary": "框选公式识图 触发框选 按住 Alt（macOS 按 ⌥）在正文或扫描版 PDF 上直接拖拽，或点击顶栏「框选识别」 选择处理方式 松手后可切换「识图解释」「识别翻译」「保存为图片笔记」或带图追问 视觉模型优先级 单独配置过「视觉模型」时自",
+    "text": "框选公式识图 触发框选 按住 Alt（macOS 按 ⌥）在正文或扫描版 PDF 上直接拖拽，或点击顶栏「框选识别」 选择处理方式 松手后可切换「识图解释」「识别翻译」「保存为图片笔记」或带图追问 视觉模型优先级 单独配置过「视觉模型」时自动调用视觉接口，未配置则无缝回退至主力模型"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "锚定笔记与导出",
+    "url": "docs/usage-tutorial#锚定笔记与导出",
+    "summary": "锚定笔记悬停卡片 **8 色双样式标记**：划词气泡点击 **记** 或选定高亮色后即可标为荧光高亮或下划线 **悬停编辑**：鼠标停在任意高亮段落上，即刻弹出支持 Markdown 与 KaTeX 渲染的卡片并可直接修改内容、换色或切换样",
+    "text": "锚定笔记悬停卡片 **8 色双样式标记**：划词气泡点击 **记** 或选定高亮色后即可标为荧光高亮或下划线 **悬停编辑**：鼠标停在任意高亮段落上，即刻弹出支持 Markdown 与 KaTeX 渲染的卡片并可直接修改内容、换色或切换样式 **双向跳回**：在右侧「笔记」列表点击任意记录，左侧正文自动滚至对应位置并闪烁提示 **导出带图笔记**：点击右侧笔记栏顶部 **导出 Markdown**，生成包含原文摘录、批注与截图附件的完整 `.md` 文件"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "多会话问答与联网查证",
+    "url": "docs/usage-tutorial#多会话问答与联网查证",
+    "summary": "多会话问答与工作区 按 Ctrl+L（macOS 按 ⌘+L）展开或收起右侧栏： **独立主题会话**：同一篇文档可为不同章节或问题新建多个会话，支持重命名、归档与删除 **原文依据跳转**：开启上下文检索后，回答内标注 `[原文 N]`，",
+    "text": "多会话问答与工作区 按 Ctrl+L（macOS 按 ⌘+L）展开或收起右侧栏： **独立主题会话**：同一篇文档可为不同章节或问题新建多个会话，支持重命名、归档与删除 **原文依据跳转**：开启上下文检索后，回答内标注 `[原文 N]`，点击即可在左侧高亮定位出处段落 **联网查证**：在输入框工具栏勾选联网搜索即可结合外网结果作答并附带来源链接 **自由悬浮窗**：点击右侧栏右上角脱离按钮可转为可拖动、可缩放的独立悬浮卡片"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "触摸阅读与手势",
+    "url": "docs/usage-tutorial#触摸阅读与手势",
+    "summary": "**沉浸呼出**：轻点屏幕中央呼出或隐藏顶部标题栏与底部工具坞 **PDF 模式**：点击底部「外观」可切换「连续滚动 / 左右翻页」，支持单指左右滑动或点击屏幕左/右边缘翻页、双指捏合锚定缩放，点击顶栏页码或外观滑块快速跳页 **Mark",
+    "text": "**沉浸呼出**：轻点屏幕中央呼出或隐藏顶部标题栏与底部工具坞 **PDF 模式**：点击底部「外观」可切换「连续滚动 / 左右翻页」，支持单指左右滑动或点击屏幕左/右边缘翻页、双指捏合锚定缩放，点击顶栏页码或外观滑块快速跳页 **Markdown / EPUB / DOCX / TXT**：同时兼容原生上下滚动与单指左右滑动、左/右边缘点按翻页；代码块、表格、公式与流程图区域保留独立横向滚动，互不冲突"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "手机端划词与框选",
+    "url": "docs/usage-tutorial#手机端划词与框选",
+    "summary": "**长按划词**：长按正文选中文本，底部呼出划词工具条（翻译 / 解释 / 高亮 / 复制 / 记笔记 / 追问 / 插件动作），切入输入窗口时系统划词光标自动收起，输入框随软键盘完整上移 **两步框选识图**：点击顶栏 **框选识别** ",
+    "text": "**长按划词**：长按正文选中文本，底部呼出划词工具条（翻译 / 解释 / 高亮 / 复制 / 记笔记 / 追问 / 插件动作），切入输入窗口时系统划词光标自动收起，输入框随软键盘完整上移 **两步框选识图**：点击顶栏 **框选识别** 进入截图模式，拖拽框选或点击 **默认选区** 生成选框，再拖动四角四边微调后发送识图"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "底部四大功能抽屉",
+    "url": "docs/usage-tutorial#底部四大功能抽屉",
+    "summary": "**目录**：按层级浏览目录树、快速切换同库文档、一键生成 AI 全文导读 **问答**：多会话问答、引用划词或截图提问、勾选联网搜索 **笔记**：浏览批注、点按回跳或通过系统分享导出 Markdown **外观**：浅/深色、5 套纸张",
+    "text": "**目录**：按层级浏览目录树、快速切换同库文档、一键生成 AI 全文导读 **问答**：多会话问答、引用划词或截图提问、勾选联网搜索 **笔记**：浏览批注、点按回跳或通过系统分享导出 Markdown **外观**：浅/深色、5 套纸张预设、字号、正文字体、界面字体与 `.ttf`/`.otf` 本地字体导入"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "五、安装与使用插件",
+    "url": "docs/usage-tutorial#五安装与使用插件",
+    "summary": "插件市场界面 浏览社区市场 打开「设置 → 插件管理 → 社区市场」，直接搜索并点击安装 离线 .zip 或 GitHub 安装 支持输入 GitHub `owner/repo` 直装 Release，或在无网环境导入本地 `.zip` 插",
+    "text": "插件市场界面 浏览社区市场 打开「设置 → 插件管理 → 社区市场」，直接搜索并点击安装 离线 .zip 或 GitHub 安装 支持输入 GitHub `owner/repo` 直装 Release，或在无网环境导入本地 `.zip` 插件包 启用与配置 切换开关即时生效；点插件卡片右侧设置图标即可修改该插件的自定义参数 已启用的插件可按权限在对应入口工作： 入口 说明 划词微气泡 / 手机划词栏 点击已注册的插件快捷按钮 阅读器侧栏 / 目录插件标签 查看插件自定义交互面板或触发工具命令 笔记导出菜单 使用插件注册的额外格式导出笔记 深入开发插件 如需编写或发布自己的插件，请继续阅读 [插件开发](./plugins)。"
+  },
+  {
+    "title": "使用教程",
+    "category": "02 · 开始使用",
+    "section": "六、常见阅读场景搭配",
+    "url": "docs/usage-tutorial#六常见阅读场景搭配",
+    "summary": "场景 推荐设置 常用操作 **英文学术论文 PDF** PDF 适应宽度 + 开启快速翻译模型 + 独立视觉模型 <kbd>Alt</kbd>+拖拽拆解公式与图表、划词译释并导出 Markdown **Obsidian Markdown 库",
+    "text": "场景 推荐设置 常用操作 **英文学术论文 PDF** PDF 适应宽度 + 开启快速翻译模型 + 独立视觉模型 <kbd>Alt</kbd>+拖拽拆解公式与图表、划词译释并导出 Markdown **Obsidian Markdown 库** 流式文档按需切为「翻页」或「连续」 直接点击文档内 `[[]]` 互链跳读、Callout 与 Mermaid 自动配色 **长篇 EPUB / 书籍** 护眼暖纸或暗色主题 + 调大纸宽与正文字号 用 AI 导读先抓脉络，日常随手通过阅读日历复盘时长 **纯本地隐私精读** 模型选用本机 Ollama + 关闭联网搜索 全程离线建库、划词解释、问答溯源与本地笔记归档"
   },
   {
     "title": "书架与阅读",
-    "category": "02 · 核心功能",
+    "category": "03 · 核心功能",
     "section": "",
     "url": "docs/reading",
     "summary": "书架、五种格式、查找与阅读日历",
-    "text": " MoonBeam 书架 书架 继续阅读 一键回到上次位置与进度 封面与收藏 自定义封面，星标常读资料 筛选排序 按格式、收藏、标题与时间筛选 干净删除 同步清理副本、图片与截图 导入即归档 文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔记与对话。 支持格式 格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成目录 纯文本 `.txt` 自动识别 UTF-8、UTF-16、GBK/GB18030、Big5、Shift_JIS 等编码 EPUB `.epub` 自动提取封面、内嵌插图与多级 Nav/NCX 目录 PDF 阅读 **视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮（锚定光标/视口位置不跳跃） **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑 长文档 Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。 文档内查找 按 Ctrl+F 查找全文，高亮全部匹配并显示计数，支持上下跳转，Esc 关闭。 目录与阅读日历 **目录树**：按标题层级折叠展开 **AI 脉络**：一键生成全文导读，超长文档分段汇总 **阅读日历**：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停 阅读日历"
+    "text": " MoonBeam 书架 书架 继续阅读 一键回到上次位置与进度 封面与收藏 自定义封面，星标常读资料 筛选排序 按格式、收藏、标题与时间筛选 干净删除 同步清理副本、图片与截图 导入即归档 文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔记与对话。 支持格式 格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成目录 纯文本 `.txt` 自动识别 UTF-8、UTF-16、GBK/GB18030、Big5、Shift_JIS 等编码 EPUB `.epub` 自动提取封面、内嵌插图与多级 Nav/NCX 目录 PDF 阅读 **视图**：连续滚动与单页左右翻页切换，支持适应宽度 **缩放**：Ctrl+滚轮（锚定光标/视口位置不跳跃） **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑 长文档与翻页 EPUB 阅读与目录 Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。桌面端可在外观面板切换「连续 / 翻页」并配合 ←/→ 翻页；手机端自动同时兼容上下滚动与左右滑翻、边缘点按翻页。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。 文档内查找 按 Ctrl+F 查找全文，高亮全部匹配并显示计数，支持上下跳转，Esc 关闭。 目录与阅读日历 **目录树**：按标题层级折叠展开 **AI 脉络**：一键生成全文导读，超长文档分段汇总 **阅读日历**：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停 阅读日历"
   },
   {
     "title": "书架与阅读",
-    "category": "02 · 核心功能",
+    "category": "03 · 核心功能",
     "section": "书架",
     "url": "docs/reading#书架",
     "summary": "继续阅读 一键回到上次位置与进度 封面与收藏 自定义封面，星标常读资料 筛选排序 按格式、收藏、标题与时间筛选 干净删除 同步清理副本、图片与截图 导入即归档 文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔",
@@ -65,7 +193,7 @@
   },
   {
     "title": "书架与阅读",
-    "category": "02 · 核心功能",
+    "category": "03 · 核心功能",
     "section": "支持格式",
     "url": "docs/reading#支持格式",
     "summary": "格式 扩展名 特性 PDF `.pdf` 可选中文本层、书签大纲、后台增量索引 Markdown `.md` `.markdown` 公式、Mermaid、Callout、图片打包、文档互链 Word `.docx` 保留标题层级，自动生成",
@@ -73,23 +201,23 @@
   },
   {
     "title": "书架与阅读",
-    "category": "02 · 核心功能",
+    "category": "03 · 核心功能",
     "section": "PDF 阅读",
     "url": "docs/reading#pdf-阅读",
-    "summary": "**视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮（锚定光标/视口位置不跳跃） **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑",
-    "text": "**视图**：连续滚动与单页切换，支持适应宽度 **缩放**：Ctrl+滚轮（锚定光标/视口位置不跳跃） **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑"
+    "summary": "**视图**：连续滚动与单页左右翻页切换，支持适应宽度 **缩放**：Ctrl+滚轮（锚定光标/视口位置不跳跃） **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断",
+    "text": "**视图**：连续滚动与单页左右翻页切换，支持适应宽度 **缩放**：Ctrl+滚轮（锚定光标/视口位置不跳跃） **平移**：Space+拖拽、中键拖拽或 Shift+滚轮 **大文件**：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑"
   },
   {
     "title": "书架与阅读",
-    "category": "02 · 核心功能",
-    "section": "长文档",
-    "url": "docs/reading#长文档",
-    "summary": "Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。",
-    "text": "Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。"
+    "category": "03 · 核心功能",
+    "section": "长文档与翻页",
+    "url": "docs/reading#长文档与翻页",
+    "summary": "EPUB 阅读与目录 Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。桌面端可在外观面板切换「连续 / 翻页」并配合 ←/→ 翻页；手机端自动同时兼容上下滚动与左右滑翻、边缘点按翻页。重新打开精确恢复位置",
+    "text": "EPUB 阅读与目录 Markdown、DOCX、TXT、EPUB 长文档自动虚拟化渲染，只挂载可视区域。桌面端可在外观面板切换「连续 / 翻页」并配合 ←/→ 翻页；手机端自动同时兼容上下滚动与左右滑翻、边缘点按翻页。重新打开精确恢复位置，目录、内链与笔记跳转可直达尚未渲染的段落。"
   },
   {
     "title": "书架与阅读",
-    "category": "02 · 核心功能",
+    "category": "03 · 核心功能",
     "section": "文档内查找",
     "url": "docs/reading#文档内查找",
     "summary": "按 Ctrl+F 查找全文，高亮全部匹配并显示计数，支持上下跳转，Esc 关闭。",
@@ -97,7 +225,7 @@
   },
   {
     "title": "书架与阅读",
-    "category": "02 · 核心功能",
+    "category": "03 · 核心功能",
     "section": "目录与阅读日历",
     "url": "docs/reading#目录与阅读日历",
     "summary": "**目录树**：按标题层级折叠展开 **AI 脉络**：一键生成全文导读，超长文档分段汇总 **阅读日历**：按天统计每份文档的阅读时长，后台、休眠或闲置 5 分钟自动暂停 阅读日历",
@@ -105,7 +233,7 @@
   },
   {
     "title": "Markdown 增强",
-    "category": "03 · 核心功能",
+    "category": "04 · 核心功能",
     "section": "",
     "url": "docs/markdown-syntax",
     "summary": "图片打包、文档互链、公式与图表",
@@ -113,7 +241,7 @@
   },
   {
     "title": "Markdown 增强",
-    "category": "03 · 核心功能",
+    "category": "04 · 核心功能",
     "section": "本地图片打包",
     "url": "docs/markdown-syntax#本地图片打包",
     "summary": "导入时自动收集引用的本地图片并归档，离线打开不裂图。 写法 示例 标准语法 `![图](./img.png)` 参考链接 `[id]: ./img.png` HTML `<img src=\"./img.png\">` Obsidian 嵌入 ",
@@ -121,7 +249,7 @@
   },
   {
     "title": "Markdown 增强",
-    "category": "03 · 核心功能",
+    "category": "04 · 核心功能",
     "section": "文档互链",
     "url": "docs/markdown-syntax#文档互链",
     "summary": "链接指向另一个本地 `.md` 时，导入会自动收录被引用的文档，点击即可在 MoonBeam 内打开。 写法 效果 `[第二章](./chapter-2.md)` 打开另一篇本地文档 `[[#概述]]` 跳转到本文标题 `[跳转](#anc",
@@ -129,7 +257,7 @@
   },
   {
     "title": "Markdown 增强",
-    "category": "03 · 核心功能",
+    "category": "04 · 核心功能",
     "section": "数学公式",
     "url": "docs/markdown-syntax#数学公式",
     "summary": "KaTeX 渲染。公式内的 `_` 与 `*` 不会被误解析，`$100` 这类价格文本不会触发公式。 行内：$e^{i\\pi} + 1 = 0$ $$ \\text{Attention}(Q, K, V) = \\text{softmax}\\",
@@ -137,7 +265,7 @@
   },
   {
     "title": "Markdown 增强",
-    "category": "03 · 核心功能",
+    "category": "04 · 核心功能",
     "section": "Callout",
     "url": "docs/markdown-syntax#callout",
     "summary": "兼容 Obsidian 与 GitHub 语法，`-` 默认折叠，`+` 默认展开。 > [!tip] 实用技巧 > 按住 Alt 拖拽可框选公式。 > [!example]- 推导过程 > 默认折叠的内容。 支持 `note` `tip`",
@@ -145,7 +273,7 @@
   },
   {
     "title": "Markdown 增强",
-    "category": "03 · 核心功能",
+    "category": "04 · 核心功能",
     "section": "Mermaid 图表",
     "url": "docs/markdown-syntax#mermaid-图表",
     "summary": "```mermaid flowchart LR A[导入] --> B{遇到卡点} B -- 文字 --> C[划词] B -- 图表 --> D[框选] ``` 支持流程图、时序图、状态图、类图与 ER 图，随深浅主题自动配色。",
@@ -153,7 +281,7 @@
   },
   {
     "title": "Markdown 增强",
-    "category": "03 · 核心功能",
+    "category": "04 · 核心功能",
     "section": "中文加粗",
     "url": "docs/markdown-syntax#中文加粗",
     "summary": "修复标点与全角字符相邻时加粗失效的问题。 写法 效果 `**“重要概念”**的说明` **“重要概念”**的说明 `参考**（附录 A）**内容` 参考**（附录 A）**内容",
@@ -161,15 +289,15 @@
   },
   {
     "title": "AI 伴读",
-    "category": "04 · 核心功能",
+    "category": "05 · 核心功能",
     "section": "",
     "url": "docs/ai-tutor",
     "summary": "划词气泡、框选识图与多会话问答",
-    "text": "划词气泡 划词气泡 按钮 作用 模型 **译** 翻译选区 快速模型 **释** 结合上下文解释 主力模型 **记** 保存为锚定笔记 — **问** 带入右侧会话继续追问 主力模型 框选识图 框选 按住 Alt 拖拽，或点击顶栏「框选识别」 选择动作 识图解释、识别翻译、保存为图片笔记或带入问答 视觉模型作答 优先使用单独设置的视觉模型，未设置时沿用主力模型 适用于公式、图表、伪代码截图与扫描版 PDF。 多会话问答 按 Ctrl+L 打开右侧栏。 多会话问答 多会话 每篇文档可建多个主题会话，支持归档与恢复 原文溯源 回答附带 `[原文 N]` 引用，点击跳回原文 前缀缓存 多轮追问复用缓存，显示输入、命中与输出 Token 联网搜索 一键开启，回答附带网页来源 上下文策略 模式 适用 方式 全文 中短篇文档 完整原文作为稳定前缀 检索 长书与大 PDF 文档骨架、全文检索与当前页周边原文 会话安全 文档内容变更后旧会话自动只读。生成中切换文档或删除会话会立即中止请求。"
+    "text": "划词气泡 划词气泡 按钮 作用 模型 **译** 翻译选区 快速模型 **释** 结合上下文解释 主力模型 **记** 保存为锚定笔记 — **问** 带入右侧会话继续追问 主力模型 框选识图 框选公式与图表识图 框选 按住 Alt 拖拽，或点击顶栏「框选识别」 选择动作 识图解释、识别翻译、保存为图片笔记或带入问答 视觉模型作答 优先使用单独设置的视觉模型，未设置时沿用主力模型 适用于公式、图表、伪代码截图与扫描版 PDF。 多会话问答 按 Ctrl+L 打开右侧栏。 多会话问答 多会话 每篇文档可建多个主题会话，支持归档与恢复 原文溯源 回答附带 `[原文 N]` 引用，点击跳回原文 前缀缓存 多轮追问复用缓存，显示输入、命中与输出 Token 联网搜索 一键开启，回答附带网页来源 上下文策略 模式 适用 方式 全文 中短篇文档 完整原文作为稳定前缀 检索 长书与大 PDF 文档骨架、全文检索与当前页周边原文 会话安全 文档内容变更后旧会话自动只读。生成中切换文档或删除会话会立即中止请求。"
   },
   {
     "title": "AI 伴读",
-    "category": "04 · 核心功能",
+    "category": "05 · 核心功能",
     "section": "划词气泡",
     "url": "docs/ai-tutor#划词气泡",
     "summary": "划词气泡 按钮 作用 模型 **译** 翻译选区 快速模型 **释** 结合上下文解释 主力模型 **记** 保存为锚定笔记 — **问** 带入右侧会话继续追问 主力模型",
@@ -177,15 +305,15 @@
   },
   {
     "title": "AI 伴读",
-    "category": "04 · 核心功能",
+    "category": "05 · 核心功能",
     "section": "框选识图",
     "url": "docs/ai-tutor#框选识图",
-    "summary": "框选 按住 Alt 拖拽，或点击顶栏「框选识别」 选择动作 识图解释、识别翻译、保存为图片笔记或带入问答 视觉模型作答 优先使用单独设置的视觉模型，未设置时沿用主力模型 适用于公式、图表、伪代码截图与扫描版 PDF。",
-    "text": "框选 按住 Alt 拖拽，或点击顶栏「框选识别」 选择动作 识图解释、识别翻译、保存为图片笔记或带入问答 视觉模型作答 优先使用单独设置的视觉模型，未设置时沿用主力模型 适用于公式、图表、伪代码截图与扫描版 PDF。"
+    "summary": "框选公式与图表识图 框选 按住 Alt 拖拽，或点击顶栏「框选识别」 选择动作 识图解释、识别翻译、保存为图片笔记或带入问答 视觉模型作答 优先使用单独设置的视觉模型，未设置时沿用主力模型 适用于公式、图表、伪代码截图与扫描版 PDF。",
+    "text": "框选公式与图表识图 框选 按住 Alt 拖拽，或点击顶栏「框选识别」 选择动作 识图解释、识别翻译、保存为图片笔记或带入问答 视觉模型作答 优先使用单独设置的视觉模型，未设置时沿用主力模型 适用于公式、图表、伪代码截图与扫描版 PDF。"
   },
   {
     "title": "AI 伴读",
-    "category": "04 · 核心功能",
+    "category": "05 · 核心功能",
     "section": "多会话问答",
     "url": "docs/ai-tutor#多会话问答",
     "summary": "按 Ctrl+L 打开右侧栏。 多会话问答 多会话 每篇文档可建多个主题会话，支持归档与恢复 原文溯源 回答附带 `[原文 N]` 引用，点击跳回原文 前缀缓存 多轮追问复用缓存，显示输入、命中与输出 Token 联网搜索 一键开启，回答附",
@@ -193,7 +321,7 @@
   },
   {
     "title": "AI 伴读",
-    "category": "04 · 核心功能",
+    "category": "05 · 核心功能",
     "section": "上下文策略",
     "url": "docs/ai-tutor#上下文策略",
     "summary": "模式 适用 方式 全文 中短篇文档 完整原文作为稳定前缀 检索 长书与大 PDF 文档骨架、全文检索与当前页周边原文 会话安全 文档内容变更后旧会话自动只读。生成中切换文档或删除会话会立即中止请求。",
@@ -201,7 +329,7 @@
   },
   {
     "title": "笔记与导出",
-    "category": "05 · 核心功能",
+    "category": "06 · 核心功能",
     "section": "",
     "url": "docs/notes-and-export",
     "summary": "锚定标注、悬停编辑与 Markdown 导出",
@@ -209,7 +337,7 @@
   },
   {
     "title": "笔记与导出",
-    "category": "05 · 核心功能",
+    "category": "06 · 核心功能",
     "section": "标注样式",
     "url": "docs/notes-and-export#标注样式",
     "summary": "选中文字或框选区域后点击 **记**。 高亮 半透明色带，适合定义与论点 下划线 轻量线条，适合整段重点 颜色 建议用途 琥珀黄 核心结论 竹叶青 示例与数据 晴空蓝 术语定义 珊瑚红 疑问待查 丁香紫 方法框架 松石青 实现细节 落日橙 ",
@@ -217,7 +345,7 @@
   },
   {
     "title": "笔记与导出",
-    "category": "05 · 核心功能",
+    "category": "06 · 核心功能",
     "section": "悬停编辑",
     "url": "docs/notes-and-export#悬停编辑",
     "summary": "鼠标悬停高亮即可预览笔记，支持 Markdown 与公式渲染，可直接换色、切换样式、编辑或删除。",
@@ -225,7 +353,7 @@
   },
   {
     "title": "笔记与导出",
-    "category": "05 · 核心功能",
+    "category": "06 · 核心功能",
     "section": "精准回跳",
     "url": "docs/notes-and-export#精准回跳",
     "summary": "点击右侧笔记即回到原文并闪烁定位。PDF 按页码与坐标锚定，流式文档按段落偏移与上下文指纹锚定，跨段落划词与未渲染段落同样精准。",
@@ -233,7 +361,7 @@
   },
   {
     "title": "笔记与导出",
-    "category": "05 · 核心功能",
+    "category": "06 · 核心功能",
     "section": "导出 Markdown",
     "url": "docs/notes-and-export#导出-markdown",
     "summary": "打开笔记页 右侧栏切换到「笔记」 点击导出 默认文件名为 `文档名-MoonBeam-notes.md` 直接使用 包含出处、原文摘录与批注，截图自动随附，可导入 Obsidian、Typora、Notion",
@@ -241,7 +369,7 @@
   },
   {
     "title": "模型与搜索",
-    "category": "06 · 配置",
+    "category": "07 · 配置",
     "section": "",
     "url": "docs/models-and-search",
     "summary": "主力、快速与视觉模型，本地模型与联网搜索",
@@ -249,7 +377,7 @@
   },
   {
     "title": "模型与搜索",
-    "category": "06 · 配置",
+    "category": "07 · 配置",
     "section": "模型分工",
     "url": "docs/models-and-search#模型分工",
     "summary": "模型 用途 推荐 主力模型 解释、问答、导读 `gpt-4o` `gemini-2.5-flash` `deepseek-chat` 快速模型 划词翻译、分段摘要 `gpt-4o-mini` `gemini-2.5-flash-lite` ",
@@ -257,7 +385,7 @@
   },
   {
     "title": "模型与搜索",
-    "category": "06 · 配置",
+    "category": "07 · 配置",
     "section": "内置服务商",
     "url": "docs/models-and-search#内置服务商",
     "summary": "服务商 Base URL 主力 快速 OpenAI `https://api.openai.com/v1` `gpt-4o` `gpt-4o-mini` Google Gemini `https://generativelanguage.g",
@@ -265,7 +393,7 @@
   },
   {
     "title": "模型与搜索",
-    "category": "06 · 配置",
+    "category": "07 · 配置",
     "section": "自定义接口",
     "url": "docs/models-and-search#自定义接口",
     "summary": "点击 **+ 新增服务商**，填写名称与以 `/v1` 结尾的 Base URL，测试连接后保存。兼容 One API、New API 等 OpenAI 协议网关。",
@@ -273,7 +401,7 @@
   },
   {
     "title": "模型与搜索",
-    "category": "06 · 配置",
+    "category": "07 · 配置",
     "section": "本地模型",
     "url": "docs/models-and-search#本地模型",
     "summary": "ollama pull qwen2.5:14b ollama pull llama3.2-vision:11b ollama serve 选择「本地 Ollama」，保持默认地址，点击 **获取模型** 选择后保存。本机地址无需 API K",
@@ -281,7 +409,7 @@
   },
   {
     "title": "模型与搜索",
-    "category": "06 · 配置",
+    "category": "07 · 配置",
     "section": "联网搜索",
     "url": "docs/models-and-search#联网搜索",
     "summary": "在「设置 → 联网与窗口」配置。 引擎 密钥 特点 DuckDuckGo 无需 开箱即用 百度搜索 可选 填写千帆 Key 更稳定 Tavily 需要 面向大模型的正文摘要 Serper 需要 Google 搜索结果 博查 Bocha 需要",
@@ -289,7 +417,7 @@
   },
   {
     "title": "模型与搜索",
-    "category": "06 · 配置",
+    "category": "07 · 配置",
     "section": "提示词",
     "url": "docs/models-and-search#提示词",
     "summary": "在「设置 → 提示词与参数」自定义翻译、解释、问答、导读与识图提示词，支持一键恢复默认。",
@@ -297,23 +425,23 @@
   },
   {
     "title": "快捷键与外观",
-    "category": "07 · 配置",
+    "category": "08 · 配置",
     "section": "",
     "url": "docs/shortcuts-and-appearance",
     "summary": "快捷键、纸张预设、排版与工作区",
-    "text": "快捷键 操作 Windows / Linux macOS 导入文档 <kbd>Ctrl</kbd>+<kbd>O</kbd> <kbd>⌘</kbd>+<kbd>O</kbd> 左侧栏 <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>⌘</kbd>+<kbd>B</kbd> 右侧栏 <kbd>Ctrl</kbd>+<kbd>L</kbd> <kbd>⌘</kbd>+<kbd>L</kbd> 文档内查找 <kbd>Ctrl</kbd>+<kbd>F</kbd> <kbd>⌘</kbd>+<kbd>F</kbd> 缩放 <kbd>Ctrl</kbd>+滚轮 <kbd>⌘</kbd>+滚轮 框选识图 <kbd>Alt</kbd>+拖拽 <kbd>⌥</kbd>+拖拽 PDF 平移 <kbd>Space</kbd>+拖拽 <kbd>Space</kbd>+拖拽 全屏 <kbd>F11</kbd> <kbd>⌃</kbd>+<kbd>⌘</kbd>+<kbd>F</kbd> 设置 顶栏齿轮 <kbd>⌘</kbd>+<kbd>,</kbd> 关闭浮窗 <kbd>Esc</kbd> <kbd>Esc</kbd> 外观 书架右上角外观面板与「设置 → 外观与排版」同步生效。 纸张预设 预设 色调 场景 默认暖纸 米白 日常精读 极简素白 冷白 图表文档 古籍羊皮 羊皮纸 人文长篇 护眼豆绿 淡绿 长时间阅读 冷灰墨纸 石板灰 代码与技术 每套预设均含深色版本，Mermaid 图表同步切换配色。 排版 强调色 预设色板或任意十六进制色值 字号 滑块实时调节 纸宽 640 – 1400 px 页边距 16 – 96 px 正文字体 宋体、楷体、黑体等预设 界面字体 可选本机已安装字体 工作区 工作区布局 **拖拽调宽**：拖动侧栏边缘，窗口缩放后保持比例 **悬浮窗**：右侧栏可脱离为可拖动、可缩放的浮动卡片 **专注模式**：Ctrl+B 与 Ctrl+L 收起两侧，F11 全屏"
+    "text": "快捷键 操作 Windows / Linux macOS 导入文档 <kbd>Ctrl</kbd>+<kbd>O</kbd> <kbd>⌘</kbd>+<kbd>O</kbd> 左侧栏 <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>⌘</kbd>+<kbd>B</kbd> 右侧栏 <kbd>Ctrl</kbd>+<kbd>L</kbd> <kbd>⌘</kbd>+<kbd>L</kbd> 文档内查找 <kbd>Ctrl</kbd>+<kbd>F</kbd> <kbd>⌘</kbd>+<kbd>F</kbd> 翻页模式换页 <kbd>←</kbd> / <kbd>→</kbd> 或 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> <kbd>←</kbd> / <kbd>→</kbd> 或 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> 缩放 <kbd>Ctrl</kbd>+滚轮 <kbd>⌘</kbd>+滚轮 框选识图 <kbd>Alt</kbd>+拖拽 <kbd>⌥</kbd>+拖拽 PDF 平移 <kbd>Space</kbd>+拖拽 <kbd>Space</kbd>+拖拽 全屏 <kbd>F11</kbd> <kbd>⌃</kbd>+<kbd>⌘</kbd>+<kbd>F</kbd> 设置 顶栏齿轮 <kbd>⌘</kbd>+<kbd>,</kbd> 关闭浮窗 <kbd>Esc</kbd> <kbd>Esc</kbd> 外观 书架右上角外观面板与「设置 → 外观与排版」同步生效。 纸张预设 预设 色调 场景 默认暖纸 米白 日常精读 极简素白 冷白 图表文档 古籍羊皮 羊皮纸 人文长篇 护眼豆绿 淡绿 长时间阅读 冷灰墨纸 石板灰 代码与技术 每套预设均含深色版本，Mermaid 图表同步切换配色。 排版 强调色 预设色板或任意十六进制色值 字号 滑块实时调节 纸宽 640 – 1400 px 页边距 16 – 96 px 正文字体 宋体、楷体、黑体等预设 界面字体 可选本机已安装字体 工作区 工作区布局 **拖拽调宽**：拖动侧栏边缘，窗口缩放后保持比例 **悬浮窗**：右侧栏可脱离为可拖动、可缩放的浮动卡片 **专注模式**：Ctrl+B 与 Ctrl+L 收起两侧，F11 全屏"
   },
   {
     "title": "快捷键与外观",
-    "category": "07 · 配置",
+    "category": "08 · 配置",
     "section": "快捷键",
     "url": "docs/shortcuts-and-appearance#快捷键",
     "summary": "操作 Windows / Linux macOS 导入文档 <kbd>Ctrl</kbd>+<kbd>O</kbd> <kbd>⌘</kbd>+<kbd>O</kbd> 左侧栏 <kbd>Ctrl</kbd>+<kbd>B</kbd> <k",
-    "text": "操作 Windows / Linux macOS 导入文档 <kbd>Ctrl</kbd>+<kbd>O</kbd> <kbd>⌘</kbd>+<kbd>O</kbd> 左侧栏 <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>⌘</kbd>+<kbd>B</kbd> 右侧栏 <kbd>Ctrl</kbd>+<kbd>L</kbd> <kbd>⌘</kbd>+<kbd>L</kbd> 文档内查找 <kbd>Ctrl</kbd>+<kbd>F</kbd> <kbd>⌘</kbd>+<kbd>F</kbd> 缩放 <kbd>Ctrl</kbd>+滚轮 <kbd>⌘</kbd>+滚轮 框选识图 <kbd>Alt</kbd>+拖拽 <kbd>⌥</kbd>+拖拽 PDF 平移 <kbd>Space</kbd>+拖拽 <kbd>Space</kbd>+拖拽 全屏 <kbd>F11</kbd> <kbd>⌃</kbd>+<kbd>⌘</kbd>+<kbd>F</kbd> 设置 顶栏齿轮 <kbd>⌘</kbd>+<kbd>,</kbd> 关闭浮窗 <kbd>Esc</kbd> <kbd>Esc</kbd>"
+    "text": "操作 Windows / Linux macOS 导入文档 <kbd>Ctrl</kbd>+<kbd>O</kbd> <kbd>⌘</kbd>+<kbd>O</kbd> 左侧栏 <kbd>Ctrl</kbd>+<kbd>B</kbd> <kbd>⌘</kbd>+<kbd>B</kbd> 右侧栏 <kbd>Ctrl</kbd>+<kbd>L</kbd> <kbd>⌘</kbd>+<kbd>L</kbd> 文档内查找 <kbd>Ctrl</kbd>+<kbd>F</kbd> <kbd>⌘</kbd>+<kbd>F</kbd> 翻页模式换页 <kbd>←</kbd> / <kbd>→</kbd> 或 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> <kbd>←</kbd> / <kbd>→</kbd> 或 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> 缩放 <kbd>Ctrl</kbd>+滚轮 <kbd>⌘</kbd>+滚轮 框选识图 <kbd>Alt</kbd>+拖拽 <kbd>⌥</kbd>+拖拽 PDF 平移 <kbd>Space</kbd>+拖拽 <kbd>Space</kbd>+拖拽 全屏 <kbd>F11</kbd> <kbd>⌃</kbd>+<kbd>⌘</kbd>+<kbd>F</kbd> 设置 顶栏齿轮 <kbd>⌘</kbd>+<kbd>,</kbd> 关闭浮窗 <kbd>Esc</kbd> <kbd>Esc</kbd>"
   },
   {
     "title": "快捷键与外观",
-    "category": "07 · 配置",
+    "category": "08 · 配置",
     "section": "外观",
     "url": "docs/shortcuts-and-appearance#外观",
     "summary": "书架右上角外观面板与「设置 → 外观与排版」同步生效。",
@@ -321,7 +449,7 @@
   },
   {
     "title": "快捷键与外观",
-    "category": "07 · 配置",
+    "category": "08 · 配置",
     "section": "纸张预设",
     "url": "docs/shortcuts-and-appearance#纸张预设",
     "summary": "预设 色调 场景 默认暖纸 米白 日常精读 极简素白 冷白 图表文档 古籍羊皮 羊皮纸 人文长篇 护眼豆绿 淡绿 长时间阅读 冷灰墨纸 石板灰 代码与技术 每套预设均含深色版本，Mermaid 图表同步切换配色。",
@@ -329,7 +457,7 @@
   },
   {
     "title": "快捷键与外观",
-    "category": "07 · 配置",
+    "category": "08 · 配置",
     "section": "排版",
     "url": "docs/shortcuts-and-appearance#排版",
     "summary": "强调色 预设色板或任意十六进制色值 字号 滑块实时调节 纸宽 640 – 1400 px 页边距 16 – 96 px 正文字体 宋体、楷体、黑体等预设 界面字体 可选本机已安装字体",
@@ -337,7 +465,7 @@
   },
   {
     "title": "快捷键与外观",
-    "category": "07 · 配置",
+    "category": "08 · 配置",
     "section": "工作区",
     "url": "docs/shortcuts-and-appearance#工作区",
     "summary": "工作区布局 **拖拽调宽**：拖动侧栏边缘，窗口缩放后保持比例 **悬浮窗**：右侧栏可脱离为可拖动、可缩放的浮动卡片 **专注模式**：Ctrl+B 与 Ctrl+L 收起两侧，F11 全屏",
@@ -345,7 +473,7 @@
   },
   {
     "title": "数据与常见问题",
-    "category": "08 · 配置",
+    "category": "09 · 配置",
     "section": "",
     "url": "docs/privacy-and-faq",
     "summary": "数据目录、隐私与故障排查",
@@ -353,7 +481,7 @@
   },
   {
     "title": "数据与常见问题",
-    "category": "08 · 配置",
+    "category": "09 · 配置",
     "section": "数据目录",
     "url": "docs/privacy-and-faq#数据目录",
     "summary": "书库、索引、归档文件、截图与配置均保存在本机。 平台 路径 Windows `%APPDATA%\\MoonBeam\\` macOS `~/Library/Application Support/MoonBeam/` Linux `${XDG",
@@ -361,7 +489,7 @@
   },
   {
     "title": "数据与常见问题",
-    "category": "08 · 配置",
+    "category": "09 · 配置",
     "section": "隐私",
     "url": "docs/privacy-and-faq#隐私",
     "summary": "离线不外发 未使用 AI 时不发送任何内容 密钥加密 系统级 safeStorage 加密存储 最小发送 仅发送选区、上下文或截图 直连端点 不经过任何中转服务器",
@@ -369,7 +497,7 @@
   },
   {
     "title": "数据与常见问题",
-    "category": "08 · 配置",
+    "category": "09 · 配置",
     "section": "AI 请求报错",
     "url": "docs/privacy-and-faq#ai-请求报错",
     "summary": "状态码 原因 处理 401 密钥错误或失效 重新粘贴后测试连接 403 权限或地区限制 检查账号模型权限 404 地址或模型名错误 Base URL 以 `/v1` 结尾，用「获取模型」选择 429 限流或余额不足 稍后重试或更换服务商",
@@ -377,7 +505,7 @@
   },
   {
     "title": "数据与常见问题",
-    "category": "08 · 配置",
+    "category": "09 · 配置",
     "section": "框选识图报错",
     "url": "docs/privacy-and-faq#框选识图报错",
     "summary": "当前模型不支持图片输入。在「设置 → 模型接口 → 视觉模型」选择支持视觉的模型，如 `gpt-4o`、`gemini-2.5-flash`、`qwen-vl-max`、`glm-4v-plus`、`llama3.2-vision:11b`",
@@ -385,7 +513,7 @@
   },
   {
     "title": "数据与常见问题",
-    "category": "08 · 配置",
+    "category": "09 · 配置",
     "section": "扫描版 PDF 无法划词",
     "url": "docs/privacy-and-faq#扫描版-pdf-无法划词",
     "summary": "扫描件本质是图片，按住 Alt 拖拽框选即可识别。",
@@ -393,7 +521,7 @@
   },
   {
     "title": "数据与常见问题",
-    "category": "08 · 配置",
+    "category": "09 · 配置",
     "section": "大 PDF 搜不到后半部分",
     "url": "docs/privacy-and-faq#大-pdf-搜不到后半部分",
     "summary": "文本索引在后台分批写入，等待完成即可。出现暂停提示时点击 **继续索引**。",
@@ -401,7 +529,7 @@
   },
   {
     "title": "数据与常见问题",
-    "category": "08 · 配置",
+    "category": "09 · 配置",
     "section": "Linux 关闭窗口与卸载",
     "url": "docs/privacy-and-faq#linux-关闭窗口与卸载",
     "summary": "关闭窗口默认退出，可在「设置 → 联网与窗口」改为最小化到托盘。`sudo apt purge moonbeam` 不会删除个人数据。",
@@ -409,7 +537,7 @@
   },
   {
     "title": "数据与常见问题",
-    "category": "08 · 配置",
+    "category": "09 · 配置",
     "section": "其他问题",
     "url": "docs/privacy-and-faq#其他问题",
     "summary": "前往 [GitHub Issues](https://github.com/yelle233/MoonBeam/issues) 反馈，附上版本号与复现步骤。",
@@ -417,7 +545,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "",
     "url": "docs/plugins",
     "summary": "Manifest、权限、API 与发布流程",
@@ -425,7 +553,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "目录结构",
     "url": "docs/plugins#目录结构",
     "summary": "my-plugin/ ├── manifest.json # 元数据与权限 ├── main.js # 入口脚本 ├── styles.css # 可选样式 └── cover.webp # 可选封面",
@@ -433,7 +561,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "manifest.json",
     "url": "docs/plugins#manifestjson",
     "summary": "{ \"id\": \"my-vocab-helper\", \"name\": \"生词速查\", \"version\": \"1.0.0\", \"description\": \"划词生成释义与例句卡片\", \"author\": \"your-github-id\",",
@@ -441,7 +569,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "市场分类与封面",
     "url": "docs/plugins#市场分类与封面",
     "summary": "插件市场可以组合筛选用途和平台。在 `manifest.json` 中使用 `categories` 和 `platforms` 声明，两个字段均可多选。 用途 标识 示例 功能拓展 `functionality` 增加阅读、标注或导出功能",
@@ -449,7 +577,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "权限",
     "url": "docs/plugins#权限",
     "summary": "权限 能力 `ui:popover` 划词与框选浮窗按钮 `ui:panel` 右侧栏或设置面板 `ui:styles` 注入 `styles.css` `ui:commands` 注册命令 `markdown:transform` Mar",
@@ -457,7 +585,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "API",
     "url": "docs/plugins#api",
     "summary": "`main.js` 导出 `onload(ctx)` 与可选的 `onunload()`。",
@@ -465,7 +593,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "扩展点",
     "url": "docs/plugins#扩展点",
     "summary": "方法 权限 参数 `ctx.registerPopoverAction(def)` `ui:popover` `id` `label` `badge` `when` `onTrigger` `ctx.registerPanel(def)` ",
@@ -473,7 +601,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "宿主能力",
     "url": "docs/plugins#宿主能力",
     "summary": "方法 权限 返回 `ctx.storage.get()` / `ctx.storage.set(data)` — 插件私有配置 `ctx.http.fetch(url, init)` `network:fetch` `{ ok, statu",
@@ -481,7 +609,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "主题变量",
     "url": "docs/plugins#主题变量",
     "summary": "**背景**：`--bg-app` `--bg-paper` `--bg-elevated` `--bg-muted` `--bg-hover` **文字**：`--text-primary` `--text-secondary` `--t",
@@ -489,7 +617,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "示例",
     "url": "docs/plugins#示例",
     "summary": "module.exports = { onload(ctx) { ctx.registerPopoverAction({ id: 'lookup', label: '速查', badge: '查', when: (input) => inp",
@@ -497,7 +625,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "为插件添加设置界面",
     "url": "docs/plugins#为插件添加设置界面",
     "summary": "在支持插件设置面板的桌面版中，有设置面板的插件会在「设置 → 插件」的对应条目中显示设置图标。点击图标即可在独立弹窗中修改插件参数。 在 `manifest.json` 的 `permissions` 中加入 `ui:panel`。下面的生",
@@ -505,7 +633,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "安装调试",
     "url": "docs/plugins#安装调试",
     "summary": "打包 将 `manifest.json`、`main.js` 和使用的样式、封面一起压缩为 `.zip` 安装 「设置 → 插件」中点击文件夹图标「本地安装 ZIP 插件」，选择压缩包 启用 打开插件开关；如有设置面板，可点击条目上的设置图",
@@ -513,7 +641,7 @@
   },
   {
     "title": "插件开发",
-    "category": "09 · 开发",
+    "category": "10 · 开发",
     "section": "发布到插件市场",
     "url": "docs/plugins#发布到插件市场",
     "summary": "索引仓库：[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)，无需向主仓库提交代码。 社区插件可能存在稳定性或安全风险。即使经过官方审核，MoonBeam 也无法",
@@ -521,7 +649,7 @@
   },
   {
     "title": "源码构建",
-    "category": "10 · 开发",
+    "category": "11 · 开发",
     "section": "",
     "url": "docs/development",
     "summary": "技术栈、构建命令与贡献流程",
@@ -529,7 +657,7 @@
   },
   {
     "title": "源码构建",
-    "category": "10 · 开发",
+    "category": "11 · 开发",
     "section": "技术栈",
     "url": "docs/development#技术栈",
     "summary": "层级 选型 桌面 Electron 35 · electron-vite 3 · electron-builder 26 移动 Kotlin · Android WebView · Gradle（Android 8.0+） 前端 React",
@@ -537,7 +665,7 @@
   },
   {
     "title": "源码构建",
-    "category": "10 · 开发",
+    "category": "11 · 开发",
     "section": "本地开发",
     "url": "docs/development#本地开发",
     "summary": "需要 Node.js 22+（构建 Android 另需 JDK 17 与 Android SDK）。 git clone https://github.com/yelle233/MoonBeam.git cd MoonBeam npm c",
@@ -545,7 +673,7 @@
   },
   {
     "title": "源码构建",
-    "category": "10 · 开发",
+    "category": "11 · 开发",
     "section": "测试与打包",
     "url": "docs/development#测试与打包",
     "summary": "npm run typecheck # 桌面与移动端类型检查 npm test # 冒烟与回归测试 npm run build # 桌面生产构建 npm run build:win # Windows x64 .exe npm run bu",
@@ -553,7 +681,7 @@
   },
   {
     "title": "源码构建",
-    "category": "10 · 开发",
+    "category": "11 · 开发",
     "section": "目录结构",
     "url": "docs/development#目录结构",
     "summary": "MoonBeam/ ├── src/ │ ├── main/ # 桌面主进程：数据库、EPUB 解析、AI 网关、搜索、插件、设置 │ ├── preload/ # window.api 安全桥接 │ ├── shared/ # 桌面与移动",
@@ -561,7 +689,7 @@
   },
   {
     "title": "源码构建",
-    "category": "10 · 开发",
+    "category": "11 · 开发",
     "section": "参与贡献",
     "url": "docs/development#参与贡献",
     "summary": "反馈 在 [Issues](https://github.com/yelle233/MoonBeam/issues) 提交问题或建议 开发 Fork 后基于 `dev` 分支新建特性分支 自测 通过 `npm run typecheck` ",

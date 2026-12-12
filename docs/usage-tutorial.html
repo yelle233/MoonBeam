@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="site-root" content="../" />
+    <meta name="description" content="从首次配置到桌面端、手机端与插件实战" />
+    <title>使用教程 — MoonBeam 月光使用文档</title>
+    <link rel="canonical" href="https://moonbeamapp.app/docs/usage-tutorial" />
+    <link rel="icon" type="image/png" href="../assets/icon.png" />
+    <link rel="stylesheet" href="../assets/site.css?v=20261213a" />
+  </head>
+  <body>
+    <header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      <button type="button" id="mobileMenuBtn" class="icon-btn mobile-menu-btn" aria-label="展开文档目录" aria-expanded="false">☰</button>
+      <a class="brand-link" href="../">
+        <img src="../assets/icon.png" alt="MoonBeam 图标" />
+        <span>MoonBeam 月光</span>
+      </a>
+    </div>
+    <button type="button" id="searchOpenBtn" class="search-trigger" aria-label="搜索文档">
+      <span class="search-trigger-left">搜索文档</span>
+      <kbd class="search-trigger-key">Ctrl K</kbd>
+    </button>
+    <div class="topbar-right">
+      <nav class="topbar-nav" aria-label="主导航">
+        <a href="../docs/" class="active">使用文档</a>
+        <a href="https://github.com/yelle233/MoonBeam/releases" target="_blank" rel="noopener noreferrer">下载</a>
+      </nav>
+      <button type="button" id="themeToggle" class="theme-icon-btn" title="深色模式" aria-label="深色模式">
+        <svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+        </svg>
+        <svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" />
+          <path d="M12 2v2" /><path d="M12 20v2" />
+          <path d="m4.93 4.93 1.41 1.41" /><path d="m17.66 17.66 1.41 1.41" />
+          <path d="M2 12h2" /><path d="M20 12h2" />
+          <path d="m6.34 17.66-1.41 1.41" /><path d="m19.07 4.93-1.41 1.41" />
+        </svg>
+      </button>
+      <a
+        class="github-star-btn"
+        href="https://github.com/yelle233/MoonBeam"
+        target="_blank"
+        rel="noopener noreferrer"
+        title="在 GitHub 上为 MoonBeam 点 Star"
+        aria-label="在 GitHub 上为 MoonBeam 点 Star"
+      >
+        <span class="github-star-main">
+          <svg class="github-star-octo" width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55 0-.27-.01-1.17-.02-2.12-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.75.4-1.25.72-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.04 0 0 .96-.31 3.15 1.18a10.95 10.95 0 0 1 5.74 0c2.19-1.49 3.15-1.18 3.15-1.18.62 1.58.23 2.75.11 3.04.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.25 5.67.41.35.77 1.04.77 2.1 0 1.52-.01 2.74-.01 3.11 0 .3.21.67.8.55A11.52 11.52 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" /></svg>
+          <span class="github-star-label">Star</span>
+        </span>
+        <span class="github-star-count-wrap" aria-hidden="true">
+          <svg class="github-star-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" /></svg>
+          <span class="github-star-count" data-star-count></span>
+        </span>
+      </a>
+    </div>
+  </div>
+</header>
+    <div id="sidebarScrim" class="sidebar-scrim"></div>
+    <div class="docs-shell">
+      <aside id="docsSidebar" class="docs-sidebar" aria-label="文档章节导航">
+        <section class="sidebar-group">
+  <div class="sidebar-group-static">开始</div>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./">概览</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开始使用</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./quick-start">快速开始</a>
+<a class="sidebar-link active" href="./usage-tutorial">使用教程</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>核心功能</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./reading">书架与阅读</a>
+<a class="sidebar-link " href="./markdown-syntax">Markdown 增强</a>
+<a class="sidebar-link " href="./ai-tutor">AI 伴读</a>
+<a class="sidebar-link " href="./notes-and-export">笔记与导出</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>配置</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./models-and-search">模型与搜索</a>
+<a class="sidebar-link " href="./shortcuts-and-appearance">快捷键与外观</a>
+<a class="sidebar-link " href="./privacy-and-faq">数据与常见问题</a>
+  </div>
+</section>
+<section class="sidebar-group">
+  <button type="button" class="sidebar-group-btn" aria-expanded="true">
+    <span>开发</span>
+    <span class="sidebar-chevron" aria-hidden="true">▾</span>
+  </button>
+  <div class="sidebar-group-items">
+    <a class="sidebar-link " href="./plugins">插件开发</a>
+<a class="sidebar-link " href="./development">源码构建</a>
+  </div>
+</section>
+      </aside>
+      <main class="docs-main">
+        <article class="paper-article prose">
+          <div class="article-meta">
+            <span class="article-category">开始使用</span>
+            <span>第 02 章</span>
+          </div>
+          <h1>使用教程</h1>
+<p>从零完成模型接入、文档导入、桌面端与 Android 端日常精读、笔记导出及插件扩展的完整上手路径。</p>
+<h2 id="一首次配置模型">一、首次配置模型<a class="heading-anchor" href="#一首次配置模型" aria-label="锚点链接">#</a></h2>
+<p>未接通模型前，阅读、书架、目录、查找与离线批注均可直接使用；接入任意 OpenAI 兼容接口或本地 Ollama 后即可启用翻译、解释、框选识图与多会话问答。</p>
+<figure><img src="../assets/screenshots/07-settings.png" alt="设置与模型接口" loading="lazy" /><figcaption>设置与模型接口</figcaption></figure>
+<ol class="steps"><li class="step-item"><div class="step-title">打开设置</div><p>点击书架右上角齿轮（macOS 按 <kbd>⌘</kbd>+<kbd>,</kbd>），进入「模型接口」</p></li><li class="step-item"><div class="step-title">切换模型槽位</div><p>在顶部开关选择配置「主力模型」或「视觉模型」，视觉模型默认沿用主力模型</p></li><li class="step-item"><div class="step-title">填写密钥与获取模型</div><p>选择内置服务商或新建 <code>/v1</code> 自定义网关，粘贴 API Key 后点击 <strong>获取模型</strong></p></li><li class="step-item"><div class="step-title">测试并保存</div><p>分别为对话解释与划词翻译指定「主力模型」与「快速模型」，点击 <strong>测试连接</strong> 通过后保存</p></li></ol>
+<div class="callout callout-tip"><div class="callout-title">模型使用原则</div><p>右侧问答栏顶部可随时切换当前服务商，无需反复打开设置。若使用本机 Ollama，请先确认已在本地启动服务并拉取目标模型，本机地址免填 API Key。</p></div>
+<hr />
+<h2 id="二导入与管理文档">二、导入与管理文档<a class="heading-anchor" href="#二导入与管理文档" aria-label="锚点链接">#</a></h2>
+<figure><img src="../assets/screenshots/02-bookshelf.png" alt="MoonBeam 书架" loading="lazy" /><figcaption>MoonBeam 书架</figcaption></figure>
+<h3 id="桌面端导入">桌面端导入<a class="heading-anchor" href="#桌面端导入" aria-label="锚点链接">#</a></h3>
+<ul><li><strong>拖拽导入</strong>：将单个文件或整套资料文件夹直接拖入窗口，支持递归扫描</li><li><strong>快捷键导入</strong>：在书架或阅读页按 <kbd>Ctrl</kbd>+<kbd>O</kbd>（macOS 按 <kbd>⌘</kbd>+<kbd>O</kbd>）打开文件选择框</li><li><strong>自动打包</strong>：导入 Markdown 时一并归档引用的本地图片与互链 <code>.md</code> 文档，离线打开完整可用</li></ul>
+<h3 id="android-端导入">Android 端导入<a class="heading-anchor" href="#android-端导入" aria-label="锚点链接">#</a></h3>
+<ul><li>点击书架右下角导入按钮，从系统文件选择器挑选文档</li><li>在文件管理器、微信或浏览器中选择用 <strong>MoonBeam</strong> 打开或「分享」直达书库</li></ul>
+<h3 id="书架整理与阅读日历">书架整理与阅读日历<a class="heading-anchor" href="#书架整理与阅读日历" aria-label="锚点链接">#</a></h3>
+<ul><li><strong>继续阅读横幅</strong>：顶部一键直达最近一次退出前的页码或滚动位置</li><li><strong>筛选与封面</strong>：按格式、收藏、标题与更新时间筛选，支持自定义封面与重命名</li><li><strong>阅读日历</strong>：书架右侧点击日历图标，查看每日阅读时长分布与对应文档清单</li></ul>
+<div class="callout callout-note"><div class="callout-title">内容哈希归档</div><p>导入后文档副本保存在本地数据目录中，原文件移动或删除不会失效；同一文档重复导入会自动复用已有条目，完整保留历史笔记与会话。</p></div>
+<hr />
+<h2 id="三桌面端精读工作流">三、桌面端精读工作流<a class="heading-anchor" href="#三桌面端精读工作流" aria-label="锚点链接">#</a></h2>
+<h3 id="阅读与翻页">阅读与翻页<a class="heading-anchor" href="#阅读与翻页" aria-label="锚点链接">#</a></h3>
+<figure><img src="../assets/screenshots/09-epub-reader.png" alt="EPUB 与流式阅读界面" loading="lazy" /><figcaption>EPUB 与流式阅读界面</figcaption></figure>
+<div class="feature-grid"><div class="feature-card"><div class="feature-card-title">连续与翻页</div><p>顶栏外观面板可为 PDF 与文档分别切换「连续」与「翻页」模式</p></div><div class="feature-card"><div class="feature-card-title">键盘翻页</div><p>翻页模式下按 <kbd>←</kbd> / <kbd>→</kbd> 或 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> 换页</p></div><div class="feature-card"><div class="feature-card-title">锚定缩放</div><p>按住 <kbd>Ctrl</kbd>+滚轮缩放，视口锁定当前段落或公式不跳动</p></div><div class="feature-card"><div class="feature-card-title">PDF 平移与查找</div><p>按住 <kbd>Space</kbd>+拖拽平移页面；<kbd>Ctrl</kbd>+<kbd>F</kbd> 全文高亮查找</p></div></div>
+<p>读取传统中文 TXT 或 Markdown 若出现乱码，可在右上角切换文本编码（支持 UTF-8、GB18030、UTF-16、Big5、Shift_JIS 等），选择后自动记住当前文档偏好。</p>
+<h3 id="划词翻译与解释">划词翻译与解释<a class="heading-anchor" href="#划词翻译与解释" aria-label="锚点链接">#</a></h3>
+<figure><img src="../assets/screenshots/05-selection-popover.png" alt="划词微气泡" loading="lazy" /><figcaption>划词微气泡</figcaption></figure>
+<ol class="steps"><li class="step-item"><div class="step-title">划选词句</div><p>在任意格式正文中拖选词句，段落旁立即弹出微气泡工具栏</p></li><li class="step-item"><div class="step-title">译 / 释分流</div><p>点 <strong>译</strong> 调用快速模型直出译文；点 <strong>释</strong> 结合全文与周边语境解析作用</p></li><li class="step-item"><div class="step-title">内联追问与收编</div><p>在气泡底部直接多轮追问，点击 <strong>收进笔记</strong> 保存，或点 <strong>移至问答面板</strong> 转入长对话</p></li></ol>
+<h3 id="框选公式与图表识图">框选公式与图表识图<a class="heading-anchor" href="#框选公式与图表识图" aria-label="锚点链接">#</a></h3>
+<figure><img src="../assets/screenshots/10-region-capture.png" alt="框选公式识图" loading="lazy" /><figcaption>框选公式识图</figcaption></figure>
+<ol class="steps"><li class="step-item"><div class="step-title">触发框选</div><p>按住 <kbd>Alt</kbd>（macOS 按 <kbd>⌥</kbd>）在正文或扫描版 PDF 上直接拖拽，或点击顶栏「框选识别」</p></li><li class="step-item"><div class="step-title">选择处理方式</div><p>松手后可切换「识图解释」「识别翻译」「保存为图片笔记」或带图追问</p></li><li class="step-item"><div class="step-title">视觉模型优先级</div><p>单独配置过「视觉模型」时自动调用视觉接口，未配置则无缝回退至主力模型</p></li></ol>
+<h3 id="锚定笔记与导出">锚定笔记与导出<a class="heading-anchor" href="#锚定笔记与导出" aria-label="锚点链接">#</a></h3>
+<figure><img src="../assets/screenshots/06-note-hover.png" alt="锚定笔记悬停卡片" loading="lazy" /><figcaption>锚定笔记悬停卡片</figcaption></figure>
+<ul><li><strong>8 色双样式标记</strong>：划词气泡点击 <strong>记</strong> 或选定高亮色后即可标为荧光高亮或下划线</li><li><strong>悬停编辑</strong>：鼠标停在任意高亮段落上，即刻弹出支持 Markdown 与 KaTeX 渲染的卡片并可直接修改内容、换色或切换样式</li><li><strong>双向跳回</strong>：在右侧「笔记」列表点击任意记录，左侧正文自动滚至对应位置并闪烁提示</li><li><strong>导出带图笔记</strong>：点击右侧笔记栏顶部 <strong>导出 Markdown</strong>，生成包含原文摘录、批注与截图附件的完整 <code>.md</code> 文件</li></ul>
+<h3 id="多会话问答与联网查证">多会话问答与联网查证<a class="heading-anchor" href="#多会话问答与联网查证" aria-label="锚点链接">#</a></h3>
+<figure><img src="../assets/screenshots/03-workspace-light.png" alt="多会话问答与工作区" loading="lazy" /><figcaption>多会话问答与工作区</figcaption></figure>
+<p>按 <kbd>Ctrl</kbd>+<kbd>L</kbd>（macOS 按 <kbd>⌘</kbd>+<kbd>L</kbd>）展开或收起右侧栏：</p>
+<ul><li><strong>独立主题会话</strong>：同一篇文档可为不同章节或问题新建多个会话，支持重命名、归档与删除</li><li><strong>原文依据跳转</strong>：开启上下文检索后，回答内标注 <code>[原文 N]</code>，点击即可在左侧高亮定位出处段落</li><li><strong>联网查证</strong>：在输入框工具栏勾选联网搜索即可结合外网结果作答并附带来源链接</li><li><strong>自由悬浮窗</strong>：点击右侧栏右上角脱离按钮可转为可拖动、可缩放的独立悬浮卡片</li></ul>
+<hr />
+<h2 id="四android-手机端教程">四、Android 手机端教程<a class="heading-anchor" href="#四android-手机端教程" aria-label="锚点链接">#</a></h2>
+<h3 id="触摸阅读与手势">触摸阅读与手势<a class="heading-anchor" href="#触摸阅读与手势" aria-label="锚点链接">#</a></h3>
+<ul><li><strong>沉浸呼出</strong>：轻点屏幕中央呼出或隐藏顶部标题栏与底部工具坞</li><li><strong>PDF 模式</strong>：点击底部「外观」可切换「连续滚动 / 左右翻页」，支持单指左右滑动或点击屏幕左/右边缘翻页、双指捏合锚定缩放，点击顶栏页码或外观滑块快速跳页</li><li><strong>Markdown / EPUB / DOCX / TXT</strong>：同时兼容原生上下滚动与单指左右滑动、左/右边缘点按翻页；代码块、表格、公式与流程图区域保留独立横向滚动，互不冲突</li></ul>
+<h3 id="手机端划词与框选">手机端划词与框选<a class="heading-anchor" href="#手机端划词与框选" aria-label="锚点链接">#</a></h3>
+<ul><li><strong>长按划词</strong>：长按正文选中文本，底部呼出划词工具条（翻译 / 解释 / 高亮 / 复制 / 记笔记 / 追问 / 插件动作），切入输入窗口时系统划词光标自动收起，输入框随软键盘完整上移</li><li><strong>两步框选识图</strong>：点击顶栏 <strong>框选识别</strong> 进入截图模式，拖拽框选或点击 <strong>默认选区</strong> 生成选框，再拖动四角四边微调后发送识图</li></ul>
+<h3 id="底部四大功能抽屉">底部四大功能抽屉<a class="heading-anchor" href="#底部四大功能抽屉" aria-label="锚点链接">#</a></h3>
+<ul><li><strong>目录</strong>：按层级浏览目录树、快速切换同库文档、一键生成 AI 全文导读</li><li><strong>问答</strong>：多会话问答、引用划词或截图提问、勾选联网搜索</li><li><strong>笔记</strong>：浏览批注、点按回跳或通过系统分享导出 Markdown</li><li><strong>外观</strong>：浅/深色、5 套纸张预设、字号、正文字体、界面字体与 <code>.ttf</code>/<code>.otf</code> 本地字体导入</li></ul>
+<hr />
+<h2 id="五安装与使用插件">五、安装与使用插件<a class="heading-anchor" href="#五安装与使用插件" aria-label="锚点链接">#</a></h2>
+<figure><img src="../assets/screenshots/08-plugins.png" alt="插件市场界面" loading="lazy" /><figcaption>插件市场界面</figcaption></figure>
+<ol class="steps"><li class="step-item"><div class="step-title">浏览社区市场</div><p>打开「设置 → 插件管理 → 社区市场」，直接搜索并点击安装</p></li><li class="step-item"><div class="step-title">离线 .zip 或 GitHub 安装</div><p>支持输入 GitHub <code>owner/repo</code> 直装 Release，或在无网环境导入本地 <code>.zip</code> 插件包</p></li><li class="step-item"><div class="step-title">启用与配置</div><p>切换开关即时生效；点插件卡片右侧设置图标即可修改该插件的自定义参数</p></li></ol>
+<p>已启用的插件可按权限在对应入口工作：</p>
+<div class="table-wrap"><table><thead><tr><th>入口</th><th>说明</th></tr></thead><tbody><tr><td>划词微气泡 / 手机划词栏</td><td>点击已注册的插件快捷按钮</td></tr><tr><td>阅读器侧栏 / 目录插件标签</td><td>查看插件自定义交互面板或触发工具命令</td></tr><tr><td>笔记导出菜单</td><td>使用插件注册的额外格式导出笔记</td></tr></tbody></table></div>
+<div class="callout callout-tip"><div class="callout-title">深入开发插件</div><p>如需编写或发布自己的插件，请继续阅读 <a href="./plugins">插件开发</a>。</p></div>
+<hr />
+<h2 id="六常见阅读场景搭配">六、常见阅读场景搭配<a class="heading-anchor" href="#六常见阅读场景搭配" aria-label="锚点链接">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>场景</th><th>推荐设置</th><th>常用操作</th></tr></thead><tbody><tr><td><strong>英文学术论文 PDF</strong></td><td>PDF 适应宽度 + 开启快速翻译模型 + 独立视觉模型</td><td><kbd>Alt</kbd>+拖拽拆解公式与图表、划词译释并导出 Markdown</td></tr><tr><td><strong>Obsidian Markdown 库</strong></td><td>流式文档按需切为「翻页」或「连续」</td><td>直接点击文档内 <code>[[]]</code> 互链跳读、Callout 与 Mermaid 自动配色</td></tr><tr><td><strong>长篇 EPUB / 书籍</strong></td><td>护眼暖纸或暗色主题 + 调大纸宽与正文字号</td><td>用 AI 导读先抓脉络，日常随手通过阅读日历复盘时长</td></tr><tr><td><strong>纯本地隐私精读</strong></td><td>模型选用本机 Ollama + 关闭联网搜索</td><td>全程离线建库、划词解释、问答溯源与本地笔记归档</td></tr></tbody></table></div>
+          <nav class="pager" aria-label="章节翻页">
+          <a class="pager-link" href="./quick-start"><span class="pager-label">← 上一章</span><span class="pager-title">01 · 快速开始</span></a>
+          <a class="pager-link pager-next" href="./reading"><span class="pager-label">下一章 →</span><span class="pager-title">03 · 书架与阅读</span></a>
+        </nav>
+        </article>
+      </main>
+      <aside class="docs-toc" aria-label="本页目录">
+        <div class="toc-title">本页目录</div>
+        <ul class="toc-list">
+          <li class="toc-item toc-h2"><a href="#一首次配置模型">一、首次配置模型</a></li>
+<li class="toc-item toc-h2"><a href="#二导入与管理文档">二、导入与管理文档</a></li>
+<li class="toc-item toc-h3"><a href="#桌面端导入">桌面端导入</a></li>
+<li class="toc-item toc-h3"><a href="#android-端导入">Android 端导入</a></li>
+<li class="toc-item toc-h3"><a href="#书架整理与阅读日历">书架整理与阅读日历</a></li>
+<li class="toc-item toc-h2"><a href="#三桌面端精读工作流">三、桌面端精读工作流</a></li>
+<li class="toc-item toc-h3"><a href="#阅读与翻页">阅读与翻页</a></li>
+<li class="toc-item toc-h3"><a href="#划词翻译与解释">划词翻译与解释</a></li>
+<li class="toc-item toc-h3"><a href="#框选公式与图表识图">框选公式与图表识图</a></li>
+<li class="toc-item toc-h3"><a href="#锚定笔记与导出">锚定笔记与导出</a></li>
+<li class="toc-item toc-h3"><a href="#多会话问答与联网查证">多会话问答与联网查证</a></li>
+<li class="toc-item toc-h2"><a href="#四android-手机端教程">四、Android 手机端教程</a></li>
+<li class="toc-item toc-h3"><a href="#触摸阅读与手势">触摸阅读与手势</a></li>
+<li class="toc-item toc-h3"><a href="#手机端划词与框选">手机端划词与框选</a></li>
+<li class="toc-item toc-h3"><a href="#底部四大功能抽屉">底部四大功能抽屉</a></li>
+<li class="toc-item toc-h2"><a href="#五安装与使用插件">五、安装与使用插件</a></li>
+<li class="toc-item toc-h2"><a href="#六常见阅读场景搭配">六、常见阅读场景搭配</a></li>
+        </ul>
+      </aside>
+    </div>
+    <footer class="site-footer">
+  <div class="site-footer-inner">
+    <span>© 2026 MoonBeam · MIT License</span>
+    <span>
+      <a href="../docs/">文档总览</a> ·
+      <a href="https://github.com/yelle233/MoonBeam" target="_blank" rel="noopener noreferrer">GitHub 仓库</a> ·
+      <a href="https://github.com/yelle233/MoonBeam/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+    </span>
+  </div>
+</footer>
+    <div id="searchModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="站内文档搜索">
+  <div class="search-dialog">
+    <div class="search-input-row">
+      <span>🔍</span>
+      <input id="searchInput" class="search-input" type="search" placeholder="搜索文档" autocomplete="off" />
+      <button type="button" id="searchCloseBtn" class="icon-btn">Esc</button>
+    </div>
+    <div id="searchResults" class="search-results"></div>
+  </div>
+</div>
+    <script src="../assets/site.js?v=20261213a"></script>
+  </body>
+</html>
