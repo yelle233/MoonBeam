@@ -5,13 +5,16 @@ import type {
   AppSettings,
   BanduApi,
   DocumentRecord,
-  LlmStreamEvent
+  LlmStreamEvent,
+  PluginAiStreamEvent,
+  UpdateDownloadState
 } from '../shared/types'
 
 interface AndroidNativeBridge {
   invoke: (callId: string, method: string, argsJson: string) => void
   syncSystemBars?: (isDark: boolean, bgColor: string) => void
   showNativeToast?: (message: string) => void
+  clearWebSelection?: () => void
 }
 
 declare global {
@@ -19,7 +22,13 @@ declare global {
     __MOONBEAM_ANDROID__?: AndroidNativeBridge
     __onMoonbeamNativeResponse?: (callId: string, ok: boolean, payloadJson: string) => void
     __onMoonbeamNativeEvent?: (channel: string, payloadJson: string) => void
-    __onMoonbeamInsets?: (topPx: number, bottomPx: number, leftPx?: number, rightPx?: number) => void
+    __onMoonbeamInsets?: (
+      topPx: number,
+      bottomPx: number,
+      leftPx?: number,
+      rightPx?: number,
+      imePx?: number
+    ) => void
     __MOONBEAM_HANDLE_BACK__?: () => boolean
   }
 }
@@ -34,6 +43,8 @@ let callSeq = 0
 
 const llmListeners = new Set<(ev: LlmStreamEvent) => void>()
 const openDocListeners = new Set<(doc: DocumentRecord) => void>()
+const updateStateListeners = new Set<(state: UpdateDownloadState) => void>()
+const pluginAiStreamListeners = new Set<(ev: PluginAiStreamEvent) => void>()
 
 interface MobileBackEntry {
   handler: () => boolean
@@ -152,6 +163,7 @@ function createDefaultBrowserSettings(): AppSettings {
     maxTokens: null,
     closeBehavior: 'quit',
     pdfLayoutMode: 'scroll',
+    flowLayoutMode: 'scroll',
     visionProviderId: '',
     visionModel: '',
     autoCheckUpdates: true,
@@ -201,6 +213,27 @@ export async function saveMobileTextFile(filename: string, content: string): Pro
   window.setTimeout(() => URL.revokeObjectURL(url), 4000)
 }
 
+export function dismissNativeTextSelection(): void {
+  try {
+    window.getSelection()?.removeAllRanges()
+  } catch {
+    // ignore selection cleanup error
+  }
+  try {
+    const active = document.activeElement as HTMLElement | null
+    if (active && typeof active.blur === 'function' && active.tagName !== 'BODY') {
+      active.blur()
+    }
+  } catch {
+    // ignore focus cleanup error
+  }
+  try {
+    window.__MOONBEAM_ANDROID__?.clearWebSelection?.()
+  } catch {
+    // ignore ActionMode cleanup error
+  }
+}
+
 export function installMobileApi(): void {
   window.__onMoonbeamNativeResponse = (callId, ok, payloadJson) => {
     const entry = pendingCalls.get(callId)
@@ -231,18 +264,38 @@ export function installMobileApi(): void {
         for (const fn of llmListeners) fn(payload as LlmStreamEvent)
       } else if (channel === 'app:open-document' && payload) {
         for (const fn of openDocListeners) fn(payload as DocumentRecord)
+      } else if (channel === 'app:update-state' && payload) {
+        for (const fn of updateStateListeners) fn(payload as UpdateDownloadState)
+      } else if (channel === 'plugin:ai-stream-event' && payload) {
+        for (const fn of pluginAiStreamListeners) fn(payload as PluginAiStreamEvent)
       }
     } catch {
       // ignore malformed native event
     }
   }
 
-  window.__onMoonbeamInsets = (topPx, bottomPx, leftPx = 0, rightPx = 0) => {
+  window.__onMoonbeamInsets = (topPx, bottomPx, leftPx = 0, rightPx = 0, imePx = 0) => {
     const root = document.documentElement
+    const ime = Math.max(0, Math.round(imePx))
     root.style.setProperty('--android-safe-top', `${Math.max(0, Math.round(topPx))}px`)
     root.style.setProperty('--android-safe-bottom', `${Math.max(0, Math.round(bottomPx))}px`)
     root.style.setProperty('--android-safe-left', `${Math.max(0, Math.round(leftPx))}px`)
     root.style.setProperty('--android-safe-right', `${Math.max(0, Math.round(rightPx))}px`)
+    root.style.setProperty('--android-ime-bottom', `${ime}px`)
+    root.classList.toggle('ime-open', ime > 0)
+    if (ime > 0) {
+      window.requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (
+          active instanceof HTMLElement &&
+          (active.tagName === 'INPUT' ||
+            active.tagName === 'TEXTAREA' ||
+            active.isContentEditable)
+        ) {
+          active.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        }
+      })
+    }
   }
 
   window.__MOONBEAM_HANDLE_BACK__ = () => {
@@ -373,11 +426,45 @@ export function installMobileApi(): void {
       nativeAvailable ? invokeNative('settings:get-data-dir') : Promise.resolve(''),
     openDataDir: () => Promise.resolve(),
     getAppVersion: () =>
-      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.7'),
+      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.8'),
     checkForUpdates: (force?: boolean) =>
       nativeAvailable
         ? invokeNative('app:check-updates', [Boolean(force)])
-        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.7', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
+        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.8', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
+    getUpdateDownloadState: () =>
+      nativeAvailable
+        ? invokeNative<UpdateDownloadState>('app:get-update-state')
+        : Promise.resolve({
+            phase: 'idle' as const,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            bytesPerSecond: 0,
+            percent: 0
+          }),
+    downloadUpdate: (asset, version) =>
+      nativeAvailable
+        ? invokeNative<UpdateDownloadState>('app:download-update', [asset, version ?? null])
+        : Promise.resolve({
+            phase: 'error' as const,
+            downloadedBytes: 0,
+            totalBytes: asset.size || 0,
+            bytesPerSecond: 0,
+            percent: 0,
+            error: '当前环境不支持应用内下载更新',
+            needsManualInstall: true
+          }),
+    cancelUpdateDownload: () =>
+      nativeAvailable ? invokeNative('app:cancel-update-download') : Promise.resolve(),
+    installDownloadedUpdate: () =>
+      nativeAvailable
+        ? invokeNative('app:install-update')
+        : Promise.resolve({ ok: false, needsManualInstall: true, message: '当前环境不支持应用内安装' }),
+    onUpdateStateChanged: (callback) => {
+      updateStateListeners.add(callback)
+      return () => {
+        updateStateListeners.delete(callback)
+      }
+    },
     getContributors: () =>
       nativeAvailable ? invokeNative('app:get-contributors') : Promise.resolve([]),
     openExternal: (url) => {
@@ -425,6 +512,18 @@ export function installMobileApi(): void {
       invokeNative('plugin:http-fetch', [pluginId, url, init ?? null]),
     pluginAiComplete: (pluginId, prompt, options) =>
       invokeNative('plugin:ai-complete', [pluginId, prompt, options ?? null]),
+    startPluginAiStream: (pluginId, requestId, prompt, options) =>
+      nativeAvailable
+        ? invokeNative('plugin:ai-stream-start', [pluginId, requestId, prompt, options ?? null])
+        : Promise.resolve({ ok: false, error: '当前环境不支持插件 AI 流式调用' }),
+    abortPluginAiStream: (requestId) =>
+      nativeAvailable ? invokeNative('plugin:ai-stream-abort', [requestId]) : Promise.resolve(),
+    onPluginAiStreamEvent: (callback) => {
+      pluginAiStreamListeners.add(callback)
+      return () => {
+        pluginAiStreamListeners.delete(callback)
+      }
+    },
     checkPluginUpdates: (pluginId) =>
       nativeAvailable
         ? invokeNative('plugin:check-updates', [pluginId ?? null])

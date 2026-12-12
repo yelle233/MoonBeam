@@ -16,7 +16,13 @@ import {
   type PluginUpdateCheckItem,
   type PluginUpdateCheckResponse
 } from '../shared/plugins'
-import type { PluginAiCompleteResponse, PluginHttpFetchResponse } from '../shared/types'
+import type {
+  PluginAiCompleteResponse,
+  PluginAiRequestOptions,
+  PluginAiStreamEvent,
+  PluginHttpFetchInit,
+  PluginHttpFetchResponse
+} from '../shared/types'
 import type { LlmGateway } from './llm'
 import type { SettingsStore } from './settings'
 
@@ -37,6 +43,26 @@ const MAX_PLUGIN_ASSET_BYTES = 512 * 1024
 const MAX_PLUGIN_ZIP_BYTES = 2 * 1024 * 1024
 const MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 2 * 1024 * 1024
 const MAX_PROXY_RESPONSE_BYTES = 1024 * 1024
+const MAX_PROXY_BINARY_BYTES = 4 * 1024 * 1024
+const MAX_PLUGIN_IMAGE_DATA_URL_CHARS = 10 * 1024 * 1024
+const DEFAULT_PROXY_TIMEOUT_MS = 15_000
+const MAX_REMOTE_PROXY_TIMEOUT_MS = 30_000
+const MAX_LOCAL_PROXY_TIMEOUT_MS = 120_000
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1'
+}
+
+export function resolvePluginProxyTimeoutMs(parsedUrl: URL, requestedTimeoutMs?: number): number {
+  const maxMs = isLoopbackHostname(parsedUrl.hostname)
+    ? MAX_LOCAL_PROXY_TIMEOUT_MS
+    : MAX_REMOTE_PROXY_TIMEOUT_MS
+  if (typeof requestedTimeoutMs !== 'number' || !Number.isFinite(requestedTimeoutMs)) {
+    return DEFAULT_PROXY_TIMEOUT_MS
+  }
+  return Math.min(maxMs, Math.max(1_000, Math.round(requestedTimeoutMs)))
+}
 
 function publicPluginAssetUrl(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -345,6 +371,7 @@ export class PluginManager {
     fetchedAt: number
   } | null = null
   private readonly configDir: string
+  private readonly activePluginAiStreams = new Set<string>()
 
   constructor(pluginsDir: string, settingsStore: SettingsStore, llm: LlmGateway) {
     this.pluginsDir = path.resolve(pluginsDir)
@@ -1223,7 +1250,7 @@ export class PluginManager {
   async proxyFetch(
     pluginId: string,
     rawUrl: string,
-    init?: { method?: string; headers?: Record<string, string>; body?: string },
+    init?: PluginHttpFetchInit,
     fetchImpl: typeof fetch = systemFetch
   ): Promise<PluginHttpFetchResponse> {
     const check = this.assertPluginPermission(pluginId, 'network:fetch')
@@ -1239,8 +1266,9 @@ export class PluginManager {
       return { ok: false, status: 400, body: '', error: '仅允许 http/https 协议请求' }
     }
 
+    const timeoutMs = resolvePluginProxyTimeoutMs(parsed, init?.timeoutMs)
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 15_000)
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
       const resp = await fetchImpl(parsed.toString(), {
         method: init?.method || 'GET',
@@ -1248,8 +1276,34 @@ export class PluginManager {
         body: init?.body,
         signal: controller.signal
       })
+      const headers: Record<string, string> = {}
+      resp.headers?.forEach((value, key) => {
+        headers[key.toLowerCase()] = value
+      })
+      const contentType = headers['content-type'] ?? ''
+      if (init?.responseType === 'base64') {
+        const buf = Buffer.from(await resp.arrayBuffer())
+        if (buf.byteLength > MAX_PROXY_BINARY_BYTES) {
+          return {
+            ok: false,
+            status: 413,
+            body: '',
+            contentType,
+            headers,
+            error: '响应体积超过 4 MiB 上限'
+          }
+        }
+        return {
+          ok: resp.ok,
+          status: resp.status,
+          body: '',
+          bodyBase64: buf.toString('base64'),
+          contentType,
+          headers
+        }
+      }
       const text = (await resp.text()).slice(0, MAX_PROXY_RESPONSE_BYTES)
-      return { ok: resp.ok, status: resp.status, body: text }
+      return { ok: resp.ok, status: resp.status, body: text, contentType, headers }
     } catch (err) {
       return {
         ok: false,
@@ -1262,22 +1316,70 @@ export class PluginManager {
     }
   }
 
-  async proxyAiComplete(
+  private validatePluginAiRequest(
     pluginId: string,
     prompt: string,
-    options?: { systemPrompt?: string; useFastModel?: boolean }
-  ): Promise<PluginAiCompleteResponse> {
+    options?: PluginAiRequestOptions
+  ): {
+    ok: true
+    messages: Array<{ role: 'system' | 'user'; content: string }>
+    imageDataUrl: string | null
+    useFastModel: boolean
+    temperature?: number
+    maxTokens?: number
+  } | { ok: false; error: string } {
     const check = this.assertPluginPermission(pluginId, 'ai:chat')
-    if (!check.ok) return { ok: false, error: check.error }
+    if (!check.ok) return { ok: false, error: check.error ?? '缺少 ai:chat 权限' }
 
     const cleanedPrompt = prompt.trim()
     if (!cleanedPrompt) return { ok: false, error: 'prompt 不能为空' }
+
+    let imageDataUrl: string | null = null
+    if (typeof options?.imageDataUrl === 'string' && options.imageDataUrl.trim()) {
+      const visionCheck = this.assertPluginPermission(pluginId, 'ai:vision')
+      if (!visionCheck.ok) return { ok: false, error: visionCheck.error ?? '缺少 ai:vision 权限' }
+      const trimmedImg = options.imageDataUrl.trim()
+      if (
+        !/^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i.test(trimmedImg) ||
+        trimmedImg.length > MAX_PLUGIN_IMAGE_DATA_URL_CHARS
+      ) {
+        return { ok: false, error: '仅支持不超过 10 MiB 的 base64 data:image/* 图片' }
+      }
+      imageDataUrl = trimmedImg
+    }
 
     const messages: Array<{ role: 'system' | 'user'; content: string }> = []
     if (options?.systemPrompt?.trim()) {
       messages.push({ role: 'system', content: options.systemPrompt.trim() })
     }
     messages.push({ role: 'user', content: cleanedPrompt })
+
+    const temperature =
+      typeof options?.temperature === 'number' && Number.isFinite(options.temperature)
+        ? Math.min(2, Math.max(0, options.temperature))
+        : undefined
+    const maxTokens =
+      typeof options?.maxTokens === 'number' && Number.isFinite(options.maxTokens) && options.maxTokens > 0
+        ? Math.min(32768, Math.round(options.maxTokens))
+        : undefined
+
+    return {
+      ok: true,
+      messages,
+      imageDataUrl,
+      useFastModel: imageDataUrl ? false : Boolean(options?.useFastModel ?? true),
+      temperature,
+      maxTokens
+    }
+  }
+
+  async proxyAiComplete(
+    pluginId: string,
+    prompt: string,
+    options?: PluginAiRequestOptions
+  ): Promise<PluginAiCompleteResponse> {
+    const prepared = this.validatePluginAiRequest(pluginId, prompt, options)
+    if (!prepared.ok) return { ok: false, error: prepared.error }
 
     const requestId = `plugin-ai-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
     return await new Promise<PluginAiCompleteResponse>((resolve) => {
@@ -1286,8 +1388,11 @@ export class PluginManager {
       void this.llm.streamChat(
         {
           requestId,
-          messages,
-          useFastModel: Boolean(options?.useFastModel ?? true)
+          messages: prepared.messages,
+          useFastModel: prepared.useFastModel,
+          imageBase64: prepared.imageDataUrl,
+          temperature: prepared.temperature,
+          maxTokens: prepared.maxTokens
         },
         (ev) => {
           if (settled) return
@@ -1303,5 +1408,58 @@ export class PluginManager {
         }
       )
     })
+  }
+
+  proxyAiStreamStart(
+    pluginId: string,
+    requestId: string,
+    prompt: string,
+    options: PluginAiRequestOptions | undefined,
+    emit: (ev: PluginAiStreamEvent) => void
+  ): { ok: boolean; error?: string } {
+    const cleanReqId = typeof requestId === 'string' ? requestId.trim() : ''
+    if (!cleanReqId) return { ok: false, error: 'requestId 不能为空' }
+    const prepared = this.validatePluginAiRequest(pluginId, prompt, options)
+    if (!prepared.ok) return { ok: false, error: prepared.error }
+
+    this.activePluginAiStreams.add(cleanReqId)
+    void this.llm
+      .streamChat(
+        {
+          requestId: cleanReqId,
+          messages: prepared.messages,
+          useFastModel: prepared.useFastModel,
+          imageBase64: prepared.imageDataUrl,
+          temperature: prepared.temperature,
+          maxTokens: prepared.maxTokens
+        },
+        (ev) => {
+          if (ev.type === 'delta') {
+            emit({ requestId: cleanReqId, type: 'delta', delta: ev.delta })
+          } else if (ev.type === 'done') {
+            this.activePluginAiStreams.delete(cleanReqId)
+            emit({ requestId: cleanReqId, type: 'done', fullText: ev.fullText })
+          } else if (ev.type === 'error') {
+            this.activePluginAiStreams.delete(cleanReqId)
+            emit({ requestId: cleanReqId, type: 'error', error: ev.error })
+          }
+        }
+      )
+      .catch((err) => {
+        this.activePluginAiStreams.delete(cleanReqId)
+        emit({
+          requestId: cleanReqId,
+          type: 'error',
+          error: err instanceof Error ? err.message : String(err)
+        })
+      })
+    return { ok: true }
+  }
+
+  proxyAiStreamAbort(requestId: string): void {
+    const cleanReqId = typeof requestId === 'string' ? requestId.trim() : ''
+    if (!cleanReqId || !this.activePluginAiStreams.has(cleanReqId)) return
+    this.activePluginAiStreams.delete(cleanReqId)
+    this.llm.abort(cleanReqId)
   }
 }

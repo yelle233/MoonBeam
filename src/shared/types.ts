@@ -302,6 +302,7 @@ export interface AppSettings {
   maxTokens: number | null
   closeBehavior: CloseBehavior
   pdfLayoutMode: PdfLayoutMode
+  flowLayoutMode: PdfLayoutMode
   visionProviderId: string
   visionModel: string
   autoCheckUpdates: boolean
@@ -347,6 +348,7 @@ export interface AppSettingsUpdate {
   maxTokens?: number | null
   closeBehavior?: CloseBehavior
   pdfLayoutMode?: PdfLayoutMode
+  flowLayoutMode?: PdfLayoutMode
   visionProviderId?: string
   visionModelOverride?: string
   autoCheckUpdates?: boolean
@@ -360,6 +362,38 @@ export interface ReleaseAssetInfo {
   name: string
   url: string
   size: number
+  sha256?: string
+}
+
+export type UpdateInstallPhase =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'ready'
+  | 'installing'
+  | 'error'
+
+export interface UpdateDownloadState {
+  phase: UpdateInstallPhase
+  version?: string
+  assetName?: string
+  assetUrl?: string
+  filePath?: string
+  downloadedBytes: number
+  totalBytes: number
+  bytesPerSecond: number
+  percent: number
+  error?: string
+  canRetry?: boolean
+  needsManualInstall?: boolean
+}
+
+export interface UpdateInstallResult {
+  ok: boolean
+  canceled?: boolean
+  needsPermissionSettings?: boolean
+  needsManualInstall?: boolean
+  message?: string
 }
 
 export interface UpdateCheckResult {
@@ -371,16 +405,36 @@ export interface UpdateCheckResult {
   publishedAt?: string
   htmlUrl?: string
   asset?: ReleaseAssetInfo | null
+  installAsset?: ReleaseAssetInfo | null
   checkedAt: number
   skippedByCooldown?: boolean
   error?: string
+}
+
+export interface PluginHttpFetchInit {
+  method?: string
+  headers?: Record<string, string>
+  body?: string
+  timeoutMs?: number
+  responseType?: 'text' | 'base64'
 }
 
 export interface PluginHttpFetchResponse {
   ok: boolean
   status: number
   body: string
+  bodyBase64?: string
+  contentType?: string
+  headers?: Record<string, string>
   error?: string
+}
+
+export interface PluginAiRequestOptions {
+  systemPrompt?: string
+  useFastModel?: boolean
+  imageDataUrl?: string
+  temperature?: number
+  maxTokens?: number
 }
 
 export interface PluginAiCompleteResponse {
@@ -388,6 +442,11 @@ export interface PluginAiCompleteResponse {
   text?: string
   error?: string
 }
+
+export type PluginAiStreamEvent =
+  | { requestId: string; type: 'delta'; delta: string }
+  | { requestId: string; type: 'done'; fullText: string }
+  | { requestId: string; type: 'error'; error: string }
 
 export interface LlmChatMessagePayload {
   role: 'system' | 'user' | 'assistant'
@@ -420,6 +479,7 @@ export interface LlmStreamRequest {
   usageRequested?: boolean
   webContextBytes?: number
   inputBudget?: number
+  promptCacheKey?: string
 }
 
 export type LlmStreamEvent =
@@ -507,6 +567,11 @@ export interface BanduApi {
   openDataDir: () => Promise<void>
   getAppVersion: () => Promise<string>
   checkForUpdates: (force?: boolean) => Promise<UpdateCheckResult>
+  getUpdateDownloadState: () => Promise<UpdateDownloadState>
+  downloadUpdate: (asset: ReleaseAssetInfo, version?: string) => Promise<UpdateDownloadState>
+  cancelUpdateDownload: () => Promise<void>
+  installDownloadedUpdate: () => Promise<UpdateInstallResult>
+  onUpdateStateChanged: (callback: (state: UpdateDownloadState) => void) => () => void
   getContributors: () => Promise<ContributorInfo[]>
   openExternal: (url: string) => Promise<void>
   toggleFullscreen: () => Promise<boolean>
@@ -528,8 +593,16 @@ export interface BanduApi {
   uninstallPlugin: (pluginId: string) => Promise<InstalledPluginRecord[]>
   getPluginConfig: (pluginId: string) => Promise<Record<string, unknown>>
   savePluginConfig: (pluginId: string, data: Record<string, unknown>) => Promise<void>
-  pluginHttpFetch: (pluginId: string, url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => Promise<PluginHttpFetchResponse>
-  pluginAiComplete: (pluginId: string, prompt: string, options?: { systemPrompt?: string; useFastModel?: boolean }) => Promise<PluginAiCompleteResponse>
+  pluginHttpFetch: (pluginId: string, url: string, init?: PluginHttpFetchInit) => Promise<PluginHttpFetchResponse>
+  pluginAiComplete: (pluginId: string, prompt: string, options?: PluginAiRequestOptions) => Promise<PluginAiCompleteResponse>
+  startPluginAiStream: (
+    pluginId: string,
+    requestId: string,
+    prompt: string,
+    options?: PluginAiRequestOptions
+  ) => Promise<{ ok: boolean; error?: string }>
+  abortPluginAiStream: (requestId: string) => Promise<void>
+  onPluginAiStreamEvent: (callback: (ev: PluginAiStreamEvent) => void) => () => void
   checkPluginUpdates: (pluginId?: string) => Promise<PluginUpdateCheckResponse>
   updatePlugin: (pluginId: string) => Promise<InstalledPluginRecord>
 

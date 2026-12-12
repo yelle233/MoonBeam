@@ -15,6 +15,9 @@ import type {
   LlmStreamRequest,
   MarketplacePluginEntry,
   PageRegionRect,
+  PluginAiRequestOptions,
+  PluginHttpFetchInit,
+  ReleaseAssetInfo,
   TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
@@ -30,6 +33,7 @@ import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
 import { TutorChat } from './tutorChat'
 import { checkLatestRelease, fetchRepoContributors } from './updater'
+import { DesktopUpdateInstaller } from './updateInstaller'
 
 const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub'])
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
@@ -314,6 +318,7 @@ export interface RegisterIpcDeps {
   onRendererReady: () => void
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
   onCloseBehaviorChanged?: (closeBehavior: CloseBehavior) => void
+  onPrepareForUpdateQuit?: () => void
 }
 
 export function registerIpcHandlers(deps: RegisterIpcDeps): void {
@@ -325,8 +330,23 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     getMainWindow,
     onRendererReady,
     onThemeChanged,
-    onCloseBehaviorChanged
+    onCloseBehaviorChanged,
+    onPrepareForUpdateQuit
   } = deps
+
+  const updateInstaller = new DesktopUpdateInstaller({
+    openPath: (filePath) => shell.openPath(filePath),
+    prepareForQuit: () => {
+      if (onPrepareForUpdateQuit) onPrepareForUpdateQuit()
+      else app.quit()
+    },
+    onStateChange: (state) => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        win.webContents.send('app:update-state', state)
+      }
+    }
+  })
 
   ipcMain.handle('doc:list', () => db.listDocuments())
 
@@ -616,6 +636,15 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return result
   })
 
+  ipcMain.handle('app:get-update-state', () => updateInstaller.getState())
+  ipcMain.handle('app:download-update', (_e, asset: ReleaseAssetInfo, version?: string) =>
+    updateInstaller.download(asset, version)
+  )
+  ipcMain.handle('app:cancel-update-download', () => {
+    updateInstaller.cancelDownload()
+  })
+  ipcMain.handle('app:install-update', () => updateInstaller.install())
+
   const CONTRIBUTORS_CACHE_TTL_MS = 10 * 60 * 1000
   let cachedContributors: { list: ContributorInfo[]; fetchedAt: number; fromNetwork: boolean } | null =
     null
@@ -681,22 +710,32 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
   ipcMain.handle(
     'plugin:http-fetch',
-    (
-      _e,
-      pluginId: string,
-      url: string,
-      init?: { method?: string; headers?: Record<string, string>; body?: string }
-    ) => pluginManager.proxyFetch(pluginId, url, init)
+    (_e, pluginId: string, url: string, init?: PluginHttpFetchInit) =>
+      pluginManager.proxyFetch(pluginId, url, init)
   )
   ipcMain.handle(
     'plugin:ai-complete',
-    (
-      _e,
-      pluginId: string,
-      prompt: string,
-      options?: { systemPrompt?: string; useFastModel?: boolean }
-    ) => pluginManager.proxyAiComplete(pluginId, prompt, options)
+    (_e, pluginId: string, prompt: string, options?: PluginAiRequestOptions) =>
+      pluginManager.proxyAiComplete(pluginId, prompt, options)
   )
+  ipcMain.handle(
+    'plugin:ai-stream-start',
+    (
+      event,
+      pluginId: string,
+      requestId: string,
+      prompt: string,
+      options?: PluginAiRequestOptions
+    ) =>
+      pluginManager.proxyAiStreamStart(pluginId, requestId, prompt, options, (ev) => {
+        if (!event.sender.isDestroyed()) {
+          event.sender.send('plugin:ai-stream-event', ev)
+        }
+      })
+  )
+  ipcMain.handle('plugin:ai-stream-abort', (_e, requestId: string) => {
+    pluginManager.proxyAiStreamAbort(requestId)
+  })
 
   ipcMain.handle('llm:stream-start', (event, req: LlmStreamRequest) => {
     void llm.streamChat(req, (ev) => {

@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.view.ActionMode
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.WebChromeClient
@@ -18,6 +19,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
@@ -45,20 +47,24 @@ import kotlin.math.roundToInt
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
+    private var activeActionMode: ActionMode? = null
     private lateinit var dataRootDir: File
     private lateinit var db: LibraryDatabase
     private lateinit var settingsStore: SettingsStore
     private lateinit var llmClient: LlmClient
     private lateinit var pluginStore: PluginStore
+    private lateinit var appUpdater: AppUpdater
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
     // Network-bound bridge calls run on their own pool so a slow request cannot stall local data calls.
     private val netExecutor = Executors.newCachedThreadPool()
     private val networkMethods = setOf(
         "plugin:read-cover", "plugin:marketplace-index", "plugin:install-marketplace", "plugin:install-github",
-        "plugin:check-updates", "plugin:update", "plugin:http-fetch", "plugin:ai-complete",
-        "settings:test-llm", "settings:fetch-llm-models", "app:check-updates", "app:get-contributors"
+        "plugin:check-updates", "plugin:update", "plugin:http-fetch", "plugin:ai-complete", "plugin:ai-stream-start",
+        "settings:test-llm", "settings:fetch-llm-models", "app:check-updates", "app:download-update",
+        "app:get-contributors"
     )
     private var pendingImportCallId: String? = null
     private var pendingCoverCall: Pair<String, String>? = null
@@ -241,11 +247,20 @@ class MainActivity : AppCompatActivity() {
         settingsStore = SettingsStore(this, dataRootDir)
         llmClient = LlmClient(settingsStore, dataRootDir)
         pluginStore = PluginStore(this, dataRootDir, settingsStore)
+        appUpdater = AppUpdater(this)
 
         extractExternalUri(intent)?.let { pendingExternalUri = it }
 
+        rootContainer = FrameLayout(this)
         webView = WebView(this)
-        setContentView(webView)
+        rootContainer.addView(
+            webView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        setContentView(rootContainer)
 
         setupInsets()
         setupWebView()
@@ -265,6 +280,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        appUpdater.cancelDownload {}
         llmClient.abortAll()
         llmClient.shutdown()
         ioExecutor.shutdownNow()
@@ -288,7 +304,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupInsets() {
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { v, insets ->
             val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density
@@ -296,16 +312,33 @@ class MainActivity : AppCompatActivity() {
             val bottomDp = ceil(sysBars.bottom / density).toInt()
             val leftDp = ceil(sysBars.left / density).toInt()
             val rightDp = ceil(sysBars.right / density).toInt()
-            // Apply IME bottom padding directly on WebView so chat composer lifts smoothly above soft keyboard
+            val imeBottomDp = ceil(ime.bottom / density).toInt()
+            // Pad the wrapping FrameLayout rather than WebView itself so the
+            // WebView layout viewport shrinks cleanly above the soft keyboard.
             v.setPadding(0, 0, 0, ime.bottom)
-            injectInsets(topDp, if (ime.bottom > 0) 0 else bottomDp, leftDp, rightDp)
-            insets
+            injectInsets(topDp, if (ime.bottom > 0) 0 else bottomDp, leftDp, rightDp, imeBottomDp)
+            WindowInsetsCompat.CONSUMED
         }
     }
 
-    private fun injectInsets(topDp: Int, bottomDp: Int, leftDp: Int, rightDp: Int) {
+    override fun onActionModeStarted(mode: ActionMode?) {
+        activeActionMode = mode
+        super.onActionModeStarted(mode)
+    }
+
+    override fun onActionModeFinished(mode: ActionMode?) {
+        if (activeActionMode === mode) {
+            activeActionMode = null
+        }
+        super.onActionModeFinished(mode)
+    }
+
+    private fun injectInsets(topDp: Int, bottomDp: Int, leftDp: Int, rightDp: Int, imeBottomDp: Int = 0) {
         webView.post {
-            webView.evaluateJavascript("window.__onMoonbeamInsets && window.__onMoonbeamInsets($topDp, $bottomDp, $leftDp, $rightDp);", null)
+            webView.evaluateJavascript(
+                "window.__onMoonbeamInsets && window.__onMoonbeamInsets($topDp, $bottomDp, $leftDp, $rightDp, $imeBottomDp);",
+                null
+            )
         }
     }
 
@@ -396,7 +429,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
-                ViewCompat.requestApplyInsets(webView)
+                ViewCompat.requestApplyInsets(rootContainer)
             }
         }
     }
@@ -974,11 +1007,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun clearWebSelection() {
+            runOnUiThread {
+                try {
+                    activeActionMode?.finish()
+                } catch (_: Exception) {
+                    // ignore
+                }
+                activeActionMode = null
+                try {
+                    webView.evaluateJavascript(
+                        "window.getSelection && window.getSelection().removeAllRanges();",
+                        null
+                    )
+                } catch (_: Exception) {
+                    // ignore
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun syncSystemBars(isDark: Boolean, bgColorHex: String) {
             runOnUiThread {
                 try {
                     val color = Color.parseColor(bgColorHex)
                     window.decorView.setBackgroundColor(color)
+                    rootContainer.setBackgroundColor(color)
                     val ctrl = WindowInsetsControllerCompat(window, window.decorView)
                     ctrl.isAppearanceLightStatusBars = !isDark
                     ctrl.isAppearanceLightNavigationBars = !isDark
@@ -1157,6 +1211,23 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         "app:get-contributors" -> llmClient.fetchContributors()
+                        "app:get-update-state" -> appUpdater.getState()
+                        "app:download-update" -> {
+                            val assetObj = args.optJSONObject(0) ?: JSONObject()
+                            val ver = if (args.length() > 1 && !args.isNull(1)) args.optString(1, "") else ""
+                            appUpdater.download(assetObj, ver.ifBlank { null }) { stateObj ->
+                                sendNativeEvent("app:update-state", stateObj.toString())
+                            }
+                        }
+                        "app:cancel-update-download" -> {
+                            appUpdater.cancelDownload { stateObj ->
+                                sendNativeEvent("app:update-state", stateObj.toString())
+                            }
+                            null
+                        }
+                        "app:install-update" -> appUpdater.install(this@MainActivity) { stateObj ->
+                            sendNativeEvent("app:update-state", stateObj.toString())
+                        }
                         "plugin:list" -> pluginStore.listInstalled()
                         "plugin:read-bundle" -> pluginStore.readBundle(args.getString(0))
                         "plugin:read-cover" -> pluginStore.readPluginCover(args.getString(0), args.optBoolean(1, false))
@@ -1169,6 +1240,19 @@ class MainActivity : AppCompatActivity() {
                         "plugin:save-config" -> { pluginStore.saveConfig(args.getString(0), args.getJSONObject(1)); null }
                         "plugin:http-fetch" -> pluginStore.proxyFetch(args.getString(0), args.getString(1), if (args.length() <= 2 || args.isNull(2)) null else args.optJSONObject(2))
                         "plugin:ai-complete" -> pluginStore.proxyAiComplete(args.getString(0), args.getString(1), if (args.length() <= 2 || args.isNull(2)) null else args.optJSONObject(2), llmClient)
+                        "plugin:ai-stream-start" -> pluginStore.proxyAiStreamStart(
+                            args.getString(0),
+                            args.getString(1),
+                            args.getString(2),
+                            if (args.length() <= 3 || args.isNull(3)) null else args.optJSONObject(3),
+                            llmClient
+                        ) { ev ->
+                            sendNativeEvent("plugin:ai-stream-event", ev.toString())
+                        }
+                        "plugin:ai-stream-abort" -> {
+                            pluginStore.proxyAiStreamAbort(args.getString(0), llmClient)
+                            null
+                        }
                         "plugin:check-updates" -> pluginStore.checkPluginUpdates(if (args.length() == 0 || args.isNull(0)) null else args.getString(0))
                         "plugin:update" -> pluginStore.updateInstalledPlugin(args.getString(0))
                         "shell:open-external" -> {

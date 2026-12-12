@@ -4513,3 +4513,1024 @@ test('Four-platform CI, typecheck, and Android Gradle config include mobile and 
   assert.ok(appGradle.includes('../package.json'), 'Android versionName/versionCode must stay synced with package.json')
   assert.ok(appGradle.includes('signingConfigs.getByName("debug")'), 'CI builds without release secrets must still emit an installable signed APK')
 })
+
+test('P0 cache optimizations: stable replayKey, slim dedicated vision routing, and protocol cache hints with 400 fallback', async () => {
+  const server = await createSettingsTestServer()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-p0-cache-'))
+  const originalFetch = globalThis.fetch
+  const calls = []
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { SettingsStore } = await server.ssrLoadModule('/src/main/settings.ts')
+    const { LlmGateway } = await server.ssrLoadModule('/src/main/llm.ts')
+    const { TutorChat } = await server.ssrLoadModule('/src/main/tutorChat.ts')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const settings = new SettingsStore(path.join(root, 'settings.json'))
+    const llm = new LlmGateway(settings, root)
+    const tutor = new TutorChat(db, llm, settings)
+
+    // 1) Incremental PDF batching in retrieval mode preserves replayKey (generation stays 1 across batches)
+    db.insertDocument({
+      id: 'pdf-doc',
+      title: 'Paged PDF',
+      format: 'pdf',
+      fileHash: 'pdf-batch-stable-hash',
+      filePath: 'files/paged.pdf'
+    })
+    db.appendPdfIndexBatch('pdf-doc', 1, Array.from({ length: 4 }, (_, idx) =>
+      `第 ${idx + 1} 页内容：线性代数特征值与特征向量核心结论。`
+    ), 10)
+
+    // Also test outline change in full-text markdown doc leaves replayKey unchanged
+    db.insertDocument({
+      id: 'full-doc',
+      title: 'Full Markdown Doc',
+      format: 'md',
+      fileHash: 'full-md-stable-hash',
+      filePath: 'files/full.md',
+      outlineMd: '# Old Outline'
+    })
+    const longFiller = '这是用于验证全量缓存前缀保持稳定的教学正文内容。'.repeat(20)
+    db.replaceChunks('full-doc', [{ chunkIndex: 0, content: longFiller }])
+
+    fs.mkdirSync(path.join(root, 'captures'), { recursive: true })
+    const imgPath = 'captures/snap.png'
+    fs.writeFileSync(path.join(root, imgPath), Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64'
+    ))
+
+    settings.saveSettings({
+      activeProviderId: 'openai',
+      modelProviders: [
+        { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', fastModel: 'gpt-4o-mini', apiKey: 'sk-main', builtin: true },
+        { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'anthropic/claude-sonnet-4', fastModel: 'anthropic/claude-sonnet-4', visionModel: 'anthropic/claude-sonnet-4', apiKey: 'sk-vision', builtin: true }
+      ],
+      visionProviderId: 'openrouter',
+      visionModelOverride: 'anthropic/claude-sonnet-4'
+    })
+
+    let failOpenRouterCacheControlOnce = true
+    let failOpenAiPromptCacheKeyOnce = true
+    globalThis.fetch = async (url, init) => {
+      const target = String(url)
+      const body = init?.body ? JSON.parse(String(init.body)) : {}
+      calls.push({ url: target, body })
+
+      if (target.startsWith('https://api.openai.com/') && body.prompt_cache_key && failOpenAiPromptCacheKeyOnce) {
+        failOpenAiPromptCacheKeyOnce = false
+        return new Response(JSON.stringify({ error: { message: 'Unknown parameter: prompt_cache_key' } }), { status: 400 })
+      }
+      if (target.startsWith('https://openrouter.ai/') && failOpenRouterCacheControlOnce) {
+        const hasCacheControl = Array.isArray(body.messages) && body.messages.some((m) =>
+          Array.isArray(m.content) && m.content.some((p) => p.cache_control)
+        )
+        if (hasCacheControl) {
+          failOpenRouterCacheControlOnce = false
+          return new Response(JSON.stringify({ error: { message: 'cache_control is not supported on this route' } }), { status: 400 })
+        }
+      }
+
+      const encoder = new TextEncoder()
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"收到。"}}]}\n\n'))
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'))
+          controller.close()
+        }
+      }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+
+    const noopEmit = () => {}
+
+    // PDF batch 1 (4/10 pages indexed)
+    const pdfSess = db.createChatSession('pdf-doc', 'PDF Test')
+    await tutor.start({
+      requestId: 'pdf-1', sessionId: pdfSess.id, question: '第1页讲什么？', includeFullText: false
+    }, noopEmit)
+    assert.equal(db.getTutorReplay(pdfSess.id)?.generation, 1)
+
+    // PDF batch 2 (8/10 pages indexed, still retrieval mode) -> replayKey stays stable, generation remains 1
+    db.appendPdfIndexBatch('pdf-doc', 5, Array.from({ length: 4 }, (_, idx) =>
+      `第 ${idx + 5} 页内容：矩阵相似对角化与正交矩阵。`
+    ), 10)
+    await tutor.start({
+      requestId: 'pdf-2', sessionId: pdfSess.id, question: '继续总结第1页？', includeFullText: false
+    }, noopEmit)
+    assert.equal(db.getTutorReplay(pdfSess.id)?.generation, 1, 'incremental PDF batching in retrieval mode preserves TutorReplay generation')
+
+    // Check OpenAI sent prompt_cache_key first, got 400, fell back cleanly without prompt_cache_key on retry and subsequent call
+    assert.ok(calls[0].body.prompt_cache_key, 'first OpenAI request includes prompt_cache_key')
+    assert.equal(calls[1].body.prompt_cache_key, undefined, '400 retry strips unsupported prompt_cache_key')
+    assert.equal(calls[2].body.prompt_cache_key, undefined, 'subsequent OpenAI call skips cached unsupported prompt_cache_key')
+
+    // Full-text doc: Turn 1 (text) -> outlineMd mutates -> Turn 2 (dedicated vision image) -> Turn 3 (text follow-up)
+    const fullSess = db.createChatSession('full-doc', 'Full + Vision')
+    await tutor.start({
+      requestId: 'full-1', sessionId: fullSess.id, question: '概括全文要点。', includeFullText: true
+    }, noopEmit)
+    const genAfterT1 = db.getTutorReplay(fullSess.id)?.generation
+    assert.equal(genAfterT1, 1)
+    const t1Call = calls[calls.length - 1]
+    assert.ok(JSON.stringify(t1Call.body.messages).includes('教学正文内容'), 'Turn 1 includes full text on main model')
+
+    // Mutate outlineMd while in full mode (must not bust full-mode replayKey)
+    db.updateOutline('full-doc', '# Updated Outline')
+
+    const callCountBeforeVision = calls.length
+    await tutor.start({
+      requestId: 'full-2-vision', sessionId: fullSess.id, question: '图里公式是什么意思？',
+      imagePath: imgPath, includeFullText: true
+    }, noopEmit)
+
+    const visionCalls = calls.slice(callCountBeforeVision)
+    assert.equal(visionCalls.length, 2, 'OpenRouter Claude received cache_control first, then retried after 400 fallback')
+    assert.ok(visionCalls[0].url.startsWith('https://openrouter.ai/api/v1/'), 'dedicated vision turn calls configured OpenRouter endpoint')
+    assert.ok(
+      visionCalls[0].body.messages.some((m) => Array.isArray(m.content) && m.content.some((p) => p.cache_control?.type === 'ephemeral')),
+      'OpenRouter Claude sends cache_control: ephemeral'
+    )
+    assert.ok(
+      visionCalls[1].body.messages.every((m) => !Array.isArray(m.content) || m.content.every((p) => !p.cache_control)),
+      'fallback strips cache_control blocks cleanly'
+    )
+    assert.ok(typeof visionCalls[1].body.messages[0].content === 'string', 'fallback keeps system message as plain string')
+    assert.ok(visionCalls[1].body.messages[0].content.length < 1500, 'dedicated vision turn sends slim prompt without full-document dump')
+    assert.ok(!JSON.stringify(visionCalls[1].body.messages).includes(longFiller), 'dedicated vision call does not resend full body filler')
+    assert.equal(db.getTutorReplay(fullSess.id)?.generation, genAfterT1, 'dedicated vision turn reuses main-model TutorReplay')
+
+    // Turn 3 text back on main model keeps exact Turn 1 message prefix
+    await tutor.start({
+      requestId: 'full-3-text', sessionId: fullSess.id, question: '基于上一条继续扩展', includeFullText: true
+    }, noopEmit)
+    const t3Call = calls[calls.length - 1]
+    assert.equal(db.getTutorReplay(fullSess.id)?.generation, genAfterT1, 'Turn 3 reuses main TutorReplay even after outline update and dedicated vision turn')
+    assert.deepEqual(
+      t3Call.body.messages.slice(0, t1Call.body.messages.length),
+      t1Call.body.messages,
+      'Turn 3 keeps byte-identical Turn 1 prefix on main model'
+    )
+    assert.ok(
+      t3Call.body.messages.some((m) => m.role === 'user' && typeof m.content === 'string' && m.content.includes('图里公式是什么意思？')),
+      'Turn 3 retains the Turn 2 question context cleanly without base64'
+    )
+    assert.ok(!JSON.stringify(t3Call.body.messages).includes('data:image/'), 'Turn 3 never sends base64 image data to text model')
+
+    db.close()
+  } finally {
+    globalThis.fetch = originalFetch
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('P1 cache optimizations: popover stable system prefix, LRU translation cache, and Android tutor replay wiring', async () => {
+  const server = await createSettingsTestServer()
+  let buildPopoverFollowupMessages
+  let buildTranslationCacheKey
+  let getCachedTranslation
+  let setCachedTranslation
+  let clearTranslationCache
+  try {
+    ;({ buildPopoverFollowupMessages } = await server.ssrLoadModule('/src/renderer/src/engine/prompts.ts'))
+    ;({
+      buildTranslationCacheKey,
+      getCachedTranslation,
+      setCachedTranslation,
+      clearTranslationCache
+    } = await server.ssrLoadModule('/src/renderer/src/engine/translationCache.ts'))
+  } finally {
+    await server.close()
+  }
+
+  // 1) Popover follow-up keeps system message byte-identical while moving retrievedChunks to user message
+  const msgSetA = buildPopoverFollowupMessages({
+    docTitle: 'Attention Is All You Need',
+    quote: 'Scaled Dot-Product Attention',
+    turns: [{ role: 'user', content: '解释这一段' }, { role: 'assistant', content: '这是缩放点积注意力。' }],
+    question: '为什么除以 sqrt(d_k)?',
+    retrievedChunks: [{ index: 1, content: 'chunk-A', pageNumber: 3 }]
+  })
+  const msgSetB = buildPopoverFollowupMessages({
+    docTitle: 'Attention Is All You Need',
+    quote: 'Scaled Dot-Product Attention',
+    turns: [
+      { role: 'user', content: '解释这一段' },
+      { role: 'assistant', content: '这是缩放点积注意力。' },
+      { role: 'user', content: '为什么除以 sqrt(d_k)?' },
+      { role: 'assistant', content: '防止内积方差过大导致 softmax 梯度消失。' }
+    ],
+    question: 'Multi-Head 呢？',
+    retrievedChunks: [{ index: 2, content: 'chunk-B', pageNumber: 4 }]
+  })
+  assert.equal(msgSetA[0].role, 'system')
+  assert.equal(msgSetA[0].content, msgSetB[0].content, 'popover follow-up keeps system prompt byte-identical across turns')
+  assert.ok(!msgSetA[0].content.includes('chunk-A'), 'system prompt excludes per-turn retrieved chunks')
+  assert.ok(msgSetA[msgSetA.length - 1].content.includes('chunk-A'), 'final user message carries turn-specific chunks')
+  assert.ok(msgSetB[msgSetB.length - 1].content.includes('chunk-B'), 'second turn final user message carries updated chunks')
+
+  // 2) LRU translation cache hit, normalization, and 200-entry bound
+  const originalLocalStorage = globalThis.localStorage
+  const backing = new Map()
+  globalThis.localStorage = {
+    getItem: (k) => backing.get(k) ?? null,
+    setItem: (k, v) => { backing.set(k, String(v)) },
+    removeItem: (k) => { backing.delete(k) }
+  }
+  try {
+    clearTranslationCache()
+    const key1 = buildTranslationCacheKey({ docId: 'd1', quote: 'Hello   world', surrounding: 'Context A', customPrompt: '' })
+    const key1Same = buildTranslationCacheKey({ docId: 'd1', quote: 'Hello world', surrounding: 'Context   A', customPrompt: '' })
+    const keyOtherPrompt = buildTranslationCacheKey({ docId: 'd1', quote: 'Hello world', surrounding: 'Context A', customPrompt: '直译' })
+    assert.equal(key1, key1Same, 'translation cache key normalizes whitespace')
+    assert.notEqual(key1, keyOtherPrompt, 'translation cache key varies with customPrompt')
+    assert.equal(getCachedTranslation(key1), null)
+    setCachedTranslation(key1, '你好，世界')
+    assert.equal(getCachedTranslation(key1), '你好，世界')
+
+    // Fill 205 entries -> key1 should be retained if touched, oldest untouched evicted at 200 cap
+    for (let i = 0; i < 205; i += 1) {
+      const k = buildTranslationCacheKey({ docId: 'd1', quote: `Sentence ${i}` })
+      setCachedTranslation(k, `译文 ${i}`)
+      if (i === 190) getCachedTranslation(key1) // refresh key1 recency
+    }
+    assert.equal(getCachedTranslation(key1), '你好，世界', 'LRU touch keeps hot entry alive')
+    assert.equal(getCachedTranslation(buildTranslationCacheKey({ docId: 'd1', quote: 'Sentence 0' })), null, 'oldest entry evicted past 200 items')
+    assert.equal(getCachedTranslation(buildTranslationCacheKey({ docId: 'd1', quote: 'Sentence 204' })), '译文 204')
+  } finally {
+    clearTranslationCache()
+    if (originalLocalStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = originalLocalStorage
+  }
+
+  // 3) Popover UI & Android native DB/LLM wiring checks
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const desktopPopover = read('src/renderer/src/components/SelectionPopover.tsx')
+  assert.ok(desktopPopover.includes('getCachedTranslation(cacheKey)') && desktopPopover.includes('setCachedTranslation('))
+  assert.ok(desktopPopover.includes('alreadyDescribedImage'), 'desktop popover skips resending image after first answer')
+
+  const mobileBar = read('src/mobile/components/MobileSelectionBar.tsx')
+  assert.ok(mobileBar.includes('getCachedTranslation(cacheKey)') && mobileBar.includes('setCachedTranslation('))
+  assert.ok(mobileBar.includes('alreadyDescribedImage'), 'mobile selection bar skips resending image after first answer')
+
+  const dbKt = read('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt')
+  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 3)') && dbKt.includes('tutor_replays'))
+  assert.ok(dbKt.includes('fun getTutorReplay(') && dbKt.includes('fun saveTutorReplay(') && dbKt.includes('fun deleteTutorReplay('))
+
+  const llmKt = read('android/app/src/main/java/com/moonbeam/reader/LlmClient.kt')
+  assert.ok(llmKt.includes('db.getTutorReplay(sessionId)') && llmKt.includes('db.saveTutorReplay('))
+  assert.ok(llmKt.includes('cache_control') && llmKt.includes('prompt_cache_key'))
+  assert.ok(llmKt.includes('unsupportedPromptCacheKeyUrls') && llmKt.includes('unsupportedCacheControlKeys'))
+  assert.ok(llmKt.includes('if (useDedicatedVision && visionCfg != null)'), 'Android Tutor routes vision turns with slim prompt')
+})
+
+test('#73 CI manifest embeds sha256 checksums and updater selects platform auto-update assets', async () => {
+  const { createHash } = await import('node:crypto')
+  const { buildUpdateManifest, computeFileSha256, packageNames } = await import('../scripts/ci-packages.mjs')
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sha-'))
+  try {
+    const sampleFile = path.join(tmpDir, 'sample.bin')
+    fs.writeFileSync(sampleFile, 'moonbeam-update-payload')
+    const expectedHash = createHash('sha256').update('moonbeam-update-payload').digest('hex')
+    assert.equal(computeFileSha256(sampleFile), expectedHash)
+
+    const version = '1.0.8'
+    const tag = `v${version}`
+    const targets = ['windows-x64', 'macos-arm64', 'macos-x64', 'linux-amd64', 'android']
+    const names = targets.flatMap((t) => packageNames(t, version))
+    const checksums = Object.fromEntries(names.map((n) => [n, expectedHash]))
+    const assets = names.map((name) => ({ name, size: 2048, state: 'uploaded' }))
+    const manifest = buildUpdateManifest({ tagName: tag, name: `MoonBeam ${tag}`, body: 'notes', assets }, version, 'yelle233/MoonBeam', { checksums })
+    assert.equal(manifest.assets.length, 7)
+    for (const item of manifest.assets) {
+      assert.equal(item.sha256, expectedHash, `${item.name} must carry sha256`)
+    }
+
+    const { selectAutoUpdateAsset, selectPlatformReleaseAsset, checkLatestRelease } = await server.ssrLoadModule('/src/main/updater.ts')
+    assert.equal(selectPlatformReleaseAsset(manifest.assets, 'darwin', 'arm64')?.name, 'MoonBeam-1.0.8-macos-arm64.dmg')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'darwin', 'arm64')?.name, 'MoonBeam-1.0.8-macos-arm64.zip')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'darwin', 'x64')?.name, 'MoonBeam-1.0.8-macos-x64.zip')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'win32', 'x64')?.name, 'MoonBeam-1.0.8-windows-x64.exe')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'linux', 'x64')?.name, 'MoonBeam-1.0.8-linux-amd64.deb')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'android', 'arm64')?.name, 'MoonBeam-1.0.8-android.apk')
+    assert.equal(selectAutoUpdateAsset(manifest.assets, 'darwin', 'arm64')?.sha256, expectedHash)
+
+    const checked = await checkLatestRelease({
+      currentVersion: '1.0.7',
+      platform: 'darwin',
+      arch: 'arm64',
+      fetchImpl: async (url, init) => {
+        if (init?.method === 'HEAD') {
+          const resp = new Response(null, { status: 200 })
+          Object.defineProperty(resp, 'url', { value: 'https://github.com/yelle233/MoonBeam/releases/tag/v1.0.8' })
+          return resp
+        }
+        assert.ok(String(url).endsWith('/download/v1.0.8/latest.json'))
+        return new Response(JSON.stringify(manifest), { status: 200 })
+      }
+    })
+    assert.equal(checked.status, 'update-available')
+    assert.equal(checked.asset?.name, 'MoonBeam-1.0.8-macos-arm64.dmg')
+    assert.equal(checked.installAsset?.name, 'MoonBeam-1.0.8-macos-arm64.zip')
+    assert.equal(checked.installAsset?.sha256, expectedHash)
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('#73 DesktopUpdateInstaller validates URLs, streams with sha256 check, handles cancel, and builds native install flows', async () => {
+  const server = await createServer({
+    configFile: false,
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-upd-'))
+  try {
+    const {
+      DesktopUpdateInstaller,
+      isAllowedUpdateDownloadUrl,
+      sanitizeUpdateFileName,
+      resolveMacAppBundlePath,
+      buildLinuxDebInstallScript,
+      buildMacAtomicSwapScript,
+      buildMacAdminOsascriptArgs,
+      buildWindowsInstallScript
+    } = await server.ssrLoadModule('/src/main/updateInstaller.ts')
+
+    assert.equal(isAllowedUpdateDownloadUrl('https://github.com/yelle233/MoonBeam/releases/download/v1.0.8/MoonBeam-1.0.8-linux-amd64.deb'), true)
+    assert.equal(isAllowedUpdateDownloadUrl('http://github.com/yelle233/MoonBeam/releases/download/v1.0.8/x.deb'), false)
+    assert.equal(isAllowedUpdateDownloadUrl('https://evil.example.com/MoonBeam-1.0.8-linux-amd64.deb'), false)
+    assert.equal(sanitizeUpdateFileName('MoonBeam-1.0.8-linux-amd64.deb'), 'MoonBeam-1.0.8-linux-amd64.deb')
+    assert.equal(sanitizeUpdateFileName('../evil.deb'), null)
+    assert.equal(sanitizeUpdateFileName('MoonBeam-1.0.8.sh'), null)
+
+    assert.deepEqual(resolveMacAppBundlePath('/Applications/MoonBeam.app/Contents/MacOS/MoonBeam'), {
+      targetApp: '/Applications/MoonBeam.app',
+      isTranslocatedOrReadOnly: false
+    })
+    assert.deepEqual(resolveMacAppBundlePath('/Volumes/MoonBeam 1.0.7/MoonBeam.app/Contents/MacOS/MoonBeam'), {
+      targetApp: '/Applications/MoonBeam.app',
+      isTranslocatedOrReadOnly: true
+    })
+    assert.deepEqual(resolveMacAppBundlePath('/private/var/folders/xx/AppTranslocation/abc/d/MoonBeam.app/Contents/MacOS/MoonBeam'), {
+      targetApp: '/Applications/MoonBeam.app',
+      isTranslocatedOrReadOnly: true
+    })
+
+    const linuxScript = buildLinuxDebInstallScript()
+    assert.ok(linuxScript.includes('sha256sum') && linuxScript.includes('dpkg -i --no-triggers') && linuxScript.includes('apt-get install -y --reinstall') && linuxScript.includes('dpkg-query'))
+    assert.ok(buildMacAtomicSwapScript().includes('moonbeam-old') && buildMacAtomicSwapScript().includes('com.apple.quarantine'))
+    assert.ok(buildMacAdminOsascriptArgs('/tmp/s.sh', '/tmp/a.app', '/Applications/MoonBeam.app').some((a) => a.includes('with administrator privileges')))
+    assert.ok(buildWindowsInstallScript().includes('Start-Process') && buildWindowsInstallScript().includes('/S'))
+
+    // Real streaming download with progress + sha256 verification
+    const { createHash } = await import('node:crypto')
+    const payload = Buffer.from('A'.repeat(65536) + 'B'.repeat(65536))
+    const goodSha = createHash('sha256').update(payload).digest('hex')
+    const phases = []
+    let quitCalled = false
+    const spawned = []
+    const ran = []
+
+    const installer = new DesktopUpdateInstaller({
+      platform: 'linux',
+      execPath: '/opt/MoonBeam/moonbeam',
+      pid: 4242,
+      updatesDir: tmpDir,
+      allowDownloadUrl: () => true,
+      fetchImpl: async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(payload.subarray(0, 65536))
+              controller.enqueue(payload.subarray(65536))
+              controller.close()
+            }
+          }),
+          { status: 200, headers: { 'content-length': String(payload.length) } }
+        ),
+      spawnImpl: (cmd, args, opts) => {
+        spawned.push({ cmd, args, opts })
+        return { unref() {} }
+      },
+      runCommandImpl: async (cmd, args) => {
+        ran.push({ cmd, args })
+        if (ran.length === 1) return { code: 126, stdout: '', stderr: 'Request dismissed' }
+        return { code: 0, stdout: 'ok', stderr: '' }
+      },
+      prepareForQuit: () => { quitCalled = true },
+      onStateChange: (st) => { phases.push(st.phase) }
+    })
+
+    // Bad SHA-256 must fail and leave no file
+    const badRes = await installer.download({
+      name: 'MoonBeam-1.0.8-linux-amd64.deb',
+      url: 'https://example.invalid/bad.deb',
+      size: payload.length,
+      sha256: '0'.repeat(64)
+    }, '1.0.8')
+    assert.equal(badRes.phase, 'error')
+    assert.match(badRes.error, /SHA-256/)
+    assert.equal(fs.existsSync(path.join(tmpDir, 'MoonBeam-1.0.8-linux-amd64.deb')), false)
+
+    // Valid SHA-256 downloads cleanly to ready
+    const okRes = await installer.download({
+      name: 'MoonBeam-1.0.8-linux-amd64.deb',
+      url: 'https://example.invalid/good.deb',
+      size: payload.length,
+      sha256: goodSha
+    }, '1.0.8')
+    assert.equal(okRes.phase, 'ready')
+    assert.equal(okRes.percent, 100)
+    assert.ok(phases.includes('downloading') && phases.includes('verifying') && phases.includes('ready'))
+
+    // Linux pkexec cancel keeps app running & returns to ready state
+    const canceled = await installer.install()
+    assert.equal(canceled.ok, false)
+    assert.equal(canceled.canceled, true)
+    assert.equal(quitCalled, false)
+    assert.equal(installer.getState().phase, 'ready')
+
+    // Linux pkexec success spawns unprivileged relaunch helper and quits
+    const installed = await installer.install()
+    assert.equal(installed.ok, true)
+    assert.equal(ran[1].cmd, 'pkexec')
+    assert.equal(ran[1].args[3], goodSha)
+    assert.equal(spawned[0].cmd, '/bin/sh')
+    assert.equal(quitCalled, true)
+
+    // macOS osascript cancel keeps app open without quitting
+    let macQuit = false
+    const macDir = path.join(tmpDir, 'mac')
+    fs.mkdirSync(macDir, { recursive: true })
+    const fakeZip = path.join(macDir, 'MoonBeam-1.0.8-macos-arm64.zip')
+    fs.writeFileSync(fakeZip, payload)
+    const macInstaller = new DesktopUpdateInstaller({
+      platform: 'darwin',
+      execPath: '/Applications/MoonBeam.app/Contents/MacOS/MoonBeam',
+      pid: 5151,
+      updatesDir: macDir,
+      allowDownloadUrl: () => true,
+      fetchImpl: async () => new Response(payload, { status: 200 }),
+      runCommandImpl: async (cmd, args) => {
+        if (cmd === 'ditto') {
+          fs.mkdirSync(path.join(args[3], 'MoonBeam.app'), { recursive: true })
+          return { code: 0, stdout: '', stderr: '' }
+        }
+        if (cmd === 'codesign') return { code: 0, stdout: '', stderr: '' }
+        if (cmd === 'osascript' || cmd === '/bin/sh') {
+          return { code: 1, stdout: '', stderr: 'User canceled. (-128)' }
+        }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+      prepareForQuit: () => { macQuit = true }
+    })
+    await macInstaller.download({
+      name: 'MoonBeam-1.0.8-macos-arm64.zip',
+      url: 'https://example.invalid/mac.zip',
+      size: payload.length,
+      sha256: goodSha
+    }, '1.0.8')
+    // Non-writable /Applications triggers osascript; if running in an environment where /Applications is missing,
+    // swap returns canceled or error without quitting.
+    const macRes = await macInstaller.install()
+    assert.equal(macRes.ok, false)
+    assert.equal(macQuit, false)
+
+    // Windows NSIS install spawns detached PowerShell helper and quits
+    let winQuit = false
+    const winSpawned = []
+    const winDir = path.join(tmpDir, 'win')
+    fs.mkdirSync(winDir, { recursive: true })
+    const fakeExe = path.join(winDir, 'MoonBeam-1.0.8-windows-x64.exe')
+    fs.writeFileSync(fakeExe, payload)
+    const winInstaller = new DesktopUpdateInstaller({
+      platform: 'win32',
+      execPath: 'C:\\Users\\test\\AppData\\Local\\Programs\\MoonBeam\\MoonBeam.exe',
+      pid: 6161,
+      updatesDir: winDir,
+      allowDownloadUrl: () => true,
+      fetchImpl: async () => new Response(payload, { status: 200 }),
+      spawnImpl: (cmd, args, opts) => {
+        winSpawned.push({ cmd, args, opts })
+        return { unref() {} }
+      },
+      prepareForQuit: () => { winQuit = true }
+    })
+    await winInstaller.download({
+      name: 'MoonBeam-1.0.8-windows-x64.exe',
+      url: 'https://example.invalid/win.exe',
+      size: payload.length,
+      sha256: goodSha
+    }, '1.0.8')
+    const winRes = await winInstaller.install()
+    assert.equal(winRes.ok, true)
+    assert.equal(winQuit, true)
+    assert.equal(winSpawned[0].cmd, 'powershell.exe')
+    assert.ok(winSpawned[0].args.includes('-ParentPid') && winSpawned[0].args.includes('6161'))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('#73 Android APK updater, FileProvider permissions, and desktop/mobile update UI are wired', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const manifest = read('android/app/src/main/AndroidManifest.xml')
+  assert.ok(manifest.includes('android.permission.REQUEST_INSTALL_PACKAGES'))
+  assert.ok(manifest.includes('androidx.core.content.FileProvider'))
+  assert.ok(manifest.includes('@xml/update_file_paths'))
+  assert.ok(read('android/app/src/main/res/xml/update_file_paths.xml').includes('path="updates/"'))
+
+  const appUpdater = read('android/app/src/main/java/com/moonbeam/reader/AppUpdater.kt')
+  assert.ok(appUpdater.includes('SHA-256') && appUpdater.includes('canRequestPackageInstalls') && appUpdater.includes('FileProvider.getUriForFile'))
+  assert.ok(appUpdater.includes('ACTION_MANAGE_UNKNOWN_APP_SOURCES') && appUpdater.includes('application/vnd.android.package-archive'))
+
+  const mainAct = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+  assert.ok(mainAct.includes('"app:download-update"') && mainAct.includes('"app:install-update"') && mainAct.includes('"app:cancel-update-download"') && mainAct.includes('"app:get-update-state"'))
+
+  const bridge = read('src/mobile/nativeBridge.ts')
+  assert.ok(bridge.includes("'app:update-state'") && bridge.includes("'app:download-update'") && bridge.includes("'app:install-update'"))
+
+  const desktopSettings = read('src/renderer/src/components/SettingsModal.tsx')
+  assert.ok(desktopSettings.includes('downloadUpdate') && desktopSettings.includes('installDownloadedUpdate') && desktopSettings.includes('安装并重启'))
+
+  const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
+  assert.ok(mobileSettings.includes('downloadUpdate') && mobileSettings.includes('installDownloadedUpdate') && mobileSettings.includes('立即安装'))
+})
+
+test('#72 Android settings remove manual Save button and persist all edits immediately with debounce and flush', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
+  assert.ok(!mobileSettings.includes('<span>保存设置</span>'), 'top-right manual save button must be removed')
+  assert.ok(!mobileSettings.includes('handleSaveAll'), 'legacy batch save handler must be removed')
+  assert.ok(mobileSettings.includes('persistPatch') && mobileSettings.includes('scheduleSave') && mobileSettings.includes('flushAllPending'))
+  assert.ok(mobileSettings.includes("window.addEventListener('pagehide', flushAllPending)"))
+  assert.ok(mobileSettings.includes("document.addEventListener('visibilitychange'"))
+  assert.ok(mobileSettings.includes('persistPatch({ activeProviderId: p.id })'))
+  assert.ok(mobileSettings.includes('persistPatch({ searchProvider: next })'))
+  assert.ok(mobileSettings.includes('persistPatch({ customPrompts: nextPrompts })'))
+  assert.ok(mobileSettings.includes("onBlur={() => flushKey('provider-base-url')}"))
+
+  const mobileApp = read('src/mobile/MobileApp.tsx')
+  assert.ok(mobileApp.includes('settingsSaveChainRef'), 'MobileApp must serialize settings saves')
+  assert.ok(!mobileApp.includes("showToast('设置已保存')"), 'silent auto-save must not spam save toast')
+})
+
+test('Plugin SDK v2 permissions, loopback long timeout, base64 fetch, vision/stream AI proxy, and cross-platform runtime APIs', async () => {
+  const { ALL_PLUGIN_PERMISSIONS, validatePluginManifest } = await importTypeScript('../src/shared/plugins.ts')
+  for (const perm of ['ai:vision', 'library:read', 'notes:write', 'reader:control']) {
+    assert.ok(ALL_PLUGIN_PERMISSIONS.has(perm), `ALL_PLUGIN_PERMISSIONS must include ${perm}`)
+  }
+  const v2ManifestCheck = validatePluginManifest({
+    id: 'sdk-v2-demo',
+    name: 'SDK v2 Demo',
+    version: '2.0.0',
+    description: 'v2 test plugin',
+    author: 'tester',
+    permissions: ['network:fetch', 'ai:chat', 'ai:vision', 'library:read', 'notes:write', 'reader:control']
+  })
+  assert.equal(v2ManifestCheck.ok, true)
+
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub-sdk-v2',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron-sdk-v2' : null },
+      load(id) {
+        return id === '\0test-electron-sdk-v2'
+          ? 'export const app = { getAppPath: () => process.cwd() }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sdk-v2-'))
+  try {
+    const { PluginManager, resolvePluginProxyTimeoutMs, isLoopbackHostname } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    assert.equal(isLoopbackHostname('127.0.0.1'), true)
+    assert.equal(isLoopbackHostname('localhost'), true)
+    assert.equal(isLoopbackHostname('[::1]'), true)
+    assert.equal(isLoopbackHostname('api.example.com'), false)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('http://127.0.0.1:8765/anki'), 90_000), 90_000)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('http://localhost:8000/ocr'), 999_000), 120_000)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('https://api.example.com/v1'), 90_000), 30_000)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('https://api.example.com/v1')), 15_000)
+
+    // Install two local plugins on disk: one with ai:chat only, one with full v2 permissions
+    const installStub = (id, perms) => {
+      const dir = path.join(tmpDir, id)
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({
+        id,
+        name: id,
+        version: '1.0.0',
+        description: 'test',
+        author: 'tester',
+        permissions: perms
+      }))
+      fs.writeFileSync(path.join(dir, 'main.js'), 'module.exports = { onload() {} }')
+    }
+    installStub('chat-only', ['network:fetch', 'ai:chat'])
+    installStub('full-v2', ['network:fetch', 'ai:chat', 'ai:vision', 'library:read', 'notes:write', 'reader:control'])
+
+    const llmCalls = []
+    const abortedIds = []
+    const fakeLlm = {
+      async streamChat(req, onEvent) {
+        llmCalls.push(req)
+        onEvent({ requestId: req.requestId, type: 'delta', delta: 'Hello ' })
+        onEvent({ requestId: req.requestId, type: 'delta', delta: 'SDKv2' })
+        onEvent({ requestId: req.requestId, type: 'done', fullText: 'Hello SDKv2' })
+      },
+      abort(requestId) {
+        abortedIds.push(requestId)
+      }
+    }
+    const fakeSettings = { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) }
+    const pm = new PluginManager(tmpDir, fakeSettings, fakeLlm)
+
+    // Base64 binary fetch + headers
+    const binPayload = Uint8Array.from([0x89, 0x50, 0x4e, 0x47])
+    const fetchRes = await pm.proxyFetch(
+      'full-v2',
+      'http://127.0.0.1:8000/img.png',
+      { responseType: 'base64', timeoutMs: 60_000 },
+      async () => new Response(binPayload, { status: 200, headers: { 'Content-Type': 'image/png', 'X-Worker': 'py' } })
+    )
+    assert.equal(fetchRes.ok, true)
+    assert.equal(fetchRes.bodyBase64, Buffer.from(binPayload).toString('base64'))
+    assert.equal(fetchRes.contentType, 'image/png')
+    assert.equal(fetchRes.headers['x-worker'], 'py')
+
+    // Vision permission guard: chat-only plugin cannot pass imageDataUrl
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgo='
+    const deniedVision = await pm.proxyAiComplete('chat-only', 'describe', { imageDataUrl: tinyPng })
+    assert.equal(deniedVision.ok, false)
+    assert.match(deniedVision.error, /ai:vision/)
+
+    // full-v2 plugin passes imageDataUrl -> routed with imageBase64 and useFastModel=false
+    const okVision = await pm.proxyAiComplete('full-v2', 'describe', { imageDataUrl: tinyPng, temperature: 0.2, maxTokens: 512 })
+    assert.equal(okVision.ok, true)
+    assert.equal(okVision.text, 'Hello SDKv2')
+    assert.equal(llmCalls.at(-1).imageBase64, tinyPng)
+    assert.equal(llmCalls.at(-1).useFastModel, false)
+    assert.equal(llmCalls.at(-1).temperature, 0.2)
+    assert.equal(llmCalls.at(-1).maxTokens, 512)
+
+    // Streaming AI proxy emits delta & done
+    const streamEvs = []
+    const started = pm.proxyAiStreamStart('full-v2', 'req-v2-1', 'stream me', { useFastModel: true }, (ev) => streamEvs.push(ev))
+    assert.equal(started.ok, true)
+    await new Promise((r) => setTimeout(r, 15))
+    assert.deepEqual(streamEvs.map((e) => e.type), ['delta', 'delta', 'done'])
+    assert.equal(streamEvs[2].fullText, 'Hello SDKv2')
+
+    // Runtime Manager end-to-end test: library, notes CRUD, reader control, events + unload cleanup, ai.stream
+    const { PluginRuntimeManager, PLUGIN_SDK_VERSION } = await server.ssrLoadModule('/src/renderer/src/engine/pluginRuntime.ts')
+    assert.equal(PLUGIN_SDK_VERSION, '2.0')
+
+    const prevWindow = globalThis.window
+    const runtimeEvents = []
+    const streamListeners = new Set()
+    const createdNotes = []
+    let jumpedPage = 0
+    let jumpedNote = ''
+    let scrolledQuery = ''
+    let openedDocId = ''
+    let notesMutatedDocId = ''
+
+    const sampleDoc = { id: 'doc-1', title: 'Attention Paper', format: 'pdf', totalPages: 12, lastPdfPage: 3 }
+    const sampleNote = { id: 'note-1', docId: 'doc-1', contentMd: 'init', quoteText: 'q', highlightColor: 'amber', markStyle: 'highlight', anchor: { type: 'pdf', pageNumber: 3 } }
+
+    globalThis.window = {
+      api: {
+        platform: 'linux',
+        listPlugins: async () => [
+          {
+            manifest: {
+              id: 'v2-runtime-test',
+              name: 'V2 Runtime Test',
+              version: '1.0.0',
+              description: 'test',
+              author: 'tester',
+              permissions: ['ai:chat', 'ai:vision', 'library:read', 'notes:write', 'reader:control', 'ui:commands']
+            },
+            enabled: true
+          },
+          {
+            manifest: {
+              id: 'readonly-plugin',
+              name: 'Readonly Plugin',
+              version: '1.0.0',
+              description: 'test',
+              author: 'tester',
+              permissions: ['library:read', 'ui:commands']
+            },
+            enabled: true
+          }
+        ],
+        readPluginBundle: async (id) => {
+          if (id === 'v2-runtime-test') {
+            return {
+              mainCode: `
+                module.exports = {
+                  onload(ctx) {
+                    globalThis.__SDK_V2_META__ = { sdkVersion: ctx.sdkVersion, platform: ctx.platform };
+                    ctx.events.on('document:open', (p) => globalThis.__SDK_V2_EVENTS__.push('open:' + p.doc.id));
+                    ctx.events.on('note:create', (p) => globalThis.__SDK_V2_EVENTS__.push('note:' + p.note.id));
+                    ctx.registerCommand({
+                      id: 'exercise',
+                      title: 'Exercise v2',
+                      async run() {
+                        const docs = await ctx.library.listDocuments();
+                        const text = await ctx.library.getDocumentText('doc-1');
+                        const hits = await ctx.library.searchChunks('doc-1', 'attention', 5);
+                        const created = await ctx.notes.create({ contentMd: 'from plugin', quoteText: 'q' });
+                        const updated = await ctx.notes.update(created.id, { contentMd: 'updated' });
+                        await ctx.notes.delete(updated.id);
+                        const st = ctx.reader.getState();
+                        await ctx.reader.openDocument('doc-1');
+                        ctx.reader.jumpToPage(7);
+                        ctx.reader.jumpToNote('note-1');
+                        ctx.reader.scrollToText('softmax');
+                        const chunks = [];
+                        const handle = ctx.ai.stream('hi', { useFastModel: true }, { onDelta: (d) => chunks.push(d) });
+                        const finalRes = await handle.promise;
+                        globalThis.__SDK_V2_RUN__ = { docsCount: docs.length, text, hitsCount: hits.length, statePage: st.currentPage, chunks, finalText: finalRes.text };
+                      }
+                    });
+                  }
+                };
+              `
+            }
+          }
+          return {
+            mainCode: `
+              module.exports = {
+                onload(ctx) {
+                  ctx.registerCommand({
+                    id: 'denied',
+                    title: 'Should Deny Write',
+                    async run() {
+                      await ctx.notes.create({ contentMd: 'forbidden' });
+                    }
+                  });
+                }
+              };
+            `
+          }
+        },
+        listDocuments: async () => [sampleDoc],
+        getDocChunks: async () => [{ id: 'c1', docId: 'doc-1', chunkIndex: 0, pageNumber: 1, headingPath: null, content: 'Attention is all you need' }],
+        searchDocChunks: async () => [{ id: 'c1', docId: 'doc-1', chunkIndex: 0, pageNumber: 1, headingPath: null, content: 'Attention is all you need' }],
+        listNotes: async () => [sampleNote],
+        createNote: async (input) => {
+          const rec = { id: 'note-new', ...input }
+          createdNotes.push(rec)
+          return rec
+        },
+        updateNote: async (input) => ({ ...sampleNote, id: input.id, contentMd: input.contentMd }),
+        deleteNote: async () => undefined,
+        startPluginAiStream: async (_pid, requestId) => {
+          setTimeout(() => {
+            for (const fn of streamListeners) fn({ requestId, type: 'delta', delta: 'Tok1' })
+            for (const fn of streamListeners) fn({ requestId, type: 'done', fullText: 'Tok1' })
+          }, 5)
+          return { ok: true }
+        },
+        abortPluginAiStream: async () => undefined,
+        onPluginAiStreamEvent: (cb) => {
+          streamListeners.add(cb)
+          return () => streamListeners.delete(cb)
+        }
+      }
+    }
+    globalThis.__SDK_V2_EVENTS__ = runtimeEvents
+
+    try {
+      const runtime = new PluginRuntimeManager()
+      runtime.setHostBridge({
+        getActiveDoc: () => sampleDoc,
+        getNotes: () => [sampleNote],
+        getReaderState: () => ({ docId: 'doc-1', title: 'Attention Paper', format: 'pdf', currentPage: 5, totalPages: 12 }),
+        openDocument: async (id) => { openedDocId = id; return true },
+        jumpToPage: (p) => { jumpedPage = p },
+        jumpToNote: (id) => { jumpedNote = id; return true },
+        scrollToText: (q) => { scrolledQuery = q; return true },
+        onNotesMutated: (id) => { notesMutatedDocId = id }
+      })
+      const snap = await runtime.reload({ safeMode: false, showToast: () => undefined })
+      assert.deepEqual(snap.errors, {})
+      assert.deepEqual(globalThis.__SDK_V2_META__, { sdkVersion: '2.0', platform: 'linux' })
+
+      runtime.emitEvent('document:open', { doc: sampleDoc })
+      assert.deepEqual(runtimeEvents, ['open:doc-1'])
+
+      const exerciseCmd = snap.commands.find((c) => c.id === 'v2-runtime-test:exercise')
+      assert.ok(exerciseCmd)
+      await exerciseCmd.run({ getActiveDoc: () => sampleDoc, getNotes: () => [sampleNote], showToast: () => undefined })
+      assert.deepEqual(globalThis.__SDK_V2_RUN__, {
+        docsCount: 1,
+        text: 'Attention is all you need',
+        hitsCount: 1,
+        statePage: 5,
+        chunks: ['Tok1'],
+        finalText: 'Tok1'
+      })
+      assert.equal(openedDocId, 'doc-1')
+      assert.equal(jumpedPage, 7)
+      assert.equal(jumpedNote, 'note-1')
+      assert.equal(scrolledQuery, 'softmax')
+      assert.equal(notesMutatedDocId, 'doc-1')
+      assert.ok(runtimeEvents.includes('note:note-new'))
+
+      // Permission isolation: readonly-plugin cannot call notes.create
+      const deniedCmd = snap.commands.find((c) => c.id === 'readonly-plugin:denied')
+      await assert.rejects(() => deniedCmd.run({ getActiveDoc: () => sampleDoc, getNotes: () => [], showToast: () => undefined }), /notes:write/)
+
+      // unloadAll automatically removes all plugin event listeners
+      runtime.unloadAll()
+      const countBefore = runtimeEvents.length
+      runtime.emitEvent('document:open', { doc: sampleDoc })
+      assert.equal(runtimeEvents.length, countBefore, 'unloaded plugin must no longer receive host events')
+    } finally {
+      globalThis.window = prevWindow
+      delete globalThis.__SDK_V2_EVENTS__
+      delete globalThis.__SDK_V2_META__
+      delete globalThis.__SDK_V2_RUN__
+    }
+
+    // Verify Android native parity wiring
+    const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+    const pluginStoreKt = read('android/app/src/main/java/com/moonbeam/reader/PluginStore.kt')
+    assert.ok(pluginStoreKt.includes('"ai:vision"') && pluginStoreKt.includes('"library:read"') && pluginStoreKt.includes('"notes:write"') && pluginStoreKt.includes('"reader:control"'))
+    assert.ok(pluginStoreKt.includes('MAX_LOCAL_PROXY_TIMEOUT_MS = 120_000') && pluginStoreKt.includes('fun proxyAiStreamStart('))
+    const mainActKt = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+    assert.ok(mainActKt.includes('"plugin:ai-stream-start"') && mainActKt.includes('"plugin:ai-stream-abort"') && mainActKt.includes('"plugin:ai-stream-event"'))
+    const bridgeTs = read('src/mobile/nativeBridge.ts')
+    assert.ok(bridgeTs.includes("'plugin:ai-stream-event'") && bridgeTs.includes('startPluginAiStream'))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('Plugin dialog close button resists topbar drag hit-testing and plugin settings buttons stay persistent (#74, #75)', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const globalCss = read('src/renderer/src/styles/global.css')
+  assert.ok(globalCss.includes('body:has(.modal-backdrop) .topbar'), 'modals disable topbar drag region')
+  assert.ok(globalCss.includes('body:has(dialog[open]) .topbar'), 'open dialogs disable topbar drag region')
+  assert.ok(globalCss.includes('.plugin-dialog') && globalCss.includes('-webkit-app-region: no-drag'))
+  const headerStart = globalCss.indexOf('.plugin-dialog-header {')
+  const headerBlock = globalCss.slice(headerStart, globalCss.indexOf('}', headerStart) + 1)
+  assert.ok(headerBlock.includes('position: sticky') && headerBlock.includes('top: 0'),
+    '.plugin-dialog-header stays sticky inside scrollable plugin dialogs')
+
+  const settingsModal = read('src/renderer/src/components/SettingsModal.tsx')
+  assert.ok(settingsModal.includes('window.api.setPluginEnabled(pluginId, nextEnabled)') &&
+    settingsModal.includes('await onPluginsChanged?.()'),
+    'toggling a plugin applies immediately and reloads plugin runtime without requiring save & reopen')
+  assert.ok(!settingsModal.includes('{hasSettings &&'),
+    'desktop plugin card always renders the settings button regardless of enabled state')
+  assert.ok(settingsModal.includes('disabled={!canOpenSettings}'),
+    'desktop plugin settings button stays visible as disabled when unavailable')
+  assert.ok(settingsModal.includes('pluginEnabledDraft') && settingsModal.includes('hasPluginToggleChanges'),
+    'preserves draft tracking compatibility')
+
+  const mobileSheet = read('src/mobile/components/MobilePluginsSheet.tsx')
+  assert.ok(!mobileSheet.includes('{pluginSettingsPanels.some((panel) => panel.pluginId === rec.manifest.id) &&'),
+    'mobile plugin card always renders the settings button regardless of enabled state')
+  assert.ok(mobileSheet.includes('disabled={!canOpenSettings}'))
+
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  assert.ok(mobileCss.includes('.m-icon-btn:disabled'), 'mobile icon button styles disabled state')
+})
+
+test('Android IME inset resizing (#76), native selection handle dismissal (#77), and PDF/Flow paged navigation (#78)', async () => {
+  const {
+    computeFlowPageMetrics,
+    computeSnappedNextScrollTop,
+    computePrevPageScrollTop,
+    classifyHorizontalSwipe,
+    classifyTapZone
+  } = await importTypeScript('../src/renderer/src/engine/flowPager.ts')
+
+  // 1. Flow page metrics & boundaries (#78)
+  const shortDoc = computeFlowPageMetrics(0, 600, 700)
+  assert.equal(shortDoc.currentPage, 1)
+  assert.equal(shortDoc.totalPages, 1)
+  assert.equal(shortDoc.readingPercent, 100)
+
+  const longTop = computeFlowPageMetrics(0, 2400, 600)
+  assert.equal(longTop.currentPage, 1)
+  assert.ok(longTop.totalPages >= 4)
+  assert.equal(longTop.readingPercent, 0)
+
+  const longEnd = computeFlowPageMetrics(1800, 2400, 600)
+  assert.equal(longEnd.currentPage, longEnd.totalPages)
+  assert.equal(longEnd.readingPercent, 100)
+
+  // 2. Line-boundary snapping avoids half-cut text lines (#78)
+  const nextSnapped = computeSnappedNextScrollTop({
+    currentScrollTop: 0,
+    maxScrollTop: 1800,
+    clientHeight: 600,
+    lineTops: [100, 320, 566, 610, 800],
+    topChromeOffset: 60,
+    bottomSafeOffset: 80
+  })
+  // viewportBottom = 600 - 80 = 520; window [464, 530] has no match; test a line straddling ~510
+  const nextAtBoundary = computeSnappedNextScrollTop({
+    currentScrollTop: 0,
+    maxScrollTop: 1800,
+    clientHeight: 600,
+    lineTops: [120, 340, 506, 540, 800],
+    topChromeOffset: 60,
+    bottomSafeOffset: 80
+  })
+  assert.equal(nextAtBoundary, 506 - 60)
+  assert.equal(
+    computeSnappedNextScrollTop({
+      currentScrollTop: 1800,
+      maxScrollTop: 1800,
+      clientHeight: 600,
+      lineTops: [1900]
+    }),
+    null
+  )
+  assert.equal(
+    computePrevPageScrollTop({ currentScrollTop: 0, clientHeight: 600, lineTops: [0, 300] }),
+    null
+  )
+  const prevSnapped = computePrevPageScrollTop({
+    currentScrollTop: 900,
+    clientHeight: 600,
+    lineTops: [120, 380, 620],
+    topChromeOffset: 60
+  })
+  assert.ok(prevSnapped !== null && prevSnapped < 900 && prevSnapped > 0)
+
+  // 3. Swipe & 3-zone tap classifiers (#78)
+  assert.equal(classifyHorizontalSwipe({ dx: -90, dy: 10, durationMs: 220 }), 'next')
+  assert.equal(classifyHorizontalSwipe({ dx: 85, dy: -12, durationMs: 220 }), 'prev')
+  assert.equal(classifyHorizontalSwipe({ dx: -18, dy: 4, durationMs: 200 }), null)
+  assert.equal(classifyHorizontalSwipe({ dx: -70, dy: 90, durationMs: 200 }), null)
+  assert.equal(classifyTapZone(50, 0, 400), 'prev')
+  assert.equal(classifyTapZone(200, 0, 400), 'center')
+  assert.equal(classifyTapZone(360, 0, 400), 'next')
+
+  // 4. Native Android #76 + #77 + #78 SettingsStore & WebView contracts
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const mainAct = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+  assert.ok(mainAct.includes('private lateinit var rootContainer: FrameLayout'))
+  assert.ok(mainAct.includes('ViewCompat.setOnApplyWindowInsetsListener(rootContainer)'))
+  assert.ok(mainAct.includes('WindowInsetsCompat.CONSUMED'))
+  assert.ok(mainAct.includes('override fun onActionModeStarted(mode: ActionMode?)'))
+  assert.ok(mainAct.includes('fun clearWebSelection()') && mainAct.includes('activeActionMode?.finish()'))
+
+  const settingsStoreKt = read('android/app/src/main/java/com/moonbeam/reader/SettingsStore.kt')
+  assert.ok(settingsStoreKt.includes('"flowLayoutMode"'))
+
+  const bridgeTs = read('src/mobile/nativeBridge.ts')
+  assert.ok(bridgeTs.includes('--android-ime-bottom') && bridgeTs.includes("classList.toggle('ime-open'"))
+  assert.ok(bridgeTs.includes('export function dismissNativeTextSelection') && bridgeTs.includes('clearWebSelection?.()'))
+  assert.ok(bridgeTs.includes("flowLayoutMode: 'scroll'"))
+
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  assert.ok(!mobileCss.includes('86vh') && !mobileCss.includes('82vh'), 'mobile sheets avoid fixed vh under IME')
+  assert.ok(mobileCss.includes('html.ime-open .m-sheet-panel') && mobileCss.includes('.m-turn-next'))
+  assert.ok(!mobileCss.includes('.m-pdf-pager') && !mobileCss.includes('.m-flow-pager'), 'mobile omits floating bottom pager bar')
+
+  const mobileSelBar = read('src/mobile/components/MobileSelectionBar.tsx')
+  assert.ok(mobileSelBar.includes('dismissNativeTextSelection()'))
+
+  const mobileFlow = read('src/mobile/components/MobileFlowReader.tsx')
+  assert.ok(mobileFlow.includes('classifyHorizontalSwipe') && mobileFlow.includes('classifyTapZone'))
+  assert.ok(!mobileFlow.includes('m-flow-pager') && !mobileFlow.includes('layoutMode'))
+
+  const mobilePdf = read('src/mobile/components/MobilePdfReader.tsx')
+  assert.ok(mobilePdf.includes('classifyHorizontalSwipe') && mobilePdf.includes('classifyTapZone'))
+  assert.ok(!mobilePdf.includes('m-pdf-pager'))
+
+  const mobileReader = read('src/mobile/components/MobileReader.tsx')
+  assert.ok(mobileReader.includes('settings.pdfLayoutMode') && !mobileReader.includes('settings.flowLayoutMode'))
+  assert.ok(mobileReader.includes('dismissNativeTextSelection()'))
+
+  const desktopFlow = read('src/renderer/src/components/FlowReader.tsx')
+  assert.ok(desktopFlow.includes("ArrowRight") && desktopFlow.includes('flow-pager-bar'))
+
+  const appearance = read('src/renderer/src/components/AppearanceControls.tsx')
+  assert.ok(appearance.includes('flowLayoutMode') && appearance.includes("'翻页'"))
+})

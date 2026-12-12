@@ -76,7 +76,7 @@ import {
   sampleOutlineSegment
 } from '../../renderer/src/engine/prompts'
 import { useReadingHistory } from '../../renderer/src/engine/useReadingHistory'
-import { registerMobileBackHandler, resolveMobileAssetUrl, saveMobileTextFile, setMobileCaptureMode, type MobileFontItem } from '../nativeBridge'
+import { dismissNativeTextSelection, registerMobileBackHandler, resolveMobileAssetUrl, saveMobileTextFile, setMobileCaptureMode, type MobileFontItem } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileFlowReader } from './MobileFlowReader'
 import { MobileFontPicker } from './MobileFontPicker'
@@ -107,6 +107,23 @@ interface MobileReaderProps {
   pluginNoteExporters?: RegisteredNoteExporter[]
   pluginActions?: RegisteredPopoverAction[]
   markdownHooks?: MarkdownRenderHooks
+  pluginReaderControlRef?: React.MutableRefObject<{
+    getCurrentPage: () => number
+    getTotalPages: () => number
+    jumpToPage: (page: number) => void
+    jumpToNote: (noteId: string) => boolean
+    scrollToText: (query: string) => boolean
+  } | null>
+  onPluginPageChange?: (page: number, totalPages: number) => void
+  onPluginSelectionChange?: (selection: {
+    kind: 'text' | 'capture'
+    quote: string
+    docId: string
+    docTitle: string
+    surroundingText: string
+    pageNumber?: number
+    imageDataUrl?: string
+  } | null) => void
   onBack: () => void
   onSwitchDoc: (doc: DocumentRecord) => void
   onToggleFavorite: () => void
@@ -195,6 +212,9 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   pluginNoteExporters,
   pluginActions,
   markdownHooks,
+  pluginReaderControlRef,
+  onPluginPageChange,
+  onPluginSelectionChange,
   onBack,
   onSwitchDoc,
   onToggleFavorite,
@@ -314,6 +334,62 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   const chatStickRef = useRef(true)
   const docIdRef = useRef(doc.id)
   docIdRef.current = doc.id
+  const pdfPageRef = useRef(pdfPage)
+  pdfPageRef.current = pdfPage
+  const pdfTotalPagesRef = useRef(pdfTotalPages)
+  pdfTotalPagesRef.current = pdfTotalPages
+  const notesListRef = useRef(notes)
+  notesListRef.current = notes
+
+  useEffect(() => {
+    if (!pluginReaderControlRef) return
+    pluginReaderControlRef.current = {
+      getCurrentPage: () => pdfPageRef.current,
+      getTotalPages: () => pdfTotalPagesRef.current,
+      jumpToPage: (page: number) => {
+        if (doc.format === 'pdf') {
+          setPdfPageJump({ page, nonce: Date.now() })
+        }
+      },
+      jumpToNote: (noteId: string) => {
+        const target = notesListRef.current.find((n) => n.id === noteId)
+        if (!target?.anchor) return false
+        setJumpTarget({ anchor: target.anchor, noteId: target.id, nonce: Date.now() })
+        return true
+      },
+      scrollToText: (query: string) => {
+        setFindOpen(true)
+        setFindQuery(query)
+        setFindActiveIndex(0)
+        setFindJumpNonce((n) => n + 1)
+        return true
+      }
+    }
+    return () => {
+      pluginReaderControlRef.current = null
+    }
+  }, [doc.format, pluginReaderControlRef])
+
+  useEffect(() => {
+    if (doc.format !== 'pdf') return
+    onPluginPageChange?.(pdfPage, pdfTotalPages)
+  }, [doc.format, onPluginPageChange, pdfPage, pdfTotalPages])
+
+  useEffect(() => {
+    if (!selection) {
+      onPluginSelectionChange?.(null)
+      return
+    }
+    onPluginSelectionChange?.({
+      kind: selection.kind ?? 'text',
+      quote: selection.quote,
+      docId: doc.id,
+      docTitle: doc.title,
+      surroundingText: selection.surroundingExplain || selection.surroundingTranslate || '',
+      pageNumber: selection.anchor?.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+      imageDataUrl: selection.imageDataUrl
+    })
+  }, [doc.id, doc.title, onPluginSelectionChange, selection])
 
   // Hardware/Gesture back stack inside Reader
   const readerBackActionRef = useRef<() => boolean>(() => false)
@@ -985,6 +1061,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             type="button"
             className={`m-icon-btn ${findOpen ? 'active' : ''}`}
             onClick={() => {
+              dismissNativeTextSelection()
               setActiveSheet(null)
               setFindOpen((v) => !v)
             }}
@@ -1240,7 +1317,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           }}
           onCurrentPageChange={setPdfPage}
           onSelectText={handleReaderSelectText}
-          onNoteTap={(id) => setInspectNoteId(id)}
+          onNoteTap={(id) => {
+            dismissNativeTextSelection()
+            setInspectNoteId(id)
+          }}
           onCenterTap={() => setChromeVisible((v) => !v)}
           onScrollSave={onSavePosition}
         />
@@ -1263,7 +1343,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           onEncodingDetected={setDetectedEncoding}
           onParsed={(t, c) => handleParsed(t, c, true)}
           onSelectText={handleReaderSelectText}
-          onNoteTap={(id) => setInspectNoteId(id)}
+          onNoteTap={(id) => {
+            dismissNativeTextSelection()
+            setInspectNoteId(id)
+          }}
           onCenterTap={() => setChromeVisible((v) => !v)}
           onScrollSave={onSavePosition}
         />
@@ -1275,7 +1358,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <button
             type="button"
             className={`m-dock-btn ${activeSheet === 'outline' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('outline')}
+            onClick={() => {
+              dismissNativeTextSelection()
+              setActiveSheet('outline')
+            }}
           >
             <List size={20} />
             <span>目录</span>
@@ -1283,7 +1369,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <button
             type="button"
             className={`m-dock-btn ${activeSheet === 'tutor' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('tutor')}
+            onClick={() => {
+              dismissNativeTextSelection()
+              setActiveSheet('tutor')
+            }}
           >
             <MessageSquare size={20} />
             <span>问答</span>
@@ -1291,7 +1380,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <button
             type="button"
             className={`m-dock-btn ${activeSheet === 'notes' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('notes')}
+            onClick={() => {
+              dismissNativeTextSelection()
+              setActiveSheet('notes')
+            }}
           >
             <StickyNote size={20} />
             <span>笔记 ({notes.length})</span>
@@ -1299,7 +1391,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <button
             type="button"
             className={`m-dock-btn ${activeSheet === 'appearance' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('appearance')}
+            onClick={() => {
+              dismissNativeTextSelection()
+              setActiveSheet('appearance')
+            }}
           >
             <SlidersHorizontal size={20} />
             <span>外观</span>
@@ -2018,7 +2113,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         {doc.format === 'pdf' ? (
           <>
             <div className="m-field">
-              <label className="m-label">PDF 排版</label>
+              <label className="m-label">翻页模式</label>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button
                   type="button"
@@ -2026,7 +2121,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                   style={{ flex: 1 }}
                   onClick={() => onQuickAppearance({ pdfLayoutMode: 'scroll' })}
                 >
-                  连续
+                  连续滚动
                 </button>
                 <button
                   type="button"
@@ -2034,7 +2129,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                   style={{ flex: 1 }}
                   onClick={() => onQuickAppearance({ pdfLayoutMode: 'paged' })}
                 >
-                  单页
+                  左右翻页
                 </button>
               </div>
             </div>

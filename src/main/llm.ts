@@ -14,7 +14,7 @@ import type {
 import { isReasoningModel } from '../shared/modelProviders'
 import { performWebSearch } from './search'
 import type { SettingsStore } from './settings'
-import { clipTokens, estimateMessageTokens } from './tutorContext'
+import { clipTokens, estimateMessageTokens, estimateTextTokens } from './tutorContext'
 
 function buildCompletionsUrl(baseUrl: string): string {
   const trimmed = baseUrl.trim().replace(/\/+$/, '')
@@ -94,6 +94,64 @@ function isUnsupportedSamplingParamError(status: number, bodyText: string): bool
     (lower.includes('unsupported') || lower.includes('not supported') || lower.includes('max_completion_tokens'))
 }
 
+function isUnsupportedCacheControlError(status: number, bodyText: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const lower = bodyText.toLowerCase()
+  return (
+    lower.includes('cache_control') ||
+    lower.includes('ephemeral') ||
+    lower.includes('extra_forbidden') ||
+    lower.includes('additional properties') ||
+    lower.includes('unknown field') ||
+    lower.includes('unrecognized') ||
+    (lower.includes('content') && (lower.includes('string') || lower.includes('invalid') || lower.includes('expected')))
+  )
+}
+
+function isUnsupportedPromptCacheKeyError(status: number, bodyText: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const lower = bodyText.toLowerCase()
+  return (
+    lower.includes('prompt_cache_key') ||
+    lower.includes('extra_forbidden') ||
+    lower.includes('additional properties') ||
+    lower.includes('unknown field') ||
+    lower.includes('unrecognized')
+  )
+}
+
+function supportsExplicitCacheControl(url: string, model: string): boolean {
+  const normalizedUrl = url.toLowerCase()
+  const normalizedModel = model.trim().toLowerCase()
+  if (normalizedUrl.includes('openrouter.ai')) {
+    return normalizedModel.includes('claude') || normalizedModel.includes('anthropic') || normalizedModel.includes('gemini')
+  }
+  if (normalizedUrl.includes('anthropic.com') || normalizedUrl.includes('dashscope.aliyuncs.com')) {
+    return true
+  }
+  return /^(?:anthropic\/)?claude-/.test(normalizedModel)
+}
+
+function attachCacheControlToMessage(message: LlmWireMessage): unknown {
+  if (typeof message.content !== 'string' || !message.content) return message
+  return {
+    role: message.role,
+    content: [{ type: 'text', text: message.content, cache_control: { type: 'ephemeral' } }]
+  }
+}
+
+function applyExplicitCacheControl(messages: LlmWireMessage[]): unknown[] {
+  const result: unknown[] = [...messages]
+  if (result.length >= 2 && typeof messages[0].content === 'string' && estimateTextTokens(messages[0].content) >= 256) {
+    result[0] = attachCacheControlToMessage(messages[0])
+  }
+  const prevIdx = messages.length - 2
+  if (messages.length >= 3 && prevIdx > 0 && typeof messages[prevIdx].content === 'string' && messages[prevIdx].content) {
+    result[prevIdx] = attachCacheControlToMessage(messages[prevIdx])
+  }
+  return result
+}
+
 function parseUsage(value: unknown): LlmUsage | undefined {
   if (typeof value !== 'object' || value == null) return undefined
   const raw = value as Record<string, unknown>
@@ -114,6 +172,8 @@ export class LlmGateway {
   private activeRequests = new Map<string, AbortController>()
   private unsupportedStreamOptionsUrls = new Set<string>()
   private strictParamModels = new Set<string>()
+  private unsupportedCacheControlKeys = new Set<string>()
+  private unsupportedPromptCacheKeyUrls = new Set<string>()
 
   constructor(settingsStore: SettingsStore, rootDir: string) {
     this.settingsStore = settingsStore
@@ -290,34 +350,55 @@ export class LlmGateway {
       const effectiveMaxTokens = req.maxTokens ?? cfg.maxTokens ?? undefined
       const reasoning = isReasoningModel(targetModel)
       const strictKey = `${url}|${targetModel}`
-      const makeBody = (withStreamOptions: boolean, strictParams: boolean) => {
+      const makeBody = (
+        withStreamOptions: boolean,
+        strictParams: boolean,
+        withCacheControl: boolean,
+        withPromptCacheKey: boolean
+      ) => {
         // Hidden reasoning counts against the cap, so a reasoning model only gets the user's explicit limit.
         const maxTokens = reasoning ? cfg.maxTokens ?? undefined : effectiveMaxTokens
         return JSON.stringify({
           model: targetModel,
-          messages: openAiMessages,
+          messages: withCacheControl ? applyExplicitCacheControl(openAiMessages) : openAiMessages,
           stream: true,
           ...(withStreamOptions ? { stream_options: { include_usage: true } } : {}),
+          ...(withPromptCacheKey && req.promptCacheKey ? { prompt_cache_key: req.promptCacheKey } : {}),
           ...(strictParams ? {} : { temperature: req.temperature ?? cfg.temperature ?? 0.35 }),
           ...(maxTokens ? { [strictParams ? 'max_completion_tokens' : 'max_tokens']: maxTokens } : {})
         })
       }
       let includeStreamOptions = Boolean(req.usageRequested) && !this.unsupportedStreamOptionsUrls.has(url)
       let strictParams = reasoning || this.strictParamModels.has(strictKey)
+      let includeCacheControl =
+        Boolean(req.usageRequested) &&
+        openAiMessages.length >= 2 &&
+        supportsExplicitCacheControl(url, targetModel) &&
+        !this.unsupportedCacheControlKeys.has(strictKey)
+      let includePromptCacheKey =
+        Boolean(req.promptCacheKey) &&
+        /^https:\/\/api\.openai\.com\//i.test(url) &&
+        !this.unsupportedPromptCacheKeyUrls.has(url)
       let resp: Response
       for (let retries = 0; ; retries++) {
         resp = await systemFetch(url, {
           method: 'POST',
           headers,
-          body: makeBody(includeStreamOptions, strictParams),
+          body: makeBody(includeStreamOptions, strictParams, includeCacheControl, includePromptCacheKey),
           signal: controller.signal
         })
         if (resp.ok) break
         const errText = await resp.text().catch(() => '')
-        if (retries < 2 && !strictParams && isUnsupportedSamplingParamError(resp.status, errText)) {
+        if (retries < 4 && !strictParams && isUnsupportedSamplingParamError(resp.status, errText)) {
           this.strictParamModels.add(strictKey)
           strictParams = true
-        } else if (retries < 2 && includeStreamOptions && isUnsupportedStreamOptionsError(resp.status, errText)) {
+        } else if (retries < 4 && includeCacheControl && isUnsupportedCacheControlError(resp.status, errText)) {
+          this.unsupportedCacheControlKeys.add(strictKey)
+          includeCacheControl = false
+        } else if (retries < 4 && includePromptCacheKey && isUnsupportedPromptCacheKeyError(resp.status, errText)) {
+          this.unsupportedPromptCacheKeyUrls.add(url)
+          includePromptCacheKey = false
+        } else if (retries < 4 && includeStreamOptions && isUnsupportedStreamOptionsError(resp.status, errText)) {
           this.unsupportedStreamOptionsUrls.add(url)
           includeStreamOptions = false
         } else {

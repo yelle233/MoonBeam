@@ -9,7 +9,12 @@ import type {
   LlmStreamRequest,
   MarketplacePluginEntry,
   PageRegionRect,
+  PluginAiRequestOptions,
+  PluginAiStreamEvent,
+  PluginHttpFetchInit,
+  ReleaseAssetInfo,
   TutorRequest,
+  UpdateDownloadState,
   UpdateNoteInput
 } from '../shared/types'
 
@@ -75,6 +80,20 @@ const api: BanduApi = {
   openDataDir: () => ipcRenderer.invoke('settings:open-data-dir'),
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
   checkForUpdates: (force?: boolean) => ipcRenderer.invoke('app:check-updates', force),
+  getUpdateDownloadState: () => ipcRenderer.invoke('app:get-update-state'),
+  downloadUpdate: (asset: ReleaseAssetInfo, version?: string) =>
+    ipcRenderer.invoke('app:download-update', asset, version),
+  cancelUpdateDownload: () => ipcRenderer.invoke('app:cancel-update-download'),
+  installDownloadedUpdate: () => ipcRenderer.invoke('app:install-update'),
+  onUpdateStateChanged: (callback: (state: UpdateDownloadState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, state: UpdateDownloadState): void => {
+      callback(state)
+    }
+    ipcRenderer.on('app:update-state', handler)
+    return () => {
+      ipcRenderer.removeListener('app:update-state', handler)
+    }
+  },
   getContributors: () => ipcRenderer.invoke('app:get-contributors'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:open-external', url),
   toggleFullscreen: () => ipcRenderer.invoke('window:toggle-fullscreen'),
@@ -102,16 +121,27 @@ const api: BanduApi = {
   getPluginConfig: (pluginId: string) => ipcRenderer.invoke('plugin:get-config', pluginId),
   savePluginConfig: (pluginId: string, data: Record<string, unknown>) =>
     ipcRenderer.invoke('plugin:save-config', pluginId, data),
-  pluginHttpFetch: (
+  pluginHttpFetch: (pluginId: string, url: string, init?: PluginHttpFetchInit) =>
+    ipcRenderer.invoke('plugin:http-fetch', pluginId, url, init),
+  pluginAiComplete: (pluginId: string, prompt: string, options?: PluginAiRequestOptions) =>
+    ipcRenderer.invoke('plugin:ai-complete', pluginId, prompt, options),
+  startPluginAiStream: (
     pluginId: string,
-    url: string,
-    init?: { method?: string; headers?: Record<string, string>; body?: string }
-  ) => ipcRenderer.invoke('plugin:http-fetch', pluginId, url, init),
-  pluginAiComplete: (
-    pluginId: string,
+    requestId: string,
     prompt: string,
-    options?: { systemPrompt?: string; useFastModel?: boolean }
-  ) => ipcRenderer.invoke('plugin:ai-complete', pluginId, prompt, options),
+    options?: PluginAiRequestOptions
+  ) => ipcRenderer.invoke('plugin:ai-stream-start', pluginId, requestId, prompt, options),
+  abortPluginAiStream: (requestId: string) =>
+    ipcRenderer.invoke('plugin:ai-stream-abort', requestId),
+  onPluginAiStreamEvent: (callback: (ev: PluginAiStreamEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: PluginAiStreamEvent): void => {
+      callback(payload)
+    }
+    ipcRenderer.on('plugin:ai-stream-event', handler)
+    return () => {
+      ipcRenderer.removeListener('plugin:ai-stream-event', handler)
+    }
+  },
 
   // LLM Streaming
   startLlmStream: (req: LlmStreamRequest) => ipcRenderer.invoke('llm:stream-start', req),

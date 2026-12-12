@@ -238,6 +238,7 @@ class SettingsStore(context: Context, rootDir: File) {
             put("maxTokens", JSONObject.NULL)
             put("closeBehavior", "quit")
             put("pdfLayoutMode", "scroll")
+            put("flowLayoutMode", "scroll")
             put("visionProviderId", "")
             put("visionModelOverride", "")
             put("autoCheckUpdates", true)
@@ -367,6 +368,7 @@ class SettingsStore(context: Context, rootDir: File) {
             put("maxTokens", if (state.isNull("maxTokens")) JSONObject.NULL else state.optInt("maxTokens"))
             put("closeBehavior", "quit")
             put("pdfLayoutMode", state.optStr("pdfLayoutMode", "scroll"))
+            put("flowLayoutMode", state.optStr("flowLayoutMode", "scroll"))
             put("visionProviderId", state.optStr("visionProviderId", ""))
             put("visionModel", state.optStr("visionModelOverride", ""))
             put("autoCheckUpdates", state.optBoolean("autoCheckUpdates", true))
@@ -455,7 +457,7 @@ class SettingsStore(context: Context, rootDir: File) {
             "theme", "searchProvider", "searxngUrl", "aiSearchBaseUrl", "aiSearchModel",
             "aiSearchExtraBody", "paperWidth", "paperMarginX", "pdfFitWidth",
             "readerFontFamily", "uiFontFamily",
-            "defaultMarkStyle", "pdfLayoutMode",
+            "defaultMarkStyle", "pdfLayoutMode", "flowLayoutMode",
             "visionProviderId", "autoCheckUpdates", "ignoredUpdateVersion", "lastUpdateCheckAt",
             "pluginRegistryUrl"
         )

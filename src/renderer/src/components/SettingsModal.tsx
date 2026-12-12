@@ -4,9 +4,11 @@ import {
   CheckCircle2,
   ChevronDown,
   Cpu,
+  Download,
   ExternalLink,
   Eye,
   FolderOpen,
+  Lock,
   Plus,
   Puzzle,
   RefreshCw,
@@ -14,6 +16,7 @@ import {
   Search,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   Store,
   Trash2,
   X,
@@ -45,7 +48,8 @@ import type {
   PluginUpdateCheckItem,
   SearchProvider,
   TestConnectionResult,
-  UpdateCheckResult
+  UpdateCheckResult,
+  UpdateDownloadState
 } from '../../../shared/types'
 import type { RegisteredPluginPanel } from '../engine/pluginRuntime'
 import { AppearanceControls } from './AppearanceControls'
@@ -265,6 +269,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [autoCheckUpdates, setAutoCheckUpdates] = useState(settings.autoCheckUpdates ?? true)
   const [checkingUpdates, setCheckingUpdates] = useState(false)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateResult)
+  const [updateDownloadState, setUpdateDownloadState] = useState<UpdateDownloadState>({
+    phase: 'idle',
+    downloadedBytes: 0,
+    totalBytes: 0,
+    bytesPerSecond: 0,
+    percent: 0
+  })
+  const [installFeedback, setInstallFeedback] = useState<{ ok: boolean; text: string } | null>(null)
   const [installedPlugins, setInstalledPlugins] = useState<InstalledPluginRecord[]>([])
   const [pluginEnabledDraft, setPluginEnabledDraft] = useState<Record<string, boolean>>({})
   const [settingsPluginId, setSettingsPluginId] = useState<string | null>(null)
@@ -282,6 +294,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     newPermissions: PluginPermission[]
   } | null>(null)
   const [confirmUninstallId, setConfirmUninstallId] = useState<string | null>(null)
+  const [togglingPluginIds, setTogglingPluginIds] = useState<Record<string, boolean>>({})
   const [pluginActionBusy, setPluginActionBusy] = useState(false)
   const [marketOpen, setMarketOpen] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -339,6 +352,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setCheckingPluginIds({})
     setPendingPluginUpdate(null)
     setConfirmUninstallId(null)
+    setTogglingPluginIds({})
     setMarketOpen(false)
     if (typeof window !== 'undefined' && window.api) {
       void window.api.getDataDir().then(setDataDir)
@@ -375,6 +389,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       cancelled = true
     }
   }, [open, tab])
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined' || !window.api?.getUpdateDownloadState) return
+    let cancelled = false
+    void window.api
+      .getUpdateDownloadState()
+      .then((st) => {
+        if (!cancelled && st) setUpdateDownloadState(st)
+      })
+      .catch(() => undefined)
+    const unsub = window.api.onUpdateStateChanged?.((st) => {
+      if (!cancelled) setUpdateDownloadState(st)
+    })
+    return () => {
+      cancelled = true
+      unsub?.()
+    }
+  }, [open])
 
   if (!open) return null
 
@@ -539,13 +571,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const reloadInstalledPlugins = async (): Promise<void> => {
     const list = await window.api.listPlugins()
     setInstalledPlugins(list)
-    setPluginEnabledDraft((prev) => {
-      const next: Record<string, boolean> = {}
-      for (const p of list) {
-        next[p.manifest.id] = p.manifest.id in prev ? prev[p.manifest.id] : p.enabled
-      }
-      return next
-    })
+    setPluginEnabledDraft(Object.fromEntries(list.map((p) => [p.manifest.id, p.enabled])))
     await onPluginsChanged?.()
   }
 
@@ -684,9 +710,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     void runPluginUpdates(updatablePluginIds)
   }
 
-  const handleTogglePlugin = (pluginId: string, nextEnabled: boolean): void => {
+  const handleTogglePlugin = async (pluginId: string, nextEnabled: boolean): Promise<void> => {
+    if (togglingPluginIds[pluginId]) return
     if (!nextEnabled) setSettingsPluginId((current) => (current === pluginId ? null : current))
+    setTogglingPluginIds((prev) => ({ ...prev, [pluginId]: true }))
     setPluginEnabledDraft((prev) => ({ ...prev, [pluginId]: nextEnabled }))
+    setPluginOpMsg(null)
+    try {
+      const nextList = await window.api.setPluginEnabled(pluginId, nextEnabled)
+      setInstalledPlugins(nextList)
+      setPluginEnabledDraft(Object.fromEntries(nextList.map((p) => [p.manifest.id, p.enabled])))
+      await onPluginsChanged?.()
+    } catch (err) {
+      setPluginEnabledDraft((prev) => ({ ...prev, [pluginId]: !nextEnabled }))
+      setPluginOpMsg({ ok: false, text: err instanceof Error ? err.message : '切换插件状态失败' })
+    } finally {
+      setTogglingPluginIds((prev) => {
+        const next = { ...prev }
+        delete next[pluginId]
+        return next
+      })
+    }
   }
 
   const handleUninstallPlugin = async (pluginId: string): Promise<void> => {
@@ -1696,7 +1740,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   })
                   const error = pluginErrors[manifest.id]
                   const draftEnabled = pluginEnabledDraft[manifest.id] ?? enabled
-                  const hasSettings = enabled && draftEnabled && !error && pluginSettingsPanels.some((panel) => panel.pluginId === manifest.id)
+                  const toggling = Boolean(togglingPluginIds[manifest.id])
+                  const hasRegisteredSettings = pluginSettingsPanels.some((panel) => panel.pluginId === manifest.id)
+                  const canOpenSettings = enabled && draftEnabled && !toggling && !error && hasRegisteredSettings
+                  const settingsBtnTitle = toggling
+                    ? '正在切换插件状态…'
+                    : !draftEnabled || !enabled
+                      ? '请先启用插件后再打开设置'
+                      : error
+                        ? '插件加载失败，暂不可打开设置'
+                        : hasRegisteredSettings
+                          ? '插件设置'
+                          : '该插件暂无可配置项'
                   const classification = getPluginClassification(manifest)
                   const marketClassification = marketMatch ? getPluginClassification(marketMatch) : classification
                   const categories = classification.categories.length ? classification.categories : marketClassification.categories
@@ -1718,29 +1773,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           <PluginClassification categories={categories} platforms={platforms} />
                         </div>
                         <div className="plugin-toolbar-actions">
-                          {hasSettings && (
-                            <button
-                              type="button"
-                              className="icon-btn"
-                              title="插件设置"
-                              aria-label={`${manifest.name}设置`}
-                              aria-haspopup="dialog"
-                              onClick={() => {
-                                setPluginSettingsNotice('')
-                                setSettingsPluginId(manifest.id)
-                              }}
-                            >
-                              <Settings2 size={17} aria-hidden="true" />
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title={settingsBtnTitle}
+                            aria-label={`${manifest.name}设置`}
+                            aria-haspopup="dialog"
+                            disabled={!canOpenSettings}
+                            onClick={() => {
+                              if (!canOpenSettings) return
+                              setPluginSettingsNotice('')
+                              setSettingsPluginId(manifest.id)
+                            }}
+                          >
+                            <Settings2 size={17} aria-hidden="true" />
+                          </button>
                           <button
                             type="button"
                             role="switch"
                             aria-checked={draftEnabled}
                             aria-label={`${draftEnabled ? '停用' : '启用'}插件 ${manifest.name}`}
                             title={draftEnabled ? '已启用' : '已禁用'}
+                            disabled={toggling}
                             className={`mb-switch${draftEnabled ? ' is-checked' : ''}`}
-                            onClick={() => handleTogglePlugin(manifest.id, !draftEnabled)}
+                            onClick={() => void handleTogglePlugin(manifest.id, !draftEnabled)}
                           >
                             <span className="mb-switch-thumb" />
                           </button>
@@ -1838,69 +1894,191 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {!updateResult ? (
-                  <div style={{ fontSize: 'var(--ui-text-13)', color: 'var(--text-muted)' }}>
-                    点击右上角「检查更新」，向 GitHub Releases 查询最新版本与更新日志。
+                  <div style={{ fontSize: 'var(--ui-text-12-5)', color: 'var(--text-muted)' }}>
+                    点击「检查更新」获取最新版本
                   </div>
                 ) : updateResult.status === 'up-to-date' ? (
                   <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
                     <CheckCircle2 size={15} />
                     <span>
-                      当前已是最新版本
-                      {updateResult.latestVersion ? `（v${updateResult.latestVersion}）` : ''}
+                      已是最新
+                      {updateResult.latestVersion ? ` v${updateResult.latestVersion}` : ''}
                     </span>
                   </div>
                 ) : updateResult.status === 'update-available' ? (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
-                      <ArrowUpCircle size={15} />
-                      <span>
-                        发现新版本 v{updateResult.latestVersion}
-                        {updateResult.releaseName ? ` · ${updateResult.releaseName}` : ''}
-                      </span>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div className="settings-inline-feedback" style={{ color: 'var(--accent)' }}>
+                        <ArrowUpCircle size={15} />
+                        <strong>v{updateResult.latestVersion}</strong>
+                      </div>
+                      {updateResult.htmlUrl && (
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          title="查看 Release 详情"
+                          onClick={() => void window.api.openExternal(updateResult.htmlUrl!)}
+                        >
+                          <ExternalLink size={12} />
+                          <span>详情</span>
+                        </button>
+                      )}
                     </div>
                     {updateResult.releaseNotes && (
                       <div className="about-release-notes">
                         <MarkdownView content={updateResult.releaseNotes} />
                       </div>
                     )}
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                      {updateResult.asset && (
-                        <button
-                          type="button"
-                          className="btn-primary btn-sm"
-                          onClick={() => void window.api.openExternal(updateResult.asset!.url)}
-                        >
-                          <ExternalLink size={12} />
-                          <span>下载本机安装包 ({updateResult.asset.name})</span>
-                        </button>
-                      )}
-                      {updateResult.htmlUrl && (
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={() => void window.api.openExternal(updateResult.htmlUrl!)}
-                        >
-                          <ExternalLink size={12} />
-                          <span>查看 Release 详情</span>
-                        </button>
-                      )}
-                      {updateResult.latestVersion && (
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm"
-                          onClick={() =>
-                            void onSave({ ignoredUpdateVersion: updateResult.latestVersion })
-                          }
-                        >
-                          忽略此版本
-                        </button>
-                      )}
-                    </div>
+                    {(() => {
+                      const targetAsset = updateResult.installAsset ?? updateResult.asset ?? null
+                      const dl = updateDownloadState
+                      const isSameVersion = !dl.version || !updateResult.latestVersion || dl.version === updateResult.latestVersion
+                      const phase = isSameVersion ? dl.phase : 'idle'
+                      const fmtSize = (n: number): string =>
+                        n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`
+                      const isUnixElev = window.api?.platform === 'linux' || window.api?.platform === 'darwin'
+                      const stepIdx =
+                        phase === 'downloading' ? 0 : phase === 'verifying' ? 1 : phase === 'ready' || phase === 'installing' ? 2 : -1
+
+                      const startDownload = async (): Promise<void> => {
+                        if (!targetAsset) return
+                        setInstallFeedback(null)
+                        const res = await window.api.downloadUpdate(targetAsset, updateResult.latestVersion)
+                        setUpdateDownloadState(res)
+                      }
+
+                      const runInstall = async (): Promise<void> => {
+                        setInstallFeedback(null)
+                        const res = await window.api.installDownloadedUpdate()
+                        if (res.message) {
+                          setInstallFeedback({ ok: res.ok, text: res.message })
+                        }
+                      }
+
+                      return (
+                        <>
+                          {phase !== 'idle' && phase !== 'error' && (
+                            <div className="update-progress-box">
+                              <div className="update-stepper">
+                                <span className={`update-step ${stepIdx > 0 ? 'is-done' : stepIdx === 0 ? 'is-active' : ''}`}>
+                                  {stepIdx > 0 ? <CheckCircle2 size={12} /> : <Download size={12} />}
+                                  <span>下载</span>
+                                </span>
+                                <span className={`update-step-line ${stepIdx > 0 ? 'is-done' : ''}`} />
+                                <span className={`update-step ${stepIdx > 1 ? 'is-done' : stepIdx === 1 ? 'is-active' : ''}`}>
+                                  {stepIdx > 1 ? <CheckCircle2 size={12} /> : <ShieldCheck size={12} />}
+                                  <span>校验</span>
+                                </span>
+                                <span className={`update-step-line ${stepIdx > 1 ? 'is-done' : ''}`} />
+                                <span className={`update-step ${phase === 'installing' ? 'is-active' : phase === 'ready' ? 'is-ready' : ''}`}>
+                                  {isUnixElev ? <Lock size={12} /> : <ArrowUpCircle size={12} />}
+                                  <span>{phase === 'installing' ? (isUnixElev ? '授权安装' : '安装中') : '安装'}</span>
+                                </span>
+                                {phase === 'downloading' && (
+                                  <span className="update-progress-num">
+                                    {fmtSize(dl.downloadedBytes)}
+                                    {dl.totalBytes > 0 ? ` / ${fmtSize(dl.totalBytes)}` : ''}
+                                    {dl.bytesPerSecond > 0 ? ` · ${fmtSize(dl.bytesPerSecond)}/s` : ''}
+                                  </span>
+                                )}
+                                {phase === 'ready' && (
+                                  <span className="update-progress-num" style={{ color: 'var(--accent)' }}>
+                                    {dl.totalBytes > 0 ? fmtSize(dl.totalBytes) : '就绪'}
+                                  </span>
+                                )}
+                              </div>
+                              {phase !== 'ready' && (
+                                <div className="update-progress-track">
+                                  <div
+                                    className={`update-progress-fill${phase !== 'downloading' ? ' is-indeterminate' : ''}`}
+                                    style={{ width: phase === 'downloading' ? `${Math.max(4, dl.percent)}%` : '100%' }}
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {phase === 'error' && dl.error && (
+                            <div className="settings-inline-feedback" style={{ color: 'var(--danger)' }}>
+                              <XCircle size={14} />
+                              <span>{dl.error}</span>
+                            </div>
+                          )}
+
+                          {installFeedback && (
+                            <div
+                              className="settings-inline-feedback"
+                              style={{ color: installFeedback.ok ? 'var(--accent)' : 'var(--text-secondary)' }}
+                            >
+                              {installFeedback.ok ? <CheckCircle2 size={14} /> : <ArrowUpCircle size={14} />}
+                              <span>{installFeedback.text}</span>
+                            </div>
+                          )}
+
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                            {targetAsset && (phase === 'idle' || phase === 'error') && (
+                              <button
+                                type="button"
+                                className="btn-primary btn-sm"
+                                title={targetAsset.name}
+                                onClick={() => void startDownload()}
+                              >
+                                <Download size={12} />
+                                <span>{phase === 'error' ? '重试' : '下载更新'}</span>
+                              </button>
+                            )}
+                            {phase === 'downloading' && (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={() => void window.api.cancelUpdateDownload()}
+                              >
+                                <X size={12} />
+                                <span>取消</span>
+                              </button>
+                            )}
+                            {phase === 'ready' && (
+                              <button
+                                type="button"
+                                className="btn-primary btn-sm"
+                                title={isUnixElev ? '将唤起系统密码框获取安装权限' : '自动覆盖安装并重启'}
+                                onClick={() => void runInstall()}
+                              >
+                                {isUnixElev ? <Lock size={12} /> : <ArrowUpCircle size={13} />}
+                                <span>安装并重启</span>
+                              </button>
+                            )}
+                            {updateResult.asset && (phase === 'error' || phase === 'ready') && (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                title={updateResult.asset.name}
+                                onClick={() => void window.api.openExternal(updateResult.asset!.url)}
+                              >
+                                <ExternalLink size={12} />
+                                <span>手动下载</span>
+                              </button>
+                            )}
+                            {updateResult.latestVersion && phase !== 'installing' && (
+                              <button
+                                type="button"
+                                className="btn-secondary btn-sm"
+                                onClick={() =>
+                                  void onSave({ ignoredUpdateVersion: updateResult.latestVersion })
+                                }
+                              >
+                                忽略
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )
+                    })()}
                   </div>
                 ) : (
                   <div className="settings-inline-feedback" style={{ color: 'var(--danger)' }}>
                     <XCircle size={15} />
-                    <span>{updateResult.error || '检查更新失败，请检查网络连接。'}</span>
+                    <span>{updateResult.error || '检查失败'}</span>
                   </div>
                 )}
               </div>

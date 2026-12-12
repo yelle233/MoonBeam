@@ -513,7 +513,11 @@ if (!gotLock) {
         }
       },
       onThemeChanged: (theme, paperBgPreset) => applyWindowTheme(mainWindow, theme, paperBgPreset),
-      onCloseBehaviorChanged: (behavior) => syncTrayForCloseBehavior(behavior)
+      onCloseBehaviorChanged: (behavior) => syncTrayForCloseBehavior(behavior),
+      onPrepareForUpdateQuit: () => {
+        app.releaseSingleInstanceLock()
+        quitApp()
+      }
     })
 
     setupApplicationMenu()

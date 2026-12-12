@@ -99,6 +99,19 @@ button {
   -webkit-app-region: no-drag;
 }
 
+body:has(.modal-backdrop) .topbar,
+body:has(dialog[open]) .topbar,
+.modal-backdrop,
+.modal-panel,
+.modal-header,
+.modal-panel button,
+.plugin-dialog,
+.plugin-dialog-surface,
+.plugin-dialog-header,
+.plugin-dialog button {
+  -webkit-app-region: no-drag;
+}
+
 .window-controls {
   display: flex;
   align-items: center;
@@ -2056,6 +2069,10 @@ button {
   flex-wrap: wrap;
 }
 
+.plugin-dialog-actions {
+  flex-shrink: 0;
+}
+
 .plugin-section-icon {
   display: grid;
   width: 36px;
@@ -2313,6 +2330,9 @@ button {
 }
 
 .plugin-dialog-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2728,6 +2748,87 @@ button {
 .about-release-notes p:last-child,
 .about-release-notes ul:last-child,
 .about-release-notes ol:last-child { margin-bottom: 0; }
+
+.update-progress-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.update-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--ui-text-12);
+  color: var(--text-muted);
+}
+
+.update-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.update-step.is-done,
+.update-step.is-ready {
+  color: var(--accent);
+}
+
+.update-step.is-active {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.update-step-line {
+  width: 16px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: var(--border-strong);
+  flex-shrink: 0;
+}
+
+.update-step-line.is-done {
+  background: var(--accent);
+}
+
+.update-progress-num {
+  margin-left: auto;
+  font-size: var(--ui-text-11-5);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.update-progress-track {
+  position: relative;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  overflow: hidden;
+}
+
+.update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.16s ease;
+}
+
+.update-progress-fill.is-indeterminate {
+  width: 42% !important;
+  animation: updateIndeterminate 1.25s ease-in-out infinite;
+}
+
+@keyframes updateIndeterminate {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(260%); }
+}
 
 /* ---- EPUB ebook typography (#68) ---- */
 .prose-paper .mb-epub-chapter-anchor.is-chapter-break {
