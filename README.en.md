@@ -94,7 +94,7 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 
 | Area | Capabilities |
 | --- | --- |
-| **Reading Engine** | Unified `.pdf` / `.md` / `.docx` / `.txt` / `.epub` library; built-in EPUB cover/image/TOC parser; 8-encoding auto-detection; KaTeX, Mermaid, Callouts, CJK bold fix, local image & `.md` link bundling; long-doc virtualization, continuous/single-page PDF; <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd> find and anchored zoom. |
+| **Reading Engine** | Unified `.pdf` / `.md` / `.docx` / `.txt` / `.epub` library; built-in EPUB cover/image/TOC parser; 8-encoding auto-detection; KaTeX, Mermaid, Callouts, CJK bold fix, local image & `.md` link bundling; long-doc virtualization, scroll & horizontal page-turning across formats; <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd> find and anchored zoom. |
 | **AI Assistant** | Selection popover, all-format region capture, multi-session Q&A, 7 web search engines (DuckDuckGo / Baidu / Custom AI / Tavily / Serper / Bocha / SearXNG), 12 built-in OpenAI-compatible providers + custom gateways + keyless local Ollama / LM Studio, primary/fast/vision routing, and 5 customizable prompts. |
 | **Notes & Bookshelf** | 8-color highlight/underline notes, hover editing, jump-back flashing, `.md` export with assets; hardcover bookshelf (custom covers, rename, filter/sort, recursive folder import), nested outline tree, AI reading guide, and monthly Reading Calendar. |
 | **Appearance** | Synced Light/Dark themes, 5 paper tints, 7 accents + color picker, local font picker, independent UI scale, resizable drawers, floating right drawer, and unified custom dropdowns. |

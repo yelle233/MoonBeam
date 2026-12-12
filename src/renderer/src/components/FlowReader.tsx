@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ChevronLeft, ChevronRight } from 'lucide-react'
 import { computeFlowZoomAnchor, computeFlowZoomScroll, scaleMeasuredHeights } from '../engine/zoomAnchor'
 import type { FlowZoomAnchor, ZoomFocalPoint } from '../engine/zoomAnchor'
 import type { DetectedTextEncoding, TextEncodingOption } from '../../../shared/textEncoding'
@@ -7,6 +8,7 @@ import type {
   DocFormat,
   DocumentAnchor,
   NoteRecord,
+  PdfLayoutMode,
   ReadingPosition,
   TocItem
 } from '../../../shared/types'
@@ -43,6 +45,14 @@ import {
   useDocumentTheme,
   type DocumentTheme
 } from '../engine/mermaidRenderer'
+import {
+  collectStageLineTops,
+  computeFlowPageMetrics,
+  computePrevPageScrollTop,
+  computeSnappedNextScrollTop,
+  type FlowPageMetrics,
+  type PageTurnDirection
+} from '../engine/flowPager'
 import { getRestoredScrollTop, getScrollReadingPercent } from '../engine/readingPercent'
 import { useScrollSave } from '../engine/useScrollSave'
 import type { PopoverSelectionPayload } from './SelectionPopover'
@@ -63,6 +73,7 @@ interface FlowReaderProps {
   paperMarginX: number
   fontSize: number
   readerFontFamily: string
+  layoutMode?: PdfLayoutMode
   encoding?: TextEncodingOption
   markdownHooks?: MarkdownRenderHooks
   zoomFocalPointRef?: React.MutableRefObject<ZoomFocalPoint | null>
@@ -164,6 +175,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   paperMarginX,
   fontSize,
   readerFontFamily,
+  layoutMode = 'scroll',
   encoding = 'auto',
   markdownHooks,
   captureMode,
@@ -207,6 +219,15 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     topSpacerHeight: 0,
     bottomSpacerHeight: 0
   })
+  const [pageInfo, setPageInfo] = useState<FlowPageMetrics>({
+    currentPage: 1,
+    totalPages: 1,
+    maxScrollTop: 0,
+    pageStep: 560,
+    readingPercent: 0
+  })
+  const [turnDirection, setTurnDirection] = useState<PageTurnDirection | null>(null)
+  const turnAnimTimerRef = useRef<number | null>(null)
 
   const saveScroll = useScrollSave(onScrollSave)
   const scrollRatioRef = useRef(0)
@@ -1001,6 +1022,9 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     if (stage && !loading && !loadError && hasRestoredInitialScrollRef.current) {
       const maxScroll = stage.scrollHeight - stage.clientHeight
       if (maxScroll > 0) scrollRatioRef.current = stage.scrollTop / maxScroll
+      if (layoutMode === 'paged') {
+        setPageInfo(computeFlowPageMetrics(stage.scrollTop, stage.scrollHeight, stage.clientHeight))
+      }
       saveScroll({ scrollPos: stage.scrollTop, readingPercent: getScrollReadingPercent(stage) })
       if (
         compensatedScrollTopRef.current !== null &&
@@ -1127,6 +1151,106 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       setCapturePending(false)
     }
   }
+
+  const triggerTurnAnim = useCallback((dir: PageTurnDirection): void => {
+    if (turnAnimTimerRef.current !== null) window.clearTimeout(turnAnimTimerRef.current)
+    setTurnDirection(dir)
+    turnAnimTimerRef.current = window.setTimeout(() => {
+      turnAnimTimerRef.current = null
+      setTurnDirection(null)
+    }, 180)
+  }, [])
+
+  const turnFlowPage = useCallback(
+    (dir: PageTurnDirection): void => {
+      const stage = stageRef.current
+      if (!stage || loading || loadError || layoutMode !== 'paged') return
+      const maxScrollTop = Math.max(0, stage.scrollHeight - stage.clientHeight)
+      const lineTops = collectStageLineTops(proseRef.current, stage)
+      const nextTop =
+        dir === 'next'
+          ? computeSnappedNextScrollTop({
+              currentScrollTop: stage.scrollTop,
+              maxScrollTop,
+              clientHeight: stage.clientHeight,
+              lineTops,
+              topChromeOffset: 24,
+              bottomSafeOffset: 68
+            })
+          : computePrevPageScrollTop({
+              currentScrollTop: stage.scrollTop,
+              clientHeight: stage.clientHeight,
+              lineTops,
+              topChromeOffset: 24
+            })
+      if (nextTop === null) return
+
+      stage.scrollTo({ top: nextTop, behavior: 'instant' })
+      triggerTurnAnim(dir)
+      const nextMetrics = computeFlowPageMetrics(stage.scrollTop, stage.scrollHeight, stage.clientHeight)
+      setPageInfo(nextMetrics)
+      if (maxScrollTop > 0) scrollRatioRef.current = stage.scrollTop / maxScrollTop
+      saveScrollRef.current(
+        { scrollPos: stage.scrollTop, readingPercent: nextMetrics.readingPercent },
+        true
+      )
+      if (isVirtualized) {
+        const curMetrics = metricsRef.current
+        const proseTop = proseRef.current ? proseRef.current.offsetTop : 76
+        const nextRange = computeVisibleRange({
+          offsets: curMetrics.offsets,
+          heights: curMetrics.heights,
+          totalHeight: curMetrics.totalHeight,
+          scrollTop: Math.max(0, stage.scrollTop - proseTop),
+          viewportHeight: stage.clientHeight || viewportHeight,
+          prevRange: visibleRangeRef.current,
+          pinnedSectionIndex: zoomLockRef.current?.anchor.sectionIndex ?? pinnedSectionIndex
+        })
+        setVisibleRange((prev) => (isSameVisibleRange(prev, nextRange) ? prev : nextRange))
+      }
+    },
+    [isVirtualized, layoutMode, loadError, loading, pinnedSectionIndex, triggerTurnAnim, viewportHeight]
+  )
+
+  useEffect(() => {
+    if (layoutMode !== 'paged' || loading || loadError) return
+    const stage = stageRef.current
+    if (!stage) return
+    setPageInfo(computeFlowPageMetrics(stage.scrollTop, stage.scrollHeight, stage.clientHeight))
+  }, [layoutMode, loading, loadError, html, metricsVersion, viewportHeight, visibleRange])
+
+  useEffect(
+    () => () => {
+      if (turnAnimTimerRef.current !== null) window.clearTimeout(turnAnimTimerRef.current)
+    },
+    []
+  )
+
+  useEffect(() => {
+    if (layoutMode !== 'paged' || shortcutsDisabled) return
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if (e.key === 'ArrowRight' || e.key === 'PageDown') {
+        e.preventDefault()
+        turnFlowPage('next')
+      } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        e.preventDefault()
+        turnFlowPage('prev')
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [layoutMode, shortcutsDisabled, turnFlowPage])
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
     if (shortcutsDisabled || capturePending || e.button !== 0) return
@@ -1332,7 +1456,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   return (
     <div
       ref={stageRef}
-      className={`reader-stage flow-capture-stage ${isMarqueeActive ? 'capture-mode' : ''}`}
+      className={`reader-stage flow-capture-stage ${layoutMode === 'paged' ? 'is-paged' : ''} ${isMarqueeActive ? 'capture-mode' : ''}`}
       onScroll={handleScroll}
       onMouseDown={handleStageMouseDown}
     >
@@ -1343,7 +1467,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       )}
 
       <article
-        className="paper-sheet"
+        className={`paper-sheet ${turnDirection ? `flow-turn-${turnDirection}` : ''}`}
         style={{
           '--paper-padding-x': `${paperMarginX}px`,
           maxWidth: Math.round(paperWidth * clampedWidthScale)
@@ -1396,6 +1520,34 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
           </div>
         )}
       </article>
+
+      {!loading && !loadError && layoutMode === 'paged' && pageInfo.totalPages > 1 && (
+        <div className="flow-pager-bar">
+          <button
+            type="button"
+            className="btn-secondary btn-compact"
+            disabled={pageInfo.currentPage <= 1}
+            onClick={() => turnFlowPage('prev')}
+            title="上一页 (←)"
+          >
+            <ChevronLeft size={14} />
+            上一页
+          </button>
+          <span>
+            {pageInfo.currentPage} / {pageInfo.totalPages}
+          </span>
+          <button
+            type="button"
+            className="btn-secondary btn-compact"
+            disabled={pageInfo.currentPage >= pageInfo.totalPages}
+            onClick={() => turnFlowPage('next')}
+            title="下一页 (→)"
+          >
+            下一页
+            <ChevronRight size={14} />
+          </button>
+        </div>
+      )}
 
       {activeCaptureBox && !marquee && !capturePending && (
         <div

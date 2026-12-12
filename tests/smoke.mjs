@@ -5417,3 +5417,120 @@ test('Plugin dialog close button resists topbar drag hit-testing and plugin sett
   const mobileCss = read('src/mobile/styles/mobile.css')
   assert.ok(mobileCss.includes('.m-icon-btn:disabled'), 'mobile icon button styles disabled state')
 })
+
+test('Android IME inset resizing (#76), native selection handle dismissal (#77), and PDF/Flow paged navigation (#78)', async () => {
+  const {
+    computeFlowPageMetrics,
+    computeSnappedNextScrollTop,
+    computePrevPageScrollTop,
+    classifyHorizontalSwipe,
+    classifyTapZone
+  } = await importTypeScript('../src/renderer/src/engine/flowPager.ts')
+
+  // 1. Flow page metrics & boundaries (#78)
+  const shortDoc = computeFlowPageMetrics(0, 600, 700)
+  assert.equal(shortDoc.currentPage, 1)
+  assert.equal(shortDoc.totalPages, 1)
+  assert.equal(shortDoc.readingPercent, 100)
+
+  const longTop = computeFlowPageMetrics(0, 2400, 600)
+  assert.equal(longTop.currentPage, 1)
+  assert.ok(longTop.totalPages >= 4)
+  assert.equal(longTop.readingPercent, 0)
+
+  const longEnd = computeFlowPageMetrics(1800, 2400, 600)
+  assert.equal(longEnd.currentPage, longEnd.totalPages)
+  assert.equal(longEnd.readingPercent, 100)
+
+  // 2. Line-boundary snapping avoids half-cut text lines (#78)
+  const nextSnapped = computeSnappedNextScrollTop({
+    currentScrollTop: 0,
+    maxScrollTop: 1800,
+    clientHeight: 600,
+    lineTops: [100, 320, 566, 610, 800],
+    topChromeOffset: 60,
+    bottomSafeOffset: 80
+  })
+  // viewportBottom = 600 - 80 = 520; window [464, 530] has no match; test a line straddling ~510
+  const nextAtBoundary = computeSnappedNextScrollTop({
+    currentScrollTop: 0,
+    maxScrollTop: 1800,
+    clientHeight: 600,
+    lineTops: [120, 340, 506, 540, 800],
+    topChromeOffset: 60,
+    bottomSafeOffset: 80
+  })
+  assert.equal(nextAtBoundary, 506 - 60)
+  assert.equal(
+    computeSnappedNextScrollTop({
+      currentScrollTop: 1800,
+      maxScrollTop: 1800,
+      clientHeight: 600,
+      lineTops: [1900]
+    }),
+    null
+  )
+  assert.equal(
+    computePrevPageScrollTop({ currentScrollTop: 0, clientHeight: 600, lineTops: [0, 300] }),
+    null
+  )
+  const prevSnapped = computePrevPageScrollTop({
+    currentScrollTop: 900,
+    clientHeight: 600,
+    lineTops: [120, 380, 620],
+    topChromeOffset: 60
+  })
+  assert.ok(prevSnapped !== null && prevSnapped < 900 && prevSnapped > 0)
+
+  // 3. Swipe & 3-zone tap classifiers (#78)
+  assert.equal(classifyHorizontalSwipe({ dx: -90, dy: 10, durationMs: 220 }), 'next')
+  assert.equal(classifyHorizontalSwipe({ dx: 85, dy: -12, durationMs: 220 }), 'prev')
+  assert.equal(classifyHorizontalSwipe({ dx: -18, dy: 4, durationMs: 200 }), null)
+  assert.equal(classifyHorizontalSwipe({ dx: -70, dy: 90, durationMs: 200 }), null)
+  assert.equal(classifyTapZone(50, 0, 400), 'prev')
+  assert.equal(classifyTapZone(200, 0, 400), 'center')
+  assert.equal(classifyTapZone(360, 0, 400), 'next')
+
+  // 4. Native Android #76 + #77 + #78 SettingsStore & WebView contracts
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const mainAct = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+  assert.ok(mainAct.includes('private lateinit var rootContainer: FrameLayout'))
+  assert.ok(mainAct.includes('ViewCompat.setOnApplyWindowInsetsListener(rootContainer)'))
+  assert.ok(mainAct.includes('WindowInsetsCompat.CONSUMED'))
+  assert.ok(mainAct.includes('override fun onActionModeStarted(mode: ActionMode?)'))
+  assert.ok(mainAct.includes('fun clearWebSelection()') && mainAct.includes('activeActionMode?.finish()'))
+
+  const settingsStoreKt = read('android/app/src/main/java/com/moonbeam/reader/SettingsStore.kt')
+  assert.ok(settingsStoreKt.includes('"flowLayoutMode"'))
+
+  const bridgeTs = read('src/mobile/nativeBridge.ts')
+  assert.ok(bridgeTs.includes('--android-ime-bottom') && bridgeTs.includes("classList.toggle('ime-open'"))
+  assert.ok(bridgeTs.includes('export function dismissNativeTextSelection') && bridgeTs.includes('clearWebSelection?.()'))
+  assert.ok(bridgeTs.includes("flowLayoutMode: 'scroll'"))
+
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  assert.ok(!mobileCss.includes('86vh') && !mobileCss.includes('82vh'), 'mobile sheets avoid fixed vh under IME')
+  assert.ok(mobileCss.includes('html.ime-open .m-sheet-panel') && mobileCss.includes('.m-turn-next'))
+  assert.ok(!mobileCss.includes('.m-pdf-pager') && !mobileCss.includes('.m-flow-pager'), 'mobile omits floating bottom pager bar')
+
+  const mobileSelBar = read('src/mobile/components/MobileSelectionBar.tsx')
+  assert.ok(mobileSelBar.includes('dismissNativeTextSelection()'))
+
+  const mobileFlow = read('src/mobile/components/MobileFlowReader.tsx')
+  assert.ok(mobileFlow.includes('classifyHorizontalSwipe') && mobileFlow.includes('classifyTapZone'))
+  assert.ok(!mobileFlow.includes('m-flow-pager') && !mobileFlow.includes('layoutMode'))
+
+  const mobilePdf = read('src/mobile/components/MobilePdfReader.tsx')
+  assert.ok(mobilePdf.includes('classifyHorizontalSwipe') && mobilePdf.includes('classifyTapZone'))
+  assert.ok(!mobilePdf.includes('m-pdf-pager'))
+
+  const mobileReader = read('src/mobile/components/MobileReader.tsx')
+  assert.ok(mobileReader.includes('settings.pdfLayoutMode') && !mobileReader.includes('settings.flowLayoutMode'))
+  assert.ok(mobileReader.includes('dismissNativeTextSelection()'))
+
+  const desktopFlow = read('src/renderer/src/components/FlowReader.tsx')
+  assert.ok(desktopFlow.includes("ArrowRight") && desktopFlow.includes('flow-pager-bar'))
+
+  const appearance = read('src/renderer/src/components/AppearanceControls.tsx')
+  assert.ok(appearance.includes('flowLayoutMode') && appearance.includes("'翻页'"))
+})

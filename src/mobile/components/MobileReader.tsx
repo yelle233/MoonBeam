@@ -76,7 +76,7 @@ import {
   sampleOutlineSegment
 } from '../../renderer/src/engine/prompts'
 import { useReadingHistory } from '../../renderer/src/engine/useReadingHistory'
-import { registerMobileBackHandler, resolveMobileAssetUrl, saveMobileTextFile, setMobileCaptureMode, type MobileFontItem } from '../nativeBridge'
+import { dismissNativeTextSelection, registerMobileBackHandler, resolveMobileAssetUrl, saveMobileTextFile, setMobileCaptureMode, type MobileFontItem } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileFlowReader } from './MobileFlowReader'
 import { MobileFontPicker } from './MobileFontPicker'
@@ -1061,6 +1061,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             type="button"
             className={`m-icon-btn ${findOpen ? 'active' : ''}`}
             onClick={() => {
+              dismissNativeTextSelection()
               setActiveSheet(null)
               setFindOpen((v) => !v)
             }}
@@ -1316,7 +1317,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           }}
           onCurrentPageChange={setPdfPage}
           onSelectText={handleReaderSelectText}
-          onNoteTap={(id) => setInspectNoteId(id)}
+          onNoteTap={(id) => {
+            dismissNativeTextSelection()
+            setInspectNoteId(id)
+          }}
           onCenterTap={() => setChromeVisible((v) => !v)}
           onScrollSave={onSavePosition}
         />
@@ -1339,7 +1343,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           onEncodingDetected={setDetectedEncoding}
           onParsed={(t, c) => handleParsed(t, c, true)}
           onSelectText={handleReaderSelectText}
-          onNoteTap={(id) => setInspectNoteId(id)}
+          onNoteTap={(id) => {
+            dismissNativeTextSelection()
+            setInspectNoteId(id)
+          }}
           onCenterTap={() => setChromeVisible((v) => !v)}
           onScrollSave={onSavePosition}
         />
@@ -1351,7 +1358,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <button
             type="button"
             className={`m-dock-btn ${activeSheet === 'outline' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('outline')}
+            onClick={() => {
+              dismissNativeTextSelection()
+              setActiveSheet('outline')
+            }}
           >
             <List size={20} />
             <span>目录</span>
@@ -1359,7 +1369,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <button
             type="button"
             className={`m-dock-btn ${activeSheet === 'tutor' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('tutor')}
+            onClick={() => {
+              dismissNativeTextSelection()
+              setActiveSheet('tutor')
+            }}
           >
             <MessageSquare size={20} />
             <span>问答</span>
@@ -1367,7 +1380,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <button
             type="button"
             className={`m-dock-btn ${activeSheet === 'notes' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('notes')}
+            onClick={() => {
+              dismissNativeTextSelection()
+              setActiveSheet('notes')
+            }}
           >
             <StickyNote size={20} />
             <span>笔记 ({notes.length})</span>
@@ -1375,7 +1391,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <button
             type="button"
             className={`m-dock-btn ${activeSheet === 'appearance' ? 'active' : ''}`}
-            onClick={() => setActiveSheet('appearance')}
+            onClick={() => {
+              dismissNativeTextSelection()
+              setActiveSheet('appearance')
+            }}
           >
             <SlidersHorizontal size={20} />
             <span>外观</span>
@@ -2094,7 +2113,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         {doc.format === 'pdf' ? (
           <>
             <div className="m-field">
-              <label className="m-label">PDF 排版</label>
+              <label className="m-label">翻页模式</label>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button
                   type="button"
@@ -2102,7 +2121,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                   style={{ flex: 1 }}
                   onClick={() => onQuickAppearance({ pdfLayoutMode: 'scroll' })}
                 >
-                  连续
+                  连续滚动
                 </button>
                 <button
                   type="button"
@@ -2110,7 +2129,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                   style={{ flex: 1 }}
                   onClick={() => onQuickAppearance({ pdfLayoutMode: 'paged' })}
                 >
-                  单页
+                  左右翻页
                 </button>
               </div>
             </div>

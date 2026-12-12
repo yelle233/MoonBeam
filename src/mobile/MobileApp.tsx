@@ -71,6 +71,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   maxTokens: null,
   closeBehavior: 'quit',
   pdfLayoutMode: 'scroll',
+  flowLayoutMode: 'scroll',
   visionProviderId: '',
   visionModel: '',
   autoCheckUpdates: true,

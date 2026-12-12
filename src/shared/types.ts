@@ -302,6 +302,7 @@ export interface AppSettings {
   maxTokens: number | null
   closeBehavior: CloseBehavior
   pdfLayoutMode: PdfLayoutMode
+  flowLayoutMode: PdfLayoutMode
   visionProviderId: string
   visionModel: string
   autoCheckUpdates: boolean
@@ -347,6 +348,7 @@ export interface AppSettingsUpdate {
   maxTokens?: number | null
   closeBehavior?: CloseBehavior
   pdfLayoutMode?: PdfLayoutMode
+  flowLayoutMode?: PdfLayoutMode
   visionProviderId?: string
   visionModelOverride?: string
   autoCheckUpdates?: boolean
