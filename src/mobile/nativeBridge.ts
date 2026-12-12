@@ -14,6 +14,7 @@ interface AndroidNativeBridge {
   invoke: (callId: string, method: string, argsJson: string) => void
   syncSystemBars?: (isDark: boolean, bgColor: string) => void
   showNativeToast?: (message: string) => void
+  clearWebSelection?: () => void
 }
 
 declare global {
@@ -21,7 +22,13 @@ declare global {
     __MOONBEAM_ANDROID__?: AndroidNativeBridge
     __onMoonbeamNativeResponse?: (callId: string, ok: boolean, payloadJson: string) => void
     __onMoonbeamNativeEvent?: (channel: string, payloadJson: string) => void
-    __onMoonbeamInsets?: (topPx: number, bottomPx: number, leftPx?: number, rightPx?: number) => void
+    __onMoonbeamInsets?: (
+      topPx: number,
+      bottomPx: number,
+      leftPx?: number,
+      rightPx?: number,
+      imePx?: number
+    ) => void
     __MOONBEAM_HANDLE_BACK__?: () => boolean
   }
 }
@@ -156,6 +163,7 @@ function createDefaultBrowserSettings(): AppSettings {
     maxTokens: null,
     closeBehavior: 'quit',
     pdfLayoutMode: 'scroll',
+    flowLayoutMode: 'scroll',
     visionProviderId: '',
     visionModel: '',
     autoCheckUpdates: true,
@@ -205,6 +213,27 @@ export async function saveMobileTextFile(filename: string, content: string): Pro
   window.setTimeout(() => URL.revokeObjectURL(url), 4000)
 }
 
+export function dismissNativeTextSelection(): void {
+  try {
+    window.getSelection()?.removeAllRanges()
+  } catch {
+    // ignore selection cleanup error
+  }
+  try {
+    const active = document.activeElement as HTMLElement | null
+    if (active && typeof active.blur === 'function' && active.tagName !== 'BODY') {
+      active.blur()
+    }
+  } catch {
+    // ignore focus cleanup error
+  }
+  try {
+    window.__MOONBEAM_ANDROID__?.clearWebSelection?.()
+  } catch {
+    // ignore ActionMode cleanup error
+  }
+}
+
 export function installMobileApi(): void {
   window.__onMoonbeamNativeResponse = (callId, ok, payloadJson) => {
     const entry = pendingCalls.get(callId)
@@ -245,12 +274,28 @@ export function installMobileApi(): void {
     }
   }
 
-  window.__onMoonbeamInsets = (topPx, bottomPx, leftPx = 0, rightPx = 0) => {
+  window.__onMoonbeamInsets = (topPx, bottomPx, leftPx = 0, rightPx = 0, imePx = 0) => {
     const root = document.documentElement
+    const ime = Math.max(0, Math.round(imePx))
     root.style.setProperty('--android-safe-top', `${Math.max(0, Math.round(topPx))}px`)
     root.style.setProperty('--android-safe-bottom', `${Math.max(0, Math.round(bottomPx))}px`)
     root.style.setProperty('--android-safe-left', `${Math.max(0, Math.round(leftPx))}px`)
     root.style.setProperty('--android-safe-right', `${Math.max(0, Math.round(rightPx))}px`)
+    root.style.setProperty('--android-ime-bottom', `${ime}px`)
+    root.classList.toggle('ime-open', ime > 0)
+    if (ime > 0) {
+      window.requestAnimationFrame(() => {
+        const active = document.activeElement
+        if (
+          active instanceof HTMLElement &&
+          (active.tagName === 'INPUT' ||
+            active.tagName === 'TEXTAREA' ||
+            active.isContentEditable)
+        ) {
+          active.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        }
+      })
+    }
   }
 
   window.__MOONBEAM_HANDLE_BACK__ = () => {

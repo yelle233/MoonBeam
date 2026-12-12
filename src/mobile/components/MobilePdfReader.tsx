@@ -11,6 +11,7 @@ import type {
   TocItem
 } from '../../shared/types'
 import { extractSurroundingContext } from '../../renderer/src/engine/docParser'
+import { classifyHorizontalSwipe, classifyTapZone, type PageTurnDirection } from '../../renderer/src/engine/flowPager'
 import {
   computePdfFindRects,
   joinPdfTextItems,
@@ -57,7 +58,7 @@ interface MobilePdfReaderProps {
   onCurrentPageChange: (page: number) => void
   onSelectText: (payload: MobileTextSelection | null) => void
   onNoteTap: (noteId: string) => void
-  onCenterTap: () => void
+  onCenterTap: (clientX?: number) => void
   onScrollSave: (position: ReadingPosition) => void
 }
 
@@ -88,7 +89,7 @@ const MobilePdfPageView: React.FC<{
   findActiveMatchInPage: number
   registerShellRef: (pageNumber: number, el: HTMLDivElement | null) => void
   onNoteTap: (noteId: string) => void
-  onCenterTap: () => void
+  onCenterTap: (clientX?: number) => void
 }> = React.memo(({
   pdf,
   meta,
@@ -242,7 +243,7 @@ const MobilePdfPageView: React.FC<{
         }
       }
     }
-    onCenterTap()
+    onCenterTap(e.clientX)
   }
 
   return (
@@ -341,6 +342,9 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
     focalXRatio: 0.5
   })
   const pinchStartRef = useRef<{ dist: number; startZoom: number } | null>(null)
+  const swipeStartRef = useRef<{ x: number; y: number; at: number; scrollLeft: number } | null>(null)
+  const lastSwipeTurnAtRef = useRef(0)
+  const turnAnimTimerRef = useRef<number | null>(null)
   const onSelectTextRef = useRef(onSelectText)
   const onZoomChangeRef = useRef(onZoomChange)
   onSelectTextRef.current = onSelectText
@@ -349,6 +353,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null)
   const [pagesMeta, setPagesMeta] = useState<PageMeta[]>([])
   const [activePagedNumber, setActivePagedNumber] = useState(1)
+  const [turnDirection, setTurnDirection] = useState<PageTurnDirection | null>(null)
   const [stageInnerWidth, setStageInnerWidth] = useState(360)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -852,10 +857,22 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
   }, [captureAnchor, initialReadingPercent, initialScrollPos, layoutMode, pagesMeta.length])
 
   const goToPage = useCallback(
-    (pageNum: number) => {
+    (pageNum: number, directionHint?: PageTurnDirection) => {
       if (!pagesMeta.length) return
       const clamped = Math.min(Math.max(1, pageNum), pagesMeta.length)
       if (layoutMode === 'paged') {
+        const prev = currentPageRef.current
+        const dir =
+          directionHint ??
+          (clamped > prev ? 'next' : clamped < prev ? 'prev' : undefined)
+        if (dir && clamped !== prev) {
+          if (turnAnimTimerRef.current !== null) window.clearTimeout(turnAnimTimerRef.current)
+          setTurnDirection(dir)
+          turnAnimTimerRef.current = window.setTimeout(() => {
+            turnAnimTimerRef.current = null
+            setTurnDirection(null)
+          }, 190)
+        }
         currentPageRef.current = clamped
         setActivePagedNumber(clamped)
         onCurrentPageChange(clamped)
@@ -875,6 +892,78 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
       }
     },
     [layoutMode, onCurrentPageChange, pagesMeta.length, saveScroll]
+  )
+
+  useEffect(
+    () => () => {
+      if (turnAnimTimerRef.current !== null) window.clearTimeout(turnAnimTimerRef.current)
+    },
+    []
+  )
+
+  const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>): void => {
+    if (layoutMode !== 'paged' || e.touches.length !== 1) {
+      swipeStartRef.current = null
+      return
+    }
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed) {
+      swipeStartRef.current = null
+      return
+    }
+    const t = e.touches[0]
+    swipeStartRef.current = {
+      x: t.clientX,
+      y: t.clientY,
+      at: performance.now(),
+      scrollLeft: stageRef.current?.scrollLeft ?? 0
+    }
+  }
+
+  const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>): void => {
+    const start = swipeStartRef.current
+    swipeStartRef.current = null
+    if (!start || layoutMode !== 'paged' || e.changedTouches.length === 0) return
+    if (pinchStartRef.current) return
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed) return
+    const t = e.changedTouches[0]
+    const dx = t.clientX - start.x
+    const dy = t.clientY - start.y
+    const dir = classifyHorizontalSwipe({ dx, dy, durationMs: performance.now() - start.at })
+    if (!dir) return
+    const stage = stageRef.current
+    if (stage && stage.scrollWidth > stage.clientWidth + 4) {
+      const atLeftEdge = start.scrollLeft <= 2
+      const atRightEdge = start.scrollLeft + stage.clientWidth >= stage.scrollWidth - 2
+      if ((dir === 'prev' && !atLeftEdge) || (dir === 'next' && !atRightEdge)) return
+    }
+    lastSwipeTurnAtRef.current = performance.now()
+    if (dir === 'next' && currentPageRef.current < pagesMeta.length) {
+      goToPage(currentPageRef.current + 1, 'next')
+    } else if (dir === 'prev' && currentPageRef.current > 1) {
+      goToPage(currentPageRef.current - 1, 'prev')
+    }
+  }
+
+  const handlePagedPageTap = useCallback(
+    (clientX?: number) => {
+      if (performance.now() - lastSwipeTurnAtRef.current < 320) return
+      if (layoutMode === 'paged' && typeof clientX === 'number' && stageRef.current) {
+        const rect = stageRef.current.getBoundingClientRect()
+        const zone = classifyTapZone(clientX, rect.left, rect.width)
+        if (zone === 'prev') {
+          if (currentPageRef.current > 1) goToPage(currentPageRef.current - 1, 'prev')
+          return
+        }
+        if (zone === 'next') {
+          if (currentPageRef.current < pagesMeta.length) goToPage(currentPageRef.current + 1, 'next')
+          return
+        }
+      }
+      onCenterTap()
+    },
+    [goToPage, layoutMode, onCenterTap, pagesMeta.length]
   )
 
   useEffect(() => {
@@ -1037,6 +1126,11 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
       ref={stageRef}
       className="m-pdf-stage"
       onScroll={handleScroll}
+      onTouchStart={handleStageTouchStart}
+      onTouchEnd={handleStageTouchEnd}
+      onTouchCancel={() => {
+        swipeStartRef.current = null
+      }}
     >
       {loading ? (
         <div style={{ textAlign: 'center', padding: 48, color: 'var(--text-muted)' }}>
@@ -1047,7 +1141,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
       ) : (
         pdfDoc &&
         (layoutMode === 'paged' && pagedMeta ? (
-          <div className="m-pdf-paged">
+          <div className={`m-pdf-paged ${turnDirection ? `m-turn-${turnDirection}` : ''}`}>
             <MobilePdfPageView
               key={pagedMeta.pageNumber}
               pdf={pdfDoc}
@@ -1065,7 +1159,7 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
               }
               registerShellRef={registerShellRef}
               onNoteTap={onNoteTap}
-              onCenterTap={onCenterTap}
+              onCenterTap={handlePagedPageTap}
             />
             <div className="m-pdf-pager">
               <button

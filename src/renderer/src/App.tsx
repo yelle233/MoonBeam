@@ -89,6 +89,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   closeBehavior:
     typeof navigator !== 'undefined' && navigator.userAgent.includes('Linux') ? 'quit' : 'tray',
   pdfLayoutMode: 'scroll',
+  flowLayoutMode: 'scroll',
   visionProviderId: '',
   visionModel: '',
   autoCheckUpdates: true,
@@ -1456,6 +1457,7 @@ export const App: React.FC = () => {
                 paperMarginX={effectiveSettings.paperMarginX}
                 fontSize={effectiveSettings.fontSize}
                 readerFontFamily={readerStack}
+                layoutMode={effectiveSettings.flowLayoutMode}
                 encoding={docEncoding}
                 markdownHooks={pluginSnapshot.markdownHooks}
                 captureMode={captureMode}

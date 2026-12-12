@@ -750,7 +750,7 @@ button {
 
 .m-sheet-panel {
   width: 100%;
-  max-height: 86vh;
+  max-height: 92%;
   background: var(--bg-paper);
   border-top-left-radius: 20px;
   border-top-right-radius: 20px;
@@ -763,7 +763,27 @@ button {
 }
 
 .m-sheet-panel.is-tall {
-  height: 82vh;
+  height: 84%;
+}
+
+html.ime-open .m-sheet-panel {
+  max-height: 98%;
+}
+
+html.ime-open .m-sheet-panel.is-tall {
+  height: 96%;
+}
+
+html.ime-open .m-sheet-handle {
+  margin: 5px auto 2px;
+}
+
+html.ime-open .m-sheet-header {
+  padding: 4px 12px 8px 16px;
+}
+
+html.ime-open .m-sheet-body {
+  padding: 10px 14px;
 }
 
 .m-sheet-handle {
@@ -2974,3 +2994,62 @@ body,
 .m-fs-12-5 { font-size: calc(12.5px * var(--ui-font-scale, 1)); }
 .m-fs-13 { font-size: calc(13px * var(--ui-font-scale, 1)); }
 .m-fs-13-5 { font-size: calc(13.5px * var(--ui-font-scale, 1)); }
+
+/* Paged Reading Flow & Turn Animation (#78) */
+.m-flow-stage.is-paged {
+  overflow-y: auto;
+  scrollbar-width: none;
+  padding-bottom: calc(var(--safe-bottom) + 92px);
+}
+
+.m-flow-stage.is-paged::-webkit-scrollbar {
+  display: none;
+}
+
+.m-flow-pager {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--safe-bottom) + 14px);
+  transform: translateX(-50%);
+  z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-paper);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+@keyframes mTurnNext {
+  from {
+    opacity: 0.72;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes mTurnPrev {
+  from {
+    opacity: 0.72;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.m-turn-next {
+  animation: mTurnNext 0.19s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.m-turn-prev {
+  animation: mTurnPrev 0.19s cubic-bezier(0.22, 1, 0.36, 1);
+}

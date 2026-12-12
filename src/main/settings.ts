@@ -61,6 +61,7 @@ interface StoredSettings {
   maxTokens: number | null
   closeBehavior: CloseBehavior
   pdfLayoutMode: PdfLayoutMode
+  flowLayoutMode: PdfLayoutMode
   visionProviderId: string
   visionModel: string
   autoCheckUpdates: boolean
@@ -98,6 +99,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
   maxTokens: null,
   closeBehavior: process.platform === 'linux' ? 'quit' : 'tray',
   pdfLayoutMode: 'scroll',
+  flowLayoutMode: 'scroll',
   visionProviderId: '',
   visionModel: '',
   autoCheckUpdates: true,
@@ -259,6 +261,7 @@ export class SettingsStore {
             ? raw.closeBehavior
             : DEFAULT_SETTINGS.closeBehavior,
         pdfLayoutMode: raw.pdfLayoutMode === 'paged' ? 'paged' : 'scroll',
+        flowLayoutMode: raw.flowLayoutMode === 'paged' ? 'paged' : 'scroll',
         visionProviderId:
           typeof raw.visionProviderId === 'string' &&
           modelProviders.some((p) => p.id === raw.visionProviderId)
@@ -345,6 +348,7 @@ export class SettingsStore {
       maxTokens: this.state.maxTokens,
       closeBehavior: this.state.closeBehavior,
       pdfLayoutMode: this.state.pdfLayoutMode,
+      flowLayoutMode: this.state.flowLayoutMode,
       visionProviderId: this.state.visionProviderId,
       visionModel: this.state.visionModel,
       autoCheckUpdates: this.state.autoCheckUpdates,
@@ -552,6 +556,9 @@ export class SettingsStore {
     }
     if (patch.pdfLayoutMode !== undefined) {
       this.state.pdfLayoutMode = patch.pdfLayoutMode === 'paged' ? 'paged' : 'scroll'
+    }
+    if (patch.flowLayoutMode !== undefined) {
+      this.state.flowLayoutMode = patch.flowLayoutMode === 'paged' ? 'paged' : 'scroll'
     }
     if (patch.visionProviderId !== undefined) {
       const vp = patch.visionProviderId.trim()

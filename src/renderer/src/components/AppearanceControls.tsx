@@ -25,7 +25,10 @@ import {
 } from '../../../shared/appearance'
 import type { AppSettings } from '../../../shared/types'
 
-export type AppearanceSettings = Pick<AppSettings, 'theme' | 'pdfLayoutMode' | keyof typeof DEFAULT_APPEARANCE>
+export type AppearanceSettings = Pick<
+  AppSettings,
+  'theme' | 'pdfLayoutMode' | 'flowLayoutMode' | keyof typeof DEFAULT_APPEARANCE
+>
 
 interface AppearanceControlsProps {
   settings: AppearanceSettings
@@ -226,6 +229,7 @@ export function AppearanceControls({ settings, onChange }: AppearanceControlsPro
     uiFontFamily,
     readerFontFamily,
     pdfLayoutMode,
+    flowLayoutMode,
     pdfFitWidth,
     defaultMarkStyle
   } = settings
@@ -257,7 +261,14 @@ export function AppearanceControls({ settings, onChange }: AppearanceControlsPro
           className="appearance-reset-btn"
           type="button"
           title="恢复默认外观与排版"
-          onClick={() => onChange({ ...DEFAULT_APPEARANCE, theme: 'light', pdfLayoutMode: 'scroll' })}
+          onClick={() =>
+            onChange({
+              ...DEFAULT_APPEARANCE,
+              theme: 'light',
+              pdfLayoutMode: 'scroll',
+              flowLayoutMode: 'scroll'
+            })
+          }
         >
           <RotateCcw size={12} aria-hidden="true" />
           <span>重置</span>
@@ -357,20 +368,22 @@ export function AppearanceControls({ settings, onChange }: AppearanceControlsPro
         ))}
       </div>
 
-      <div className="appearance-row" role="group" aria-label="PDF 与笔记标记">
-        <span className="appearance-row-label">PDF</span>
-        <div className="segmented-control">
+      <div className="appearance-row" role="group" aria-label="文档翻页模式与笔记标记">
+        <span className="appearance-row-label">文档</span>
+        <div className="segmented-control" title="MD / EPUB / DOCX / TXT 阅读方式">
           {pdfLayoutOptions.map(({ value, label, icon: Icon }) => (
-            <button key={value} type="button" className={`segmented-btn${pdfLayoutMode === value ? ' active' : ''}`} aria-pressed={pdfLayoutMode === value} onClick={() => onChange({ pdfLayoutMode: value })}>
+            <button
+              key={value}
+              type="button"
+              className={`segmented-btn${flowLayoutMode === value ? ' active' : ''}`}
+              aria-pressed={flowLayoutMode === value}
+              onClick={() => onChange({ flowLayoutMode: value })}
+            >
               <Icon size={13} aria-hidden="true" />
-              <span>{label}</span>
+              <span>{value === 'paged' ? '翻页' : label}</span>
             </button>
           ))}
         </div>
-        <button type="button" className={`segmented-btn standalone${pdfFitWidth ? ' active' : ''}`} aria-pressed={pdfFitWidth} onClick={() => onChange({ pdfFitWidth: !pdfFitWidth })}>
-          <MoveHorizontal size={13} aria-hidden="true" />
-          <span>适应宽度</span>
-        </button>
 
         <div className="segmented-control" title="新建划词笔记默认样式" style={{ marginLeft: 'auto' }}>
           {markStyleOptions.map(({ value, label, icon: Icon }) => (
@@ -386,6 +399,22 @@ export function AppearanceControls({ settings, onChange }: AppearanceControlsPro
             </button>
           ))}
         </div>
+      </div>
+
+      <div className="appearance-row" role="group" aria-label="PDF 排版">
+        <span className="appearance-row-label">PDF</span>
+        <div className="segmented-control">
+          {pdfLayoutOptions.map(({ value, label, icon: Icon }) => (
+            <button key={value} type="button" className={`segmented-btn${pdfLayoutMode === value ? ' active' : ''}`} aria-pressed={pdfLayoutMode === value} onClick={() => onChange({ pdfLayoutMode: value })}>
+              <Icon size={13} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+        <button type="button" className={`segmented-btn standalone${pdfFitWidth ? ' active' : ''}`} aria-pressed={pdfFitWidth} onClick={() => onChange({ pdfFitWidth: !pdfFitWidth })}>
+          <MoveHorizontal size={13} aria-hidden="true" />
+          <span>适应宽度</span>
+        </button>
       </div>
 
       <div className="font-group-grid">
