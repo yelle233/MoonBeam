@@ -426,11 +426,11 @@ export function installMobileApi(): void {
       nativeAvailable ? invokeNative('settings:get-data-dir') : Promise.resolve(''),
     openDataDir: () => Promise.resolve(),
     getAppVersion: () =>
-      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.7'),
+      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.8'),
     checkForUpdates: (force?: boolean) =>
       nativeAvailable
         ? invokeNative('app:check-updates', [Boolean(force)])
-        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.7', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
+        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.8', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
     getUpdateDownloadState: () =>
       nativeAvailable
         ? invokeNative<UpdateDownloadState>('app:get-update-state')
