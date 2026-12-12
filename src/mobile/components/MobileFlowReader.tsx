@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type {
   DocChunkInput,
   DocFormat,
   DocumentAnchor,
   NoteRecord,
-  PdfLayoutMode,
   ReadingPosition,
   TocItem
 } from '../../shared/types'
@@ -23,7 +21,6 @@ import {
   computeFlowPageMetrics,
   computePrevPageScrollTop,
   computeSnappedNextScrollTop,
-  type FlowPageMetrics,
   type PageTurnDirection
 } from '../../renderer/src/engine/flowPager'
 import { extractSurroundingContext, parseFlowDocument, type MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
@@ -76,7 +73,6 @@ interface MobileFlowReaderProps {
   format: Exclude<DocFormat, 'pdf'>
   fontSize: number
   readerFontFamily: string
-  layoutMode?: PdfLayoutMode
   initialScrollPos: number
   initialReadingPercent: number | null
   notes: NoteRecord[]
@@ -162,7 +158,6 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   format,
   fontSize,
   readerFontFamily,
-  layoutMode = 'scroll',
   initialScrollPos,
   initialReadingPercent,
   notes,
@@ -196,13 +191,6 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     endIndex: -1,
     topSpacerHeight: 0,
     bottomSpacerHeight: 0
-  })
-  const [pageInfo, setPageInfo] = useState<FlowPageMetrics>({
-    currentPage: 1,
-    totalPages: 1,
-    maxScrollTop: 0,
-    pageStep: 560,
-    readingPercent: 0
   })
   const [turnDirection, setTurnDirection] = useState<PageTurnDirection | null>(null)
   const swipeStartRef = useRef<{ x: number; y: number; at: number } | null>(null)
@@ -894,9 +882,6 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     compensatedScrollTopRef.current = null
     const maxScroll = stage.scrollHeight - stage.clientHeight
     if (maxScroll > 0) scrollRatioRef.current = stage.scrollTop / maxScroll
-    if (layoutMode === 'paged') {
-      setPageInfo(computeFlowPageMetrics(stage.scrollTop, stage.scrollHeight, stage.clientHeight))
-    }
     saveScroll({ scrollPos: stage.scrollTop, readingPercent: getScrollReadingPercent(stage) })
     if (isVirtualized && scrollRafRef.current === null) {
       scrollRafRef.current = requestAnimationFrame(() => {
@@ -920,13 +905,6 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     }
   }
 
-  useEffect(() => {
-    if (layoutMode !== 'paged' || loading || loadError) return
-    const stage = stageRef.current
-    if (!stage) return
-    setPageInfo(computeFlowPageMetrics(stage.scrollTop, stage.scrollHeight, stage.clientHeight))
-  }, [layoutMode, loading, loadError, html, metricsVersion, viewportHeight, visibleRange])
-
   useEffect(
     () => () => {
       if (turnAnimTimerRef.current !== null) window.clearTimeout(turnAnimTimerRef.current)
@@ -946,7 +924,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   const turnFlowPage = useCallback(
     (dir: PageTurnDirection): void => {
       const stage = stageRef.current
-      if (!stage || loading || loadError || layoutMode !== 'paged') return
+      if (!stage || loading || loadError) return
       const maxScrollTop = Math.max(0, stage.scrollHeight - stage.clientHeight)
       const lineTops = collectStageLineTops(proseRef.current, stage)
       const nextTop =
@@ -957,7 +935,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
               clientHeight: stage.clientHeight,
               lineTops,
               topChromeOffset: 62,
-              bottomSafeOffset: 80
+              bottomSafeOffset: 24
             })
           : computePrevPageScrollTop({
               currentScrollTop: stage.scrollTop,
@@ -970,7 +948,6 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
       stage.scrollTo({ top: nextTop, behavior: 'instant' })
       triggerTurnAnim(dir)
       const nextMetrics = computeFlowPageMetrics(stage.scrollTop, stage.scrollHeight, stage.clientHeight)
-      setPageInfo(nextMetrics)
       if (maxScrollTop > 0) scrollRatioRef.current = stage.scrollTop / maxScrollTop
       saveScrollRef.current(
         { scrollPos: stage.scrollTop, readingPercent: nextMetrics.readingPercent },
@@ -992,11 +969,11 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
         setVisibleRange((prev) => (isSameVisibleRange(prev, nextRange) ? prev : nextRange))
       }
     },
-    [isVirtualized, layoutMode, loadError, loading, pinnedSectionIndex, triggerTurnAnim, viewportHeight]
+    [isVirtualized, loadError, loading, pinnedSectionIndex, triggerTurnAnim, viewportHeight]
   )
 
   const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>): void => {
-    if (layoutMode !== 'paged' || e.touches.length !== 1) {
+    if (e.touches.length !== 1) {
       swipeStartRef.current = null
       return
     }
@@ -1019,7 +996,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>): void => {
     const start = swipeStartRef.current
     swipeStartRef.current = null
-    if (!start || layoutMode !== 'paged' || e.changedTouches.length === 0) return
+    if (!start || e.changedTouches.length === 0) return
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed) return
     const t = e.changedTouches[0]
@@ -1074,20 +1051,18 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     if (target.closest('summary, details, button, input, pre, code')) return
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed) return
-    if (layoutMode === 'paged') {
-      if (performance.now() - lastSwipeTurnAtRef.current < 320) return
-      const stage = stageRef.current
-      if (stage) {
-        const rect = stage.getBoundingClientRect()
-        const zone = classifyTapZone(e.clientX, rect.left, rect.width)
-        if (zone === 'prev') {
-          turnFlowPage('prev')
-          return
-        }
-        if (zone === 'next') {
-          turnFlowPage('next')
-          return
-        }
+    if (performance.now() - lastSwipeTurnAtRef.current < 320) return
+    const stage = stageRef.current
+    if (stage) {
+      const rect = stage.getBoundingClientRect()
+      const zone = classifyTapZone(e.clientX, rect.left, rect.width)
+      if (zone === 'prev') {
+        turnFlowPage('prev')
+        return
+      }
+      if (zone === 'next') {
+        turnFlowPage('next')
+        return
       }
     }
     onCenterTap()
@@ -1126,7 +1101,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   return (
     <div
       ref={stageRef}
-      className={`m-flow-stage ${layoutMode === 'paged' ? 'is-paged' : ''}`}
+      className="m-flow-stage"
       onScroll={handleScroll}
       onTouchStart={handleStageTouchStart}
       onTouchEnd={handleStageTouchEnd}
@@ -1169,37 +1144,6 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
               )}
             </>
           )}
-        </div>
-      )}
-      {!loading && !loadError && layoutMode === 'paged' && pageInfo.totalPages > 1 && (
-        <div className="m-flow-pager">
-          <button
-            type="button"
-            className="m-btn m-btn-secondary m-btn-sm"
-            disabled={pageInfo.currentPage <= 1}
-            onClick={(e) => {
-              e.stopPropagation()
-              turnFlowPage('prev')
-            }}
-          >
-            <ChevronLeft size={15} />
-            上一页
-          </button>
-          <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-            {pageInfo.currentPage} / {pageInfo.totalPages}
-          </span>
-          <button
-            type="button"
-            className="m-btn m-btn-secondary m-btn-sm"
-            disabled={pageInfo.currentPage >= pageInfo.totalPages}
-            onClick={(e) => {
-              e.stopPropagation()
-              turnFlowPage('next')
-            }}
-          >
-            下一页
-            <ChevronRight size={15} />
-          </button>
         </div>
       )}
     </div>

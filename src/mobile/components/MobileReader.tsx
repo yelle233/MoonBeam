@@ -1331,7 +1331,6 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           format={doc.format}
           fontSize={settings.fontSize}
           readerFontFamily={readerFontFamily}
-          layoutMode={settings.flowLayoutMode}
           initialScrollPos={doc.lastScrollPos}
           initialReadingPercent={doc.readingPercent}
           notes={notes}
@@ -2223,28 +2222,6 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 />
               </div>
             )}
-
-            <div className="m-field">
-              <label className="m-label">翻页模式</label>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
-                  type="button"
-                  className={`m-btn m-btn-sm ${settings.flowLayoutMode === 'scroll' ? 'm-btn-primary' : 'm-btn-secondary'}`}
-                  style={{ flex: 1 }}
-                  onClick={() => onQuickAppearance({ flowLayoutMode: 'scroll' })}
-                >
-                  连续滚动
-                </button>
-                <button
-                  type="button"
-                  className={`m-btn m-btn-sm ${settings.flowLayoutMode === 'paged' ? 'm-btn-primary' : 'm-btn-secondary'}`}
-                  style={{ flex: 1 }}
-                  onClick={() => onQuickAppearance({ flowLayoutMode: 'paged' })}
-                >
-                  左右翻页
-                </button>
-              </div>
-            </div>
 
             <MobileFontPicker
               role="reader"

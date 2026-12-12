@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { TextLayer } from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type {
   DocChunkInput,
   DocumentAnchor,
@@ -1161,29 +1160,6 @@ export const MobilePdfReader: React.FC<MobilePdfReaderProps> = ({
               onNoteTap={onNoteTap}
               onCenterTap={handlePagedPageTap}
             />
-            <div className="m-pdf-pager">
-              <button
-                type="button"
-                className="m-btn m-btn-secondary m-btn-sm"
-                disabled={activePagedNumber <= 1}
-                onClick={() => goToPage(activePagedNumber - 1)}
-              >
-                <ChevronLeft size={16} />
-                上一页
-              </button>
-              <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                {activePagedNumber} / {pagesMeta.length}
-              </span>
-              <button
-                type="button"
-                className="m-btn m-btn-secondary m-btn-sm"
-                disabled={activePagedNumber >= pagesMeta.length}
-                onClick={() => goToPage(activePagedNumber + 1)}
-              >
-                下一页
-                <ChevronRight size={16} />
-              </button>
-            </div>
           </div>
         ) : (
           <div className="m-pdf-stack">

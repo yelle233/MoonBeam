@@ -5510,19 +5510,23 @@ test('Android IME inset resizing (#76), native selection handle dismissal (#77),
 
   const mobileCss = read('src/mobile/styles/mobile.css')
   assert.ok(!mobileCss.includes('86vh') && !mobileCss.includes('82vh'), 'mobile sheets avoid fixed vh under IME')
-  assert.ok(mobileCss.includes('html.ime-open .m-sheet-panel') && mobileCss.includes('.m-flow-pager'))
+  assert.ok(mobileCss.includes('html.ime-open .m-sheet-panel') && mobileCss.includes('.m-turn-next'))
+  assert.ok(!mobileCss.includes('.m-pdf-pager') && !mobileCss.includes('.m-flow-pager'), 'mobile omits floating bottom pager bar')
 
   const mobileSelBar = read('src/mobile/components/MobileSelectionBar.tsx')
   assert.ok(mobileSelBar.includes('dismissNativeTextSelection()'))
 
   const mobileFlow = read('src/mobile/components/MobileFlowReader.tsx')
-  assert.ok(mobileFlow.includes('classifyHorizontalSwipe') && mobileFlow.includes('m-flow-pager'))
+  assert.ok(mobileFlow.includes('classifyHorizontalSwipe') && mobileFlow.includes('classifyTapZone'))
+  assert.ok(!mobileFlow.includes('m-flow-pager') && !mobileFlow.includes('layoutMode'))
 
   const mobilePdf = read('src/mobile/components/MobilePdfReader.tsx')
   assert.ok(mobilePdf.includes('classifyHorizontalSwipe') && mobilePdf.includes('classifyTapZone'))
+  assert.ok(!mobilePdf.includes('m-pdf-pager'))
 
   const mobileReader = read('src/mobile/components/MobileReader.tsx')
-  assert.ok(mobileReader.includes('settings.flowLayoutMode') && mobileReader.includes('dismissNativeTextSelection()'))
+  assert.ok(mobileReader.includes('settings.pdfLayoutMode') && !mobileReader.includes('settings.flowLayoutMode'))
+  assert.ok(mobileReader.includes('dismissNativeTextSelection()'))
 
   const desktopFlow = read('src/renderer/src/components/FlowReader.tsx')
   assert.ok(desktopFlow.includes("ArrowRight") && desktopFlow.includes('flow-pager-bar'))
