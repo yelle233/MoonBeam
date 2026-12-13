@@ -5094,3 +5094,454 @@ test('#72 Android settings remove manual Save button and persist all edits immed
   assert.ok(mobileApp.includes('settingsSaveChainRef'), 'MobileApp must serialize settings saves')
   assert.ok(!mobileApp.includes("showToast('设置已保存')"), 'silent auto-save must not spam save toast')
 })
+
+test('Plugin SDK v2 permissions, loopback long timeout, base64 fetch, vision/stream AI proxy, and cross-platform runtime APIs', async () => {
+  const { ALL_PLUGIN_PERMISSIONS, validatePluginManifest } = await importTypeScript('../src/shared/plugins.ts')
+  for (const perm of ['ai:vision', 'library:read', 'notes:write', 'reader:control']) {
+    assert.ok(ALL_PLUGIN_PERMISSIONS.has(perm), `ALL_PLUGIN_PERMISSIONS must include ${perm}`)
+  }
+  const v2ManifestCheck = validatePluginManifest({
+    id: 'sdk-v2-demo',
+    name: 'SDK v2 Demo',
+    version: '2.0.0',
+    description: 'v2 test plugin',
+    author: 'tester',
+    permissions: ['network:fetch', 'ai:chat', 'ai:vision', 'library:read', 'notes:write', 'reader:control']
+  })
+  assert.equal(v2ManifestCheck.ok, true)
+
+  const server = await createServer({
+    configFile: false,
+    plugins: [{
+      name: 'test-electron-stub-sdk-v2',
+      enforce: 'pre',
+      resolveId(id) { return id === 'electron' ? '\0test-electron-sdk-v2' : null },
+      load(id) {
+        return id === '\0test-electron-sdk-v2'
+          ? 'export const app = { getAppPath: () => process.cwd() }'
+          : null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sdk-v2-'))
+  try {
+    const { PluginManager, resolvePluginProxyTimeoutMs, isLoopbackHostname } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    assert.equal(isLoopbackHostname('127.0.0.1'), true)
+    assert.equal(isLoopbackHostname('localhost'), true)
+    assert.equal(isLoopbackHostname('[::1]'), true)
+    assert.equal(isLoopbackHostname('api.example.com'), false)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('http://127.0.0.1:8765/anki'), 90_000), 90_000)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('http://localhost:8000/ocr'), 999_000), 120_000)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('https://api.example.com/v1'), 90_000), 30_000)
+    assert.equal(resolvePluginProxyTimeoutMs(new URL('https://api.example.com/v1')), 15_000)
+
+    // Install two local plugins on disk: one with ai:chat only, one with full v2 permissions
+    const installStub = (id, perms) => {
+      const dir = path.join(tmpDir, id)
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({
+        id,
+        name: id,
+        version: '1.0.0',
+        description: 'test',
+        author: 'tester',
+        permissions: perms
+      }))
+      fs.writeFileSync(path.join(dir, 'main.js'), 'module.exports = { onload() {} }')
+    }
+    installStub('chat-only', ['network:fetch', 'ai:chat'])
+    installStub('full-v2', ['network:fetch', 'ai:chat', 'ai:vision', 'library:read', 'notes:write', 'reader:control'])
+
+    const llmCalls = []
+    const abortedIds = []
+    const fakeLlm = {
+      async streamChat(req, onEvent) {
+        llmCalls.push(req)
+        onEvent({ requestId: req.requestId, type: 'delta', delta: 'Hello ' })
+        onEvent({ requestId: req.requestId, type: 'delta', delta: 'SDKv2' })
+        onEvent({ requestId: req.requestId, type: 'done', fullText: 'Hello SDKv2' })
+      },
+      abort(requestId) {
+        abortedIds.push(requestId)
+      }
+    }
+    const fakeSettings = { getPublicSettings: () => ({ pluginSafeMode: false, pluginRegistryUrl: '' }) }
+    const pm = new PluginManager(tmpDir, fakeSettings, fakeLlm)
+
+    // Base64 binary fetch + headers
+    const binPayload = Uint8Array.from([0x89, 0x50, 0x4e, 0x47])
+    const fetchRes = await pm.proxyFetch(
+      'full-v2',
+      'http://127.0.0.1:8000/img.png',
+      { responseType: 'base64', timeoutMs: 60_000 },
+      async () => new Response(binPayload, { status: 200, headers: { 'Content-Type': 'image/png', 'X-Worker': 'py' } })
+    )
+    assert.equal(fetchRes.ok, true)
+    assert.equal(fetchRes.bodyBase64, Buffer.from(binPayload).toString('base64'))
+    assert.equal(fetchRes.contentType, 'image/png')
+    assert.equal(fetchRes.headers['x-worker'], 'py')
+
+    // Vision permission guard: chat-only plugin cannot pass imageDataUrl
+    const tinyPng = 'data:image/png;base64,iVBORw0KGgo='
+    const deniedVision = await pm.proxyAiComplete('chat-only', 'describe', { imageDataUrl: tinyPng })
+    assert.equal(deniedVision.ok, false)
+    assert.match(deniedVision.error, /ai:vision/)
+
+    // full-v2 plugin passes imageDataUrl -> routed with imageBase64 and useFastModel=false
+    const okVision = await pm.proxyAiComplete('full-v2', 'describe', { imageDataUrl: tinyPng, temperature: 0.2, maxTokens: 512 })
+    assert.equal(okVision.ok, true)
+    assert.equal(okVision.text, 'Hello SDKv2')
+    assert.equal(llmCalls.at(-1).imageBase64, tinyPng)
+    assert.equal(llmCalls.at(-1).useFastModel, false)
+    assert.equal(llmCalls.at(-1).temperature, 0.2)
+    assert.equal(llmCalls.at(-1).maxTokens, 512)
+
+    // Streaming AI proxy emits delta & done
+    const streamEvs = []
+    const started = pm.proxyAiStreamStart('full-v2', 'req-v2-1', 'stream me', { useFastModel: true }, (ev) => streamEvs.push(ev))
+    assert.equal(started.ok, true)
+    await new Promise((r) => setTimeout(r, 15))
+    assert.deepEqual(streamEvs.map((e) => e.type), ['delta', 'delta', 'done'])
+    assert.equal(streamEvs[2].fullText, 'Hello SDKv2')
+
+    // Runtime Manager end-to-end test: library, notes CRUD, reader control, events + unload cleanup, ai.stream
+    const { PluginRuntimeManager, PLUGIN_SDK_VERSION } = await server.ssrLoadModule('/src/renderer/src/engine/pluginRuntime.ts')
+    assert.equal(PLUGIN_SDK_VERSION, '2.0')
+
+    const prevWindow = globalThis.window
+    const runtimeEvents = []
+    const streamListeners = new Set()
+    const createdNotes = []
+    let jumpedPage = 0
+    let jumpedNote = ''
+    let scrolledQuery = ''
+    let openedDocId = ''
+    let notesMutatedDocId = ''
+
+    const sampleDoc = { id: 'doc-1', title: 'Attention Paper', format: 'pdf', totalPages: 12, lastPdfPage: 3 }
+    const sampleNote = { id: 'note-1', docId: 'doc-1', contentMd: 'init', quoteText: 'q', highlightColor: 'amber', markStyle: 'highlight', anchor: { type: 'pdf', pageNumber: 3 } }
+
+    globalThis.window = {
+      api: {
+        platform: 'linux',
+        listPlugins: async () => [
+          {
+            manifest: {
+              id: 'v2-runtime-test',
+              name: 'V2 Runtime Test',
+              version: '1.0.0',
+              description: 'test',
+              author: 'tester',
+              permissions: ['ai:chat', 'ai:vision', 'library:read', 'notes:write', 'reader:control', 'ui:commands']
+            },
+            enabled: true
+          },
+          {
+            manifest: {
+              id: 'readonly-plugin',
+              name: 'Readonly Plugin',
+              version: '1.0.0',
+              description: 'test',
+              author: 'tester',
+              permissions: ['library:read', 'ui:commands']
+            },
+            enabled: true
+          }
+        ],
+        readPluginBundle: async (id) => {
+          if (id === 'v2-runtime-test') {
+            return {
+              mainCode: `
+                module.exports = {
+                  onload(ctx) {
+                    globalThis.__SDK_V2_META__ = { sdkVersion: ctx.sdkVersion, platform: ctx.platform };
+                    ctx.events.on('document:open', (p) => globalThis.__SDK_V2_EVENTS__.push('open:' + p.doc.id));
+                    ctx.events.on('note:create', (p) => globalThis.__SDK_V2_EVENTS__.push('note:' + p.note.id));
+                    ctx.registerCommand({
+                      id: 'exercise',
+                      title: 'Exercise v2',
+                      async run() {
+                        const docs = await ctx.library.listDocuments();
+                        const text = await ctx.library.getDocumentText('doc-1');
+                        const hits = await ctx.library.searchChunks('doc-1', 'attention', 5);
+                        const created = await ctx.notes.create({ contentMd: 'from plugin', quoteText: 'q' });
+                        const updated = await ctx.notes.update(created.id, { contentMd: 'updated' });
+                        await ctx.notes.delete(updated.id);
+                        const st = ctx.reader.getState();
+                        await ctx.reader.openDocument('doc-1');
+                        ctx.reader.jumpToPage(7);
+                        ctx.reader.jumpToNote('note-1');
+                        ctx.reader.scrollToText('softmax');
+                        const chunks = [];
+                        const handle = ctx.ai.stream('hi', { useFastModel: true }, { onDelta: (d) => chunks.push(d) });
+                        const finalRes = await handle.promise;
+                        globalThis.__SDK_V2_RUN__ = { docsCount: docs.length, text, hitsCount: hits.length, statePage: st.currentPage, chunks, finalText: finalRes.text };
+                      }
+                    });
+                  }
+                };
+              `
+            }
+          }
+          return {
+            mainCode: `
+              module.exports = {
+                onload(ctx) {
+                  ctx.registerCommand({
+                    id: 'denied',
+                    title: 'Should Deny Write',
+                    async run() {
+                      await ctx.notes.create({ contentMd: 'forbidden' });
+                    }
+                  });
+                }
+              };
+            `
+          }
+        },
+        listDocuments: async () => [sampleDoc],
+        getDocChunks: async () => [{ id: 'c1', docId: 'doc-1', chunkIndex: 0, pageNumber: 1, headingPath: null, content: 'Attention is all you need' }],
+        searchDocChunks: async () => [{ id: 'c1', docId: 'doc-1', chunkIndex: 0, pageNumber: 1, headingPath: null, content: 'Attention is all you need' }],
+        listNotes: async () => [sampleNote],
+        createNote: async (input) => {
+          const rec = { id: 'note-new', ...input }
+          createdNotes.push(rec)
+          return rec
+        },
+        updateNote: async (input) => ({ ...sampleNote, id: input.id, contentMd: input.contentMd }),
+        deleteNote: async () => undefined,
+        startPluginAiStream: async (_pid, requestId) => {
+          setTimeout(() => {
+            for (const fn of streamListeners) fn({ requestId, type: 'delta', delta: 'Tok1' })
+            for (const fn of streamListeners) fn({ requestId, type: 'done', fullText: 'Tok1' })
+          }, 5)
+          return { ok: true }
+        },
+        abortPluginAiStream: async () => undefined,
+        onPluginAiStreamEvent: (cb) => {
+          streamListeners.add(cb)
+          return () => streamListeners.delete(cb)
+        }
+      }
+    }
+    globalThis.__SDK_V2_EVENTS__ = runtimeEvents
+
+    try {
+      const runtime = new PluginRuntimeManager()
+      runtime.setHostBridge({
+        getActiveDoc: () => sampleDoc,
+        getNotes: () => [sampleNote],
+        getReaderState: () => ({ docId: 'doc-1', title: 'Attention Paper', format: 'pdf', currentPage: 5, totalPages: 12 }),
+        openDocument: async (id) => { openedDocId = id; return true },
+        jumpToPage: (p) => { jumpedPage = p },
+        jumpToNote: (id) => { jumpedNote = id; return true },
+        scrollToText: (q) => { scrolledQuery = q; return true },
+        onNotesMutated: (id) => { notesMutatedDocId = id }
+      })
+      const snap = await runtime.reload({ safeMode: false, showToast: () => undefined })
+      assert.deepEqual(snap.errors, {})
+      assert.deepEqual(globalThis.__SDK_V2_META__, { sdkVersion: '2.0', platform: 'linux' })
+
+      runtime.emitEvent('document:open', { doc: sampleDoc })
+      assert.deepEqual(runtimeEvents, ['open:doc-1'])
+
+      const exerciseCmd = snap.commands.find((c) => c.id === 'v2-runtime-test:exercise')
+      assert.ok(exerciseCmd)
+      await exerciseCmd.run({ getActiveDoc: () => sampleDoc, getNotes: () => [sampleNote], showToast: () => undefined })
+      assert.deepEqual(globalThis.__SDK_V2_RUN__, {
+        docsCount: 1,
+        text: 'Attention is all you need',
+        hitsCount: 1,
+        statePage: 5,
+        chunks: ['Tok1'],
+        finalText: 'Tok1'
+      })
+      assert.equal(openedDocId, 'doc-1')
+      assert.equal(jumpedPage, 7)
+      assert.equal(jumpedNote, 'note-1')
+      assert.equal(scrolledQuery, 'softmax')
+      assert.equal(notesMutatedDocId, 'doc-1')
+      assert.ok(runtimeEvents.includes('note:note-new'))
+
+      // Permission isolation: readonly-plugin cannot call notes.create
+      const deniedCmd = snap.commands.find((c) => c.id === 'readonly-plugin:denied')
+      await assert.rejects(() => deniedCmd.run({ getActiveDoc: () => sampleDoc, getNotes: () => [], showToast: () => undefined }), /notes:write/)
+
+      // unloadAll automatically removes all plugin event listeners
+      runtime.unloadAll()
+      const countBefore = runtimeEvents.length
+      runtime.emitEvent('document:open', { doc: sampleDoc })
+      assert.equal(runtimeEvents.length, countBefore, 'unloaded plugin must no longer receive host events')
+    } finally {
+      globalThis.window = prevWindow
+      delete globalThis.__SDK_V2_EVENTS__
+      delete globalThis.__SDK_V2_META__
+      delete globalThis.__SDK_V2_RUN__
+    }
+
+    // Verify Android native parity wiring
+    const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+    const pluginStoreKt = read('android/app/src/main/java/com/moonbeam/reader/PluginStore.kt')
+    assert.ok(pluginStoreKt.includes('"ai:vision"') && pluginStoreKt.includes('"library:read"') && pluginStoreKt.includes('"notes:write"') && pluginStoreKt.includes('"reader:control"'))
+    assert.ok(pluginStoreKt.includes('MAX_LOCAL_PROXY_TIMEOUT_MS = 120_000') && pluginStoreKt.includes('fun proxyAiStreamStart('))
+    const mainActKt = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+    assert.ok(mainActKt.includes('"plugin:ai-stream-start"') && mainActKt.includes('"plugin:ai-stream-abort"') && mainActKt.includes('"plugin:ai-stream-event"'))
+    const bridgeTs = read('src/mobile/nativeBridge.ts')
+    assert.ok(bridgeTs.includes("'plugin:ai-stream-event'") && bridgeTs.includes('startPluginAiStream'))
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('Plugin dialog close button resists topbar drag hit-testing and plugin settings buttons stay persistent (#74, #75)', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const globalCss = read('src/renderer/src/styles/global.css')
+  assert.ok(globalCss.includes('body:has(.modal-backdrop) .topbar'), 'modals disable topbar drag region')
+  assert.ok(globalCss.includes('body:has(dialog[open]) .topbar'), 'open dialogs disable topbar drag region')
+  assert.ok(globalCss.includes('.plugin-dialog') && globalCss.includes('-webkit-app-region: no-drag'))
+  const headerStart = globalCss.indexOf('.plugin-dialog-header {')
+  const headerBlock = globalCss.slice(headerStart, globalCss.indexOf('}', headerStart) + 1)
+  assert.ok(headerBlock.includes('position: sticky') && headerBlock.includes('top: 0'),
+    '.plugin-dialog-header stays sticky inside scrollable plugin dialogs')
+
+  const settingsModal = read('src/renderer/src/components/SettingsModal.tsx')
+  assert.ok(settingsModal.includes('window.api.setPluginEnabled(pluginId, nextEnabled)') &&
+    settingsModal.includes('await onPluginsChanged?.()'),
+    'toggling a plugin applies immediately and reloads plugin runtime without requiring save & reopen')
+  assert.ok(!settingsModal.includes('{hasSettings &&'),
+    'desktop plugin card always renders the settings button regardless of enabled state')
+  assert.ok(settingsModal.includes('disabled={!canOpenSettings}'),
+    'desktop plugin settings button stays visible as disabled when unavailable')
+  assert.ok(settingsModal.includes('pluginEnabledDraft') && settingsModal.includes('hasPluginToggleChanges'),
+    'preserves draft tracking compatibility')
+
+  const mobileSheet = read('src/mobile/components/MobilePluginsSheet.tsx')
+  assert.ok(!mobileSheet.includes('{pluginSettingsPanels.some((panel) => panel.pluginId === rec.manifest.id) &&'),
+    'mobile plugin card always renders the settings button regardless of enabled state')
+  assert.ok(mobileSheet.includes('disabled={!canOpenSettings}'))
+
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  assert.ok(mobileCss.includes('.m-icon-btn:disabled'), 'mobile icon button styles disabled state')
+})
+
+test('Android IME inset resizing (#76), native selection handle dismissal (#77), and PDF/Flow paged navigation (#78)', async () => {
+  const {
+    computeFlowPageMetrics,
+    computeSnappedNextScrollTop,
+    computePrevPageScrollTop,
+    classifyHorizontalSwipe,
+    classifyTapZone
+  } = await importTypeScript('../src/renderer/src/engine/flowPager.ts')
+
+  // 1. Flow page metrics & boundaries (#78)
+  const shortDoc = computeFlowPageMetrics(0, 600, 700)
+  assert.equal(shortDoc.currentPage, 1)
+  assert.equal(shortDoc.totalPages, 1)
+  assert.equal(shortDoc.readingPercent, 100)
+
+  const longTop = computeFlowPageMetrics(0, 2400, 600)
+  assert.equal(longTop.currentPage, 1)
+  assert.ok(longTop.totalPages >= 4)
+  assert.equal(longTop.readingPercent, 0)
+
+  const longEnd = computeFlowPageMetrics(1800, 2400, 600)
+  assert.equal(longEnd.currentPage, longEnd.totalPages)
+  assert.equal(longEnd.readingPercent, 100)
+
+  // 2. Line-boundary snapping avoids half-cut text lines (#78)
+  const nextSnapped = computeSnappedNextScrollTop({
+    currentScrollTop: 0,
+    maxScrollTop: 1800,
+    clientHeight: 600,
+    lineTops: [100, 320, 566, 610, 800],
+    topChromeOffset: 60,
+    bottomSafeOffset: 80
+  })
+  // viewportBottom = 600 - 80 = 520; window [464, 530] has no match; test a line straddling ~510
+  const nextAtBoundary = computeSnappedNextScrollTop({
+    currentScrollTop: 0,
+    maxScrollTop: 1800,
+    clientHeight: 600,
+    lineTops: [120, 340, 506, 540, 800],
+    topChromeOffset: 60,
+    bottomSafeOffset: 80
+  })
+  assert.equal(nextAtBoundary, 506 - 60)
+  assert.equal(
+    computeSnappedNextScrollTop({
+      currentScrollTop: 1800,
+      maxScrollTop: 1800,
+      clientHeight: 600,
+      lineTops: [1900]
+    }),
+    null
+  )
+  assert.equal(
+    computePrevPageScrollTop({ currentScrollTop: 0, clientHeight: 600, lineTops: [0, 300] }),
+    null
+  )
+  const prevSnapped = computePrevPageScrollTop({
+    currentScrollTop: 900,
+    clientHeight: 600,
+    lineTops: [120, 380, 620],
+    topChromeOffset: 60
+  })
+  assert.ok(prevSnapped !== null && prevSnapped < 900 && prevSnapped > 0)
+
+  // 3. Swipe & 3-zone tap classifiers (#78)
+  assert.equal(classifyHorizontalSwipe({ dx: -90, dy: 10, durationMs: 220 }), 'next')
+  assert.equal(classifyHorizontalSwipe({ dx: 85, dy: -12, durationMs: 220 }), 'prev')
+  assert.equal(classifyHorizontalSwipe({ dx: -18, dy: 4, durationMs: 200 }), null)
+  assert.equal(classifyHorizontalSwipe({ dx: -70, dy: 90, durationMs: 200 }), null)
+  assert.equal(classifyTapZone(50, 0, 400), 'prev')
+  assert.equal(classifyTapZone(200, 0, 400), 'center')
+  assert.equal(classifyTapZone(360, 0, 400), 'next')
+
+  // 4. Native Android #76 + #77 + #78 SettingsStore & WebView contracts
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const mainAct = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+  assert.ok(mainAct.includes('private lateinit var rootContainer: FrameLayout'))
+  assert.ok(mainAct.includes('ViewCompat.setOnApplyWindowInsetsListener(rootContainer)'))
+  assert.ok(mainAct.includes('WindowInsetsCompat.CONSUMED'))
+  assert.ok(mainAct.includes('override fun onActionModeStarted(mode: ActionMode?)'))
+  assert.ok(mainAct.includes('fun clearWebSelection()') && mainAct.includes('activeActionMode?.finish()'))
+
+  const settingsStoreKt = read('android/app/src/main/java/com/moonbeam/reader/SettingsStore.kt')
+  assert.ok(settingsStoreKt.includes('"flowLayoutMode"'))
+
+  const bridgeTs = read('src/mobile/nativeBridge.ts')
+  assert.ok(bridgeTs.includes('--android-ime-bottom') && bridgeTs.includes("classList.toggle('ime-open'"))
+  assert.ok(bridgeTs.includes('export function dismissNativeTextSelection') && bridgeTs.includes('clearWebSelection?.()'))
+  assert.ok(bridgeTs.includes("flowLayoutMode: 'scroll'"))
+
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  assert.ok(!mobileCss.includes('86vh') && !mobileCss.includes('82vh'), 'mobile sheets avoid fixed vh under IME')
+  assert.ok(mobileCss.includes('html.ime-open .m-sheet-panel') && mobileCss.includes('.m-turn-next'))
+  assert.ok(!mobileCss.includes('.m-pdf-pager') && !mobileCss.includes('.m-flow-pager'), 'mobile omits floating bottom pager bar')
+
+  const mobileSelBar = read('src/mobile/components/MobileSelectionBar.tsx')
+  assert.ok(mobileSelBar.includes('dismissNativeTextSelection()'))
+
+  const mobileFlow = read('src/mobile/components/MobileFlowReader.tsx')
+  assert.ok(mobileFlow.includes('classifyHorizontalSwipe') && mobileFlow.includes('classifyTapZone'))
+  assert.ok(!mobileFlow.includes('m-flow-pager') && !mobileFlow.includes('layoutMode'))
+
+  const mobilePdf = read('src/mobile/components/MobilePdfReader.tsx')
+  assert.ok(mobilePdf.includes('classifyHorizontalSwipe') && mobilePdf.includes('classifyTapZone'))
+  assert.ok(!mobilePdf.includes('m-pdf-pager'))
+
+  const mobileReader = read('src/mobile/components/MobileReader.tsx')
+  assert.ok(mobileReader.includes('settings.pdfLayoutMode') && !mobileReader.includes('settings.flowLayoutMode'))
+  assert.ok(mobileReader.includes('dismissNativeTextSelection()'))
+
+  const desktopFlow = read('src/renderer/src/components/FlowReader.tsx')
+  assert.ok(desktopFlow.includes("ArrowRight") && desktopFlow.includes('flow-pager-bar'))
+
+  const appearance = read('src/renderer/src/components/AppearanceControls.tsx')
+  assert.ok(appearance.includes('flowLayoutMode') && appearance.includes("'翻页'"))
+})

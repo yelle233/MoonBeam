@@ -673,3 +673,62 @@ details.mb-callout[open] > summary .mb-callout-chevron {
   margin: 0.7em 0;
   padding: 8px 10px;
 }
+
+/* Desktop Paged Flow Mode (#78) */
+.reader-stage.is-paged {
+  scrollbar-width: none;
+  padding-bottom: 24px;
+}
+
+.reader-stage.is-paged::-webkit-scrollbar {
+  display: none;
+}
+
+.flow-pager-bar {
+  position: sticky;
+  bottom: 16px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: fit-content;
+  margin: 16px auto 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--bg-paper);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-paper);
+  font-size: var(--ui-text-13);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes flowTurnNext {
+  from {
+    opacity: 0.75;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes flowTurnPrev {
+  from {
+    opacity: 0.75;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.flow-turn-next {
+  animation: flowTurnNext 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.flow-turn-prev {
+  animation: flowTurnPrev 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}

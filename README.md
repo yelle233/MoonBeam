@@ -92,7 +92,7 @@
 
 | 领域 | 核心能力 |
 | --- | --- |
-| **阅读引擎** | `.pdf` / `.md` / `.docx` / `.txt` / `.epub` 五格式统一书库；EPUB 封面/图片/多级目录解析；8 种编码自动识别；KaTeX、Mermaid、Callout、中文加粗修复、本地图片与 `.md` 双链导入；长文虚拟化、PDF 连续/单页与懒回收；<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd> 全格式查找与锚定缩放。 |
+| **阅读引擎** | `.pdf` / `.md` / `.docx` / `.txt` / `.epub` 五格式统一书库；EPUB 封面/图片/多级目录解析；8 种编码自动识别；KaTeX、Mermaid、Callout、中文加粗修复、本地图片与 `.md` 双链导入；长文虚拟化、全格式连续滚动/左右翻页与 PDF 懒回收；<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd> 全格式查找与锚定缩放。 |
 | **AI 精读** | 划词微气泡、全格式框选识图、多会话文档问答、7 种联网搜索（DuckDuckGo / 百度 / 自定义 AI / Tavily / Serper / 博查 / SearXNG）、12 个内置 OpenAI 兼容服务商 + 自定义服务商 + 本机免密 Ollama / LM Studio、主力/快速/视觉分流与 5 套自定义提示词。 |
 | **笔记与书架** | 8 色双样式高亮、悬停卡编辑、双向闪烁定位与带图 `.md` 导出；精装书架（自定义封面、重命名、筛选排序、文件夹拖入去重）、层级目录树、AI 全文导读与月度阅读日历。 |
 | **外观与布局** | 浅/深色同步、5 纸色、7 强调色 + 取色器、本机字体选择、独立界面字号、可调宽抽屉、自由浮动右栏与统一下拉菜单。 |
@@ -253,9 +253,9 @@ MoonBeam/
 
 <a href="https://www.star-history.com/#yelle233/MoonBeam&amp;Date">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=yelle233/MoonBeam&amp;type=date&amp;theme=dark&amp;legend=top-left" />
-    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=yelle233/MoonBeam&amp;type=date&amp;legend=top-left" />
-    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=yelle233/MoonBeam&amp;type=date&amp;legend=top-left" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=yelle233/MoonBeam&amp;type=date&amp;theme=dark&amp;legend=top-left&amp;v=20261213" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=yelle233/MoonBeam&amp;type=date&amp;legend=top-left&amp;v=20261213" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=yelle233/MoonBeam&amp;type=date&amp;legend=top-left&amp;v=20261213" />
   </picture>
 </a>
 

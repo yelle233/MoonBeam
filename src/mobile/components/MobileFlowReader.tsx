@@ -14,6 +14,15 @@ import {
   resolveFlowAnchorForSections,
   resolveFlowNotesForSections
 } from '../../renderer/src/engine/anchorUtils'
+import {
+  classifyHorizontalSwipe,
+  classifyTapZone,
+  collectStageLineTops,
+  computeFlowPageMetrics,
+  computePrevPageScrollTop,
+  computeSnappedNextScrollTop,
+  type PageTurnDirection
+} from '../../renderer/src/engine/flowPager'
 import { extractSurroundingContext, parseFlowDocument, type MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
 import {
   applyFindHighlights,
@@ -183,6 +192,10 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     topSpacerHeight: 0,
     bottomSpacerHeight: 0
   })
+  const [turnDirection, setTurnDirection] = useState<PageTurnDirection | null>(null)
+  const swipeStartRef = useRef<{ x: number; y: number; at: number } | null>(null)
+  const lastSwipeTurnAtRef = useRef(0)
+  const turnAnimTimerRef = useRef<number | null>(null)
 
   const saveScroll = useScrollSave(onScrollSave)
   const theme = useDocumentTheme()
@@ -892,6 +905,111 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     }
   }
 
+  useEffect(
+    () => () => {
+      if (turnAnimTimerRef.current !== null) window.clearTimeout(turnAnimTimerRef.current)
+    },
+    []
+  )
+
+  const triggerTurnAnim = useCallback((dir: PageTurnDirection): void => {
+    if (turnAnimTimerRef.current !== null) window.clearTimeout(turnAnimTimerRef.current)
+    setTurnDirection(dir)
+    turnAnimTimerRef.current = window.setTimeout(() => {
+      turnAnimTimerRef.current = null
+      setTurnDirection(null)
+    }, 190)
+  }, [])
+
+  const turnFlowPage = useCallback(
+    (dir: PageTurnDirection): void => {
+      const stage = stageRef.current
+      if (!stage || loading || loadError) return
+      const maxScrollTop = Math.max(0, stage.scrollHeight - stage.clientHeight)
+      const lineTops = collectStageLineTops(proseRef.current, stage)
+      const nextTop =
+        dir === 'next'
+          ? computeSnappedNextScrollTop({
+              currentScrollTop: stage.scrollTop,
+              maxScrollTop,
+              clientHeight: stage.clientHeight,
+              lineTops,
+              topChromeOffset: 62,
+              bottomSafeOffset: 24
+            })
+          : computePrevPageScrollTop({
+              currentScrollTop: stage.scrollTop,
+              clientHeight: stage.clientHeight,
+              lineTops,
+              topChromeOffset: 62
+            })
+      if (nextTop === null) return
+
+      stage.scrollTo({ top: nextTop, behavior: 'instant' })
+      triggerTurnAnim(dir)
+      const nextMetrics = computeFlowPageMetrics(stage.scrollTop, stage.scrollHeight, stage.clientHeight)
+      if (maxScrollTop > 0) scrollRatioRef.current = stage.scrollTop / maxScrollTop
+      saveScrollRef.current(
+        { scrollPos: stage.scrollTop, readingPercent: nextMetrics.readingPercent },
+        true
+      )
+      if (isVirtualized) {
+        const curMetrics = metricsRef.current
+        const proseTop = proseRef.current ? proseRef.current.offsetTop : 64
+        const nextRange = computeVisibleRange({
+          offsets: curMetrics.offsets,
+          heights: curMetrics.heights,
+          totalHeight: curMetrics.totalHeight,
+          scrollTop: Math.max(0, stage.scrollTop - proseTop),
+          viewportHeight: stage.clientHeight || viewportHeight,
+          pinnedSectionIndex: zoomLockRef.current?.anchor.sectionIndex ?? pinnedSectionIndex,
+          hysteresisPx: DEFAULT_HYSTERESIS_PX,
+          prevRange: visibleRangeRef.current
+        })
+        setVisibleRange((prev) => (isSameVisibleRange(prev, nextRange) ? prev : nextRange))
+      }
+    },
+    [isVirtualized, loadError, loading, pinnedSectionIndex, triggerTurnAnim, viewportHeight]
+  )
+
+  const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>): void => {
+    if (e.touches.length !== 1) {
+      swipeStartRef.current = null
+      return
+    }
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed) {
+      swipeStartRef.current = null
+      return
+    }
+    const hScrollEl = (e.target as HTMLElement | null)?.closest(
+      'pre, table, .mb-mermaid-block, .bandu-math-block, .katex-display'
+    ) as HTMLElement | null
+    if (hScrollEl && hScrollEl.scrollWidth > hScrollEl.clientWidth + 4) {
+      swipeStartRef.current = null
+      return
+    }
+    const t = e.touches[0]
+    swipeStartRef.current = { x: t.clientX, y: t.clientY, at: performance.now() }
+  }
+
+  const handleStageTouchEnd = (e: React.TouchEvent<HTMLDivElement>): void => {
+    const start = swipeStartRef.current
+    swipeStartRef.current = null
+    if (!start || e.changedTouches.length === 0) return
+    const sel = window.getSelection()
+    if (sel && !sel.isCollapsed) return
+    const t = e.changedTouches[0]
+    const dir = classifyHorizontalSwipe({
+      dx: t.clientX - start.x,
+      dy: t.clientY - start.y,
+      durationMs: performance.now() - start.at
+    })
+    if (!dir) return
+    lastSwipeTurnAtRef.current = performance.now()
+    turnFlowPage(dir)
+  }
+
   const handleClick = (e: React.MouseEvent<HTMLDivElement>): void => {
     const target = e.target as HTMLElement
     const mark = target.closest('mark[data-note-id]') as HTMLElement | null
@@ -933,6 +1051,20 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     if (target.closest('summary, details, button, input, pre, code')) return
     const sel = window.getSelection()
     if (sel && !sel.isCollapsed) return
+    if (performance.now() - lastSwipeTurnAtRef.current < 320) return
+    const stage = stageRef.current
+    if (stage) {
+      const rect = stage.getBoundingClientRect()
+      const zone = classifyTapZone(e.clientX, rect.left, rect.width)
+      if (zone === 'prev') {
+        turnFlowPage('prev')
+        return
+      }
+      if (zone === 'next') {
+        turnFlowPage('next')
+        return
+      }
+    }
     onCenterTap()
   }
 
@@ -967,7 +1099,16 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   }, [isVirtualized, sections, effectiveNotes])
 
   return (
-    <div ref={stageRef} className="m-flow-stage" onScroll={handleScroll}>
+    <div
+      ref={stageRef}
+      className="m-flow-stage"
+      onScroll={handleScroll}
+      onTouchStart={handleStageTouchStart}
+      onTouchEnd={handleStageTouchEnd}
+      onTouchCancel={() => {
+        swipeStartRef.current = null
+      }}
+    >
       {loading ? (
         <div style={{ color: 'var(--text-muted)', padding: '36px 0', textAlign: 'center' }}>
           正在排版文档…
@@ -977,7 +1118,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
       ) : (
         <div
           ref={proseRef}
-          className="prose-paper"
+          className={`prose-paper ${turnDirection ? `m-turn-${turnDirection}` : ''}`}
           style={{ fontSize, fontFamily: readerFontFamily }}
           onClick={handleClick}
         >

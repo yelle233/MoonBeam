@@ -8,6 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
@@ -28,12 +29,18 @@ class PluginStore(
     private val lastMarketEntries = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     private val configDir: File = File(pluginsDir, "configs").apply { mkdirs() }
     private val registryFile: File = File(pluginsDir, "installed.json")
+    private val activePluginAiStreams = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     companion object {
         private const val MAX_PLUGIN_ASSET_BYTES = 512 * 1024
         private const val MAX_PLUGIN_ZIP_BYTES = 2 * 1024 * 1024
         private const val MAX_ZIP_TOTAL_UNCOMPRESSED_BYTES = 2 * 1024 * 1024
         private const val MAX_PROXY_RESPONSE_BYTES = 1024 * 1024
+        private const val MAX_PROXY_BINARY_BYTES = 4 * 1024 * 1024
+        private const val MAX_PLUGIN_IMAGE_DATA_URL_CHARS = 10 * 1024 * 1024
+        private const val DEFAULT_PROXY_TIMEOUT_MS = 15_000
+        private const val MAX_REMOTE_PROXY_TIMEOUT_MS = 30_000
+        private const val MAX_LOCAL_PROXY_TIMEOUT_MS = 120_000
         private const val DEFAULT_REGISTRY_URL =
             "https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json"
         private const val CDN_REGISTRY_URL =
@@ -41,7 +48,8 @@ class PluginStore(
 
         private val ALLOWED_PERMISSIONS = setOf(
             "ui:popover", "ui:panel", "ui:styles", "ui:commands",
-            "markdown:transform", "notes:export", "network:fetch", "ai:chat"
+            "markdown:transform", "notes:export", "network:fetch", "ai:chat",
+            "ai:vision", "library:read", "notes:write", "reader:control"
         )
     }
 
@@ -1254,6 +1262,22 @@ class PluginStore(
         return "插件未安装或未启用。"
     }
 
+    private fun isLoopbackHost(host: String): Boolean {
+        val cleaned = host.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
+        return cleaned == "localhost" || cleaned == "127.0.0.1" || cleaned == "::1"
+    }
+
+    private fun resolveProxyTimeoutMs(url: URL, init: JSONObject?): Int {
+        val maxMs = if (isLoopbackHost(url.host ?: "")) MAX_LOCAL_PROXY_TIMEOUT_MS else MAX_REMOTE_PROXY_TIMEOUT_MS
+        val requested = if (init != null && init.has("timeoutMs") && !init.isNull("timeoutMs")) {
+            init.optDouble("timeoutMs", Double.NaN)
+        } else {
+            Double.NaN
+        }
+        if (requested.isNaN() || requested.isInfinite()) return DEFAULT_PROXY_TIMEOUT_MS
+        return requested.toInt().coerceIn(1_000, maxMs)
+    }
+
     fun proxyFetch(pluginId: String, rawUrl: String, init: JSONObject?): JSONObject {
         val denied = assertPluginPermission(pluginId, "network:fetch")
         if (denied != null) {
@@ -1267,12 +1291,15 @@ class PluginStore(
                 put("ok", false); put("status", 400); put("body", ""); put("error", "仅允许 http/https 协议请求")
             }
         }
+        val timeoutMs = resolveProxyTimeoutMs(url, init)
+        val wantsBase64 = init?.optStr("responseType", "text") == "base64"
+        val maxBytes = if (wantsBase64) MAX_PROXY_BINARY_BYTES else MAX_PROXY_RESPONSE_BYTES
         var conn: HttpURLConnection? = null
         return try {
             conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = init?.optStr("method", "GET")?.ifBlank { "GET" } ?: "GET"
-                connectTimeout = 15000
-                readTimeout = 15000
+                connectTimeout = timeoutMs.coerceAtMost(30_000)
+                readTimeout = timeoutMs
                 val headers = init?.optJSONObject("headers")
                 if (headers != null) {
                     val keys = headers.keys()
@@ -1291,22 +1318,56 @@ class PluginStore(
                 conn.outputStream.use { it.write(bodyText.toByteArray(Charsets.UTF_8)) }
             }
             val code = conn.responseCode
+            val respHeaders = JSONObject()
+            conn.headerFields?.forEach { (k, vals) ->
+                if (!k.isNullOrBlank() && !vals.isNullOrEmpty()) {
+                    respHeaders.put(k.lowercase(Locale.ROOT), vals.joinToString(", "))
+                }
+            }
+            val contentType = conn.contentType ?: respHeaders.optString("content-type", "")
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            var overflow = false
             val bytes = stream?.use {
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(8192)
                 var read: Int
                 var total = 0
-                while (it.read(buf).also { read = it } != -1 && total < MAX_PROXY_RESPONSE_BYTES) {
+                while (it.read(buf).also { read = it } != -1) {
+                    if (total + read > maxBytes) {
+                        if (wantsBase64) {
+                            overflow = true
+                            break
+                        }
+                        val remain = maxBytes - total
+                        if (remain > 0) out.write(buf, 0, remain)
+                        break
+                    }
                     out.write(buf, 0, read)
                     total += read
                 }
                 out.toByteArray()
             } ?: ByteArray(0)
+            if (wantsBase64 && overflow) {
+                return JSONObject().apply {
+                    put("ok", false)
+                    put("status", 413)
+                    put("body", "")
+                    put("contentType", contentType)
+                    put("headers", respHeaders)
+                    put("error", "响应体积超过 4 MiB 上限")
+                }
+            }
             JSONObject().apply {
                 put("ok", code in 200..299)
                 put("status", code)
-                put("body", String(bytes, Charsets.UTF_8).take(MAX_PROXY_RESPONSE_BYTES))
+                if (wantsBase64) {
+                    put("body", "")
+                    put("bodyBase64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                } else {
+                    put("body", String(bytes, Charsets.UTF_8).take(MAX_PROXY_RESPONSE_BYTES))
+                }
+                put("contentType", contentType)
+                put("headers", respHeaders)
             }
         } catch (e: Exception) {
             JSONObject().apply {
@@ -1320,13 +1381,123 @@ class PluginStore(
         }
     }
 
-    fun proxyAiComplete(pluginId: String, prompt: String, options: JSONObject?, llmClient: LlmClient): JSONObject {
+    private fun validatePluginAiOptions(
+        pluginId: String,
+        prompt: String,
+        options: JSONObject?
+    ): Pair<String?, JSONObject?> {
         val denied = assertPluginPermission(pluginId, "ai:chat")
-        if (denied != null) {
-            return JSONObject().apply { put("ok", false); put("error", denied) }
+        if (denied != null) return Pair(denied, null)
+        val cleaned = prompt.trim()
+        if (cleaned.isEmpty()) return Pair("prompt 不能为空", null)
+        val rawImage = options?.optStr("imageDataUrl", "")?.trim() ?: ""
+        var imageDataUrl: String? = null
+        if (rawImage.isNotEmpty()) {
+            val visionDenied = assertPluginPermission(pluginId, "ai:vision")
+            if (visionDenied != null) return Pair(visionDenied, null)
+            if (!Regex("^data:image/[a-z0-9.+-]+;base64,[a-z0-9+/=\\s]+$", RegexOption.IGNORE_CASE).matches(rawImage) ||
+                rawImage.length > MAX_PLUGIN_IMAGE_DATA_URL_CHARS
+            ) {
+                return Pair("仅支持不超过 10 MiB 的 base64 data:image/* 图片", null)
+            }
+            imageDataUrl = rawImage
         }
-        val systemPrompt = options?.optStr("systemPrompt", "")?.ifBlank { null }
-        val useFast = options?.optBoolean("useFastModel", true) ?: true
-        return llmClient.completeOnce(prompt, systemPrompt, useFast)
+        val validated = JSONObject().apply {
+            put("prompt", cleaned)
+            val sys = options?.optStr("systemPrompt", "")?.trim() ?: ""
+            if (sys.isNotEmpty()) put("systemPrompt", sys)
+            put("useFastModel", if (imageDataUrl != null) false else (options?.optBoolean("useFastModel", true) ?: true))
+            if (imageDataUrl != null) put("imageDataUrl", imageDataUrl)
+            if (options != null && options.has("temperature") && !options.isNull("temperature")) {
+                val t = options.optDouble("temperature", Double.NaN)
+                if (!t.isNaN() && !t.isInfinite()) put("temperature", t.coerceIn(0.0, 2.0))
+            }
+            if (options != null && options.has("maxTokens") && !options.isNull("maxTokens")) {
+                val m = options.optInt("maxTokens", 0)
+                if (m > 0) put("maxTokens", m.coerceAtMost(32768))
+            }
+        }
+        return Pair(null, validated)
+    }
+
+    fun proxyAiComplete(pluginId: String, prompt: String, options: JSONObject?, llmClient: LlmClient): JSONObject {
+        val (err, validated) = validatePluginAiOptions(pluginId, prompt, options)
+        if (err != null || validated == null) {
+            return JSONObject().apply { put("ok", false); put("error", err ?: "无效请求") }
+        }
+        return llmClient.completeOnce(
+            prompt = validated.getString("prompt"),
+            systemPrompt = validated.optStr("systemPrompt", "").ifBlank { null },
+            useFastModel = validated.optBoolean("useFastModel", true),
+            imageDataUrl = validated.optStr("imageDataUrl", "").ifBlank { null },
+            temperature = if (validated.has("temperature")) validated.getDouble("temperature") else null,
+            maxTokens = if (validated.has("maxTokens")) validated.getInt("maxTokens") else null
+        )
+    }
+
+    fun proxyAiStreamStart(
+        pluginId: String,
+        requestId: String,
+        prompt: String,
+        options: JSONObject?,
+        llmClient: LlmClient,
+        emit: (JSONObject) -> Unit
+    ): JSONObject {
+        val cleanReqId = requestId.trim()
+        if (cleanReqId.isEmpty()) {
+            return JSONObject().apply { put("ok", false); put("error", "requestId 不能为空") }
+        }
+        val (err, validated) = validatePluginAiOptions(pluginId, prompt, options)
+        if (err != null || validated == null) {
+            return JSONObject().apply { put("ok", false); put("error", err ?: "无效请求") }
+        }
+        val messages = JSONArray()
+        val sys = validated.optStr("systemPrompt", "")
+        if (sys.isNotEmpty()) {
+            messages.put(JSONObject().apply { put("role", "system"); put("content", sys) })
+        }
+        messages.put(JSONObject().apply { put("role", "user"); put("content", validated.getString("prompt")) })
+        val req = JSONObject().apply {
+            put("requestId", cleanReqId)
+            put("messages", messages)
+            put("useFastModel", validated.optBoolean("useFastModel", true))
+            val img = validated.optStr("imageDataUrl", "")
+            if (img.isNotEmpty()) put("imageBase64", img)
+            if (validated.has("temperature")) put("temperature", validated.getDouble("temperature"))
+            if (validated.has("maxTokens")) put("maxTokens", validated.getInt("maxTokens"))
+        }
+        activePluginAiStreams.add(cleanReqId)
+        llmClient.streamChat(req) { ev ->
+            when (ev.optString("type")) {
+                "delta" -> emit(JSONObject().apply {
+                    put("requestId", cleanReqId)
+                    put("type", "delta")
+                    put("delta", ev.optString("delta", ""))
+                })
+                "done" -> {
+                    activePluginAiStreams.remove(cleanReqId)
+                    emit(JSONObject().apply {
+                        put("requestId", cleanReqId)
+                        put("type", "done")
+                        put("fullText", ev.optString("fullText", ""))
+                    })
+                }
+                "error" -> {
+                    activePluginAiStreams.remove(cleanReqId)
+                    emit(JSONObject().apply {
+                        put("requestId", cleanReqId)
+                        put("type", "error")
+                        put("error", ev.optString("error", "模型调用失败"))
+                    })
+                }
+            }
+        }
+        return JSONObject().apply { put("ok", true) }
+    }
+
+    fun proxyAiStreamAbort(requestId: String, llmClient: LlmClient) {
+        val cleanReqId = requestId.trim()
+        if (cleanReqId.isEmpty() || !activePluginAiStreams.remove(cleanReqId)) return
+        llmClient.abort(cleanReqId)
     }
 }

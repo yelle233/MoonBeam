@@ -33,7 +33,7 @@ import {
   getCachedTranslation,
   setCachedTranslation
 } from '../../renderer/src/engine/translationCache'
-import { resolveMobileAssetUrl } from '../nativeBridge'
+import { dismissNativeTextSelection, resolveMobileAssetUrl } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import type { MobileTextSelection } from './MobileFlowReader'
 
@@ -101,7 +101,9 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     quote: selection.quote,
     docId,
     docTitle,
-    surroundingText: selection.surroundingExplain || selection.surroundingTranslate || ''
+    surroundingText: selection.surroundingExplain || selection.surroundingTranslate || '',
+    pageNumber: selection.anchor?.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+    imageDataUrl: selection.imageDataUrl
   }
   const visiblePluginActions = (pluginActions ?? []).filter((action) => {
     try {
@@ -125,12 +127,19 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
 
   const runPluginAction = async (action: RegisteredPopoverAction): Promise<void> => {
     if (pluginBusy) return
+    onSheetOpenChange?.(true)
+    dismissNativeTextSelection()
     setPluginBusy(action.id)
+    let openedSheet = false
     try {
       const result = await action.onTrigger(pluginInput)
       if (typeof result === 'string') {
-        if (result.trim()) setPluginResult({ title: action.label, markdown: result })
+        if (result.trim()) {
+          openedSheet = true
+          setPluginResult({ title: action.label, markdown: result })
+        }
       } else if (result && (result.markdown || result.title)) {
+        openedSheet = true
         setPluginResult({
           title: result.title?.trim() || action.label,
           markdown: result.markdown ?? ''
@@ -139,6 +148,9 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     } catch (err) {
       onNotice?.(err instanceof Error ? err.message : '插件操作失败')
     } finally {
+      if (!openedSheet && mode === 'closed') {
+        onSheetOpenChange?.(false)
+      }
       setPluginBusy(null)
     }
   }
@@ -226,6 +238,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
   const runAction = (kind: 'translate' | 'explain'): void => {
     stopStream()
     onSheetOpenChange?.(true)
+    dismissNativeTextSelection()
     setMode(kind)
     window.dispatchEvent(
       new CustomEvent('moonbeam:popover-action', {
@@ -335,7 +348,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     } catch {
       onNotice?.('复制失败')
     }
-    window.getSelection()?.removeAllRanges()
+    dismissNativeTextSelection()
     onClose()
   }
 
@@ -355,7 +368,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
         markStyle: defaultMarkStyle,
         contentMd: isCapture ? '（截图摘录）' : '（高亮摘录）'
       })
-      window.getSelection()?.removeAllRanges()
+      dismissNativeTextSelection()
       onClose()
     } catch (err) {
       onNotice?.(err instanceof Error ? err.message : '保存笔记失败')
@@ -372,7 +385,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
         markStyle,
         contentMd: noteText.trim() || (isCapture ? '（截图摘录）' : '（高亮摘录）')
       })
-      window.getSelection()?.removeAllRanges()
+      dismissNativeTextSelection()
       onClose()
     } catch (err) {
       onNotice?.(err instanceof Error ? err.message : '保存笔记失败')
@@ -411,6 +424,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
           className="m-sel-action"
           onClick={() => {
             onSheetOpenChange?.(true)
+            dismissNativeTextSelection()
             setNoteText('')
             setMode('note')
           }}
@@ -422,8 +436,8 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
           type="button"
           className="m-sel-action"
           onClick={() => {
+            dismissNativeTextSelection()
             onMoveToTutor({ quoteText: selection.quote || null, imagePath: selection.imagePath ?? null })
-            window.getSelection()?.removeAllRanges()
             onClose()
           }}
         >
@@ -448,7 +462,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
           className="m-sel-close"
           aria-label="关闭"
           onClick={() => {
-            window.getSelection()?.removeAllRanges()
+            dismissNativeTextSelection()
             onClose()
           }}
         >
@@ -655,7 +669,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
                     imagePath: selection.imagePath ?? null,
                     aiExplanation: latestAssistant
                   })
-                  window.getSelection()?.removeAllRanges()
+                  dismissNativeTextSelection()
                   onClose()
                 }}
               >
