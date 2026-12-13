@@ -67,7 +67,7 @@ export const PLUGIN_PERMISSION_META: Record<
   },
   'sites:profile': {
     label: '文档站框架画像扩展',
-    description: '挂载额外文档站框架的识别、枚举与正文提取适配器脚本'
+    description: '仅桌面端生效：挂载额外文档站框架画像，并在导入工作线程中运行适配器 .js 脚本以识别、枚举与提取正文'
   }
 }
 

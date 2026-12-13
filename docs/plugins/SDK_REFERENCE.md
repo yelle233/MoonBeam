@@ -17,23 +17,23 @@ my-plugin/
 
 ### `manifest.json` 字段规范
 
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| `id` | `string` | 是 | 全局唯一标识，2-63 位，仅允许小写字母、数字及 `.` `_` `-` |
-| `name` | `string` | 是 | 插件显示名称（不超过 80 字符） |
-| `version` | `string` | 是 | 语义化版本号（如 `1.0.0`） |
-| `description` | `string` | 是 | 简短功能描述 |
-| `author` | `string` | 是 | 作者名称或 GitHub 用户名 |
-| `minAppVersion` | `string` | 否 | 最低兼容的 MoonBeam 版本号 |
-| `isDesktopOnly` | `boolean` | 否 | 旧版桌面兼容性标记。新插件使用 `platforms` |
-| `main` | `string` | 否 | 入口文件名，默认为 `main.js`（仅允许安全相对路径） |
-| `styles` | `string` | 否 | 样式文件名，如 `styles.css` |
-| `siteProfiles` | `string[]` | 否 | 文档站框架画像 JSON 路径列表（仅允许安全相对路径；非空时 `permissions` 必须包含 `sites:profile`） |
-| `permissions` | `string[]` | 是 | 插件声明的权限清单，见第 2 节 |
-| `homepage` | `string` | 否 | 主页或源码仓库 HTTPS 地址 |
-| `categories` | `string[]` | 否 | `functionality` 功能拓展、`appearance` 外观样式、`entertainment` 休闲娱乐、`productivity` 效率提升 |
-| `platforms` | `string[]` | 否 | `windows`、`macos`、`linux`、`android` |
-| `cover` | `string` | 否 | 插件包中的 PNG、JPEG 或 WebP 相对路径，最大 512 KiB |
+| 字段            | 类型       | 必填 | 说明                                                                                                                |
+| --------------- | ---------- | ---- | ------------------------------------------------------------------------------------------------------------------- |
+| `id`            | `string`   | 是   | 全局唯一标识，2-63 位，仅允许小写字母、数字及 `.` `_` `-`                                                           |
+| `name`          | `string`   | 是   | 插件显示名称（不超过 80 字符）                                                                                      |
+| `version`       | `string`   | 是   | 语义化版本号（如 `1.0.0`）                                                                                          |
+| `description`   | `string`   | 是   | 简短功能描述                                                                                                        |
+| `author`        | `string`   | 是   | 作者名称或 GitHub 用户名                                                                                            |
+| `minAppVersion` | `string`   | 否   | 最低兼容的 MoonBeam 版本号                                                                                          |
+| `isDesktopOnly` | `boolean`  | 否   | 旧版桌面兼容性标记。新插件使用 `platforms`                                                                          |
+| `main`          | `string`   | 否   | 入口文件名，默认为 `main.js`（仅允许安全相对路径）                                                                  |
+| `styles`        | `string`   | 否   | 样式文件名，如 `styles.css`                                                                                         |
+| `siteProfiles`  | `string[]` | 否   | 桌面端文档站框架画像 JSON 路径列表（仅允许安全相对路径，最多 16 个；非空时 `permissions` 必须包含 `sites:profile`） |
+| `permissions`   | `string[]` | 是   | 插件声明的权限清单，见第 2 节                                                                                       |
+| `homepage`      | `string`   | 否   | 主页或源码仓库 HTTPS 地址                                                                                           |
+| `categories`    | `string[]` | 否   | `functionality` 功能拓展、`appearance` 外观样式、`entertainment` 休闲娱乐、`productivity` 效率提升                  |
+| `platforms`     | `string[]` | 否   | `windows`、`macos`、`linux`、`android`                                                                              |
+| `cover`         | `string`   | 否   | 插件包中的 PNG、JPEG 或 WebP 相对路径，最大 512 KiB                                                                 |
 
 市场索引接受同样的 `categories` 和 `platforms`，并可用 `coverUrl` 指定 GitHub Raw 或 jsDelivr 上的公开 HTTPS 封面。旧索引中可识别的用途标签和桌面标记仍会参与筛选。平台为兼容性声明，官方收录或审核不保证社区插件的稳定性或安全性。
 
@@ -60,7 +60,7 @@ MoonBeam 安装与加载插件时遵循**最小权限原则**：
 - `library:read`：读取书架文档列表、文档全文索引片段、全文搜索与笔记列表
 - `notes:write`：在文档中新建、修改或删除阅读笔记与批注高亮
 - `reader:control`：读取阅读状态、打开文档、跳转页码/笔记/文本，以及订阅生命周期事件
-- `sites:profile`：挂载第三方文档站框架扩展（内置仅原生维护 Sphinx，其余框架通过画像 JSON + `adapter` 适配器脚本挂载）
+- `sites:profile`：挂载第三方文档站框架扩展（仅桌面端生效；通过画像 JSON 与 `adapter` 适配器脚本在导入工作线程扩展文档站支持）
 
 ---
 
@@ -137,18 +137,20 @@ module.exports = {
 
 ---
 
-## 3.3 文档站框架画像扩展（`sites:profile` + `siteProfiles`）
+## 3.3 文档站框架画像扩展（`sites:profile` + `siteProfiles`，仅桌面端）
 
-MoonBeam 核心仅内置 **Sphinx**。其他静态或前端文档框架（如 Docusaurus、VitePress、MkDocs、GitBook 或自定义 SPA 文档站）通过插件包的 `siteProfiles` 挂载，既支持纯声明式 JSON，也支持通过 `adapter` 字段挂载 CommonJS `.js` 适配器脚本（与普通插件保持一致的权限与安全模式约束）：
+MoonBeam 桌面端核心仅原生内置 **Sphinx**（Android 端暂不支持文档站）。其他文档框架（如 Docusaurus、VitePress、MkDocs、GitBook 或自定义文档站）通过插件包的 `siteProfiles` 挂载画像 JSON 与 CommonJS `.js` 适配器脚本（与普通插件共享启用/停用及安全模式约束）：
 
-- 插件包仍必须包含合法 `main.js` 与 `manifest.json`；画像 JSON 若声明 `adapter`（安全的相对 `.js` 路径，≤ 512 KB），宿主会在导入 Worker 中以 CommonJS `module.exports = { readSite(ctx) }` 加载，并注入宿主工具 `host`（`parseHTML`、`resolveSiteRef`、`readSitemapUrls`、`selectProfileBody`、`SidebarMerge`、`indexNavigation`、`pageKey`、`createHash`）。
-- 适配器 `readSite(ctx)` 可返回可选钩子：`readSidebar(doc, resolve)`、`fallbackBody(doc)`、`checkPageScope(doc, pagePath, hasPrior)`、`transformBody(body, doc)`。其中 `transformBody` 在宿主 HTML 白名单清洗之前执行，用于把框架/主题专属 DOM（如卡片、暗亮双图、提示框）标记为宿主白名单类名（`mb-card`、`mb-only-light`、`mb-only-dark`、`mb-callout`、`mb-callout-title`、`mb-callout-danger/warning/tip/important/info`），其余未授权类名、样式与属性仍由宿主统一剥离。
-- 开启「安全模式」或停用插件后，第三方站点画像与适配器脚本自动失效（内置 Sphinx 保持可用）。
-- 极简声明式 JSON 字段契约（落地页 CTA 跳转、多级枚举回退、版本/语言切换器隔离、跨页侧栏合并或主题 DOM 预处理请通过 `adapter` 实现）：
-  - `id`（必填，不能使用保留字 `sphinx`）、`name`（可选）、`marker`（必填入口识别 CSS 选择器）、`adapter`（可选相对 `.js` 适配器路径）。
-  - `body`（必填正文容器选择器）、`remove`（可选剔除选择器）、`callouts`（可选提示框选择器，宿主映射为 `.mb-callout`）、`tree` / `sidebar` / `next` / `title`（可选选择器）。
-  - `enum`（必填单策略对象）：`"sitemap"`（兼容 `<urlset>` 与 `<sitemapindex>`，可选 `excludePrefixes`）、`"search-json"`（读取标准 JSON 索引顶层 `itemsKey` 与 `locationKey`）、`"nav-links"` 或 `"render-links"`。
-  - `browser`（可选，默认 `"static"`）：`{ mode: "static" | "structure" | "auto" | "render", readySelector?, settleMs?, expandSelector? }`。`"structure"` 仅在入口缺少静态正文或枚举失败时开启一次无痕隔离沙箱探测；`"auto"` 对单页静态正文为空时启用单页沙箱渲染兜底；网络同源限制、私网黑洞拦截与 HTML 清洗均由宿主强制执行，画像无法放宽权限。
+- **包校验与生命周期**：插件包须包含合法 `main.js`、`manifest.json`，并在 `permissions` 中声明 `sites:profile`；每个画像 JSON 及其引用的 `adapter` 脚本（安全的相对 `.js` 路径）大小均不得超过 **512 KiB**。开启「安全模式」或停用插件后，第三方站点画像与适配器脚本自动失效（内置 Sphinx 保持可用；宿主在解析文档站时不执行 `main.js`）。
+- **画像 JSON 字段契约**：
+  - **必填字段**：`id`（2-63 位，不能使用保留字 `sphinx`）、`marker`（入口识别 CSS 选择器）、`body`（正文容器选择器）、`adapter`（安全的相对 `.js` 适配器路径）。
+  - **可选字段**：`name`、`remove`（剔除选择器，默认剔除 `script, style, template, noscript, form, iframe, object, embed, svg, math, nav, aside`）、`callouts`（提示框选择器，宿主映射为 `.mb-callout`）、`tree` / `sidebar` / `next` / `title`（对应覆盖或透传给适配器参考）、`browser`（`{ mode: "static" | "structure" | "auto" | "render", readySelector?, settleMs?, expandSelector? }`，`settleMs` 限 `0–5000`）。
+- **适配器脚本契约（CommonJS `.js`）**：
+  - 站点页面枚举、版本/语言作用域控制及侧栏提取均在 `adapter` 脚本的 `readSite(ctx)` 中实现。宿主会在桌面端导入 Worker 线程中传入 `(module, exports, host)` 加载 `adapter` 脚本，并调用导出接口 `readSite(ctx)`（支持 CommonJS `exports.readSite` 或默认导出 `{ readSite }`）。注意：`adapter` 运行在 Node 导入工作线程环境中，属于高信任扩展脚本。
+  - 宿主注入 `host` 工具：`{ parseHTML, resolveSiteRef, readSitemapUrls, selectProfileBody, SidebarMerge, indexNavigation, pageKey, createHash }`。
+  - `readSite(ctx)` 接收 `{ profile, source, home, homeResource, checkCancel?, renderPage? }`，返回站点描述对象：可包含 `source`、`entry`、`entryPath`、`paths`、`tree`、`mergeSidebar`、`scope`、`scopeOf`、`isExcluded`、`browserMode`、`browserOpts`、`pageUrl`、`readPage`、`resolve`、`resolvePage`、`pageExists`，以及页面级钩子 `readSidebar(doc, resolve)`、`fallbackBody(doc)`、`checkPageScope(doc, pagePath, hasPrior)`、`transformBody(body, doc)`。
+  - 其中 `transformBody` 在宿主 HTML 白名单清洗之前执行，用于把框架/主题专属 DOM（如卡片、暗亮双图、提示框）标记为宿主白名单类名（`mb-card`、`mb-only-light`、`mb-only-dark`、`mb-callout`、`mb-callout-title`、`mb-callout-danger/warning/tip/important/info`），其余未授权类名、样式与属性仍由宿主统一剥离；网络同源限制、私网黑洞拦截、sitemap 同源检查与 HTML 清洗均由宿主强制执行。
+  - `browser`（默认 `"static"`）：任一非 `"static"` 模式（`"structure" | "auto" | "render"`）会在入口识别失败或单页静态正文为空且无 `fallbackBody` 时按需触发无痕隔离渲染兜底；脚本无法放宽宿主的同源或私网隔离限制。
 
 ---
 

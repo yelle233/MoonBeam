@@ -590,7 +590,7 @@ function bindHttpScope(
         if ("resource" in item && item.resource) return item.resource;
         if ("error" in item && !notFound(item.error)) throw item.error;
       }
-      throw new Error("找不到 Docusaurus sitemap.xml");
+      throw new Error("找不到站点 sitemap.xml");
     },
     externalImages: externalImageReader(root, transport),
     originImages: {
