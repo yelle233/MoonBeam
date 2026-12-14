@@ -40,7 +40,8 @@ const FORMAT_LABELS: Record<DocFormat, string> = {
   md: 'Markdown',
   docx: 'Word',
   txt: 'TXT',
-  epub: 'EPUB'
+  epub: 'EPUB',
+  html: 'DocSite'
 }
 
 const titleCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })

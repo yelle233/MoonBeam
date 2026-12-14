@@ -1,12 +1,13 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 
 interface RenameDocumentDialogProps {
+  kind?: string
   title: string
   onRename: (title: string) => Promise<void>
   onClose: () => void
 }
 
-export function RenameDocumentDialog({ title, onRename, onClose }: RenameDocumentDialogProps) {
+export function RenameDocumentDialog({ title, kind = '文档', onRename, onClose }: RenameDocumentDialogProps) {
   const id = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const input = useRef<HTMLInputElement>(null)
@@ -63,8 +64,8 @@ export function RenameDocumentDialog({ title, onRename, onClose }: RenameDocumen
         event.preventDefault()
         void save()
       }}>
-        <h2 id={`${id}-heading`}>重命名文档</h2>
-        <label htmlFor={`${id}-title`}>文档标题</label>
+        <h2 id={`${id}-heading`}>重命名{kind}</h2>
+        <label htmlFor={`${id}-title`}>{kind}标题</label>
         <input
           id={`${id}-title`}
           ref={input}

@@ -12,12 +12,23 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import { createServer } from 'vite'
 
-async function importTypeScript(relativePath) {
-  const source = fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8')
+function transpileToDataUrl(fileUrl, cache = new Map()) {
+  if (cache.has(fileUrl.href)) return cache.get(fileUrl.href)
+  const source = fs.readFileSync(fileUrl, 'utf8')
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
   })
-  return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+  const rewritten = outputText.replace(/(from\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_, pre, spec, post) => {
+    const target = new URL(spec.endsWith('.ts') ? spec : `${spec}.ts`, fileUrl)
+    return `${pre}${transpileToDataUrl(target, cache)}${post}`
+  })
+  const url = `data:text/javascript;base64,${Buffer.from(rewritten).toString('base64')}`
+  cache.set(fileUrl.href, url)
+  return url
+}
+
+async function importTypeScript(relativePath) {
+  return import(transpileToDataUrl(new URL(relativePath, import.meta.url)))
 }
 
 function createSettingsTestServer() {

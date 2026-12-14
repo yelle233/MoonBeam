@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { ArrowRight, BookOpen, CalendarDays, Clock, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
-import type { DocumentRecord } from '../../../shared/types'
+import { ArrowRight, BookOpen, CalendarDays, Clock, Download, FileText, Heart, ImagePlus, LibraryBig, MoreHorizontal, RefreshCw, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
+import type { DocSite, DocumentRecord, SiteDeleteSummary, ShelfOwner } from '../../../shared/types'
 import type { AppearanceSettings } from './AppearanceControls'
 import { getPdfCover } from '../engine/bookCover'
-import { BookshelfControls, formatLabels } from './BookshelfControls'
-import type { BookshelfFilters } from './BookshelfControls'
+import { formatLabels } from '../engine/formatLabels'
+import { BookshelfControls } from './BookshelfControls'
+import type { BookshelfFilters, ShelfLinkImport } from './BookshelfControls'
 import { ReadingCalendar } from './ReadingCalendar'
+import { DeleteSiteDialog } from './DeleteSiteDialog'
 import { RenameDocumentDialog } from './RenameDocumentDialog'
 import '../styles/bookshelf.css'
 
@@ -21,28 +23,33 @@ export type BookshelfView = (typeof shelfViews)[number]['id']
 
 const titleOrder = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 
-function hasReadingPosition(doc: DocumentRecord): boolean {
-  return doc.lastScrollPos > 0 || doc.lastPdfPage > 1
+type ShelfItem = DocumentRecord | DocSite
+const isSite = (item: ShelfItem): item is DocSite => 'pageCount' in item
+const updated = (item: ShelfItem) => isSite(item) ? item.createdAt : item.updatedAt
+
+function hasReadingPosition(doc: ShelfItem): boolean {
+  return !isSite(doc) && (doc.lastScrollPos > 0 || doc.lastPdfPage > 1)
 }
 
-function hasBeenOpened(doc: DocumentRecord): boolean {
+function hasBeenOpened(doc: ShelfItem): boolean {
   return doc.lastOpenedAt !== null || hasReadingPosition(doc)
 }
 
-function getOpenedTimestamp(doc: DocumentRecord): number {
-  return doc.lastOpenedAt ?? (hasReadingPosition(doc) ? doc.updatedAt : -1)
+function getOpenedTimestamp(doc: ShelfItem): number {
+  return doc.lastOpenedAt ?? (hasReadingPosition(doc) ? updated(doc) : -1)
 }
 
 const sortDocuments = {
-  recent: (first: DocumentRecord, second: DocumentRecord) =>
+  recent: (first: ShelfItem, second: ShelfItem) =>
     getOpenedTimestamp(second) - getOpenedTimestamp(first) ||
-    second.updatedAt - first.updatedAt ||
+    updated(second) - updated(first) ||
     second.createdAt - first.createdAt,
-  added: (first: DocumentRecord, second: DocumentRecord) => second.createdAt - first.createdAt,
-  title: (first: DocumentRecord, second: DocumentRecord) => titleOrder.compare(first.title, second.title)
+  added: (first: ShelfItem, second: ShelfItem) => second.createdAt - first.createdAt,
+  title: (first: ShelfItem, second: ShelfItem) => titleOrder.compare(first.title, second.title)
 }
 
-function getShelfReadingPercent(doc: DocumentRecord): number | null {
+function getShelfReadingPercent(doc: ShelfItem): number | null {
+  if (isSite(doc)) return doc.pageCount ? Math.round(100 * doc.readPages / doc.pageCount) : 0
   return doc.readingPercent ?? (hasReadingPosition(doc) ? null : 0)
 }
 
@@ -54,8 +61,9 @@ function ReadingPercent({ percent }: { percent: number | null }) {
   )
 }
 
-function BookCover({ doc }: { doc: DocumentRecord }) {
+function BookCover({ doc }: { doc: ShelfItem }) {
   const { id, title, format, coverId } = doc
+  const owner = isSite(doc) ? 'site' : 'document'
   const element = useRef<HTMLSpanElement>(null)
   const [visible, setVisible] = useState(false)
   const [image, setImage] = useState<{ coverId: string | null; src: string; custom: boolean } | null>(null)
@@ -77,14 +85,14 @@ function BookCover({ doc }: { doc: DocumentRecord }) {
     const { signal } = controller
 
     void (async () => {
-      const custom = coverId ? await window.api.readDocumentCover(id, coverId).catch(() => null) : null
+      const custom = coverId ? await window.api.readDocumentCover(id, coverId, owner).catch(() => null) : null
       signal.throwIfAborted()
       const src = custom ?? (format === 'pdf' ? await getPdfCover(id, signal) : null)
       if (!signal.aborted) setImage(src ? { coverId, src, custom: Boolean(custom) } : null)
     })().catch(() => undefined)
 
     return () => controller.abort()
-  }, [coverId, format, id, visible])
+  }, [coverId, format, id, owner, visible])
 
   const current = image?.coverId === coverId ? image : null
   const coverClass = current ? (current.custom ? 'is-custom' : 'is-pdf') : 'is-placeholder'
@@ -102,16 +110,22 @@ function BookCover({ doc }: { doc: DocumentRecord }) {
 }
 
 interface BookCardProps {
-  doc: DocumentRecord
-  onOpen: (doc: DocumentRecord) => void
+  doc: ShelfItem
+  onOpen: (doc: ShelfItem) => void
   onCoverChange: (docId: string, coverId: string | null) => void
   onFavoriteChange: (docId: string, isFavorite: boolean) => void
-  onRename: (docId: string, title: string) => Promise<void>
-  onDelete: (docId: string) => Promise<void> | void
+  onRename: (docId: string, title: string, owner?: ShelfOwner) => Promise<void>
+  onDelete: (docId: string, owner?: ShelfOwner) => Promise<void> | void
+  syncing?: boolean
+  onSync?: (site: DocSite) => void
+  caching?: boolean
+  onCacheAssets?: (site: DocSite) => void
   onNotice: (message: string) => void
 }
 
-function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDelete, onNotice }: BookCardProps) {
+function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDelete, onNotice, syncing, onSync, caching, onCacheAssets }: BookCardProps) {
+  const site = isSite(doc) ? doc : null, owner = site ? 'site' : 'document'
+  const [deleteSummary, setDeleteSummary] = useState<SiteDeleteSummary | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -143,11 +157,11 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
     changing.current = true
     try {
       if (reset) {
-        await window.api.resetDocumentCover(doc.id)
+        await window.api.resetDocumentCover(doc.id, owner)
         onCoverChange(doc.id, null)
         onNotice('已恢复默认封面')
       } else {
-        const id = await window.api.chooseDocumentCover(doc.id)
+        const id = await window.api.chooseDocumentCover(doc.id, owner)
         if (id) {
           onCoverChange(doc.id, id)
           onNotice('已更新封面')
@@ -166,7 +180,7 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
     changing.current = true
     const isFavorite = !doc.isFavorite
     try {
-      await window.api.setDocumentFavorite(doc.id, isFavorite)
+      await window.api.setDocumentFavorite(doc.id, isFavorite, owner)
       onFavoriteChange(doc.id, isFavorite)
       onNotice(isFavorite ? '已添加到收藏' : '已取消收藏')
     } catch {
@@ -177,6 +191,11 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
   }
 
   const handleDelete = async (): Promise<void> => {
+    if (site) {
+      closeMenu()
+      try { setDeleteSummary(await window.api.getSiteDeleteSummary(site.id)) } catch { onNotice('无法读取文档站信息') }
+      return
+    }
     if (!confirmDelete) {
       setConfirmDelete(true)
       return
@@ -195,7 +214,7 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
 
   return (
     <article className="book-card">
-      <button className="book-card-open" type="button" onClick={() => onOpen(doc)} title={doc.title}>
+      <button className="book-card-open" type="button" disabled={!!site && !site.openPageId} onClick={() => onOpen(doc)} title={doc.title}>
         <BookCover doc={doc} />
         <span className="book-card-details">
           <span className="book-card-title">
@@ -209,7 +228,12 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
               />
             )}
           </span>
-          <span className="book-card-format">{formatLabels[doc.format]}</span>
+          <span className="book-card-format">
+            {formatLabels[doc.format]}
+            {site && site.readyCount < site.pageCount && ` · ${site.readyCount}/${site.pageCount} 页可读`}
+            {syncing && ' · 正在同步…'}
+            {caching && ` · 缓存图片中${site && site.pendingAssetCount > 0 ? ` (${site.pendingAssetCount})` : '…'}`}
+          </span>
           <span className="book-card-progress">已阅读 <ReadingPercent percent={getShelfReadingPercent(doc)} /></span>
         </span>
       </button>
@@ -261,21 +285,35 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
             }}>
               <Pencil size={16} aria-hidden="true" /> 重命名
             </button>
+            {site && <>
+              <div className="book-actions-divider" role="separator" />
+              <button type="button" disabled={site.readyCount !== site.pageCount || caching} onClick={() => { closeMenu(); onSync?.(site) }}>
+                <RefreshCw size={16} aria-hidden="true" /> {syncing ? '取消同步' : '重新同步'}
+              </button>
+              {(site.pendingAssetCount > 0 || caching) && (
+                <button type="button" disabled={site.readyCount !== site.pageCount || syncing} onClick={() => { closeMenu(); onCacheAssets?.(site) }}>
+                  <Download size={16} aria-hidden="true" /> {caching ? '取消全量缓存' : `全量缓存图片 (${site.pendingAssetCount})`}
+                </button>
+              )}
+            </>}
             <div className="book-actions-divider" role="separator" />
             <button
               type="button"
               className={confirmDelete ? 'book-actions-danger is-confirming' : 'book-actions-danger'}
               onClick={() => void handleDelete()}
             >
-              <Trash2 size={15} /> {confirmDelete ? '确认删除' : '删除文档'}
+              <Trash2 size={15} /> {site ? '删除文档站…' : confirmDelete ? '确认删除' : '删除文档'}
             </button>
           </div>
         )}
       </div>
+      {deleteSummary && <DeleteSiteDialog title={doc.title} summary={deleteSummary}
+        onClose={() => { setDeleteSummary(null); trigger.current?.focus() }} onDelete={async () => { await onDelete(doc.id, 'site') }} />}
       {renaming && (
         <RenameDocumentDialog
           title={doc.title}
-          onRename={(title) => onRename(doc.id, title)}
+          kind={site ? '文档站' : '文档'}
+          onRename={(title) => onRename(doc.id, title, owner)}
           onClose={() => setRenaming(false)}
         />
       )}
@@ -283,7 +321,14 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
   )
 }
 
-interface BookshelfProps extends Omit<BookCardProps, 'doc'> {
+interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing' | 'caching'> {
+  onOpen: (doc: DocumentRecord) => void
+  syncingSites: ReadonlySet<string>
+  cachingSites?: ReadonlySet<string>
+  sites: DocSite[]
+  onImportUrl: (url: string) => Promise<boolean>
+  onCancelImport: () => void
+  siteImport: ShelfLinkImport | null
   docs: DocumentRecord[]
   loading: boolean
   view: BookshelfView
@@ -317,7 +362,19 @@ function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpe
         <span className="shelf-continue-meta" id="shelf-continue-meta">
           {formatLabels[doc.format]}
           <span aria-hidden="true">·</span>
-          <span>已阅读 <ReadingPercent percent={percent} /></span>
+          {isSite(doc) ? (
+            <>
+              <span>已读 {doc.readPages}/{doc.pageCount} 页</span>
+              {doc.openPageTitle && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="shelf-continue-last-page" title={doc.openPageTitle}>上次：{doc.openPageTitle}</span>
+                </>
+              )}
+            </>
+          ) : (
+            <span>已阅读 <ReadingPercent percent={percent} /></span>
+          )}
         </span>
         <span
           className="shelf-continue-progress"
@@ -334,6 +391,7 @@ function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpe
 }
 
 export function Bookshelf({
+  sites = [], syncingSites, onSync, cachingSites, onCacheAssets, onImportUrl, onCancelImport, siteImport,
   docs,
   loading,
   view,
@@ -359,15 +417,16 @@ export function Bookshelf({
   const content = useRef<HTMLDivElement>(null)
   const isCalendar = view === 'calendar'
   const titleQuery = query.trim().toLowerCase()
-  const visibleDocs = isCalendar ? [] : docs.filter((doc) => (
+  const open = (item: ShelfItem) => {
+    if (!isSite(item)) onOpen(item)
+    else if (item.openPageId) onOpenReadingHistoryDocument(item.openPageId)
+  }
+  const visible = isCalendar ? [] : [...docs, ...sites].filter(doc =>
     (filters.format === 'all' || doc.format === filters.format) &&
-    (view === 'all' || (view === 'reading' ? hasBeenOpened(doc) : doc.isFavorite))
-  ))
-  const recent = view === 'all' && !titleQuery
-    ? visibleDocs.filter(hasBeenOpened).sort(sortDocuments.recent)[0]
-    : undefined
+    (view === 'all' || (view === 'reading' ? hasBeenOpened(doc) : doc.isFavorite)))
+  const recent = view === 'all' && !titleQuery ? visible.filter(hasBeenOpened).sort(sortDocuments.recent)[0] : undefined
   const activeSort = view === 'reading' ? 'recent' : filters.sort
-  const matches = visibleDocs.filter((doc) => doc.title.toLowerCase().includes(titleQuery)).sort(sortDocuments[activeSort])
+  const matches = visible.filter(doc => doc.title.toLowerCase().includes(titleQuery)).sort(sortDocuments[activeSort])
   const viewTitle = shelfViews.find((item) => item.id === view)?.label
   const emptyMessage = titleQuery || filters.format !== 'all'
     ? '没有找到匹配的文档'
@@ -427,6 +486,10 @@ export function Bookshelf({
               onFiltersChange={onFiltersChange}
               onAppearanceChange={onAppearanceChange}
               onImport={onImport}
+              onImportUrl={onImportUrl}
+              onCancelImport={onCancelImport}
+              siteImport={siteImport}
+              onNotice={onNotice}
             />
           )}
         </div>
@@ -435,16 +498,16 @@ export function Bookshelf({
           <div className="shelf-calendar">
             <ReadingCalendar visible revision={readingRevision} onOpenDocument={onOpenReadingHistoryDocument} showMonthSummary />
           </div>
-        ) : loading ? <p className="shelf-status" role="status">正在加载书架…</p> : docs.length === 0 ? (
+        ) : loading ? <p className="shelf-status" role="status">正在加载书架…</p> : !docs.length && !sites.length ? (
           <section className="shelf-empty" aria-labelledby="shelf-empty-title">
             <div className="shelf-empty-icon" aria-hidden="true"><LibraryBig size={32} strokeWidth={1.4} /></div>
             <h2 id="shelf-empty-title">书架还是空的</h2>
-            <p>将文档拖入此处，或从本地导入。</p>
+            <p>拖入文件或文件夹，或点右上角的「＋」添加资料。</p>
             <button className="shelf-action shelf-secondary" type="button" onClick={onOpenSample}>阅读示例</button>
           </section>
         ) : (
           <>
-            {recent && <ContinueReadingCard key={recent.id} doc={recent} onOpen={onOpen} />}
+            {recent && <ContinueReadingCard key={recent.id} doc={recent} onOpen={open} />}
 
             <section className="shelf-library" aria-labelledby="shelf-library-title">
               <div className="shelf-library-heading">
@@ -456,7 +519,11 @@ export function Bookshelf({
                     <BookCard
                       key={doc.id}
                       doc={doc}
-                      onOpen={onOpen}
+                      onOpen={open}
+                      syncing={syncingSites.has(doc.id)}
+                      onSync={onSync}
+                      caching={Boolean(cachingSites?.has(doc.id))}
+                      onCacheAssets={onCacheAssets}
                       onCoverChange={onCoverChange}
                       onFavoriteChange={onFavoriteChange}
                       onRename={onRename}

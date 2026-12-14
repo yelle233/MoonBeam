@@ -9,12 +9,14 @@ import {
   pluginCoverMime,
   resolvePluginHomepageUrl,
   validatePluginManifest,
+  validateSiteProfile,
   type InstalledPluginRecord,
   type MarketplacePluginEntry,
   type PluginBundle,
   type PluginPermission,
   type PluginUpdateCheckItem,
-  type PluginUpdateCheckResponse
+  type PluginUpdateCheckResponse,
+  type SiteProfile
 } from '../shared/plugins'
 import type {
   PluginAiCompleteResponse,
@@ -358,6 +360,57 @@ function resolveExamplePluginDir(exampleId: string): string | null {
   return null
 }
 
+function validateProfileAssets(
+  siteProfiles: string[] | undefined,
+  readAsset: (rel: string) => Buffer | null
+): Array<{ rel: string; buf: Buffer }> {
+  const result: Array<{ rel: string; buf: Buffer }> = []
+  for (const rel of siteProfiles ?? []) {
+    const buf = readAsset(rel)
+    if (!buf) {
+      throw new Error(`插件缺少文档站画像文件 ${rel}`)
+    }
+    if (buf.length > MAX_PLUGIN_ASSET_BYTES) {
+      throw new Error(`文档站画像文件 ${rel} 超过 512KB 限制`)
+    }
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(buf.toString('utf8').replace(/^\uFEFF/, ''))
+    } catch {
+      throw new Error(`文档站画像 ${rel} 不是合法 JSON`)
+    }
+    const check = validateSiteProfile(parsed)
+    if (!check.ok) {
+      throw new Error(`文档站画像 ${rel} 校验失败：${check.error}`)
+    }
+    result.push({ rel, buf: Buffer.from(JSON.stringify(check.profile, null, 2), 'utf8') })
+    if (check.profile.adapter) {
+      const adapterBuf = readAsset(check.profile.adapter)
+      if (!adapterBuf) {
+        throw new Error(`插件缺少文档站适配器脚本 ${check.profile.adapter}`)
+      }
+      if (adapterBuf.length > MAX_PLUGIN_ASSET_BYTES) {
+        throw new Error(`文档站适配器脚本 ${check.profile.adapter} 超过 512KB 限制`)
+      }
+      if (!result.some((item) => item.rel === check.profile.adapter)) {
+        result.push({ rel: check.profile.adapter, buf: adapterBuf })
+      }
+    }
+  }
+  return result
+}
+
+function writeProfileAssets(targetDir: string, profiles: Array<{ rel: string; buf: Buffer }>): void {
+  for (const { rel, buf } of profiles) {
+    const dest = path.resolve(targetDir, rel)
+    if (!isInsideDir(dest, targetDir)) {
+      throw new Error(`非法的文档站画像路径 ${rel}`)
+    }
+    fs.mkdirSync(path.dirname(dest), { recursive: true })
+    fs.writeFileSync(dest, buf)
+  }
+}
+
 export class PluginManager {
   private readonly pluginsDir: string
   private readonly settingsStore: SettingsStore
@@ -456,6 +509,45 @@ export class PluginManager {
     return { manifest: rec.manifest, mainCode, stylesCss }
   }
 
+  listEnabledSiteProfiles(): SiteProfile[] {
+    if (this.settingsStore.getPublicSettings().pluginSafeMode) {
+      return []
+    }
+    const profiles: SiteProfile[] = []
+    const seenIds = new Set<string>()
+    for (const rec of this.listInstalled()) {
+      if (!rec.enabled || !rec.manifest.permissions.includes('sites:profile') || !rec.manifest.siteProfiles?.length) {
+        continue
+      }
+      const pluginRoot = path.join(this.pluginsDir, rec.dirName)
+      for (const rel of rec.manifest.siteProfiles) {
+        const filePath = path.resolve(pluginRoot, rel)
+        if (!isInsideDir(filePath, pluginRoot) || !fs.existsSync(filePath)) continue
+        try {
+          const stat = fs.statSync(filePath)
+          if (stat.size > MAX_PLUGIN_ASSET_BYTES) continue
+          const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''))
+          const checked = validateSiteProfile(parsed)
+          if (checked.ok && !seenIds.has(checked.profile.id)) {
+            const prof: SiteProfile = { ...checked.profile }
+            if (prof.adapter) {
+              const adapterPath = path.resolve(pluginRoot, prof.adapter)
+              if (!isInsideDir(adapterPath, pluginRoot) || !fs.existsSync(adapterPath)) continue
+              const adapterStat = fs.statSync(adapterPath)
+              if (adapterStat.size > MAX_PLUGIN_ASSET_BYTES) continue
+              prof.adapterCode = fs.readFileSync(adapterPath, 'utf8')
+            }
+            seenIds.add(prof.id)
+            profiles.push(prof)
+          }
+        } catch {
+          // ignore broken profile JSON
+        }
+      }
+    }
+    return profiles
+  }
+
   async readPluginCover(pluginId: string, marketplace: boolean, fetchImpl = systemFetch): Promise<string | null> {
     const installed = marketplace ? undefined : this.listInstalled().find((plugin) => plugin.manifest.id === pluginId)
     if (installed) {
@@ -523,6 +615,11 @@ export class PluginManager {
     if (mainStat.size > MAX_PLUGIN_ASSET_BYTES) {
       throw new Error(`入口文件 ${mainRel} 超过 512KB 限制`)
     }
+    const profileAssets = validateProfileAssets(manifest.siteProfiles, (rel) => {
+      const srcProfile = path.resolve(resolvedDir, rel)
+      if (!isInsideDir(srcProfile, resolvedDir) || !fs.existsSync(srcProfile)) return null
+      return fs.readFileSync(srcProfile)
+    })
 
     const targetDir = path.join(this.pluginsDir, manifest.id)
     if (!isInsideDir(targetDir, this.pluginsDir)) {
@@ -544,6 +641,7 @@ export class PluginManager {
         fs.copyFileSync(srcStyles, destStyles)
       }
     }
+    writeProfileAssets(targetDir, profileAssets)
 
     const metaMap = this.readMetaMap()
     const now = Date.now()
@@ -605,6 +703,10 @@ export class PluginManager {
     if (!mainBuf) {
       throw new Error(`插件压缩包缺少入口文件 ${mainRel}`)
     }
+    const profileAssets = validateProfileAssets(
+      manifest.siteProfiles,
+      (rel) => entries.get(rel.replace(/\\/g, '/')) ?? null
+    )
 
     const targetDir = path.join(this.pluginsDir, manifest.id)
     if (!isInsideDir(targetDir, this.pluginsDir)) {
@@ -633,6 +735,7 @@ export class PluginManager {
         fs.writeFileSync(destStyles, stylesBuf)
       }
     }
+    writeProfileAssets(targetDir, profileAssets)
 
     const metaMap = this.readMetaMap()
     const now = Date.now()
@@ -724,6 +827,28 @@ export class PluginManager {
     const mainCode = await fetchText(entry.mainUrl)
     const stylesCss = entry.stylesUrl ? await fetchText(entry.stylesUrl) : ''
     const cover = await downloadPluginAsset(manifestCoverUrl(validated.manifest.cover, entry.manifestUrl), fetchImpl)
+    const profileBuffers = new Map<string, Buffer>()
+    for (const rel of validated.manifest.siteProfiles ?? []) {
+      const profileUrl = new URL(rel.replace(/^\/+/, ''), entry.manifestUrl).href
+      const profileText = await fetchText(profileUrl)
+      profileBuffers.set(rel, Buffer.from(profileText, 'utf8'))
+      try {
+        const parsed = JSON.parse(profileText.replace(/^\uFEFF/, '')) as { adapter?: unknown }
+        if (typeof parsed?.adapter === 'string' && parsed.adapter.trim()) {
+          const adapterRel = parsed.adapter.trim().replace(/\\/g, '/')
+          if (!profileBuffers.has(adapterRel)) {
+            const adapterUrl = new URL(adapterRel.replace(/^\/+/, ''), entry.manifestUrl).href
+            profileBuffers.set(adapterRel, Buffer.from(await fetchText(adapterUrl), 'utf8'))
+          }
+        }
+      } catch {
+        // Invalid JSON will be reported by validateProfileAssets below.
+      }
+    }
+    const profileAssets = validateProfileAssets(
+      validated.manifest.siteProfiles,
+      (rel) => profileBuffers.get(rel) ?? null
+    )
 
     const targetDir = path.join(this.pluginsDir, validated.manifest.id)
     fs.mkdirSync(targetDir, { recursive: true })
@@ -741,6 +866,7 @@ export class PluginManager {
       fs.mkdirSync(path.dirname(destStyles), { recursive: true })
       fs.writeFileSync(destStyles, stylesCss, 'utf8')
     }
+    writeProfileAssets(targetDir, profileAssets)
 
     const metaMap = this.readMetaMap()
     const now = Date.now()

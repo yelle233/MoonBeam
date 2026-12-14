@@ -310,7 +310,27 @@ export function installMobileApi(): void {
 
   const nativeAvailable = isAndroidNativeEnv()
 
+  const unsupportedDocSite = <T>(): Promise<T> =>
+    Promise.reject(new Error('移动端暂不支持文档站功能'))
+
   const api: BanduApi = {
+    onSiteProgress: () => () => undefined,
+    listDocSites: () => Promise.resolve([]),
+    listSitePages: () => Promise.resolve([]),
+    resyncSite: () => unsupportedDocSite(),
+    getSiteDeleteSummary: () => Promise.resolve({ pages: 0, notes: 0, sessions: 0 }),
+    deleteSite: () => unsupportedDocSite(),
+    cancelSiteSync: () => Promise.resolve(),
+    listSiteNavTrail: () => Promise.resolve([]),
+    listSiteNavChildren: () => Promise.resolve([]),
+    getSiteNeighbors: () => Promise.resolve({ previous: null, next: null }),
+    searchSiteChunks: () => Promise.resolve([]),
+    getSiteTocSummary: () => Promise.resolve({ topLevel: [], matchedPages: [] }),
+    importSiteUrl: () => unsupportedDocSite(),
+    cancelSiteImport: () => Promise.resolve(),
+    cacheSiteAssets: () => unsupportedDocSite(),
+    cancelSiteAssetCache: () => Promise.resolve(),
+    getDocument: () => Promise.resolve(null),
     listDocuments: () =>
       nativeAvailable ? invokeNative('doc:list') : Promise.resolve([]),
     openFileDialog: () =>

@@ -7,9 +7,11 @@ import type {
   DocChunkInput,
   DocFormat,
   DocumentAnchor,
+  DocumentEvidence,
   NoteRecord,
   PdfLayoutMode,
   ReadingPosition,
+  SiteNeighbors,
   TocItem
 } from '../../../shared/types'
 import {
@@ -19,6 +21,7 @@ import {
   resolveFlowAnchorForSections,
   resolveFlowNotesForSections
 } from '../engine/anchorUtils'
+import { computeViewportChunkIndex, locateEvidenceInSections } from '../engine/evidenceLocator'
 import {
   extractSurroundingContext,
   parseFlowDocument,
@@ -85,10 +88,15 @@ interface FlowReaderProps {
   notes: NoteRecord[]
   jumpTarget: { anchor: DocumentAnchor; noteId?: string; nonce: number } | null
   tocJumpTarget: { headingId: string; nonce: number } | null
+  evidenceJumpTarget?: { docId: string; evidence: DocumentEvidence; nonce: number } | null
+  onEvidenceJumpResult?: (nonce: number, result: { ok: boolean; reason?: 'removed' | 'changed' }) => void
+  onCurrentChunkChange?: (chunkIndex: number) => void
+  siteNeighbors?: SiteNeighbors | null
+  onOpenSitePage?: (docId: string) => void
   findState?: FlowFindState
   onFindMatchCount?: (count: number) => void
   onEncodingDetected?: (encoding: DetectedTextEncoding) => void
-  onOpenLinkedDoc?: (req: { docId?: string; headingTarget?: string; rawHref?: string }) => void
+  onOpenLinkedDoc?: (req: { docId?: string; headingTarget?: string; rawHref?: string; siteUrl?: string }) => void
   onParsed: (toc: TocItem[], chunks: DocChunkInput[]) => void
   onSelect: (payload: PopoverSelectionPayload) => void
   onNoteClick: (noteId: string) => void
@@ -186,6 +194,11 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   notes,
   jumpTarget,
   tocJumpTarget,
+  evidenceJumpTarget,
+  onEvidenceJumpResult,
+  onCurrentChunkChange,
+  siteNeighbors,
+  onOpenSitePage,
   findState,
   onFindMatchCount,
   onEncodingDetected,
@@ -261,9 +274,18 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
   const selectionUpCleanupRef = useRef<(() => void) | null>(null)
   const handleMouseUpRef = useRef<() => void>(() => undefined)
   const pendingFindGlobalIndexRef = useRef<number | null>(null)
+  const lastReportedChunkRef = useRef<number | undefined>(undefined)
+  const lastChunkReportAtRef = useRef(0)
+  const chunkReportTimerRef = useRef<number | null>(null)
+  const handledEvidenceNonceRef = useRef<number | null>(null)
+  const onCurrentChunkChangeRef = useRef(onCurrentChunkChange)
+  onCurrentChunkChangeRef.current = onCurrentChunkChange
+  const onEvidenceJumpResultRef = useRef(onEvidenceJumpResult)
+  onEvidenceJumpResultRef.current = onEvidenceJumpResult
   const pendingJumpRef = useRef<
     | { kind: 'toc'; headingId: string; secIdx: number; nonce: number }
     | { kind: 'find'; globalIndex: number; secIdx: number; nonce: number }
+    | { kind: 'evidence'; blockIndex: number; secIdx: number; nonce: number }
     | {
         kind: 'note'
         anchor: Extract<DocumentAnchor, { kind: 'flow' }>
@@ -426,6 +448,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       selectionUpCleanupRef.current?.()
       if (measureRafRef.current !== null) cancelAnimationFrame(measureRafRef.current)
       if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current)
+      if (chunkReportTimerRef.current !== null) window.clearTimeout(chunkReportTimerRef.current)
     }
   }, [])
 
@@ -482,12 +505,19 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     isProgrammaticScrollRef.current = false
     scrollRatioRef.current = 0
     hasRestoredInitialScrollRef.current = false
+    lastReportedChunkRef.current = undefined
+    if (chunkReportTimerRef.current !== null) {
+      window.clearTimeout(chunkReportTimerRef.current)
+      chunkReportTimerRef.current = null
+    }
 
     ;(async () => {
       try {
-        const bytes = await window.api.readDocumentBytes(docId)
+        const [bytes, archivedChunks] = await Promise.all([
+          window.api.readDocumentBytes(docId), format === 'html' ? window.api.getDocChunks(docId) : undefined
+        ])
         if (cancelled) return
-        const parsed = await parseFlowDocument(format, bytes, { encoding, markdownHooks })
+        const parsed = await parseFlowDocument(format, bytes, { encoding, markdownHooks, archivedChunks })
         if (cancelled) return
         chunksRef.current = parsed.chunks
         setHtml(parsed.html)
@@ -561,6 +591,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
         true
       )
     }
+    reportCurrentChunkNow()
   }, [html, loading, loadError, isVirtualized])
 
   // Non-virtualized path: re-apply persistent note highlights and find highlights without resetting scroll
@@ -601,6 +632,54 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     void (target as HTMLElement).offsetWidth
     target.classList.add('bandu-flash')
     window.setTimeout(() => target.classList.remove('bandu-flash'), 1600)
+  }
+
+  const scrollToEvidenceBlock = (target: HTMLElement, stage: HTMLDivElement | null): void => {
+    if (stage) {
+      const stageRect = stage.getBoundingClientRect()
+      const targetRect = target.getBoundingClientRect()
+      const desiredTop = Math.max(
+        0,
+        targetRect.top - stageRect.top + stage.scrollTop - stage.clientHeight / 2 + targetRect.height / 2
+      )
+      stage.scrollTo({ top: desiredTop, behavior: 'smooth' })
+    }
+    target.classList.remove('bandu-flash')
+    void target.offsetWidth
+    target.classList.add('bandu-flash')
+    window.setTimeout(() => target.classList.remove('bandu-flash'), 1800)
+  }
+
+  const reportCurrentChunkNow = (): void => {
+    lastChunkReportAtRef.current = Date.now()
+    const next = computeViewportChunkIndex({
+      stage: stageRef.current,
+      prose: proseRef.current,
+      chunks: chunksRef.current,
+      scrollRatio: scrollRatioRef.current
+    })
+    if (next !== undefined && next !== lastReportedChunkRef.current) {
+      lastReportedChunkRef.current = next
+      onCurrentChunkChangeRef.current?.(next)
+    }
+  }
+
+  const scheduleCurrentChunkReport = (): void => {
+    const elapsed = Date.now() - lastChunkReportAtRef.current
+    if (elapsed >= 120) {
+      if (chunkReportTimerRef.current !== null) {
+        window.clearTimeout(chunkReportTimerRef.current)
+        chunkReportTimerRef.current = null
+      }
+      reportCurrentChunkNow()
+      return
+    }
+    if (chunkReportTimerRef.current === null) {
+      chunkReportTimerRef.current = window.setTimeout(() => {
+        chunkReportTimerRef.current = null
+        reportCurrentChunkNow()
+      }, 120 - elapsed)
+    }
   }
 
   // Virtualized path: compute visible range around target scroll position before applying scrollTop
@@ -684,6 +763,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
           true
         )
       }
+      reportCurrentChunkNow()
     }
   }, [isVirtualized, loading, loadError, visibleRange, metrics])
 
@@ -859,6 +939,22 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       scrollToFindMark(markTarget, stage)
       isProgrammaticScrollRef.current = false
       setPinnedSectionIndex(null)
+    } else if (pending.kind === 'evidence') {
+      const target = prose.querySelector(`[data-block-index="${pending.blockIndex}"]`) as HTMLElement | null
+      if (!target) {
+        if (targetSectionMounted) {
+          pendingJumpRef.current = null
+          isProgrammaticScrollRef.current = false
+          setPinnedSectionIndex(null)
+          onEvidenceJumpResultRef.current?.(pending.nonce, { ok: false, reason: 'changed' })
+        }
+        return
+      }
+      pendingJumpRef.current = null
+      scrollToEvidenceBlock(target, stage)
+      isProgrammaticScrollRef.current = false
+      setPinnedSectionIndex(null)
+      onEvidenceJumpResultRef.current?.(pending.nonce, { ok: true })
     } else {
       const hasMark = pending.noteId
         ? prose.querySelector(`mark[data-note-id="${pending.noteId}"]`)
@@ -1017,6 +1113,56 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
     jumpToHeadingId(tocJumpTarget.headingId, tocJumpTarget.nonce)
   }, [tocJumpTarget, jumpToHeadingId])
 
+  // Handle cross-page / in-page AI evidence jump
+  useEffect(() => {
+    if (!evidenceJumpTarget || evidenceJumpTarget.docId !== docId) return
+    if (handledEvidenceNonceRef.current === evidenceJumpTarget.nonce) return
+    if (loading) return
+    handledEvidenceNonceRef.current = evidenceJumpTarget.nonce
+
+    const prose = proseRef.current
+    if (loadError || !prose || sections.length === 0) {
+      onEvidenceJumpResultRef.current?.(evidenceJumpTarget.nonce, { ok: false, reason: 'changed' })
+      return
+    }
+
+    const hit = locateEvidenceInSections(sections, evidenceJumpTarget.evidence)
+    if (!hit) {
+      onEvidenceJumpResultRef.current?.(evidenceJumpTarget.nonce, { ok: false, reason: 'changed' })
+      return
+    }
+
+    const existingBlock = prose.querySelector(`[data-block-index="${hit.blockIndex}"]`) as HTMLElement | null
+    if (!isVirtualized || existingBlock) {
+      if (existingBlock) {
+        pendingJumpRef.current = null
+        isProgrammaticScrollRef.current = false
+        setPinnedSectionIndex(null)
+        scrollToEvidenceBlock(existingBlock, stageRef.current)
+        onEvidenceJumpResultRef.current?.(evidenceJumpTarget.nonce, { ok: true })
+      } else {
+        onEvidenceJumpResultRef.current?.(evidenceJumpTarget.nonce, { ok: false, reason: 'changed' })
+      }
+      return
+    }
+
+    const stage = stageRef.current
+    if (stage) {
+      const proseTop = prose.offsetTop
+      const approxTop = Math.max(0, proseTop + (metricsRef.current.offsets[hit.secIdx] ?? 0) - 120)
+      isProgrammaticScrollRef.current = true
+      stage.scrollTo({ top: approxTop, behavior: 'instant' })
+    }
+    pendingJumpRef.current = {
+      kind: 'evidence',
+      blockIndex: hit.blockIndex,
+      secIdx: hit.secIdx,
+      nonce: evidenceJumpTarget.nonce
+    }
+    setPinnedSectionIndex(hit.secIdx)
+    setJumpSeq((n) => n + 1)
+  }, [evidenceJumpTarget, docId, loading, loadError, isVirtualized, sections])
+
   const handleScroll = (): void => {
     const stage = stageRef.current
     if (stage && !loading && !loadError && hasRestoredInitialScrollRef.current) {
@@ -1026,6 +1172,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
         setPageInfo(computeFlowPageMetrics(stage.scrollTop, stage.scrollHeight, stage.clientHeight))
       }
       saveScroll({ scrollPos: stage.scrollTop, readingPercent: getScrollReadingPercent(stage) })
+      scheduleCurrentChunkReport()
       if (
         compensatedScrollTopRef.current !== null &&
         Math.abs(stage.scrollTop - compensatedScrollTopRef.current) <= 2
@@ -1052,6 +1199,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
             pinnedSectionIndex: zoomLockRef.current?.anchor.sectionIndex ?? pinnedSectionIndex
           })
           setVisibleRange((prev) => (isSameVisibleRange(prev, nextRange) ? prev : nextRange))
+          scheduleCurrentChunkReport()
         })
       }
     }
@@ -1374,7 +1522,7 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
       const linkedDocId = link.getAttribute('data-linked-doc-id')
       if (linkedDocId) {
         const headingTarget = link.getAttribute('data-linked-heading') || undefined
-        onOpenLinkedDoc?.({ docId: linkedDocId, headingTarget })
+        onOpenLinkedDoc?.({ docId: linkedDocId, headingTarget, siteUrl: link.getAttribute('data-site-url') ?? undefined })
         return
       }
       const rawHref = (link.getAttribute('href') ?? '').trim()
@@ -1518,6 +1666,36 @@ export const FlowReader: React.FC<FlowReaderProps> = ({
               </>
             )}
           </div>
+        )}
+        {!loading && !loadError && siteNeighbors && (siteNeighbors.previous || siteNeighbors.next) && (
+          <nav className="flow-site-footer" aria-label="文档站上下页导航">
+            {siteNeighbors.previous ? (
+              <button
+                type="button"
+                className="flow-site-footer-btn is-prev"
+                title={siteNeighbors.previous.title}
+                onClick={() => onOpenSitePage?.(siteNeighbors.previous!.id)}
+              >
+                <span className="flow-site-footer-dir">← 上一页</span>
+                <span className="flow-site-footer-title">{siteNeighbors.previous.title}</span>
+              </button>
+            ) : (
+              <span aria-hidden="true" />
+            )}
+            {siteNeighbors.next ? (
+              <button
+                type="button"
+                className="flow-site-footer-btn is-next"
+                title={siteNeighbors.next.title}
+                onClick={() => onOpenSitePage?.(siteNeighbors.next!.id)}
+              >
+                <span className="flow-site-footer-dir">下一页 →</span>
+                <span className="flow-site-footer-title">{siteNeighbors.next.title}</span>
+              </button>
+            ) : (
+              <span aria-hidden="true" />
+            )}
+          </nav>
         )}
       </article>
 

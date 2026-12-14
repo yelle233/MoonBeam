@@ -1,3 +1,6 @@
+import type { NavEntry, NavPosition } from './sites/siteNavigation'
+import type { PageChange, PageInputs } from './sites/snapshot'
+import { SiteDatabase } from './sites/siteDb'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -14,6 +17,12 @@ import type {
   DocChunk,
   DocChunkInput,
   DocFormat,
+  DocSite,
+  SitePage,
+  SiteDeleteSummary,
+  ShelfOwner,
+  SiteNavNode,
+  SiteTocSummary,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
@@ -25,6 +34,8 @@ import type {
 } from '../shared/types'
 
 interface RawDocRow {
+  site_id: string | null
+  source_removed: number
   id: string
   title: string
   format: string
@@ -44,7 +55,7 @@ interface RawDocRow {
 const selectDocuments = `SELECT documents.*, document_covers.id AS cover_id
   FROM documents LEFT JOIN document_covers ON document_covers.doc_id = documents.id`
 
-interface RawChunkRow {
+export interface RawChunkRow {
   id: string
   doc_id: string
   chunk_index: number
@@ -68,7 +79,8 @@ interface RawNoteRow {
 
 interface RawSessionRow {
   id: string
-  doc_id: string
+  doc_id: string | null
+  site_id: string | null
   document_version: string
   title: string
   updated_at: number
@@ -79,10 +91,12 @@ interface RawSessionRow {
 
 interface RawChatRow {
   session_id: string
+  session_site_id?: string | null
   evidence_json: string | null
   usage_json: string | null
   id: string
-  doc_id: string
+  doc_id: string | null
+  doc_title?: string | null
   role: string
   content: string
   quote_text: string | null
@@ -91,7 +105,21 @@ interface RawChatRow {
   created_at: number
 }
 
-function isPathInsideDir(targetPath: string, baseDir: string): boolean {
+export function buildCjkBigrams(text: string): string {
+  if (!text) return ''
+  const segments = text.match(/[\u4e00-\u9fff]+/g)
+  if (!segments) return ''
+  const bigrams: string[] = []
+  for (const seg of segments) {
+    if (seg.length < 2) continue
+    for (let i = 0; i < seg.length - 1; i++) {
+      bigrams.push(seg.slice(i, i + 2))
+    }
+  }
+  return bigrams.join(' ')
+}
+
+export function isPathInsideDir(targetPath: string, baseDir: string): boolean {
   const resolvedBase = path.resolve(baseDir)
   const resolvedTarget = path.resolve(targetPath)
   const rel = path.relative(resolvedBase, resolvedTarget)
@@ -111,6 +139,7 @@ function mapDoc(row: RawDocRow): DocumentRecord {
   return {
     id: row.id,
     title: row.title,
+    ...(row.site_id ? { siteId: row.site_id, sourceRemoved: Boolean(row.source_removed) } : {}),
     format: row.format as DocFormat,
     filePath: row.file_path,
     fileHash: row.file_hash,
@@ -129,7 +158,7 @@ function mapDoc(row: RawDocRow): DocumentRecord {
   }
 }
 
-function mapChunk(row: RawChunkRow): DocChunk {
+export function mapChunk(row: RawChunkRow): DocChunk {
   return {
     id: row.id,
     docId: row.doc_id,
@@ -158,7 +187,8 @@ function mapNote(row: RawNoteRow): NoteRecord {
 function mapSession(row: RawSessionRow): ChatSession {
   return {
     id: row.id,
-    docId: row.doc_id,
+    docId: row.doc_id ?? null,
+    siteId: row.site_id ?? null,
     documentVersion: row.document_version,
     title: row.title,
     updatedAt: row.updated_at,
@@ -170,7 +200,8 @@ function mapSession(row: RawSessionRow): ChatSession {
 function mapChat(row: RawChatRow): ChatMessage {
   return {
     id: row.id,
-    docId: row.doc_id,
+    docId: row.doc_id ?? null,
+    ...(row.session_site_id ? { docTitle: row.doc_title ?? null } : {}),
     sessionId: row.session_id,
     evidence: safeJsonParse<DocumentEvidence[]>(row.evidence_json, []),
     usage: safeJsonParse<LlmUsage | null>(row.usage_json, null),
@@ -189,17 +220,33 @@ function mapChat(row: RawChatRow): ChatMessage {
 export class LibraryDatabase {
   private db: DatabaseSync
   private rootDir: string
+  private readonly sites: SiteDatabase
 
   constructor(dbPath: string, rootDir: string) {
     this.rootDir = rootDir
+    const hadExistingDb = dbPath !== ':memory:' && fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0
     this.db = new DatabaseSync(dbPath)
-    this.initSchema()
+    this.sites = new SiteDatabase(this.db, this.rootDir, (docId, chunks) => this.writeChunks(docId, chunks))
+    this.initSchema(hadExistingDb)
   }
 
-  private initSchema(): void {
+  private initSchema(hadExistingDb: boolean): void {
     this.db.exec(`
       PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+
+      CREATE TABLE IF NOT EXISTS doc_sites (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        profile_id TEXT NOT NULL,
+        source_root TEXT NOT NULL UNIQUE,
+        revision INTEGER NOT NULL DEFAULT 0,
+        display_title TEXT,
+        is_favorite INTEGER NOT NULL DEFAULT 0,
+        scope_key TEXT,
+        lazy_assets INTEGER NOT NULL DEFAULT 0
+      );
 
       CREATE TABLE IF NOT EXISTS documents (
         id TEXT PRIMARY KEY,
@@ -214,8 +261,43 @@ export class LibraryDatabase {
         is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1)),
         last_opened_at INTEGER,
         created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        site_id TEXT REFERENCES doc_sites(id) ON DELETE CASCADE,
+        site_path TEXT,
+        nav_order INTEGER,
+        site_inputs TEXT,
+        source_removed INTEGER NOT NULL DEFAULT 0
       );
+
+      CREATE TABLE IF NOT EXISTS site_nav_nodes (
+        site_id TEXT NOT NULL REFERENCES doc_sites(id) ON DELETE CASCADE,
+        node_key INTEGER NOT NULL,
+        parent_key INTEGER,
+        title TEXT,
+        doc_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+        fragment TEXT NOT NULL,
+        PRIMARY KEY (site_id, node_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_site_nav_children ON site_nav_nodes(site_id, parent_key, node_key);
+      CREATE INDEX IF NOT EXISTS idx_site_nav_target ON site_nav_nodes(site_id, doc_id, fragment);
+
+      CREATE TABLE IF NOT EXISTS site_covers (
+        site_id TEXT PRIMARY KEY REFERENCES doc_sites(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        png BLOB NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS site_assets (
+        site_id TEXT NOT NULL REFERENCES doc_sites(id) ON DELETE CASCADE,
+        stored TEXT NOT NULL,
+        remote_url TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('site', 'origin', 'external')),
+        mime TEXT,
+        stamp TEXT,
+        cached INTEGER NOT NULL DEFAULT 0 CHECK (cached IN (0, 1, 2)),
+        PRIMARY KEY (site_id, stored)
+      );
+      CREATE INDEX IF NOT EXISTS idx_site_assets_pending ON site_assets(site_id, cached);
 
       CREATE TABLE IF NOT EXISTS reading_days (
         day TEXT NOT NULL,
@@ -237,35 +319,17 @@ export class LibraryDatabase {
         chunk_index INTEGER NOT NULL,
         page_number INTEGER,
         heading_path TEXT,
-        content TEXT NOT NULL
+        content TEXT NOT NULL,
+        cjk_bigrams TEXT NOT NULL DEFAULT ''
       );
-
       CREATE INDEX IF NOT EXISTS idx_doc_chunks_doc ON doc_chunks(doc_id, chunk_index);
       CREATE INDEX IF NOT EXISTS idx_doc_chunks_page ON doc_chunks(doc_id, page_number, chunk_index);
+
       CREATE TABLE IF NOT EXISTS pdf_index_progress (
         doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
         next_page INTEGER NOT NULL,
         total_pages INTEGER
       );
-
-      CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(
-        content,
-        content='doc_chunks',
-        content_rowid='rowid'
-      );
-
-      CREATE TRIGGER IF NOT EXISTS doc_chunks_ai AFTER INSERT ON doc_chunks BEGIN
-        INSERT INTO doc_chunks_fts(rowid, content) VALUES (new.rowid, new.content);
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS doc_chunks_ad AFTER DELETE ON doc_chunks BEGIN
-        INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
-      END;
-
-      CREATE TRIGGER IF NOT EXISTS doc_chunks_au AFTER UPDATE ON doc_chunks BEGIN
-        INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, content) VALUES ('delete', old.rowid, old.content);
-        INSERT INTO doc_chunks_fts(rowid, content) VALUES (new.rowid, new.content);
-      END;
 
       CREATE TABLE IF NOT EXISTS notes (
         id TEXT PRIMARY KEY,
@@ -279,20 +343,20 @@ export class LibraryDatabase {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
-
       CREATE INDEX IF NOT EXISTS idx_notes_doc ON notes(doc_id, created_at);
 
       CREATE TABLE IF NOT EXISTS chat_sessions (
         id TEXT PRIMARY KEY,
-        doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
-        document_version TEXT NOT NULL,
+        doc_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+        site_id TEXT REFERENCES doc_sites(id) ON DELETE CASCADE,
+        document_version TEXT NOT NULL DEFAULT '',
         title TEXT NOT NULL DEFAULT '',
         updated_at INTEGER NOT NULL,
         archived_at INTEGER,
         summary TEXT NOT NULL DEFAULT '',
-        through_id TEXT
+        through_id TEXT,
+        CHECK ((doc_id IS NOT NULL) != (site_id IS NOT NULL))
       );
-      CREATE INDEX IF NOT EXISTS idx_chat_sessions_doc ON chat_sessions(doc_id, updated_at);
 
       CREATE TABLE IF NOT EXISTS tutor_replays (
         session_id TEXT PRIMARY KEY REFERENCES chat_sessions(id) ON DELETE CASCADE,
@@ -301,59 +365,165 @@ export class LibraryDatabase {
 
       CREATE TABLE IF NOT EXISTS chat_messages (
         id TEXT PRIMARY KEY,
-        doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+        doc_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+        session_id TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE,
         role TEXT NOT NULL,
         content TEXT NOT NULL,
         quote_text TEXT,
         image_path TEXT,
         sources_json TEXT,
+        evidence_json TEXT,
+        usage_json TEXT,
         created_at INTEGER NOT NULL
       );
-
-      CREATE INDEX IF NOT EXISTS idx_chat_doc ON chat_messages(doc_id, created_at);
     `)
-    const columns = this.db.prepare('PRAGMA table_info(documents)').all()
-    if (!columns.some((column) => column.name === 'last_pdf_page')) {
-      this.db.exec('ALTER TABLE documents ADD COLUMN last_pdf_page INTEGER NOT NULL DEFAULT 1')
+
+    const createFtsAndIndexes = () => {
+      this.db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_site_path ON documents(site_id, site_path);
+        CREATE INDEX IF NOT EXISTS idx_site_order ON documents(site_id, nav_order) WHERE NOT source_removed;
+        CREATE INDEX IF NOT EXISTS idx_chat_sessions_doc ON chat_sessions(doc_id, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_chat_sessions_site ON chat_sessions(site_id, updated_at);
+        CREATE INDEX IF NOT EXISTS idx_chat_doc ON chat_messages(doc_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at);
+        CREATE VIRTUAL TABLE IF NOT EXISTS doc_chunks_fts USING fts5(
+          heading_path, content, cjk_bigrams, content='doc_chunks', content_rowid='rowid'
+        );
+        CREATE TRIGGER IF NOT EXISTS doc_chunks_ai AFTER INSERT ON doc_chunks BEGIN
+          INSERT INTO doc_chunks_fts(rowid, heading_path, content, cjk_bigrams)
+          VALUES (new.rowid, new.heading_path, new.content, new.cjk_bigrams);
+        END;
+        CREATE TRIGGER IF NOT EXISTS doc_chunks_ad AFTER DELETE ON doc_chunks BEGIN
+          INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, heading_path, content, cjk_bigrams)
+          VALUES ('delete', old.rowid, old.heading_path, old.content, old.cjk_bigrams);
+        END;
+        CREATE TRIGGER IF NOT EXISTS doc_chunks_au AFTER UPDATE ON doc_chunks BEGIN
+          INSERT INTO doc_chunks_fts(doc_chunks_fts, rowid, heading_path, content, cjk_bigrams)
+          VALUES ('delete', old.rowid, old.heading_path, old.content, old.cjk_bigrams);
+          INSERT INTO doc_chunks_fts(rowid, heading_path, content, cjk_bigrams)
+          VALUES (new.rowid, new.heading_path, new.content, new.cjk_bigrams);
+        END;
+      `)
     }
-    if (!columns.some((column) => column.name === 'reading_percent')) {
-      this.db.exec('ALTER TABLE documents ADD COLUMN reading_percent INTEGER CHECK (reading_percent BETWEEN 0 AND 100)')
+
+    if (!hadExistingDb) {
+      createFtsAndIndexes()
+      this.db.exec('PRAGMA user_version = 1')
+      return
     }
-    if (!columns.some((column) => column.name === 'is_favorite')) {
-      this.db.exec('ALTER TABLE documents ADD COLUMN is_favorite INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1))')
+
+    if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version ?? 0) >= 1) {
+      createFtsAndIndexes()
+      return
     }
-    if (!columns.some((column) => column.name === 'last_opened_at')) {
-      this.db.exec('ALTER TABLE documents ADD COLUMN last_opened_at INTEGER')
+
+    // One-step migration from legacy origin/dev databases (user_version = 0) to v1.
+    const addCol = (table: string, name: string, def: string) => {
+      const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+      if (!cols.some((c) => c.name === name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`)
     }
-    const noteColumns = this.db.prepare('PRAGMA table_info(notes)').all()
-    if (!noteColumns.some((column) => column.name === 'mark_style')) {
-      this.db.exec("ALTER TABLE notes ADD COLUMN mark_style TEXT NOT NULL DEFAULT 'highlight'")
-    }
-    this.db.exec('BEGIN')
+    addCol('documents', 'last_pdf_page', 'INTEGER NOT NULL DEFAULT 1')
+    addCol('documents', 'reading_percent', 'INTEGER CHECK (reading_percent BETWEEN 0 AND 100)')
+    addCol('documents', 'is_favorite', 'INTEGER NOT NULL DEFAULT 0 CHECK (is_favorite IN (0, 1))')
+    addCol('documents', 'last_opened_at', 'INTEGER')
+    addCol('documents', 'site_id', 'TEXT REFERENCES doc_sites(id) ON DELETE CASCADE')
+    addCol('documents', 'site_path', 'TEXT')
+    addCol('documents', 'nav_order', 'INTEGER')
+    addCol('documents', 'site_inputs', 'TEXT')
+    addCol('documents', 'source_removed', 'INTEGER NOT NULL DEFAULT 0')
+    addCol('notes', 'mark_style', "TEXT NOT NULL DEFAULT 'highlight'")
+
+    this.db.exec('PRAGMA foreign_keys = OFF')
     try {
-      const chatColumns = this.db.prepare('PRAGMA table_info(chat_messages)').all()
-      if (!chatColumns.some((column) => column.name === 'session_id')) {
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        const chatCols = this.db.prepare('PRAGMA table_info(chat_messages)').all() as Array<{ name: string }>
+        if (!chatCols.some((c) => c.name === 'session_id')) {
+          this.db.exec(`
+            ALTER TABLE chat_messages ADD COLUMN session_id TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE;
+            INSERT INTO chat_sessions (id, doc_id, document_version, title, updated_at)
+              SELECT 'legacy:' || chat_messages.doc_id, chat_messages.doc_id, COALESCE(documents.file_hash, ''),
+                '原有对话', MAX(chat_messages.created_at)
+              FROM chat_messages JOIN documents ON documents.id = chat_messages.doc_id
+              GROUP BY chat_messages.doc_id;
+            UPDATE chat_messages SET session_id = 'legacy:' || doc_id;
+          `)
+        }
+        addCol('chat_messages', 'evidence_json', 'TEXT')
+        addCol('chat_messages', 'usage_json', 'TEXT')
+
         this.db.exec(`
-          ALTER TABLE chat_messages ADD COLUMN session_id TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE;
-          INSERT INTO chat_sessions (id, doc_id, document_version, title, updated_at)
-            SELECT 'legacy:' || chat_messages.doc_id, chat_messages.doc_id, COALESCE(documents.file_hash, ''),
-              '原有对话', MAX(chat_messages.created_at)
-            FROM chat_messages JOIN documents ON documents.id = chat_messages.doc_id
-            GROUP BY chat_messages.doc_id;
-          UPDATE chat_messages SET session_id = 'legacy:' || doc_id;
+          CREATE TABLE chat_sessions_new (
+            id TEXT PRIMARY KEY,
+            doc_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+            site_id TEXT REFERENCES doc_sites(id) ON DELETE CASCADE,
+            document_version TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL,
+            archived_at INTEGER,
+            summary TEXT NOT NULL DEFAULT '',
+            through_id TEXT,
+            CHECK ((doc_id IS NOT NULL) != (site_id IS NOT NULL))
+          );
+          INSERT INTO chat_sessions_new
+            (id, doc_id, site_id, document_version, title, updated_at, archived_at, summary, through_id)
+            SELECT id, doc_id, NULL, document_version, title, updated_at, archived_at, summary, through_id
+            FROM chat_sessions;
+          DROP TABLE chat_sessions;
+          ALTER TABLE chat_sessions_new RENAME TO chat_sessions;
+
+          CREATE TABLE chat_messages_new (
+            id TEXT PRIMARY KEY,
+            doc_id TEXT REFERENCES documents(id) ON DELETE SET NULL,
+            session_id TEXT REFERENCES chat_sessions(id) ON DELETE CASCADE,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            quote_text TEXT,
+            image_path TEXT,
+            sources_json TEXT,
+            evidence_json TEXT,
+            usage_json TEXT,
+            created_at INTEGER NOT NULL
+          );
+          INSERT INTO chat_messages_new
+            (id, doc_id, session_id, role, content, quote_text, image_path, sources_json, evidence_json, usage_json, created_at)
+            SELECT id, doc_id, session_id, role, content, quote_text, image_path, sources_json, evidence_json, usage_json, created_at
+            FROM chat_messages;
+          DROP TABLE chat_messages;
+          ALTER TABLE chat_messages_new RENAME TO chat_messages;
+
+          DROP TRIGGER IF EXISTS doc_chunks_ai;
+          DROP TRIGGER IF EXISTS doc_chunks_ad;
+          DROP TRIGGER IF EXISTS doc_chunks_au;
+          DROP TABLE IF EXISTS doc_chunks_fts;
         `)
+
+        addCol('doc_chunks', 'cjk_bigrams', "TEXT NOT NULL DEFAULT ''")
+        const existingChunks = this.db.prepare('SELECT id, heading_path, content FROM doc_chunks').all() as Array<{
+          id: string
+          heading_path: string | null
+          content: string
+        }>
+        const fillBigram = this.db.prepare('UPDATE doc_chunks SET cjk_bigrams = ? WHERE id = ?')
+        for (const row of existingChunks) {
+          fillBigram.run(buildCjkBigrams(`${row.heading_path ?? ''} ${row.content}`), row.id)
+        }
+
+        createFtsAndIndexes()
+        this.db.exec("INSERT INTO doc_chunks_fts(doc_chunks_fts) VALUES('rebuild')")
+
+        const fkErrors = this.db.prepare('PRAGMA foreign_key_check').all()
+        if (fkErrors.length > 0) {
+          throw new Error(`Database foreign key check failed after v1 migration: ${JSON.stringify(fkErrors)}`)
+        }
+        this.db.exec('PRAGMA user_version = 1')
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
       }
-      if (!chatColumns.some((column) => column.name === 'evidence_json')) {
-        this.db.exec('ALTER TABLE chat_messages ADD COLUMN evidence_json TEXT')
-      }
-      if (!chatColumns.some((column) => column.name === 'usage_json')) {
-        this.db.exec('ALTER TABLE chat_messages ADD COLUMN usage_json TEXT')
-      }
-      this.db.exec('CREATE INDEX IF NOT EXISTS idx_chat_session ON chat_messages(session_id, created_at)')
-      this.db.exec('COMMIT')
-    } catch (error) {
-      this.db.exec('ROLLBACK')
-      throw error
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON')
     }
   }
 
@@ -363,24 +533,53 @@ export class LibraryDatabase {
 
   listDocuments(): DocumentRecord[] {
     const rows = this.db
-      .prepare(`${selectDocuments} ORDER BY updated_at DESC, created_at DESC`)
+      .prepare(`${selectDocuments} WHERE site_id IS NULL ORDER BY updated_at DESC, created_at DESC`)
       .all() as unknown as RawDocRow[]
     return rows.map(mapDoc)
   }
 
   getDocument(docId: string): DocumentRecord | null {
     const row = this.db
-      .prepare(`${selectDocuments} WHERE documents.id = ?`)
+      .prepare(`${selectDocuments} WHERE documents.id = ? AND (site_id IS NULL OR file_path IS NOT NULL)`)
       .get(docId) as unknown as RawDocRow | undefined
     return row ? mapDoc(row) : null
   }
 
   findDocumentByHash(fileHash: string): DocumentRecord | null {
     const row = this.db
-      .prepare(`${selectDocuments} WHERE file_hash = ? LIMIT 1`)
+      .prepare(`${selectDocuments} WHERE site_id IS NULL AND file_hash = ? LIMIT 1`)
       .get(fileHash) as unknown as RawDocRow | undefined
     return row ? mapDoc(row) : null
   }
+
+  listDocSites(siteId?: string): DocSite[] { return this.sites.listDocSites(siteId) }
+  getDocSite(siteId: string): DocSite | null { return this.sites.getDocSite(siteId) }
+  listSitePages(siteId: string): SitePage[] { return this.sites.listSitePages(siteId) }
+  siteNavChildren(siteId: string, parent: number | null): SiteNavNode[] { return this.sites.siteNavChildren(siteId, parent) }
+  siteNavTrail(siteId: string, docId: string, fragment: string): number[] { return this.sites.siteNavTrail(siteId, docId, fragment) }
+  getSiteBreadcrumb(siteId: string, docId: string): string[] { return this.sites.getSiteBreadcrumb(siteId, docId) }
+  siteNavEntries(siteId: string): NavEntry[] { return this.sites.siteNavEntries(siteId) }
+  siteNeighbors(id: string) { return this.sites.siteNeighbors(id) }
+  setInitialNavigation(siteId: string, positions: NavPosition[], entries?: NavEntry[]) { return this.sites.setInitialNavigation(siteId, positions, entries) }
+  siteSnapshot(siteId: string) { return this.sites.siteSnapshot(siteId) }
+  publishSiteDelta(siteId: string, revision: number, title: string, changes: PageChange[], missing: string[], loadChunks: (docId: string) => DocChunkInput[], checkCancel: () => void, nav: NavPosition[], entries?: NavEntry[]): void {
+    return this.sites.publishSiteDelta(siteId, revision, title, changes, missing, loadChunks, checkCancel, nav, entries)
+  }
+  beginSite(root: string, title: string, profile: string, pages: { path: string; title: string }[], entries: NavEntry[], scope: string | null = null, pageId?: (siteId: string, path: string) => string, lazyAssets = false): string {
+    return this.sites.beginSite(root, title, profile, pages, entries, scope, pageId, lazyAssets)
+  }
+  discardPendingSitePage(siteId: string, docId: string) { return this.sites.discardPendingSitePage(siteId, docId) }
+  publishInitialPage(docId: string, filePath: string, fileHash: string, chunks: DocChunkInput[], title: string, inputs: PageInputs): void {
+    return this.sites.publishInitialPage(docId, filePath, fileHash, chunks, title, inputs)
+  }
+  siteExists(siteId: string): boolean { return this.sites.siteExists(siteId) }
+  isSiteLazyAssets(siteId: string): boolean { return this.sites.isSiteLazyAssets(siteId) }
+  registerSiteAssets(siteId: string, assets: Array<{ stored: string; remoteUrl: string; kind: 'site' | 'origin' | 'external' }>): void { return this.sites.registerSiteAssets(siteId, assets) }
+  getSiteAsset(siteId: string, stored: string) { return this.sites.getSiteAsset(siteId, stored) }
+  listPendingSiteAssets(siteId: string) { return this.sites.listPendingSiteAssets(siteId) }
+  markSiteAssetCached(siteId: string, stored: string, mime: string, stamp: string): boolean { return this.sites.markSiteAssetCached(siteId, stored, mime, stamp) }
+  markSiteAssetUnavailable(siteId: string, stored: string): boolean { return this.sites.markSiteAssetUnavailable(siteId, stored) }
+  pruneSiteAssets(siteId: string, liveStored: ReadonlySet<string>): void { return this.sites.pruneSiteAssets(siteId, liveStored) }
 
   insertDocument(doc: {
     id: string
@@ -403,35 +602,39 @@ export class LibraryDatabase {
     this.db.prepare('UPDATE documents SET updated_at = ? WHERE id = ?').run(Date.now(), docId)
   }
 
-  readDocumentCover(docId: string, coverId: string): Uint8Array | null {
-    const row = this.db
-      .prepare('SELECT png FROM document_covers WHERE doc_id = ? AND id = ?')
-      .get(docId, coverId) as { png: Uint8Array } | undefined
+  private coverTable(owner: ShelfOwner) {
+    return owner === 'site' ? ['site_covers', 'site_id'] : ['document_covers', 'doc_id']
+  }
+
+  readDocumentCover(id: string, coverId: string, owner: ShelfOwner = 'document'): Uint8Array | null {
+    const [table, key] = this.coverTable(owner)
+    const row = this.db.prepare(`SELECT png FROM ${table} WHERE ${key} = ? AND id = ?`)
+      .get(id, coverId) as { png: Uint8Array } | undefined
     return row?.png ?? null
   }
 
-  setDocumentCover(docId: string, png: Uint8Array): string {
+  setDocumentCover(id: string, png: Uint8Array, owner: ShelfOwner = 'document'): string {
+    const [table, key] = this.coverTable(owner)
     const coverId = crypto.randomUUID()
-    this.db
-      .prepare(`INSERT INTO document_covers (doc_id, id, png) VALUES (?, ?, ?)
-        ON CONFLICT(doc_id) DO UPDATE SET id = excluded.id, png = excluded.png`)
-      .run(docId, coverId, png)
+    this.db.prepare(`INSERT INTO ${table} (${key}, id, png) VALUES (?, ?, ?)
+      ON CONFLICT(${key}) DO UPDATE SET id = excluded.id, png = excluded.png`).run(id, coverId, png)
     return coverId
   }
 
-  resetDocumentCover(docId: string): void {
-    this.db.prepare('DELETE FROM document_covers WHERE doc_id = ?').run(docId)
+  resetDocumentCover(id: string, owner: ShelfOwner = 'document'): void {
+    const [table, key] = this.coverTable(owner)
+    this.db.prepare(`DELETE FROM ${table} WHERE ${key} = ?`).run(id)
   }
 
-  setDocumentFavorite(docId: string, isFavorite: boolean): void {
-    this.db.prepare('UPDATE documents SET is_favorite = ? WHERE id = ?').run(Number(isFavorite), docId)
+  setDocumentFavorite(id: string, isFavorite: boolean, owner: ShelfOwner = 'document'): void {
+    this.db.prepare(`UPDATE ${owner === 'site' ? 'doc_sites' : 'documents'} SET is_favorite = ? WHERE id = ?`).run(Number(isFavorite), id)
   }
 
-  renameDocument(docId: string, rawTitle: string): string {
+  renameDocument(id: string, rawTitle: string, owner: ShelfOwner = 'document'): string {
     const title = typeof rawTitle === 'string' ? rawTitle.trim() : ''
     if (!title) throw new Error('标题不能为空。')
-    const result = this.db.prepare('UPDATE documents SET title = ? WHERE id = ?').run(title, docId)
-    if (result.changes === 0) throw new Error('找不到文档。')
+    const target = owner === 'site' ? 'doc_sites SET display_title' : 'documents SET title'
+    if (!this.db.prepare(`UPDATE ${target} = ? WHERE id = ?`).run(title, id).changes) throw new Error('找不到文档。')
     return title
   }
 
@@ -497,6 +700,10 @@ export class LibraryDatabase {
       .prepare('UPDATE documents SET outline_md = ?, updated_at = ? WHERE id = ?')
       .run(outlineMd, Date.now(), docId)
   }
+
+  getSiteDeleteSummary(id: string): SiteDeleteSummary { return this.sites.getSiteDeleteSummary(id) }
+  deleteSiteRecords(id: string) { return this.sites.deleteSiteRecords(id) }
+  deleteSite(id: string): void { return this.sites.deleteSite(id) }
 
   deleteDocument(docId: string): void {
     const doc = this.getDocument(docId)
@@ -594,25 +801,30 @@ export class LibraryDatabase {
   replaceChunks(docId: string, chunks: DocChunkInput[]): void {
     this.db.exec('BEGIN')
     try {
-      this.db.prepare('DELETE FROM doc_chunks WHERE doc_id = ?').run(docId)
-      const stmt = this.db.prepare(
-        `INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content)
-         VALUES (?, ?, ?, ?, ?, ?)`
-      )
-      for (const chunk of chunks) {
-        stmt.run(
-          crypto.randomUUID(),
-          docId,
-          chunk.chunkIndex,
-          chunk.pageNumber ?? null,
-          chunk.headingPath ?? null,
-          chunk.content
-        )
-      }
+      this.writeChunks(docId, chunks)
       this.db.exec('COMMIT')
     } catch (err) {
       this.db.exec('ROLLBACK')
       throw err
+    }
+  }
+
+  private writeChunks(docId: string, chunks: DocChunkInput[]): void {
+    this.db.prepare('DELETE FROM doc_chunks WHERE doc_id = ?').run(docId)
+    const stmt = this.db.prepare(
+      `INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content, cjk_bigrams)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
+    )
+    for (const chunk of chunks) {
+      stmt.run(
+        crypto.randomUUID(),
+        docId,
+        chunk.chunkIndex,
+        chunk.pageNumber ?? null,
+        chunk.headingPath ?? null,
+        chunk.content,
+        buildCjkBigrams(`${chunk.headingPath ?? ''} ${chunk.content}`)
+      )
     }
   }
 
@@ -632,8 +844,8 @@ export class LibraryDatabase {
       if (firstPage === 1) this.db.prepare('DELETE FROM doc_chunks WHERE doc_id = ?').run(docId)
       const last = this.db.prepare('SELECT MAX(chunk_index) AS idx FROM doc_chunks WHERE doc_id = ?').get(docId)
       let chunkIndex = Number(last?.idx ?? -1) + 1
-      const insert = this.db.prepare(`INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content)
-        VALUES (?, ?, ?, ?, NULL, ?)`)
+      const insert = this.db.prepare(`INSERT INTO doc_chunks (id, doc_id, chunk_index, page_number, heading_path, content, cjk_bigrams)
+        VALUES (?, ?, ?, ?, NULL, ?, ?)`)
       for (const [offset, text] of pages.entries()) {
         // Keep chunks small enough for retrieval while indexing the whole page.
         for (let start = 0; start < text.length;) {
@@ -644,7 +856,7 @@ export class LibraryDatabase {
             if (/[\uD800-\uDBFF]/.test(text[end - 1])) end++
           }
           const content = text.slice(start, end).trim()
-          if (content) insert.run(crypto.randomUUID(), docId, chunkIndex++, firstPage + offset, content)
+          if (content) insert.run(crypto.randomUUID(), docId, chunkIndex++, firstPage + offset, content, buildCjkBigrams(content))
           start = end
         }
       }
@@ -787,6 +999,19 @@ export class LibraryDatabase {
     return results.slice(0, limit)
   }
 
+  getChunksAround(docId: string, centerIndex: number, radius = 1): DocChunk[] {
+    if (!Number.isSafeInteger(centerIndex) || centerIndex < 0) return []
+    const safeRadius = Number.isSafeInteger(radius) ? Math.max(0, Math.min(5, radius)) : 1
+    const rows = this.db
+      .prepare(`SELECT id, doc_id, chunk_index, page_number, heading_path, substr(content, 1, 2400) AS content
+        FROM doc_chunks WHERE doc_id = ? AND chunk_index BETWEEN ? AND ? ORDER BY chunk_index ASC`)
+      .all(docId, Math.max(0, centerIndex - safeRadius), centerIndex + safeRadius) as unknown as RawChunkRow[]
+    return rows.map(mapChunk)
+  }
+
+  searchSiteChunks(siteId: string, query: string, limit = 6): Array<DocChunk & { docTitle: string }> { return this.sites.searchSiteChunks(siteId, query, limit) }
+  getSiteTocSummary(siteId: string, query?: string): SiteTocSummary { return this.sites.getSiteTocSummary(siteId, query) }
+
   listNotes(docId: string): NoteRecord[] {
     const rows = this.db
       .prepare('SELECT * FROM notes WHERE doc_id = ? ORDER BY created_at DESC')
@@ -858,9 +1083,10 @@ export class LibraryDatabase {
     }
   }
 
-  listChatSessions(docId: string): ChatSession[] {
-    const rows = this.db.prepare(`SELECT * FROM chat_sessions WHERE doc_id = ?
-      ORDER BY archived_at IS NOT NULL, updated_at DESC, rowid DESC`).all(docId) as unknown as RawSessionRow[]
+  listChatSessions(id: string, owner: ShelfOwner = 'document'): ChatSession[] {
+    const col = owner === 'site' ? 'site_id' : 'doc_id'
+    const rows = this.db.prepare(`SELECT * FROM chat_sessions WHERE ${col} = ?
+      ORDER BY archived_at IS NOT NULL, updated_at DESC, rowid DESC`).all(id) as unknown as RawSessionRow[]
     return rows.map(mapSession)
   }
 
@@ -870,13 +1096,20 @@ export class LibraryDatabase {
     return row ? mapSession(row) : null
   }
 
-  createChatSession(docId: string): ChatSession {
-    const doc = this.getDocument(docId)
+  createChatSession(id: string, owner: ShelfOwner = 'document'): ChatSession {
+    const sessionId = crypto.randomUUID()
+    const now = Date.now()
+    if (owner === 'site') {
+      if (!this.siteExists(id)) throw new Error('找不到会话对应的文档站。')
+      this.db.prepare('INSERT INTO chat_sessions (id, doc_id, site_id, document_version, updated_at) VALUES (?, NULL, ?, ?, ?)')
+        .run(sessionId, id, '', now)
+      return this.getChatSession(sessionId)!
+    }
+    const doc = this.getDocument(id)
     if (!doc) throw new Error('找不到会话对应的文档。')
-    const id = crypto.randomUUID()
-    this.db.prepare('INSERT INTO chat_sessions (id, doc_id, document_version, updated_at) VALUES (?, ?, ?, ?)')
-      .run(id, docId, doc.fileHash, Date.now())
-    return this.getChatSession(id)!
+    this.db.prepare('INSERT INTO chat_sessions (id, doc_id, site_id, document_version, updated_at) VALUES (?, ?, NULL, ?, ?)')
+      .run(sessionId, id, doc.fileHash, now)
+    return this.getChatSession(sessionId)!
   }
 
   setChatSessionArchived(sessionId: string, archived: boolean): void {
@@ -893,7 +1126,11 @@ export class LibraryDatabase {
 
   listChatMessages(sessionId: string): ChatMessage[] {
     const rows = this.db
-      .prepare('SELECT * FROM chat_messages WHERE session_id = ? ORDER BY created_at ASC, rowid ASC')
+      .prepare(`SELECT m.*, s.site_id AS session_site_id, d.title AS doc_title
+        FROM chat_messages m
+        JOIN chat_sessions s ON s.id = m.session_id
+        LEFT JOIN documents d ON d.id = m.doc_id
+        WHERE m.session_id = ? ORDER BY m.created_at ASC, m.rowid ASC`)
       .all(sessionId) as unknown as RawChatRow[]
     return rows.map(mapChat)
   }
@@ -904,8 +1141,12 @@ export class LibraryDatabase {
   }
 
   getTutorHistory(sessionId: string): ChatMessage[] {
-    const rows = this.db.prepare(`SELECT * FROM chat_messages WHERE session_id = ?
-      ORDER BY created_at DESC, rowid DESC LIMIT 40`).all(sessionId) as unknown as RawChatRow[]
+    const rows = this.db.prepare(`SELECT m.*, s.site_id AS session_site_id, d.title AS doc_title
+      FROM chat_messages m
+      JOIN chat_sessions s ON s.id = m.session_id
+      LEFT JOIN documents d ON d.id = m.doc_id
+      WHERE m.session_id = ?
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 40`).all(sessionId) as unknown as RawChatRow[]
     return rows.reverse().map(mapChat)
   }
 
@@ -914,13 +1155,14 @@ export class LibraryDatabase {
     if (!session || session.archivedAt != null) throw new Error('会话已归档或删除。')
     const id = crypto.randomUUID()
     const now = Date.now()
+    const targetDocId = input.docId !== undefined ? input.docId : session.docId
     const title = input.role === 'user' ? Array.from(input.content.replace(/\s+/g, ' ')).slice(0, 32).join('') : ''
     this.db.exec('BEGIN')
     try {
       this.db.prepare(`INSERT INTO chat_messages
         (id, doc_id, session_id, role, content, quote_text, image_path, sources_json, evidence_json, usage_json, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-        id, session.docId, session.id, input.role, input.content, input.quoteText ?? null, input.imagePath ?? null,
+        id, targetDocId, session.id, input.role, input.content, input.quoteText ?? null, input.imagePath ?? null,
         input.sources?.length ? JSON.stringify(input.sources) : null,
         input.evidence?.length ? JSON.stringify(input.evidence) : null,
         input.usage ? JSON.stringify(input.usage) : null,
@@ -941,7 +1183,11 @@ export class LibraryDatabase {
       this.db.exec('ROLLBACK')
       throw error
     }
-    const row = this.db.prepare('SELECT * FROM chat_messages WHERE id = ?').get(id) as unknown as RawChatRow
+    const row = this.db.prepare(`SELECT m.*, s.site_id AS session_site_id, d.title AS doc_title
+      FROM chat_messages m
+      JOIN chat_sessions s ON s.id = m.session_id
+      LEFT JOIN documents d ON d.id = m.doc_id
+      WHERE m.id = ?`).get(id) as unknown as RawChatRow
     return mapChat(row)
   }
 
@@ -950,3 +1196,6 @@ export class LibraryDatabase {
       .run(checkpoint.summary, checkpoint.throughId, sessionId)
   }
 }
+
+
+export { cleanupSiteFilesAsync } from './sites/siteDb'

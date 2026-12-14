@@ -32,6 +32,7 @@ import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
 import type { ZoomFocalPoint } from './engine/zoomAnchor'
 import { LeftDrawer } from './components/LeftDrawer'
+import { useDocSite } from './hooks/useDocSite'
 import { NoteHoverCard } from './components/NoteHoverCard'
 import { PdfReader } from './components/PdfReader'
 import { ReaderDock } from './components/ReaderDock'
@@ -259,6 +260,37 @@ export const App: React.FC = () => {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200)
   }, [])
 
+  const openDocRef = useRef<(doc: DocumentRecord) => Promise<void>>(async () => {})
+  const {
+    sites,
+    setSites,
+    activeSite,
+    siteImport,
+    syncingSites,
+    cachingSites,
+    activeChunkIndex,
+    setActiveChunkIndex,
+    siteNeighbors,
+    evidenceJumpTarget,
+    resetSiteReader,
+    abortPendingEvidenceJump,
+    flushPendingEvidenceJump,
+    markSitePageOpened,
+    refreshSites,
+    cacheSiteAssets,
+    syncSite,
+    importSiteUrl,
+    cancelSiteImport,
+    toggleSiteFavorite,
+    deleteSite,
+    updateSiteCover,
+    updateSiteFavorite,
+    updateSiteTitle,
+    handleEvidenceJumpResult,
+    handleJumpToEvidence,
+    handleOpenSiteSearchHit
+  } = useDocSite({ activeDoc, activeDocIdRef, openDocRef, setPdfPageJump, showToast })
+
   const effectiveSettings = useMemo<AppSettings>(
     () => ({ ...settings, ...quickAppearance, ...previewAppearance }),
     [settings, quickAppearance, previewAppearance]
@@ -463,16 +495,18 @@ export const App: React.FC = () => {
     setPdfPageJump(null)
     setJumpTarget(null)
     setTocJumpTarget(null)
+    resetSiteReader()
     setCaptureMode(false)
     setFindOpen(false)
     setFindActiveIndex(0)
     setFindTotalMatches(0)
     setDetectedEncoding(undefined)
-  }, [])
+  }, [resetSiteReader])
 
   const openDoc = useCallback(
     async (doc: DocumentRecord) => {
       if (activeDocIdRef.current === doc.id) return
+      abortPendingEvidenceJump(doc.id)
       const navigation = ++navigationRef.current
       activeDocIdRef.current = doc.id
       resetReader()
@@ -481,6 +515,7 @@ export const App: React.FC = () => {
       const openedAt = Date.now()
       const openedDoc: DocumentRecord = { ...freshDoc, lastOpenedAt: openedAt }
       setActiveDoc(openedDoc)
+      markSitePageOpened(doc, openedAt)
       setDocs((prev) => prev.map((d) => (d.id === doc.id ? { ...d, lastOpenedAt: openedAt } : d)))
 
       void window.api
@@ -503,27 +538,38 @@ export const App: React.FC = () => {
         if (navigation === navigationRef.current) showToast('无法加载笔记')
       }
     },
-    [resetReader, showToast]
+    [abortPendingEvidenceJump, markSitePageOpened, resetReader, showToast]
   )
+  openDocRef.current = openDoc
 
   const returnToBookshelf = useCallback(() => {
     navigationRef.current += 1
     activeDocIdRef.current = null
+    abortPendingEvidenceJump()
     resetReader()
     setTopbarRevealed(false)
     setActiveDoc(null)
+    if (activeDoc?.siteId) void refreshSites('无法刷新文档站进度')
     requestAnimationFrame(() => document.getElementById('bookshelf-title')?.focus())
-  }, [resetReader])
+  }, [abortPendingEvidenceJump, activeDoc?.siteId, refreshSites, resetReader])
 
-  const openReadingHistoryDocument = useCallback((docId: string): void => {
-    const doc = docsRef.current.find((item) => item.id === docId)
-    if (doc) void openDoc(doc)
-    else showToast('该文档已不在书架中')
-  }, [openDoc, showToast])
+  const getDocumentById = useCallback((docId: string) =>
+    docsRef.current.find(item => item.id === docId) ?? window.api.getDocument(docId), [])
+
+  const openReadingHistoryDocument = useCallback(async (docId: string) => {
+    const navigation = navigationRef.current
+    try {
+      const doc = await getDocumentById(docId)
+      if (navigation !== navigationRef.current) return
+      if (doc) await openDoc(doc)
+      else showToast('文档尚未导入或已移除')
+    } catch { showToast('无法打开文档') }
+  }, [getDocumentById, openDoc, showToast])
 
   const refreshLibrary = useCallback(async (): Promise<DocumentRecord[]> => {
-    const list = await window.api.listDocuments()
+    const [list, sites] = await Promise.all([window.api.listDocuments(), window.api.listDocSites()])
     setDocs(list)
+    setSites(sites)
     return list
   }, [])
 
@@ -659,7 +705,7 @@ export const App: React.FC = () => {
   const handleImported = useCallback(async (result: ImportResult, fromReader: number | null) => {
     if (result.imported.length > 0) {
       await refreshLibrary()
-      if (fromReader === navigationRef.current) void openDoc(result.imported[0])
+      if (fromReader === navigationRef.current && result.imported[0]) void openDoc(result.imported[0])
       showToast(
         result.imported.length === 1
           ? `已导入《${result.imported[0].title}》`
@@ -684,12 +730,14 @@ export const App: React.FC = () => {
     let cancelled = false
     void (async () => {
       try {
-        const [loadedSettings, list, maximized] = await Promise.all([
+        const [loadedSettings, list, maximized, sites] = await Promise.all([
           window.api.getSettings(),
           window.api.listDocuments(),
-          window.api.isWindowMaximized()
+          window.api.isWindowMaximized(),
+          window.api.listDocSites()
         ])
         if (cancelled) return
+        setSites(sites)
         setSettings(loadedSettings)
         setDocs(list)
         setIsMaximized(maximized)
@@ -832,10 +880,11 @@ export const App: React.FC = () => {
             t.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '') ===
             targetLower.replace(/[^\p{L}\p{N}]+/gu, '')
           )
-        if (hit) {
-          setTocJumpTarget({ headingId: hit.id, nonce: Date.now() })
+        if (pendingLink.headingTarget.startsWith('site-anchor-') || hit) {
+          setTocJumpTarget({ headingId: hit?.id ?? pendingLink.headingTarget, nonce: Date.now() })
         }
       }
+      flushPendingEvidenceJump(docId)
       if (parsedChunks === null) return
       const materialized: DocChunk[] = parsedChunks.map((c, idx) => ({
         id: `${docId}-${idx}`,
@@ -854,20 +903,23 @@ export const App: React.FC = () => {
   )
 
   const handleOpenLinkedDoc = useCallback(
-    async (req: { docId?: string; headingTarget?: string; rawHref?: string }) => {
+    async (req: { docId?: string; headingTarget?: string; rawHref?: string; siteUrl?: string }) => {
       if (req.docId) {
         if (req.docId === activeDocIdRef.current) {
           if (req.headingTarget) {
+            if (activeDoc?.siteId) { setTocJumpTarget({ headingId: req.headingTarget, nonce: Date.now() }); return }
             const targetLower = req.headingTarget.trim().toLowerCase()
             const hit = toc.find((t) => t.title.trim().toLowerCase() === targetLower)
             if (hit) setTocJumpTarget({ headingId: hit.id, nonce: Date.now() })
           }
           return
         }
-        let targetDoc = docsRef.current.find((d) => d.id === req.docId)
-        if (!targetDoc) {
-          const refreshed = await refreshLibrary().catch(() => [])
-          targetDoc = refreshed.find((d) => d.id === req.docId)
+        const navigation = navigationRef.current
+        const targetDoc = await getDocumentById(req.docId)
+        if (navigation !== navigationRef.current) return
+        if ((!targetDoc || targetDoc.sourceRemoved) && activeDoc?.siteId && req.siteUrl && /^https?:\/\//i.test(req.siteUrl)) {
+          await window.api.openExternal(req.siteUrl)
+          return
         }
         if (targetDoc) {
           if (req.headingTarget) {
@@ -919,7 +971,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [openDoc, refreshLibrary, showToast, toc]
+    [activeDoc?.siteId, getDocumentById, openDoc, showToast, toc]
   )
 
   const handleSaveNote = useCallback(
@@ -1245,6 +1297,7 @@ export const App: React.FC = () => {
       <div onMouseLeave={() => isFullscreenReading && setTopbarRevealed(false)}>
         <TopBar
           doc={activeDoc}
+          favorite={activeSite?.isFavorite ?? activeDoc?.isFavorite}
           leftOpen={leftOpen}
           rightOpen={rightOpen}
           theme={effectiveSettings.theme}
@@ -1276,7 +1329,8 @@ export const App: React.FC = () => {
           onImport={() => void handleImportDialog()}
           onToggleTheme={() => saveQuickAppearance({ theme: effectiveSettings.theme === 'light' ? 'dark' : 'light' })}
           onToggleFavorite={() => {
-            if (activeDoc) void handleToggleFavorite(activeDoc.id)
+            if (activeSite) toggleSiteFavorite(activeSite)
+            else if (activeDoc) void handleToggleFavorite(activeDoc.id)
           }}
           onOpenSettings={() => {
             setSettingsInitialTab('model')
@@ -1311,6 +1365,14 @@ export const App: React.FC = () => {
       {!activeDoc ? (
         <Bookshelf
           docs={docs}
+          sites={sites}
+          syncingSites={syncingSites}
+          onSync={syncSite}
+          cachingSites={cachingSites}
+          onCacheAssets={cacheSiteAssets}
+          siteImport={siteImport}
+          onImportUrl={importSiteUrl}
+          onCancelImport={cancelSiteImport}
           loading={libraryLoading}
           view={shelfView}
           sidebarExpanded={shelfSidebarExpanded}
@@ -1330,18 +1392,21 @@ export const App: React.FC = () => {
           onOpen={(doc) => void openDoc(doc)}
           onNotice={showToast}
           onCoverChange={(docId, coverId) => {
+            updateSiteCover(docId, coverId)
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, coverId } : doc))
           }}
           onFavoriteChange={(docId, isFavorite) => {
+            updateSiteFavorite(docId, isFavorite)
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, isFavorite } : doc))
             setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, isFavorite } : cur))
           }}
-          onRename={async (docId, title) => {
-            const savedTitle = await window.api.renameDocument(docId, title)
+          onRename={async (docId, title, owner) => {
+            const savedTitle = await window.api.renameDocument(docId, title, owner)
+            if (owner === 'site') { updateSiteTitle(docId, savedTitle); return }
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, title: savedTitle } : doc))
             setActiveDoc((current) => current?.id === docId ? { ...current, title: savedTitle } : current)
           }}
-          onDelete={(docId) => handleDeleteDoc(docId)}
+          onDelete={(id, owner) => owner === 'site' ? deleteSite(id) : handleDeleteDoc(id)}
         />
       ) : (
         <div
@@ -1355,6 +1420,13 @@ export const App: React.FC = () => {
           }
         >
           <LeftDrawer
+            site={activeSite}
+            siteFragment={tocJumpTarget?.headingId.startsWith('site-anchor-') ? tocJumpTarget.headingId.slice('site-anchor-'.length) : ''}
+            onOpenPage={(docId, fragment) => {
+              if (!fragment) setTocJumpTarget(null)
+              void handleOpenLinkedDoc({ docId, headingTarget: fragment ? `site-anchor-${fragment}` : undefined })
+            }}
+            onOpenSiteSearchHit={handleOpenSiteSearchHit}
             open={leftOpen}
             docs={docs}
             activeDoc={activeDoc}
@@ -1376,7 +1448,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          <main ref={readerMainRef} style={{ flex: 1, minWidth: 0, height: '100%', position: 'relative' }}>
+          <main ref={readerMainRef} data-docsite={activeDoc.siteId ? true : undefined} style={{ flex: 1, minWidth: 0, height: '100%', position: 'relative' }}>
             <FindBar
               open={findOpen}
               focusNonce={findFocusNonce}
@@ -1470,6 +1542,14 @@ export const App: React.FC = () => {
                 notes={notes}
                 jumpTarget={jumpTarget}
                 tocJumpTarget={tocJumpTarget}
+                evidenceJumpTarget={evidenceJumpTarget}
+                onEvidenceJumpResult={handleEvidenceJumpResult}
+                onCurrentChunkChange={setActiveChunkIndex}
+                siteNeighbors={activeDoc.siteId ? siteNeighbors : null}
+                onOpenSitePage={(docId) => {
+                  setTocJumpTarget(null)
+                  void handleOpenLinkedDoc({ docId })
+                }}
                 findState={findState}
                 onFindMatchCount={(count) => {
                   setFindTotalMatches(count)
@@ -1478,7 +1558,7 @@ export const App: React.FC = () => {
                 onEncodingDetected={setDetectedEncoding}
                 onOpenLinkedDoc={(req) => void handleOpenLinkedDoc(req)}
                 onParsed={(parsedToc, parsedChunks) =>
-                  handleParsed(activeDoc.id, parsedToc, parsedChunks)
+                  handleParsed(activeDoc.id, parsedToc, parsedChunks, !activeDoc.siteId)
                 }
                 onSelect={(payload) => {
                   setHoveredNote(null)
@@ -1512,13 +1592,17 @@ export const App: React.FC = () => {
           )}
 
           <RightDrawer
-            key={activeDoc.id}
+            key={activeDoc.siteId ? `site:${activeDoc.siteId}` : activeDoc.id}
             open={rightOpen}
             activeTab={rightTab}
             onTabChange={setRightTab}
             activeDoc={activeDoc}
+            activeSite={activeSite}
             currentPdfPage={activeDoc.format === 'pdf' ? pdfPage : undefined}
+            currentChunkIndex={activeDoc.format !== 'pdf' ? activeChunkIndex : undefined}
             onJumpToPage={(page) => setPdfPageJump({ page, nonce: Date.now() })}
+            onJumpToEvidence={handleJumpToEvidence}
+            onOpenDocById={(docId) => void openReadingHistoryDocument(docId)}
             activeProviderId={settings.activeProviderId}
             modelProviders={settings.modelProviders}
             onSwitchProvider={(providerId) => void handleSwitchProvider(providerId)}
@@ -1583,7 +1667,9 @@ export const App: React.FC = () => {
         <SelectionPopover
           docId={activeDoc.id}
           docTitle={activeDoc.title}
+          siteId={activeDoc.siteId ?? null}
           outlineMd={activeDoc.outlineMd}
+          onJumpToEvidence={handleJumpToEvidence}
           customPrompts={settings.customPrompts}
           defaultMarkStyle={effectiveSettings.defaultMarkStyle}
           selection={selection}

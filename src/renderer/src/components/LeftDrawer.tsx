@@ -1,10 +1,16 @@
 import React, { useEffect, useState } from 'react'
+import { shortFormatLabel } from '../engine/formatLabels'
 import { FileText, Heart, Trash2, Upload } from 'lucide-react'
-import type { DocumentRecord } from '../../../shared/types'
+import { SiteNavigation, type SiteSearchHit } from './SiteNavigation'
+import type { DocSite, DocumentRecord } from '../../../shared/types'
 
 interface LeftDrawerProps {
   open: boolean
   docs: DocumentRecord[]
+  site?: DocSite
+  siteFragment: string
+  onOpenPage: (id: string, fragment?: string) => void
+  onOpenSiteSearchHit?: (hit: SiteSearchHit) => void
   activeDoc: DocumentRecord | null
   onSelectDoc: (doc: DocumentRecord) => void
   onImport: () => void
@@ -27,7 +33,7 @@ function formatRelativeTime(ts: number): string {
 export const LeftDrawer: React.FC<LeftDrawerProps> = ({
   open,
   docs,
-  activeDoc,
+  activeDoc, site, siteFragment, onOpenPage, onOpenSiteSearchHit,
   onSelectDoc,
   onImport,
   onDeleteDoc,
@@ -42,6 +48,12 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
     const timer = window.setTimeout(() => setConfirmDeleteId(null), 4000)
     return () => window.clearTimeout(timer)
   }, [confirmDeleteId])
+
+  if (activeDoc?.siteId) return <aside className={`drawer drawer-left ${open ? '' : 'collapsed'}`} inert={!open}>
+    {open && <SiteNavigation key={`${activeDoc.siteId}:${site?.revision}:${site?.readyCount === site?.pageCount}`} siteId={activeDoc.siteId}
+      title={site?.title ?? '站点目录'} readyCount={site?.readyCount ?? 0}
+      current={activeDoc.id} fragment={siteFragment} onOpen={onOpenPage} onOpenSearchHit={onOpenSiteSearchHit} />}
+  </aside>
 
   const getOpenedRank = (d: DocumentRecord): number =>
     d.lastOpenedAt ?? (d.lastScrollPos > 0 || d.lastPdfPage > 1 ? d.updatedAt : -1)
@@ -161,7 +173,7 @@ export const LeftDrawer: React.FC<LeftDrawerProps> = ({
                         color: 'var(--text-muted)'
                       }}
                     >
-                      <span className="format-pill">{doc.format}</span>
+                      <span className="format-pill">{shortFormatLabel(doc.format)}</span>
                       <span>
                         {formatRelativeTime(
                           docScope === 'recent' ? (doc.lastOpenedAt ?? doc.updatedAt) : doc.updatedAt

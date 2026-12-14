@@ -199,7 +199,6 @@ body:has(dialog[open]) .topbar,
   border-radius: 5px;
   background: var(--bg-muted);
   color: var(--text-secondary);
-  text-transform: uppercase;
   flex-shrink: 0;
 }
 

@@ -18,11 +18,13 @@ import type {
   PluginAiRequestOptions,
   PluginHttpFetchInit,
   ReleaseAssetInfo,
+  ShelfOwner,
   TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
 import { decodeTextBytes } from '../shared/textEncoding'
 import type { LibraryDatabase } from './db'
+import { registerSiteIpc } from './sites/siteIpc'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
 import { extractAndArchiveEpub, isEpubArchiveCurrent } from './epubArchive'
@@ -31,6 +33,7 @@ import type { AppPaths } from './paths'
 import { PluginManager } from './pluginManager'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
+import type { SiteAssetCacheManager } from './sites/siteAssetCache'
 import { TutorChat } from './tutorChat'
 import { checkLatestRelease, fetchRepoContributors } from './updater'
 import { DesktopUpdateInstaller } from './updateInstaller'
@@ -314,6 +317,7 @@ export interface RegisterIpcDeps {
   paths: AppPaths
   settingsStore: SettingsStore
   llm: LlmGateway
+  assetCache: SiteAssetCacheManager
   getMainWindow: () => BrowserWindow | null
   onRendererReady: () => void
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
@@ -327,12 +331,17 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     paths,
     settingsStore,
     llm,
+    assetCache,
     getMainWindow,
     onRendererReady,
     onThemeChanged,
     onCloseBehaviorChanged,
     onPrepareForUpdateQuit
   } = deps
+
+  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
+  registerSiteIpc({ db, paths, assetCache, pluginManager, getMainWindow })
+  ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
 
   const updateInstaller = new DesktopUpdateInstaller({
     openPath: (filePath) => shell.openPath(filePath),
@@ -415,13 +424,13 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return new Uint8Array(fs.readFileSync(absPath))
   })
 
-  ipcMain.handle('doc:read-cover', (_e, docId: string, coverId: string) => {
-    const png = db.readDocumentCover(docId, coverId)
+  ipcMain.handle('doc:read-cover', (_e, docId: string, coverId: string, owner?: ShelfOwner) => {
+    const png = db.readDocumentCover(docId, coverId, owner)
     return png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null
   })
 
-  ipcMain.handle('doc:choose-cover', async (_e, docId: string) => {
-    if (!db.getDocument(docId)) throw new Error('未找到文档')
+  ipcMain.handle('doc:choose-cover', async (_e, docId: string, owner?: ShelfOwner) => {
+    if (!(owner === 'site' ? db.listDocSites(docId)[0] : db.getDocument(docId))) throw new Error('未找到文档')
     const options: OpenDialogOptions = {
       title: '选择封面图片',
       properties: ['openFile'],
@@ -448,19 +457,19 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
         height: Math.max(1, Math.round(height * scale)),
         quality: 'best'
       })
-      return db.setDocumentCover(docId, cover.toPNG())
+      return db.setDocumentCover(docId, cover.toPNG(), owner)
     } finally {
       await file.close()
     }
   })
 
-  ipcMain.handle('doc:reset-cover', (_e, docId: string) => db.resetDocumentCover(docId))
+  ipcMain.handle('doc:reset-cover', (_e, docId: string, owner?: ShelfOwner) => db.resetDocumentCover(docId, owner))
 
-  ipcMain.handle('doc:set-favorite', (_e, docId: string, isFavorite: boolean) => {
-    db.setDocumentFavorite(docId, isFavorite)
+  ipcMain.handle('doc:set-favorite', (_e, docId: string, isFavorite: boolean, owner?: ShelfOwner) => {
+    db.setDocumentFavorite(docId, isFavorite, owner)
   })
 
-  ipcMain.handle('doc:rename', (_e, docId: string, title: string) => db.renameDocument(docId, title))
+  ipcMain.handle('doc:rename', (_e, docId: string, title: string, owner?: ShelfOwner) => db.renameDocument(docId, title, owner))
 
   ipcMain.handle('doc:mark-opened', (_e, docId: string) => {
     return db.markDocumentOpened(docId)
@@ -566,8 +575,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   const tutor = new TutorChat(db, llm, settingsStore)
-  ipcMain.handle('chat:sessions', (_e, docId: string) => db.listChatSessions(docId))
-  ipcMain.handle('chat:create', (_e, docId: string) => db.createChatSession(docId))
+  ipcMain.handle('chat:sessions', (_e, id: string, owner?: ShelfOwner) => db.listChatSessions(id, owner))
+  ipcMain.handle('chat:create', (_e, id: string, owner?: ShelfOwner) => db.createChatSession(id, owner))
   ipcMain.handle('chat:archive', (_e, sessionId: string, archived: boolean) => {
     tutor.abortSession(sessionId)
     db.setChatSessionArchived(sessionId, archived)
@@ -665,7 +674,6 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return fetched.list
   })
 
-  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
   ipcMain.handle('plugin:list', () => pluginManager.listInstalled())
   ipcMain.handle('plugin:read-bundle', (_e, pluginId: string) =>
     pluginManager.readBundle(pluginId)

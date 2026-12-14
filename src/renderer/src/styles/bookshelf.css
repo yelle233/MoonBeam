@@ -403,6 +403,7 @@
 .shelf-continue-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
   gap: 4px 10px;
   color: var(--text-secondary);
   font-size: calc(clamp(13px, 1.3vw, 20px) * var(--ui-font-scale));
@@ -550,6 +551,24 @@
   background: linear-gradient(145deg, #f3e7dc, #f9eee5);
 }
 
+/* Site volumes share the book proportions; stacked page edges distinguish their cover. */
+.book-cover[data-format='html'].is-placeholder {
+  color: #f0f4e8;
+  background: #28493f;
+}
+
+.book-cover[data-format='html'].is-placeholder::before {
+  left: 30%;
+  bottom: -10%;
+  width: 85%;
+  height: 46%;
+  aspect-ratio: auto;
+  border: 1px solid #9ab9a4;
+  border-radius: 6px;
+  background: #385c4e;
+  box-shadow: -8px 7px #385c4e, -9px 8px #9ab9a4, -16px 14px #385c4e, -17px 15px #9ab9a4;
+}
+
 .book-cover[data-format='docx'].is-placeholder {
   --cover-wave: linear-gradient(130deg, #6b92bb, #315986);
   padding-top: clamp(25px, 4.5vw, 68px);
@@ -613,7 +632,7 @@
   display: -webkit-box;
   min-width: 0;
   overflow: hidden;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   font-size: calc(clamp(15px, 1.75vw, 26px) * var(--ui-font-scale));
@@ -657,6 +676,8 @@
 .book-card-title {
   display: flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
   gap: 5px;
   padding-inline-end: calc(var(--book-card-action-width) + 4px);
   font-size: calc(clamp(14px, 1.23vw, 19px) * var(--ui-font-scale));
@@ -674,6 +695,13 @@
   color: var(--text-secondary);
   font-size: calc(clamp(12px, 1.16vw, 17px) * var(--ui-font-scale));
   line-height: var(--book-card-caption-line);
+}
+
+.book-card-format {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .book-card-progress {
@@ -925,4 +953,16 @@
   .book-card-open:hover .book-cover {
     transform: none;
   }
+}
+
+
+.shelf-delete-dialog h2 { overflow-wrap: anywhere; }
+.shelf-delete-dialog p:not([role='alert']) { color: var(--text-secondary); }
+.shelf-delete-dialog .delete-site-button { background: #873f3b; color: white; }
+
+.shelf-continue-last-page {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

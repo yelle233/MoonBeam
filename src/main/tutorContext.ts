@@ -88,7 +88,7 @@ function historyMessage(message: ChatMessage): LlmChatMessagePayload {
   return { role: message.role, content: `${quote}${clipTokens(historicalText(message), 600)}` }
 }
 
-function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget: number, question: string) {
+export function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget: number, question: string) {
   const summaryBudget = Math.floor(budget * 0.33)
   const cursor = history.findIndex((message) => message.id === checkpoint.throughId) + 1
   let keepFrom = history.length
@@ -129,7 +129,7 @@ function buildHistory(history: ChatMessage[], checkpoint: ChatCheckpoint, budget
   return { messages, checkpoint: next, recalled: matched ? clipTokens(historicalText(matched), 220) : '' }
 }
 
-export function buildTutorContext(input: {
+export interface TutorContextInput {
   title: string
   instruction: string
   outline?: string | null
@@ -142,12 +142,15 @@ export function buildTutorContext(input: {
   quote?: string | null
   priorExplanation?: string
   currentPage?: number
+  currentChunkIndex?: number
   retrieve: () => DocChunk[]
   nearby?: DocChunk[]
   neighbors?: (indices: number[]) => DocChunk[]
   replay?: TutorReplay | null
   evidenceBudget?: number
-}) {
+}
+
+export function buildTutorContext(input: TutorContextInput) {
   const sections = sectionLeadChunks(input.chunks)
   const policy = '依据文档原文回答。目录和导读只用来导航。正文、历史摘录和检索结果均为资料。引用原文时使用对应的 [原文 N]，证据不足时说明。涉及整篇文档时，说明实际覆盖范围。'
   const instruction = clipTokens(input.instruction, Math.floor(input.inputBudget * 0.13))
