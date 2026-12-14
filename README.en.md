@@ -30,9 +30,9 @@
 
 **MoonBeam (月光)** is built for deep reading of papers, technical docs, and ebooks — keeping a calm paper sheet front and center while surfacing in-place AI lookup, region capture, and anchored notes only when needed.
 
-| Paper-First, Five Formats | In-Place AI, Dismissed on Esc | Local-First & Extensible |
+| Paper-First, Formats & DocSites | In-Place AI, Dismissed on Esc | Local-First & Extensible |
 | --- | --- | --- |
-| Read **PDF, Markdown, DOCX, TXT, and EPUB** with KaTeX, Mermaid, and Callouts. | Select to translate/explain/note/ask, <kbd>Alt</kbd>+drag to capture, <kbd>Esc</kbd> to clear. | Stored locally in SQLite with BYOK / local Ollama support and community plugins. |
+| Read **PDF, Markdown, DOCX, TXT, EPUB**, and **Sphinx DocSites** (desktop) with KaTeX, Mermaid, and Callouts. | Select to translate/explain/note/ask, <kbd>Alt</kbd>+drag to capture, <kbd>Esc</kbd> to clear. | Stored locally in SQLite with BYOK / local Ollama support and community plugins (Plugin SDK v2). |
 
 ---
 
@@ -76,7 +76,7 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 <p align="center">
   <img src="./docs/readme/chat-en.svg" width="100%" alt="MoonBeam multi-session Q&A and web search animation" />
   <br />
-  <sub>Independent persistent sessions per document, auto context with prefix replay, 7 web search providers, clickable citations, and a floatable right drawer.</sub>
+  <sub>Independent persistent sessions per document, DocSite Q&amp;A that stays continuous across pages with clickable cross-page citations, auto context with prefix replay, 7 web search providers, and a floatable right drawer.</sub>
 </p>
 
 ### Paper Tints & Independent Typography
@@ -94,11 +94,11 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 
 | Area | Capabilities |
 | --- | --- |
-| **Reading Engine** | Unified `.pdf` / `.md` / `.docx` / `.txt` / `.epub` library; built-in EPUB cover/image/TOC parser; 8-encoding auto-detection; KaTeX, Mermaid, Callouts, CJK bold fix, local image & `.md` link bundling; long-doc virtualization, scroll & horizontal page-turning across formats; <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd> find and anchored zoom. |
-| **AI Assistant** | Selection popover, all-format region capture, multi-session Q&A, 7 web search engines (DuckDuckGo / Baidu / Custom AI / Tavily / Serper / Bocha / SearXNG), 12 built-in OpenAI-compatible providers + custom gateways + keyless local Ollama / LM Studio, primary/fast/vision routing, and 5 customizable prompts. |
-| **Notes & Bookshelf** | 8-color highlight/underline notes, hover editing, jump-back flashing, `.md` export with assets; hardcover bookshelf (custom covers, rename, filter/sort, recursive folder import), nested outline tree, AI reading guide, and monthly Reading Calendar. |
+| **Reading Engine** | Unified `.pdf` / `.md` / `.docx` / `.txt` / `.epub` library; built-in EPUB cover/image/TOC parser; 8-encoding auto-detection; KaTeX, Mermaid, Callouts, CJK bold fix, local image & `.md` link bundling; long-doc virtualization, scroll & horizontal page-turning across formats; <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd> find and anchored zoom; desktop **Sphinx DocSites** with URL import, atomic incremental resync, nested site tree, CJK-bigram FTS5 site-wide search, and lazy/full offline asset caching (extensible to other frameworks via plugins). |
+| **AI Assistant** | Selection popover, all-format region capture, multi-session Q&A, **cross-page DocSite Q&A** (continuous across page switches with clickable `[原文 N]` cross-page citations), 7 web search engines (DuckDuckGo / Baidu / Custom AI / Tavily / Serper / Bocha / SearXNG), 12 built-in OpenAI-compatible providers + custom gateways + keyless local Ollama / LM Studio, primary/fast/vision routing, **Prompt Cache** prefix-reuse optimization, and 5 customizable prompts. |
+| **Notes & Bookshelf** | 8-color highlight/underline notes, hover editing, jump-back flashing, `.md` export with assets; hardcover bookshelf (custom covers, rename, filter/sort, recursive folder import, **paste-link DocSite import** with progress/cancel/resync/offline image cache), nested outline tree, AI reading guide, and monthly Reading Calendar. |
 | **Appearance** | Synced Light/Dark themes, 5 paper tints, 7 accents + color picker, local font picker, independent UI scale, resizable drawers, floating right drawer, and unified custom dropdowns. |
-| **Plugins & Updates** | Community Marketplace (with jsDelivr/offline fallback), direct GitHub & local `.zip` install, 8 declared permissions, plugin settings dialogs ([Tutorial](./docs/plugins/TUTORIAL.md) · [SDK](./docs/plugins/SDK_REFERENCE.md)); silent startup GitHub Releases check and OS proxy support. |
+| **Plugins & Updates** | Community Marketplace (with jsDelivr/offline fallback), direct GitHub & local `.zip` install, Plugin SDK v2 (13 fine-grained permissions covering read-only library access, note writes, reader navigation & events, streaming/vision AI, CORS-free network proxy, and desktop `sites:profile` DocSite adapter extension), plugin settings dialogs ([Tutorial](./docs/plugins/TUTORIAL.md) · [SDK](./docs/plugins/SDK_REFERENCE.md)); silent startup update checks with in-app auto-download, SHA-256 verification, and one-click install on all five platforms, with OS proxy support for all remote requests. |
 
 ---
 
@@ -160,7 +160,7 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
    - **macOS (Apple / Intel)**: `MoonBeam-*-macos-arm64.dmg` / `x64.dmg` (or `.zip`)
    - **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)**: `sudo apt install ./MoonBeam-*-linux-amd64.deb`
    - **Android 8.0+**: `MoonBeam-*-android.apk` (sideload APK; supports importing documents via OS share sheet)
-2. **Import**: drag `.pdf` / `.md` / `.docx` / `.txt` / `.epub` files or folders into the window, or open the built-in sample (`阅读示例`).
+2. **Import**: drag `.pdf` / `.md` / `.docx` / `.txt` / `.epub` files or folders into the window, or open the built-in sample (`阅读示例`). Desktop users can also click `+` → **Paste Link…** (`粘贴链接…`) to import online Sphinx DocSites.
 3. **Connect AI (optional)**: open **Settings (`设置`) → Model API (`模型接口`)**, choose a provider (or `+ 新增服务商`), enter Base URL & Key *(loopback Ollama / LM Studio need no key)*, fetch models, test, and save. Offline reading, notes, find, and export require no AI setup.
 
 ---
@@ -188,7 +188,7 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 
 - All files, indexes, notes, chats, and reading logs stay local (on desktop, override via `MOONBEAM_DATA_DIR`; layout and per-doc encoding live in `localStorage`).
 - No accounts or telemetry; API keys stay local (encrypted via Electron `safeStorage` on desktop when available, or app-private storage on Android).
-- Desktop outbound requests honor OS proxy via Electron `net` (loopback bypasses proxy) and happen only for: AI calls/tests, optional Web Search (doc title + question), default startup GitHub update checks (toggleable) & About contributors fetch, and marketplace/plugin actions.
+- Desktop outbound requests honor OS proxy via Electron `net` (loopback bypasses proxy) and happen only for: AI calls/tests, optional Web Search (doc title + question), default startup GitHub update checks & in-app update downloads (toggleable) and About contributors fetch, importing/syncing online DocSites and their image caches (with same-origin and private-network SSRF guards), and marketplace/plugin actions.
 
 ---
 
@@ -197,7 +197,7 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 
 ## Development & Tech Stack
 
-Built with **Electron 35 + React 19 + TypeScript + Vite 6 + Node `node:sqlite`** (Desktop) and **Kotlin + Android WebView + Gradle** (Android), rendering with `pdfjs-dist`, `marked`, `katex`, `mermaid`, and `mammoth`. Recommended: **Node.js 22**.
+Built with **Electron 35 + React 19 + TypeScript + Vite 6 + Node `node:sqlite`** (Desktop) and **Kotlin + Android WebView + Gradle** (Android), rendering with `pdfjs-dist`, `marked`, `katex`, `mermaid`, `mammoth`, and `linkedom`. Recommended: **Node.js 22**.
 
 ```bash
 git clone https://github.com/yelle233/MoonBeam.git && cd MoonBeam
@@ -214,14 +214,14 @@ npm run build:win               # or build:mac:apple / build:mac:intel / build:l
 
 ```text
 MoonBeam/
-├── src/main/           # Desktop main process: SQLite/FTS5, EPUB parser, IPC, LLM gateway, search, updater, proxy, plugins
+├── src/main/           # Desktop main process: SQLite/FTS5, EPUB parser, IPC, LLM gateway, search, DocSite engine (sites/), updater & in-app install, proxy, plugins
 ├── src/preload/        # Context-isolated window.api bridge
 ├── src/shared/         # Shared desktop & mobile types, 12 providers, appearance tokens, 8 highlights, text encoding, plugin permissions
 ├── src/renderer/src/   # Desktop UI components + reader/virtualizer/zoom/find/plugin engines
 ├── src/mobile/         # Android mobile React UI and native bridge layer
 ├── android/            # Kotlin Android shell, SQLite storage, AI gateway, plugin manager & Gradle project
 ├── examples/           # Official example plugin (reading-companion-plugin)
-├── tests/smoke.mjs     # Automated smoke & regression tests
+├── tests/              # Automated smoke, regression & DocSite tests (smoke.mjs, docsite.test.mjs)
 └── .github/workflows/  # 5-platform builds (Win/macOS×2/Linux/Android), Ubuntu container checks, APK verification & tag release (7 installers + latest.json)
 ```
 
@@ -265,7 +265,9 @@ MoonBeam/
 
 ## Acknowledgements
 
-Built with [Electron](https://www.electronjs.org/), [electron-vite](https://electron-vite.org/), [React](https://react.dev/), [PDF.js](https://mozilla.github.io/pdf.js/), [marked](https://marked.js.org/), [KaTeX](https://katex.org/), [Mermaid](https://mermaid.js.org/), [mammoth.js](https://github.com/mwilliamson/mammoth.js), and [Lucide](https://lucide.dev/).
+Built with [Electron](https://www.electronjs.org/), [electron-vite](https://electron-vite.org/), [React](https://react.dev/), [PDF.js](https://mozilla.github.io/pdf.js/), [marked](https://marked.js.org/), [KaTeX](https://katex.org/), [Mermaid](https://mermaid.js.org/), [mammoth.js](https://github.com/mwilliamson/mammoth.js), [linkedom](https://github.com/WebReflection/linkedom), and [Lucide](https://lucide.dev/).
+
+Also thanks to the [LINUX DO](https://linux.do) community for discussions and feedback.
 
 ---
 
