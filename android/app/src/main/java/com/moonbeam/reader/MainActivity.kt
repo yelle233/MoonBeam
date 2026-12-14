@@ -1144,6 +1144,16 @@ class MainActivity : AppCompatActivity() {
                         }
                         "doc:update-outline" -> { db.updateOutline(args.getString(0), args.getString(1)); null }
                         "doc:delete" -> { db.deleteDocument(args.getString(0)); null }
+                        "shelf-group:list" -> db.listShelfGroups()
+                        "shelf-group:create" -> db.createShelfGroup(args.getString(0))
+                        "shelf-group:rename" -> db.renameShelfGroup(args.getString(0), args.getString(1))
+                        "shelf-group:delete" -> { db.deleteShelfGroup(args.getString(0)); null }
+                        "shelf-group:reorder" -> db.reorderShelfGroups(args.getJSONArray(0).let { ids -> (0 until ids.length()).map { ids.getString(it) } })
+                        "shelf-group:set-item-groups" -> db.setItemShelfGroups(
+                            args.getString(0),
+                            args.getJSONArray(1).let { ids -> (0 until ids.length()).map { ids.getString(it) } },
+                            args.optString(2, "document")
+                        )
                         "capture:save" -> {
                             val dataUrl = args.getString(0)
                             val b64 = dataUrl.substringAfter("base64,", "")

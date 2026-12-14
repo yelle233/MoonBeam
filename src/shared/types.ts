@@ -578,6 +578,56 @@ export interface ExportNotesResult {
   filePath?: string
 }
 
+export interface DataDirInfo {
+  currentDir: string
+  defaultDir: string
+  isCustom: boolean
+  isEnvOverride: boolean
+  envVarName?: string
+}
+
+export interface DataDirInspectResult {
+  ok: boolean
+  error?: string
+  targetDir?: string
+  isEmpty?: boolean
+  hasExistingLibrary?: boolean
+  estimatedBytes?: number
+  availableBytes?: number
+}
+
+export type DataDirChangeMode = 'migrate' | 'switch'
+
+export interface DataDirChangeOptions {
+  targetDir: string
+  mode: DataDirChangeMode
+  cleanupOldData?: boolean
+  backupExisting?: boolean
+}
+
+export interface DataDirChangeResult {
+  ok: boolean
+  restarted?: boolean
+  newDir?: string
+  error?: string
+  migratedFiles?: number
+  migratedBytes?: number
+}
+
+export interface ShelfGroupMember {
+  id: string
+  owner: ShelfOwner
+}
+
+export interface ShelfGroup {
+  id: string
+  name: string
+  sortOrder: number
+  createdAt: number
+  updatedAt: number
+  items: ShelfGroupMember[]
+}
+
 export interface BanduApi {
   // Documents
   onSiteProgress: (callback: (site: DocSite) => void) => () => void
@@ -647,6 +697,18 @@ export interface BanduApi {
   fetchLlmModels: (override?: AppSettingsUpdate) => Promise<FetchModelsResult>
   getDataDir: () => Promise<string>
   openDataDir: () => Promise<void>
+  getDataDirInfo: () => Promise<DataDirInfo>
+  chooseDataDir: () => Promise<string | null>
+  inspectDataDirTarget: (targetDir: string) => Promise<DataDirInspectResult>
+  changeDataDir: (options: DataDirChangeOptions) => Promise<DataDirChangeResult>
+  resetDataDir: (options?: { mode?: DataDirChangeMode; cleanupOldData?: boolean; backupExisting?: boolean }) => Promise<DataDirChangeResult>
+  // Shelf Groups
+  listShelfGroups: () => Promise<ShelfGroup[]>
+  createShelfGroup: (name: string) => Promise<ShelfGroup>
+  renameShelfGroup: (groupId: string, name: string) => Promise<ShelfGroup>
+  deleteShelfGroup: (groupId: string) => Promise<void>
+  reorderShelfGroups: (groupIds: string[]) => Promise<ShelfGroup[]>
+  setItemShelfGroups: (itemId: string, groupIds: string[], owner?: ShelfOwner) => Promise<ShelfGroup[]>
   getAppVersion: () => Promise<string>
   checkForUpdates: (force?: boolean) => Promise<UpdateCheckResult>
   getUpdateDownloadState: () => Promise<UpdateDownloadState>

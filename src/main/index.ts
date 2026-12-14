@@ -552,6 +552,11 @@ if (!gotLock) {
       onPrepareForUpdateQuit: () => {
         app.releaseSingleInstanceLock()
         quitApp()
+      },
+      onRelaunchApp: () => {
+        app.relaunch()
+        app.releaseSingleInstanceLock()
+        quitApp()
       }
     })
 

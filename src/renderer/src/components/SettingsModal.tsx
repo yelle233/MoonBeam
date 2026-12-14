@@ -39,6 +39,9 @@ import type {
   CloseBehavior,
   ContributorInfo,
   CustomPrompts,
+  DataDirChangeMode,
+  DataDirInfo,
+  DataDirInspectResult,
   DocumentRecord,
   InstalledPluginRecord,
   MarketplacePluginEntry,
@@ -92,6 +95,21 @@ interface ProviderDraft {
   builtin?: boolean
   apiKeyInput: string
   clearApiKey: boolean
+}
+
+interface DataDirPlan {
+  targetDir: string
+  inspect: DataDirInspectResult
+  isReset: boolean
+  mode: DataDirChangeMode
+  cleanupOldData: boolean
+}
+
+function formatDataDirBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
+  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
 }
 
 function toProviderDraft(p: ModelProviderProfile): ProviderDraft {
@@ -257,7 +275,82 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     settings.maxTokens ? String(settings.maxTokens) : ''
   )
   const [dataDir, setDataDir] = useState('')
+  const [dataDirInfo, setDataDirInfo] = useState<DataDirInfo | null>(null)
+  const [dataDirPlan, setDataDirPlan] = useState<DataDirPlan | null>(null)
+  const [dataDirError, setDataDirError] = useState<string | null>(null)
+  const [dataDirBusy, setDataDirBusy] = useState(false)
   const [appVersion, setAppVersion] = useState('')
+
+  const planDataDirTarget = async (targetDir: string, isReset = false) => {
+    setDataDirError(null)
+    setDataDirPlan(null)
+    const inspect = await window.api.inspectDataDirTarget(targetDir)
+    if (!inspect.ok) {
+      setDataDirError(inspect.error ?? '该目录不可用')
+      return
+    }
+    setDataDirPlan({
+      targetDir: inspect.targetDir ?? targetDir,
+      inspect,
+      isReset,
+      mode: inspect.hasExistingLibrary ? 'switch' : 'migrate',
+      cleanupOldData: false
+    })
+  }
+
+  useEffect(() => {
+    if (!dataDirBusy) return
+    const blockEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+    }
+    window.addEventListener('keydown', blockEscape, true)
+    return () => window.removeEventListener('keydown', blockEscape, true)
+  }, [dataDirBusy])
+
+  const guardedClose = () => {
+    if (!dataDirBusy) onClose()
+  }
+
+  const chooseDataDirTarget = async () => {
+    const picked = await window.api.chooseDataDir()
+    if (picked) await planDataDirTarget(picked)
+  }
+
+  const confirmDataDirPlan = async () => {
+    if (!dataDirPlan) return
+    const { targetDir, isReset, mode, cleanupOldData, inspect } = dataDirPlan
+    const options = {
+      targetDir,
+      mode,
+      cleanupOldData: mode === 'migrate' && cleanupOldData,
+      backupExisting: mode === 'migrate' && Boolean(inspect.hasExistingLibrary)
+    }
+    setDataDirBusy(true)
+    setDataDirError(null)
+    try {
+      const result = isReset
+        ? await window.api.resetDataDir({
+            mode: options.mode,
+            cleanupOldData: options.cleanupOldData,
+            backupExisting: options.backupExisting
+          })
+        : await window.api.changeDataDir(options)
+      if (!result.ok) {
+        setDataDirError(result.error ?? '数据目录切换失败')
+        setDataDirBusy(false)
+      } else if (!result.restarted) {
+        setDataDirBusy(false)
+        setDataDirPlan(null)
+        void window.api.getDataDir().then(setDataDir)
+        void window.api.getDataDirInfo().then(setDataDirInfo)
+      }
+    } catch (error) {
+      setDataDirError(error instanceof Error ? error.message : String(error))
+      setDataDirBusy(false)
+    }
+  }
 
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<TestConnectionResult | null>(null)
@@ -356,6 +449,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setMarketOpen(false)
     if (typeof window !== 'undefined' && window.api) {
       void window.api.getDataDir().then(setDataDir)
+      void window.api.getDataDirInfo().then(setDataDirInfo)
+      setDataDirPlan(null)
+      setDataDirError(null)
       void window.api.getAppVersion().then(setAppVersion)
       void window.api
         .listPlugins?.()
@@ -822,7 +918,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }}
       onClick={(e) => {
         if (mouseDownOnBackdropRef.current && e.target === e.currentTarget) {
-          onClose()
+          guardedClose()
         }
         mouseDownOnBackdropRef.current = false
       }}
@@ -837,7 +933,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       >
         <div className="modal-header">
           <strong className="settings-modal-title">设置</strong>
-          <button className="icon-btn" onClick={onClose}>
+          <button className="icon-btn" onClick={guardedClose} disabled={dataDirBusy}>
             <X size={16} />
           </button>
         </div>
@@ -1577,15 +1673,118 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     数据目录：{dataDir || '加载中…'}
                   </span>
-                  <button
-                    className="btn-secondary btn-sm"
-                    style={{ flexShrink: 0 }}
-                    onClick={() => void window.api.openDataDir()}
-                  >
-                    <FolderOpen size={13} />
-                    <span>打开目录</span>
-                  </button>
+                  <span className="settings-data-dir-actions">
+                    {dataDirInfo && (
+                      <span className="settings-data-dir-tag">
+                        {dataDirInfo.isEnvOverride
+                          ? `环境变量 ${dataDirInfo.envVarName ?? ''}`.trim()
+                          : dataDirInfo.isCustom
+                            ? '自定义位置'
+                            : '默认位置'}
+                      </span>
+                    )}
+                    <button
+                      className="btn-secondary btn-sm"
+                      style={{ flexShrink: 0 }}
+                      onClick={() => void window.api.openDataDir()}
+                    >
+                      <FolderOpen size={13} />
+                      <span>打开目录</span>
+                    </button>
+                    <button
+                      className="btn-secondary btn-sm"
+                      disabled={!dataDirInfo || dataDirInfo.isEnvOverride || dataDirBusy}
+                      onClick={() => void chooseDataDirTarget()}
+                    >
+                      <span>更改位置</span>
+                    </button>
+                    {dataDirInfo?.isCustom && !dataDirInfo.isEnvOverride && (
+                      <button
+                        className="btn-secondary btn-sm"
+                        disabled={dataDirBusy}
+                        onClick={() => void planDataDirTarget(dataDirInfo.defaultDir, true)}
+                      >
+                        <RotateCcw size={13} />
+                        <span>恢复默认位置</span>
+                      </button>
+                    )}
+                  </span>
                 </div>
+
+                {dataDirError && (
+                  <div className="settings-data-dir-error" role="alert">
+                    {dataDirError}
+                  </div>
+                )}
+
+                {dataDirPlan && (
+                  <div className="settings-data-dir-plan">
+                    <div className="settings-data-dir-plan-row">
+                      <strong>目标目录</strong>
+                      <span title={dataDirPlan.targetDir}>{dataDirPlan.targetDir}</span>
+                    </div>
+                    <div className="settings-data-dir-plan-row">
+                      <strong>预计迁移体积</strong>
+                      <span>{formatDataDirBytes(dataDirPlan.inspect.estimatedBytes ?? 0)}</span>
+                    </div>
+                    {dataDirPlan.inspect.hasExistingLibrary && (
+                      <div className="settings-data-dir-plan-options" role="radiogroup">
+                        <label>
+                          <input
+                            type="radio"
+                            name="data-dir-mode"
+                            checked={dataDirPlan.mode === 'switch'}
+                            disabled={dataDirBusy}
+                            onChange={() => setDataDirPlan((prev) => prev && { ...prev, mode: 'switch' })}
+                          />
+                          <span>直接切换到该已有数据目录（保留目标目录内容）</span>
+                        </label>
+                        <label>
+                          <input
+                            type="radio"
+                            name="data-dir-mode"
+                            checked={dataDirPlan.mode === 'migrate'}
+                            disabled={dataDirBusy}
+                            onChange={() => setDataDirPlan((prev) => prev && { ...prev, mode: 'migrate' })}
+                          />
+                          <span>备份目标目录旧数据后，迁移当前数据过去</span>
+                        </label>
+                      </div>
+                    )}
+                    {dataDirPlan.mode === 'migrate' && (
+                      <label className="settings-data-dir-plan-check">
+                        <input
+                          type="checkbox"
+                          checked={dataDirPlan.cleanupOldData}
+                          disabled={dataDirBusy}
+                          onChange={(e) => setDataDirPlan((prev) => prev && { ...prev, cleanupOldData: e.target.checked })}
+                        />
+                        <span>迁移校验通过后清理原目录旧数据（不勾选则保留原目录备份）</span>
+                      </label>
+                    )}
+                    <p className="settings-data-dir-plan-note">完成后应用将自动重启以加载新目录。</p>
+                    <div className="settings-data-dir-plan-actions">
+                      <button
+                        className="btn-secondary btn-sm"
+                        disabled={dataDirBusy}
+                        onClick={() => setDataDirPlan(null)}
+                      >
+                        取消
+                      </button>
+                      <button
+                        className="btn-primary btn-sm"
+                        disabled={dataDirBusy}
+                        onClick={() => void confirmDataDirPlan()}
+                      >
+                        {dataDirBusy
+                          ? '正在迁移数据并校验完整性…'
+                          : dataDirPlan.mode === 'switch'
+                            ? '确认切换并重启'
+                            : '确认迁移并重启'}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <label
                   style={{
@@ -2185,7 +2384,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             MoonBeam {appVersion ? `v${appVersion}` : ''}
           </span>
           <div className="modal-footer-actions">
-            <button className="btn-secondary" onClick={onClose}>
+            <button className="btn-secondary" onClick={guardedClose} disabled={dataDirBusy}>
               取消
             </button>
             <button className="btn-primary" onClick={() => void handleSave()} disabled={saving}>

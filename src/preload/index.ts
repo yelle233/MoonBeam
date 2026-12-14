@@ -18,7 +18,9 @@ import type {
   ShelfOwner,
   TutorRequest,
   UpdateDownloadState,
-  UpdateNoteInput
+  UpdateNoteInput,
+  DataDirChangeMode,
+  DataDirChangeOptions
 } from '../shared/types'
 
 const api: BanduApi = {
@@ -52,6 +54,13 @@ const api: BanduApi = {
   getDocument: (id) => ipcRenderer.invoke('doc:get', id),
   // Documents
   listDocuments: () => ipcRenderer.invoke('doc:list'),
+  listShelfGroups: () => ipcRenderer.invoke('shelf-group:list'),
+  createShelfGroup: (name: string) => ipcRenderer.invoke('shelf-group:create', name),
+  renameShelfGroup: (groupId: string, name: string) => ipcRenderer.invoke('shelf-group:rename', groupId, name),
+  deleteShelfGroup: (groupId: string) => ipcRenderer.invoke('shelf-group:delete', groupId),
+  reorderShelfGroups: (groupIds: string[]) => ipcRenderer.invoke('shelf-group:reorder', groupIds),
+  setItemShelfGroups: (itemId: string, groupIds: string[], owner?: ShelfOwner) =>
+    ipcRenderer.invoke('shelf-group:set-item-groups', itemId, groupIds, owner),
   openFileDialog: () => ipcRenderer.invoke('doc:open-dialog'),
   importPaths: (paths: string[]) => ipcRenderer.invoke('doc:import-paths', paths),
   importSampleDocument: () => ipcRenderer.invoke('doc:import-sample'),
@@ -109,6 +118,12 @@ const api: BanduApi = {
     ipcRenderer.invoke('settings:fetch-llm-models', override),
   getDataDir: () => ipcRenderer.invoke('settings:get-data-dir'),
   openDataDir: () => ipcRenderer.invoke('settings:open-data-dir'),
+  getDataDirInfo: () => ipcRenderer.invoke('settings:get-data-dir-info'),
+  chooseDataDir: () => ipcRenderer.invoke('settings:choose-data-dir'),
+  inspectDataDirTarget: (targetDir: string) => ipcRenderer.invoke('settings:inspect-data-dir', targetDir),
+  changeDataDir: (options: DataDirChangeOptions) => ipcRenderer.invoke('settings:change-data-dir', options),
+  resetDataDir: (options?: { mode?: DataDirChangeMode; cleanupOldData?: boolean; backupExisting?: boolean }) =>
+    ipcRenderer.invoke('settings:reset-data-dir', options),
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
   checkForUpdates: (force?: boolean) => ipcRenderer.invoke('app:check-updates', force),
   getUpdateDownloadState: () => ipcRenderer.invoke('app:get-update-state'),

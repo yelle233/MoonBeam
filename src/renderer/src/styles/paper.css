@@ -329,6 +329,37 @@
   padding: 6px 8px;
 }
 
+.prose-paper .katex,
+.prose-compact .katex {
+  line-height: 1.2;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+.prose-paper .katex svg,
+.prose-compact .katex svg {
+  max-width: none;
+  width: 100%;
+  height: inherit;
+  margin: 0;
+  position: absolute;
+  display: block;
+}
+
+.prose-paper .katex *,
+.prose-compact .katex * {
+  box-sizing: content-box;
+}
+
+.prose-paper .katex .fbox,
+.prose-paper .katex .fcolorbox,
+.prose-paper .katex .angl,
+.prose-compact .katex .fbox,
+.prose-compact .katex .fcolorbox,
+.prose-compact .katex .angl {
+  box-sizing: border-box;
+}
+
 /* Persistent Note Highlights */
 mark.bandu-highlight {
   color: inherit;

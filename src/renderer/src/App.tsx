@@ -23,6 +23,7 @@ import type {
   TocItem,
   UpdateCheckResult
 } from '../../shared/types'
+import type { ShelfGroup, ShelfOwner } from '../../shared/types'
 import type { AppearanceSettings } from './components/AppearanceControls'
 import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
@@ -138,6 +139,7 @@ const EMPTY_PLUGIN_SNAPSHOT: LoadedPluginSnapshot = {
 export const App: React.FC = () => {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [docs, setDocs] = useState<DocumentRecord[]>([])
+  const [shelfGroups, setShelfGroups] = useState<ShelfGroup[]>([])
   const [libraryLoading, setLibraryLoading] = useState(true)
   const [shelfView, setShelfView] = useState<BookshelfView>('all')
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
@@ -567,10 +569,39 @@ export const App: React.FC = () => {
   }, [getDocumentById, openDoc, showToast])
 
   const refreshLibrary = useCallback(async (): Promise<DocumentRecord[]> => {
-    const [list, sites] = await Promise.all([window.api.listDocuments(), window.api.listDocSites()])
+    const [list, sites, groups] = await Promise.all([
+      window.api.listDocuments(),
+      window.api.listDocSites(),
+      window.api.listShelfGroups()
+    ])
     setDocs(list)
     setSites(sites)
+    setShelfGroups(groups)
     return list
+  }, [])
+
+  const createShelfGroup = useCallback(async (name: string): Promise<ShelfGroup> => {
+    const group = await window.api.createShelfGroup(name)
+    setShelfGroups(await window.api.listShelfGroups())
+    return group
+  }, [])
+
+  const renameShelfGroup = useCallback(async (groupId: string, name: string): Promise<void> => {
+    await window.api.renameShelfGroup(groupId, name)
+    setShelfGroups(await window.api.listShelfGroups())
+  }, [])
+
+  const deleteShelfGroup = useCallback(async (groupId: string): Promise<void> => {
+    await window.api.deleteShelfGroup(groupId)
+    setShelfGroups(await window.api.listShelfGroups())
+  }, [])
+
+  const reorderShelfGroups = useCallback(async (groupIds: string[]): Promise<void> => {
+    setShelfGroups(await window.api.reorderShelfGroups(groupIds))
+  }, [])
+
+  const setItemShelfGroups = useCallback(async (itemId: string, groupIds: string[], owner: ShelfOwner): Promise<void> => {
+    setShelfGroups(await window.api.setItemShelfGroups(itemId, groupIds, owner))
   }, [])
 
   const activeDocRef = useRef<DocumentRecord | null>(null)
@@ -730,16 +761,18 @@ export const App: React.FC = () => {
     let cancelled = false
     void (async () => {
       try {
-        const [loadedSettings, list, maximized, sites] = await Promise.all([
+        const [loadedSettings, list, maximized, sites, groups] = await Promise.all([
           window.api.getSettings(),
           window.api.listDocuments(),
           window.api.isWindowMaximized(),
-          window.api.listDocSites()
+          window.api.listDocSites(),
+          window.api.listShelfGroups()
         ])
         if (cancelled) return
         setSites(sites)
         setSettings(loadedSettings)
         setDocs(list)
+        setShelfGroups(groups)
         setIsMaximized(maximized)
       } catch {
         if (!cancelled) showToast('无法加载书架')
@@ -1380,6 +1413,12 @@ export const App: React.FC = () => {
           appearanceSettings={effectiveSettings}
           readingRevision={readingRevision}
           onOpenReadingHistoryDocument={openReadingHistoryDocument}
+          groups={shelfGroups}
+          onCreateGroup={createShelfGroup}
+          onRenameGroup={renameShelfGroup}
+          onDeleteGroup={deleteShelfGroup}
+          onReorderGroups={reorderShelfGroups}
+          onSetItemGroups={setItemShelfGroups}
           onViewChange={setShelfView}
           onFiltersChange={setShelfFilters}
           onAppearanceChange={saveQuickAppearance}
@@ -1406,7 +1445,14 @@ export const App: React.FC = () => {
             setDocs((previous) => previous.map((doc) => doc.id === docId ? { ...doc, title: savedTitle } : doc))
             setActiveDoc((current) => current?.id === docId ? { ...current, title: savedTitle } : current)
           }}
-          onDelete={(id, owner) => owner === 'site' ? deleteSite(id) : handleDeleteDoc(id)}
+          onDelete={async (id, owner) => {
+            if (owner === 'site') {
+              await deleteSite(id)
+              setShelfGroups(await window.api.listShelfGroups())
+            } else {
+              await handleDeleteDoc(id)
+            }
+          }}
         />
       ) : (
         <div

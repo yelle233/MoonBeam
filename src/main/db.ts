@@ -5,6 +5,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import type { ShelfGroup, ShelfGroupMember } from '../shared/types'
 import type {
   AddChatMessageInput,
   ChatCheckpoint,
@@ -217,13 +218,23 @@ function mapChat(row: RawChatRow): ChatMessage {
 /**
  * Local SQLite + FTS5 persistence repository matching DESIGN.md §6.2.
  */
+export function normalizeShelfGroupName(raw: string): string {
+  const name = String(raw ?? '').trim()
+  if (!name) throw new Error('分组名称不能为空')
+  if ([...name].length > 40) throw new Error('分组名称不能超过 40 个字符')
+  return name
+}
+
 export class LibraryDatabase {
   private db: DatabaseSync
   private rootDir: string
-  private readonly sites: SiteDatabase
+  private readonly dbPath: string
+  private closed = false
+  private sites: SiteDatabase
 
   constructor(dbPath: string, rootDir: string) {
     this.rootDir = rootDir
+    this.dbPath = dbPath
     const hadExistingDb = dbPath !== ':memory:' && fs.existsSync(dbPath) && fs.statSync(dbPath).size > 0
     this.db = new DatabaseSync(dbPath)
     this.sites = new SiteDatabase(this.db, this.rootDir, (docId, chunks) => this.writeChunks(docId, chunks))
@@ -376,6 +387,23 @@ export class LibraryDatabase {
         usage_json TEXT,
         created_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS shelf_groups (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS shelf_group_items (
+        group_id TEXT NOT NULL REFERENCES shelf_groups(id) ON DELETE CASCADE,
+        item_id TEXT NOT NULL,
+        item_owner TEXT NOT NULL DEFAULT 'document' CHECK (item_owner IN ('document', 'site')),
+        added_at INTEGER NOT NULL,
+        PRIMARY KEY (group_id, item_id, item_owner)
+      );
+      CREATE INDEX IF NOT EXISTS idx_shelf_groups_order ON shelf_groups(sort_order, created_at);
+      CREATE INDEX IF NOT EXISTS idx_shelf_group_items_item ON shelf_group_items(item_owner, item_id);
     `)
 
     const createFtsAndIndexes = () => {
@@ -408,16 +436,18 @@ export class LibraryDatabase {
 
     if (!hadExistingDb) {
       createFtsAndIndexes()
-      this.db.exec('PRAGMA user_version = 1')
+      this.db.exec('PRAGMA user_version = 2')
       return
     }
 
-    if (Number(this.db.prepare('PRAGMA user_version').get()?.user_version ?? 0) >= 1) {
+    const schemaVersion = Number(this.db.prepare('PRAGMA user_version').get()?.user_version ?? 0)
+    if (schemaVersion >= 1) {
       createFtsAndIndexes()
+      if (schemaVersion < 2) this.db.exec('PRAGMA user_version = 2')
       return
     }
 
-    // One-step migration from legacy origin/dev databases (user_version = 0) to v1.
+    // One-step migration from legacy origin/dev databases (user_version = 0) to v2.
     const addCol = (table: string, name: string, def: string) => {
       const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
       if (!cols.some((c) => c.name === name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`)
@@ -516,7 +546,7 @@ export class LibraryDatabase {
         if (fkErrors.length > 0) {
           throw new Error(`Database foreign key check failed after v1 migration: ${JSON.stringify(fkErrors)}`)
         }
-        this.db.exec('PRAGMA user_version = 1')
+        this.db.exec('PRAGMA user_version = 2')
         this.db.exec('COMMIT')
       } catch (error) {
         this.db.exec('ROLLBACK')
@@ -528,7 +558,28 @@ export class LibraryDatabase {
   }
 
   close(): void {
+    if (this.closed) return
+    this.closed = true
     this.db.close()
+  }
+
+  checkpointAndClose(): void {
+    if (this.closed) return
+    this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    this.close()
+  }
+
+  reopen(): void {
+    if (!this.closed) return
+    this.db = new DatabaseSync(this.dbPath)
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+    this.sites = new SiteDatabase(this.db, this.rootDir, (docId, chunks) => this.writeChunks(docId, chunks))
+    this.closed = false
+  }
+
+  getDocumentCount(): number {
+    const row = this.db.prepare('SELECT COUNT(*) AS c FROM documents').get() as { c: number }
+    return Number(row.c)
   }
 
   listDocuments(): DocumentRecord[] {
@@ -705,6 +756,107 @@ export class LibraryDatabase {
   deleteSiteRecords(id: string) { return this.sites.deleteSiteRecords(id) }
   deleteSite(id: string): void { return this.sites.deleteSite(id) }
 
+  listShelfGroups(): ShelfGroup[] {
+    const groups = this.db
+      .prepare('SELECT id, name, sort_order, created_at, updated_at FROM shelf_groups ORDER BY sort_order ASC, created_at ASC')
+      .all() as Array<{ id: string; name: string; sort_order: number; created_at: number; updated_at: number }>
+    const members = this.db
+      .prepare(`SELECT group_id, item_id, item_owner FROM shelf_group_items
+        WHERE (item_owner = 'document' AND EXISTS (SELECT 1 FROM documents d WHERE d.id = shelf_group_items.item_id AND d.site_id IS NULL))
+           OR (item_owner = 'site' AND EXISTS (SELECT 1 FROM doc_sites s WHERE s.id = shelf_group_items.item_id))
+        ORDER BY added_at ASC`)
+      .all() as Array<{ group_id: string; item_id: string; item_owner: ShelfOwner }>
+    const itemsByGroup = new Map<string, ShelfGroupMember[]>()
+    for (const member of members) {
+      const list = itemsByGroup.get(member.group_id) ?? []
+      list.push({ id: member.item_id, owner: member.item_owner })
+      itemsByGroup.set(member.group_id, list)
+    }
+    return groups.map((group) => ({
+      id: group.id,
+      name: group.name,
+      sortOrder: Number(group.sort_order),
+      createdAt: Number(group.created_at),
+      updatedAt: Number(group.updated_at),
+      items: itemsByGroup.get(group.id) ?? []
+    }))
+  }
+
+  private requireShelfGroup(groupId: string): ShelfGroup {
+    const group = this.listShelfGroups().find((candidate) => candidate.id === groupId)
+    if (!group) throw new Error('分组不存在')
+    return group
+  }
+
+  private assertUniqueShelfGroupName(name: string, excludeId?: string): void {
+    const key = name.toLowerCase()
+    const rows = this.db.prepare('SELECT id, name FROM shelf_groups').all() as Array<{ id: string; name: string }>
+    if (rows.some((row) => row.id !== excludeId && row.name.toLowerCase() === key)) {
+      throw new Error('已存在同名分组')
+    }
+  }
+
+  createShelfGroup(rawName: string): ShelfGroup {
+    const name = normalizeShelfGroupName(rawName)
+    this.assertUniqueShelfGroupName(name)
+    const id = crypto.randomUUID()
+    const now = Date.now()
+    this.db
+      .prepare(`INSERT INTO shelf_groups (id, name, sort_order, created_at, updated_at)
+        VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM shelf_groups), ?, ?)`)
+      .run(id, name, now, now)
+    return this.requireShelfGroup(id)
+  }
+
+  renameShelfGroup(groupId: string, rawName: string): ShelfGroup {
+    this.requireShelfGroup(groupId)
+    const name = normalizeShelfGroupName(rawName)
+    this.assertUniqueShelfGroupName(name, groupId)
+    this.db.prepare('UPDATE shelf_groups SET name = ?, updated_at = ? WHERE id = ?').run(name, Date.now(), groupId)
+    return this.requireShelfGroup(groupId)
+  }
+
+  deleteShelfGroup(groupId: string): void {
+    this.db.prepare('DELETE FROM shelf_groups WHERE id = ?').run(groupId)
+  }
+
+  reorderShelfGroups(groupIds: string[]): ShelfGroup[] {
+    const existing = this.listShelfGroups().map((group) => group.id)
+    const ordered = [...new Set(groupIds)].filter((id) => existing.includes(id))
+    const finalOrder = [...ordered, ...existing.filter((id) => !ordered.includes(id))]
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const update = this.db.prepare('UPDATE shelf_groups SET sort_order = ? WHERE id = ?')
+      finalOrder.forEach((id, index) => update.run(index, id))
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return this.listShelfGroups()
+  }
+
+  setItemShelfGroups(itemId: string, groupIds: string[], owner: ShelfOwner = 'document'): ShelfGroup[] {
+    const itemExists = owner === 'site'
+      ? this.db.prepare('SELECT 1 FROM doc_sites WHERE id = ?').get(itemId)
+      : this.db.prepare('SELECT 1 FROM documents WHERE id = ? AND site_id IS NULL').get(itemId)
+    if (!itemExists) throw new Error('目标项目不存在')
+    const validGroupIds = new Set(this.listShelfGroups().map((group) => group.id))
+    const targetIds = [...new Set(groupIds)].filter((id) => validGroupIds.has(id))
+    const now = Date.now()
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.prepare('DELETE FROM shelf_group_items WHERE item_owner = ? AND item_id = ?').run(owner, itemId)
+      const insert = this.db.prepare('INSERT INTO shelf_group_items (group_id, item_id, item_owner, added_at) VALUES (?, ?, ?, ?)')
+      for (const groupId of targetIds) insert.run(groupId, itemId, owner, now)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+    return this.listShelfGroups()
+  }
+
   deleteDocument(docId: string): void {
     const doc = this.getDocument(docId)
     if (!doc) return
@@ -716,6 +868,7 @@ export class LibraryDatabase {
       .prepare('SELECT image_path FROM chat_messages WHERE doc_id = ? AND image_path IS NOT NULL')
       .all(docId) as Array<{ image_path: string }>
 
+    this.db.prepare('DELETE FROM shelf_group_items WHERE item_owner = ? AND item_id = ?').run('document', docId)
     this.db.prepare('DELETE FROM documents WHERE id = ?').run(docId)
 
     // Clean up archived copy & bundled Markdown assets inside MoonBeam/files/

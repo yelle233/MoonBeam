@@ -29,8 +29,10 @@ import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
 import { extractAndArchiveEpub, isEpubArchiveCurrent } from './epubArchive'
 import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markdownAssets'
-import type { AppPaths } from './paths'
+import { getDataDirInfo, getDefaultDataDir, type AppPaths } from './paths'
+import { inspectDataDirTarget, migrateOrSwitchDataDir } from './dataDirMigration'
 import { PluginManager } from './pluginManager'
+import type { DataDirChangeMode, DataDirChangeOptions, DataDirChangeResult } from '../shared/types'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
 import type { SiteAssetCacheManager } from './sites/siteAssetCache'
@@ -323,6 +325,7 @@ export interface RegisterIpcDeps {
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
   onCloseBehaviorChanged?: (closeBehavior: CloseBehavior) => void
   onPrepareForUpdateQuit?: () => void
+  onRelaunchApp?: () => void
 }
 
 export function registerIpcHandlers(deps: RegisterIpcDeps): void {
@@ -336,8 +339,10 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     onRendererReady,
     onThemeChanged,
     onCloseBehaviorChanged,
-    onPrepareForUpdateQuit
+    onPrepareForUpdateQuit,
+    onRelaunchApp
   } = deps
+  let dataDirMigrating = false
 
   const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
   registerSiteIpc({ db, paths, assetCache, pluginManager, getMainWindow })
@@ -358,6 +363,14 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   ipcMain.handle('doc:list', () => db.listDocuments())
+  ipcMain.handle('shelf-group:list', () => db.listShelfGroups())
+  ipcMain.handle('shelf-group:create', (_e, name: string) => db.createShelfGroup(name))
+  ipcMain.handle('shelf-group:rename', (_e, groupId: string, name: string) => db.renameShelfGroup(groupId, name))
+  ipcMain.handle('shelf-group:delete', (_e, groupId: string) => db.deleteShelfGroup(groupId))
+  ipcMain.handle('shelf-group:reorder', (_e, groupIds: string[]) => db.reorderShelfGroups(groupIds))
+  ipcMain.handle('shelf-group:set-item-groups', (_e, itemId: string, groupIds: string[], owner: ShelfOwner = 'document') =>
+    db.setItemShelfGroups(itemId, groupIds, owner)
+  )
 
   ipcMain.handle('doc:open-dialog', async () => {
     const win = getMainWindow()
@@ -616,6 +629,72 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     await shell.openPath(paths.rootDir)
   })
   ipcMain.handle('settings:get-data-dir', () => paths.rootDir)
+
+  const runDataDirChange = async (options: DataDirChangeOptions): Promise<DataDirChangeResult> => {
+    if (dataDirMigrating) return { ok: false, error: '数据目录正在迁移，请稍候。' }
+    dataDirMigrating = true
+    let relaunching = false
+    try {
+      const info = getDataDirInfo()
+      const result = await migrateOrSwitchDataDir({
+        currentDir: paths.rootDir,
+        defaultDir: info.defaultDir,
+        targetDir: options.targetDir,
+        mode: options.mode,
+        cleanupOldData: options.cleanupOldData,
+        backupExisting: options.backupExisting,
+        isEnvOverride: info.isEnvOverride,
+        envVarName: info.envVarName,
+        sourceDocCount: db.getDocumentCount(),
+        beforeCloseDb: async () => {
+          assetCache.cancelAll()
+          const { waitForSiteWriters } = await import('./sites/siteTasks')
+          await waitForSiteWriters()
+        },
+        closeDb: () => db.checkpointAndClose(),
+        reopenDb: () => db.reopen()
+      })
+      if (result.ok && onRelaunchApp) {
+        relaunching = true
+        setTimeout(() => onRelaunchApp(), 250)
+      }
+      return { ...result, restarted: result.ok && Boolean(onRelaunchApp) }
+    } finally {
+      if (!relaunching) dataDirMigrating = false
+    }
+  }
+
+  ipcMain.handle('settings:get-data-dir-info', () => getDataDirInfo())
+  ipcMain.handle('settings:choose-data-dir', async () => {
+    const win = getMainWindow()
+    const options: OpenDialogOptions = {
+      title: '选择数据存放目录',
+      properties: ['openDirectory', 'createDirectory']
+    }
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+  ipcMain.handle('settings:inspect-data-dir', (_e, targetDir: string) => {
+    const info = getDataDirInfo()
+    return inspectDataDirTarget({
+      currentDir: paths.rootDir,
+      defaultDir: info.defaultDir,
+      targetDir,
+      isEnvOverride: info.isEnvOverride,
+      envVarName: info.envVarName
+    })
+  })
+  ipcMain.handle('settings:change-data-dir', (_e, options: DataDirChangeOptions) => runDataDirChange(options))
+  ipcMain.handle(
+    'settings:reset-data-dir',
+    (_e, options?: { mode?: DataDirChangeMode; cleanupOldData?: boolean; backupExisting?: boolean }) =>
+      runDataDirChange({
+        targetDir: getDefaultDataDir(),
+        mode: options?.mode ?? 'migrate',
+        cleanupOldData: options?.cleanupOldData,
+        backupExisting: options?.backupExisting
+      })
+  )
   ipcMain.handle('app:get-version', () => app.getVersion())
 
   ipcMain.handle('app:check-updates', async (_e, force = false) => {

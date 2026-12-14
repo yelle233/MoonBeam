@@ -3,6 +3,8 @@ import {
   ArrowRight,
   BookOpen,
   Check,
+  Folder,
+  FolderPlus,
   FilePlus,
   FileText,
   Heart,
@@ -10,6 +12,7 @@ import {
   Moon,
   MoreVertical,
   Pencil,
+  Plus,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -18,9 +21,12 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type { DocFormat, DocumentRecord } from '../../shared/types'
+import type { DocFormat, DocumentRecord, ShelfGroup } from '../../shared/types'
 import { getPdfCover } from '../../renderer/src/engine/bookCover'
+import { shelfErrorMessage } from '../../renderer/src/components/ShelfGroupDialogs'
 import { MobileBottomSheet } from './MobileBottomSheet'
+
+const NO_GROUP_NAMES: string[] = []
 
 type ShelfScope = 'all' | 'recent' | 'favorites'
 type FormatFilter = DocFormat | 'all'
@@ -75,6 +81,12 @@ interface MobileBookshelfProps {
   onDeleteDoc: (docId: string) => void
   availableUpdateVersion?: string | null
   onOpenUpdateNotice?: () => void
+  groups: ShelfGroup[]
+  onCreateGroup: (name: string) => Promise<ShelfGroup>
+  onRenameGroup: (groupId: string, name: string) => Promise<void>
+  onDeleteGroup: (groupId: string) => Promise<void>
+  onReorderGroups: (groupIds: string[]) => Promise<void>
+  onSetItemGroups: (itemId: string, groupIds: string[], owner: 'document') => Promise<void>
 }
 
 const COVER_TINTS: Record<string, string> = {
@@ -89,7 +101,8 @@ const MobileBookCard: React.FC<{
   doc: DocumentRecord
   onOpen: () => void
   onOpenActions: () => void
-}> = React.memo(({ doc, onOpen, onOpenActions }) => {
+  groupNames: string[]
+}> = React.memo(({ doc, onOpen, onOpenActions, groupNames }) => {
   const [coverUrl, setCoverUrl] = useState<string | null>(null)
 
   useEffect(() => {
@@ -159,6 +172,13 @@ const MobileBookCard: React.FC<{
             <MoreVertical size={17} />
           </button>
         </div>
+
+        {groupNames.length > 0 && (
+          <div className="m-book-group-row">
+            <span className="m-book-group-pill">{groupNames[0]}</span>
+            {groupNames.length > 1 && <span className="m-book-group-pill is-more">+{groupNames.length - 1}</span>}
+          </div>
+        )}
 
         <div className="m-book-progress-track">
           <div
@@ -235,9 +255,121 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onResetCover,
   onDeleteDoc,
   availableUpdateVersion,
-  onOpenUpdateNotice
+  onOpenUpdateNotice,
+  groups,
+  onCreateGroup,
+  onRenameGroup,
+  onDeleteGroup,
+  onReorderGroups,
+  onSetItemGroups
 }) => {
   const [scope, setScope] = useState<ShelfScope>('all')
+  const [selectedGroup, setSelectedGroup] = useState<string | 'ungrouped' | null>(null)
+  const [assignDoc, setAssignDoc] = useState<DocumentRecord | null>(null)
+  const [assignSelection, setAssignSelection] = useState<string[]>([])
+  const [assignDraft, setAssignDraft] = useState('')
+  const [assignError, setAssignError] = useState<string | null>(null)
+  const [groupManagerOpen, setGroupManagerOpen] = useState(false)
+  const [groupDraft, setGroupDraft] = useState('')
+  const [groupError, setGroupError] = useState<string | null>(null)
+  const [groupBusy, setGroupBusy] = useState(false)
+  const [editingGroupId, setEditingGroupId] = useState<string | null>(null)
+  const [editingGroupName, setEditingGroupName] = useState('')
+  const [confirmingGroupId, setConfirmingGroupId] = useState<string | null>(null)
+  const activeGroup = selectedGroup !== null && selectedGroup !== 'ungrouped' && !groups.some((group) => group.id === selectedGroup)
+    ? null
+    : selectedGroup
+  const groupsForDoc = useMemo(() => {
+    const map = new Map<string, ShelfGroup[]>()
+    for (const group of groups) {
+      for (const member of group.items) {
+        if (member.owner !== 'document') continue
+        map.set(member.id, [...(map.get(member.id) ?? []), group])
+      }
+    }
+    return map
+  }, [groups])
+  const groupNamesByDoc = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const [docId, list] of groupsForDoc) map.set(docId, list.map((group) => group.name))
+    return map
+  }, [groupsForDoc])
+  const ungroupedCount = docs.filter((doc) => !groupsForDoc.has(doc.id)).length
+
+  const openAssign = (doc: DocumentRecord) => {
+    setAssignDoc(doc)
+    setAssignSelection((groupsForDoc.get(doc.id) ?? []).map((group) => group.id))
+    setAssignDraft('')
+    setAssignError(null)
+  }
+
+  const runGroupAction = async (
+    action: () => Promise<unknown>,
+    onDone?: () => void,
+    report: (message: string | null) => void = setGroupError
+  ): Promise<void> => {
+    if (groupBusy) return
+    setGroupBusy(true)
+    report(null)
+    try {
+      await action()
+      onDone?.()
+    } catch (error) {
+      report(shelfErrorMessage(error))
+    } finally {
+      setGroupBusy(false)
+    }
+  }
+
+  const createGroupFromAssign = (): Promise<void> => {
+    const name = assignDraft.trim()
+    if (!name) return Promise.resolve()
+    return runGroupAction(async () => {
+      const group = await onCreateGroup(name)
+      setAssignSelection((prev) => [...new Set([...prev, group.id])])
+    }, () => setAssignDraft(''), setAssignError)
+  }
+
+  const saveAssign = (): Promise<void> => {
+    if (!assignDoc) return Promise.resolve()
+    const docId = assignDoc.id
+    return runGroupAction(
+      () => onSetItemGroups(docId, assignSelection, 'document'),
+      () => setAssignDoc(null),
+      setAssignError
+    )
+  }
+
+  const createGroupFromManager = (): Promise<void> => {
+    const name = groupDraft.trim()
+    if (!name) return Promise.resolve()
+    return runGroupAction(() => onCreateGroup(name), () => setGroupDraft(''))
+  }
+
+  const saveGroupRename = (groupId: string): Promise<void> => {
+    const name = editingGroupName.trim()
+    if (!name) {
+      setGroupError('分组名称不能为空')
+      return Promise.resolve()
+    }
+    return runGroupAction(() => onRenameGroup(groupId, name), () => setEditingGroupId(null))
+  }
+
+  const moveGroup = (index: number, direction: -1 | 1): Promise<void> => {
+    const next = groups.map((group) => group.id)
+    const target = index + direction
+    if (target < 0 || target >= next.length) return Promise.resolve()
+    ;[next[index], next[target]] = [next[target], next[index]]
+    return runGroupAction(() => onReorderGroups(next))
+  }
+
+  const deleteGroup = (groupId: string): Promise<void> => {
+    if (confirmingGroupId !== groupId) {
+      setConfirmingGroupId(groupId)
+      return Promise.resolve()
+    }
+    return runGroupAction(() => onDeleteGroup(groupId), () => setConfirmingGroupId(null))
+  }
   const [formatFilter, setFormatFilter] = useState<FormatFilter>('all')
   const [sortBy, setSortBy] = useState<SortOption>('recent')
   const [filterOpen, setFilterOpen] = useState(false)
@@ -287,6 +419,11 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     if (formatFilter !== 'all') {
       list = list.filter((d) => d.format === formatFilter)
     }
+    if (activeGroup === 'ungrouped') {
+      list = list.filter((d) => !groupsForDoc.has(d.id))
+    } else if (activeGroup !== null) {
+      list = list.filter((d) => groupsForDoc.get(d.id)?.some((group) => group.id === activeGroup))
+    }
     if (q) {
       list = list.filter(
         (d) => d.title.toLowerCase().includes(q) || d.format.toLowerCase().includes(q)
@@ -305,12 +442,12 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
       )
     }
     return list
-  }, [docs, scope, formatFilter, sortBy, query])
+  }, [docs, scope, formatFilter, sortBy, query, activeGroup, groupsForDoc])
 
   const continueDoc = useMemo(() => {
-    if (scope !== 'all' || query.trim() || formatFilter !== 'all') return null
+    if (scope !== 'all' || activeGroup !== null || query.trim() || formatFilter !== 'all') return null
     return docs.filter(hasBeenOpened).sort((a, b) => getOpenedTimestamp(b) - getOpenedTimestamp(a))[0] ?? null
-  }, [docs, scope, query, formatFilter])
+  }, [docs, scope, query, formatFilter, activeGroup])
 
   return (
     <div>
@@ -388,6 +525,46 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             收藏
           </button>
         </div>
+
+        <div className="m-pill-row m-group-pill-row" role="group" aria-label="分组筛选">
+          {groups.length === 0 ? (
+            <button type="button" className="m-pill" onClick={() => setGroupManagerOpen(true)}>
+              <Plus size={13} />
+              新建分组
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`m-pill ${activeGroup === null ? 'active' : ''}`}
+                onClick={() => setSelectedGroup(null)}
+              >
+                全部分组
+              </button>
+              <button
+                type="button"
+                className={`m-pill ${activeGroup === 'ungrouped' ? 'active' : ''}`}
+                onClick={() => setSelectedGroup('ungrouped')}
+              >
+                未分组 ({ungroupedCount})
+              </button>
+              {groups.map((group) => (
+                <button
+                  key={group.id}
+                  type="button"
+                  className={`m-pill ${activeGroup === group.id ? 'active' : ''}`}
+                  onClick={() => setSelectedGroup(group.id)}
+                >
+                  {group.name} ({group.items.length})
+                </button>
+              ))}
+              <button type="button" className="m-pill" onClick={() => setGroupManagerOpen(true)}>
+                <FolderPlus size={13} />
+                管理分组
+              </button>
+            </>
+          )}
+        </div>
       </header>
 
       {continueDoc && !loading && (
@@ -426,6 +603,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             <MobileBookCard
               key={doc.id}
               doc={doc}
+              groupNames={groupNamesByDoc.get(doc.id) ?? NO_GROUP_NAMES}
               onOpen={() => onOpenDoc(doc)}
               onOpenActions={() => {
                 setConfirmDelete(false)
@@ -462,6 +640,19 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             >
               <Heart size={18} fill={menuDoc.isFavorite ? 'currentColor' : 'none'} />
               <span>{menuDoc.isFavorite ? '取消收藏' : '收藏'}</span>
+            </button>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
+                const target = menuDoc
+                setMenuDoc(null)
+                openAssign(target)
+              }}
+            >
+              <Folder size={18} />
+              <span>管理分组</span>
             </button>
 
             <button
@@ -550,6 +741,151 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             )}
           </div>
         )}
+      </MobileBottomSheet>
+
+      <MobileBottomSheet
+        open={assignDoc !== null}
+        title="管理分组"
+        onClose={() => setAssignDoc(null)}
+      >
+        {assignDoc && (
+          <div className="m-group-sheet">
+            <p className="m-group-sheet-sub">{assignDoc.title}</p>
+            {groups.length ? (
+              <div className="m-group-check-list">
+                {groups.map((group) => (
+                  <label key={group.id} className="m-group-check-row">
+                    <input
+                      type="checkbox"
+                      checked={assignSelection.includes(group.id)}
+                      disabled={groupBusy}
+                      onChange={(e) => setAssignSelection((prev) =>
+                        e.target.checked
+                          ? [...new Set([...prev, group.id])]
+                          : prev.filter((id) => id !== group.id)
+                      )}
+                    />
+                    <span className="m-group-check-name">{group.name}</span>
+                    <small>{group.items.length}</small>
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <p className="m-group-sheet-sub">还没有分组，在下方新建一个。</p>
+            )}
+            <div className="m-field">
+              <label className="m-label">新分组名称</label>
+              <div className="m-group-create-row">
+                <input
+                  className="m-input"
+                  value={assignDraft}
+                  maxLength={80}
+                  placeholder="新分组名称"
+                  onChange={(e) => {
+                    setAssignDraft(e.target.value)
+                    setAssignError(null)
+                  }}
+                />
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary"
+                  disabled={groupBusy || !assignDraft.trim()}
+                  onClick={() => void createGroupFromAssign()}
+                >
+                  创建并加入
+                </button>
+              </div>
+            </div>
+            {assignError && <p className="m-group-error" role="alert">{assignError}</p>}
+            <button
+              type="button"
+              className="m-btn m-btn-primary"
+              disabled={groupBusy}
+              onClick={() => void saveAssign()}
+            >
+              保存
+            </button>
+          </div>
+        )}
+      </MobileBottomSheet>
+
+      <MobileBottomSheet
+        open={groupManagerOpen}
+        title="管理分组"
+        onClose={() => {
+          setGroupManagerOpen(false)
+          setEditingGroupId(null)
+          setConfirmingGroupId(null)
+          setGroupError(null)
+        }}
+      >
+        <div className="m-group-sheet">
+          <div className="m-group-create-row">
+            <input
+              className="m-input"
+              value={groupDraft}
+              maxLength={80}
+              placeholder="新分组名称"
+              onChange={(e) => {
+                setGroupDraft(e.target.value)
+                setGroupError(null)
+              }}
+            />
+            <button
+              type="button"
+              className="m-btn m-btn-primary"
+              disabled={groupBusy || !groupDraft.trim()}
+              onClick={() => void createGroupFromManager()}
+            >
+              创建分组
+            </button>
+          </div>
+          {groupError && <p className="m-group-error" role="alert">{groupError}</p>}
+          {groups.length ? groups.map((group, index) => (
+            <div key={group.id} className="m-group-manage-row">
+              {editingGroupId === group.id ? (
+                <div className="m-group-create-row">
+                  <input
+                    className="m-input"
+                    aria-label={`重命名分组 ${group.name}`}
+                    value={editingGroupName}
+                    maxLength={80}
+                    onChange={(e) => setEditingGroupName(e.target.value)}
+                  />
+                  <button type="button" className="m-btn m-btn-primary m-btn-sm" disabled={groupBusy} onClick={() => void saveGroupRename(group.id)}>保存</button>
+                  <button type="button" className="m-btn m-btn-secondary m-btn-sm" disabled={groupBusy} onClick={() => setEditingGroupId(null)}>取消</button>
+                </div>
+              ) : (
+                <>
+                  <div className="m-group-manage-head">
+                    <span className="m-group-manage-name">{group.name}</span>
+                    <small>{group.items.length} 项</small>
+                  </div>
+                  <div className="m-group-manage-actions">
+                    <button type="button" className="m-btn m-btn-secondary m-btn-sm" disabled={groupBusy} onClick={() => {
+                      setEditingGroupId(group.id)
+                      setEditingGroupName(group.name)
+                      setGroupError(null)
+                    }}>重命名</button>
+                    <button type="button" className="m-btn m-btn-secondary m-btn-sm" aria-label={`上移 ${group.name}`} disabled={groupBusy || index === 0} onClick={() => void moveGroup(index, -1)}>上移</button>
+                    <button type="button" className="m-btn m-btn-secondary m-btn-sm" aria-label={`下移 ${group.name}`} disabled={groupBusy || index === groups.length - 1} onClick={() => void moveGroup(index, 1)}>下移</button>
+                    <button
+                      type="button"
+                      className={`m-btn m-btn-sm ${confirmingGroupId === group.id ? 'm-btn-danger' : 'm-btn-secondary'}`}
+                      disabled={groupBusy}
+                      onClick={() => void deleteGroup(group.id)}
+                    >
+                      {confirmingGroupId === group.id ? '确认删除' : '删除'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )) : (
+            <p className="m-group-sheet-sub">还没有分组。输入名称后点击「创建分组」。</p>
+          )}
+          <p className="m-group-sheet-sub">删除分组时仅移除分组，不会删除组内文档。</p>
+        </div>
       </MobileBottomSheet>
 
       <MobileBottomSheet

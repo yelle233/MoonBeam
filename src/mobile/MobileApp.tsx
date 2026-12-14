@@ -21,6 +21,8 @@ import type {
   NoteMarkStyle,
   NoteRecord,
   ReadingPosition,
+  ShelfGroup,
+  ShelfOwner,
   UpdateCheckResult
 } from '../shared/types'
 import { PluginRuntimeManager } from '../renderer/src/engine/pluginRuntime'
@@ -92,6 +94,7 @@ function pluginRuntimeRefInit(): PluginRuntimeManager {
 export const MobileApp: React.FC = () => {
   const [homeTab, setHomeTab] = useState<HomeTab>('shelf')
   const [docs, setDocs] = useState<DocumentRecord[]>([])
+  const [shelfGroups, setShelfGroups] = useState<ShelfGroup[]>([])
   const [loading, setLoading] = useState(true)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
   const [notes, setNotes] = useState<NoteRecord[]>([])
@@ -306,9 +309,34 @@ export const MobileApp: React.FC = () => {
   }, [])
 
   const refreshLibrary = useCallback(async () => {
-    const list = await window.api.listDocuments()
+    const [list, groups] = await Promise.all([window.api.listDocuments(), window.api.listShelfGroups()])
     setDocs(list)
+    setShelfGroups(groups)
     return list
+  }, [])
+
+  const createShelfGroup = useCallback(async (name: string): Promise<ShelfGroup> => {
+    const group = await window.api.createShelfGroup(name)
+    setShelfGroups(await window.api.listShelfGroups())
+    return group
+  }, [])
+
+  const renameShelfGroup = useCallback(async (groupId: string, name: string): Promise<void> => {
+    await window.api.renameShelfGroup(groupId, name)
+    setShelfGroups(await window.api.listShelfGroups())
+  }, [])
+
+  const deleteShelfGroup = useCallback(async (groupId: string): Promise<void> => {
+    await window.api.deleteShelfGroup(groupId)
+    setShelfGroups(await window.api.listShelfGroups())
+  }, [])
+
+  const reorderShelfGroups = useCallback(async (groupIds: string[]): Promise<void> => {
+    setShelfGroups(await window.api.reorderShelfGroups(groupIds))
+  }, [])
+
+  const setItemShelfGroups = useCallback(async (itemId: string, groupIds: string[], owner: ShelfOwner): Promise<void> => {
+    setShelfGroups(await window.api.setItemShelfGroups(itemId, groupIds, owner))
   }, [])
 
   const handleCloseReader = useCallback(() => {
@@ -364,14 +392,16 @@ export const MobileApp: React.FC = () => {
     let cancelled = false
     void (async () => {
       try {
-        const [loadedSettings, list] = await Promise.all([
+        const [loadedSettings, list, groups] = await Promise.all([
           window.api.getSettings(),
-          window.api.listDocuments()
+          window.api.listDocuments(),
+          window.api.listShelfGroups()
         ])
         void refreshFonts()
         if (cancelled) return
         setSettings(loadedSettings)
         setDocs(list)
+        setShelfGroups(groups)
       } catch {
         if (!cancelled) showToast('加载本地数据失败')
       } finally {
@@ -857,6 +887,12 @@ export const MobileApp: React.FC = () => {
                 onDeleteDoc={(id) => void handleDeleteDoc(id)}
                 availableUpdateVersion={availableUpdateVersion}
                 onOpenUpdateNotice={openUpdateNotice}
+                groups={shelfGroups}
+                onCreateGroup={createShelfGroup}
+                onRenameGroup={renameShelfGroup}
+                onDeleteGroup={deleteShelfGroup}
+                onReorderGroups={reorderShelfGroups}
+                onSetItemGroups={setItemShelfGroups}
               />
             ) : homeTab === 'calendar' ? (
               <MobileCalendar docs={docs} onOpenDoc={(doc) => void openDoc(doc)} />

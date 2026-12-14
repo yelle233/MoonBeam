@@ -2031,6 +2031,15 @@ mark.mb-find-hit.is-current {
   margin: 1.1em auto;
 }
 
+.m-flow-stage .prose-paper .katex svg {
+  max-width: none;
+  width: 100%;
+  height: inherit;
+  margin: 0;
+  position: absolute;
+  display: block;
+}
+
 .m-flow-stage .prose-paper .chapter-label {
   display: block;
   margin-bottom: 0.4em;
@@ -3012,4 +3021,128 @@ body,
 
 .m-turn-prev {
   animation: mTurnPrev 0.19s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.m-group-pill-row {
+  margin-top: 8px;
+  margin-bottom: 0;
+}
+
+.m-group-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.m-group-sheet-sub {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.m-group-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.m-group-check-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 0 8px;
+  border-radius: 10px;
+}
+
+.m-group-check-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-group-check-row small {
+  color: var(--text-secondary);
+}
+
+.m-group-create-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.m-group-create-row .m-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.m-group-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 13px;
+}
+
+.m-group-manage-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.m-group-manage-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.m-group-manage-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.m-group-manage-head small {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.m-group-manage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.m-book-group-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  margin-top: 2px;
+}
+
+.m-book-group-pill {
+  max-width: 100%;
+  padding: 1px 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  color: var(--text-secondary);
+  background: var(--bg-muted);
+  font-size: 11px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-book-group-pill.is-more {
+  flex: none;
 }

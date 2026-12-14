@@ -16,7 +16,7 @@ import java.util.UUID
 class LibraryDatabase(
     context: Context,
     private val rootDir: File
-) : SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 3) {
+) : SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 4) {
 
     val filesDir: File = File(rootDir, "files").apply { mkdirs() }
     val capturesDir: File = File(rootDir, "captures").apply { mkdirs() }
@@ -149,9 +149,40 @@ class LibraryDatabase(
             )
             """.trimIndent()
         )
+        createShelfTables(db)
+    }
+
+    private fun createShelfTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS shelf_groups (
+              id TEXT PRIMARY KEY,
+              name TEXT NOT NULL,
+              sort_order INTEGER NOT NULL DEFAULT 0,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS shelf_group_items (
+              group_id TEXT NOT NULL REFERENCES shelf_groups(id) ON DELETE CASCADE,
+              item_id TEXT NOT NULL,
+              item_owner TEXT NOT NULL DEFAULT 'document' CHECK (item_owner IN ('document', 'site')),
+              added_at INTEGER NOT NULL,
+              PRIMARY KEY (group_id, item_id, item_owner)
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_shelf_groups_order ON shelf_groups(sort_order, created_at)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_shelf_group_items_item ON shelf_group_items(item_owner, item_id)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 4) {
+            createShelfTables(db)
+        }
         if (oldVersion < 2) {
             db.execSQL(
                 """
@@ -269,6 +300,148 @@ class LibraryDatabase(
         obj.put("createdAt", c.getLong(c.getColumnIndexOrThrow("created_at")))
         obj.put("updatedAt", c.getLong(c.getColumnIndexOrThrow("updated_at")))
         return obj
+    }
+
+    private fun normalizeShelfGroupName(raw: String): String {
+        val name = raw.trim()
+        if (name.isEmpty()) throw IllegalArgumentException("分组名称不能为空")
+        if (name.codePointCount(0, name.length) > 40) throw IllegalArgumentException("分组名称不能超过 40 个字符")
+        return name
+    }
+
+    private fun shelfGroupIds(): List<String> {
+        val ids = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT id FROM shelf_groups ORDER BY sort_order ASC, created_at ASC",
+            null
+        ).use { c -> while (c.moveToNext()) ids.add(c.getString(0)) }
+        return ids
+    }
+
+    private fun assertUniqueShelfGroupName(name: String, excludeId: String?) {
+        val key = name.lowercase()
+        readableDatabase.rawQuery("SELECT id, name FROM shelf_groups", null).use { c ->
+            while (c.moveToNext()) {
+                if (c.getString(0) != excludeId && c.getString(1).lowercase() == key) {
+                    throw IllegalArgumentException("已存在同名分组")
+                }
+            }
+        }
+    }
+
+    fun listShelfGroups(): JSONArray {
+        val itemsByGroup = HashMap<String, JSONArray>()
+        readableDatabase.rawQuery(
+            """
+            SELECT shelf_group_items.group_id, shelf_group_items.item_id
+            FROM shelf_group_items
+            WHERE shelf_group_items.item_owner = 'document'
+              AND EXISTS (SELECT 1 FROM documents WHERE documents.id = shelf_group_items.item_id)
+            ORDER BY shelf_group_items.added_at ASC
+            """.trimIndent(),
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val item = JSONObject().put("id", c.getString(1)).put("owner", "document")
+                itemsByGroup.getOrPut(c.getString(0)) { JSONArray() }.put(item)
+            }
+        }
+        val arr = JSONArray()
+        readableDatabase.rawQuery(
+            "SELECT id, name, sort_order, created_at, updated_at FROM shelf_groups ORDER BY sort_order ASC, created_at ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                arr.put(
+                    JSONObject()
+                        .put("id", c.getString(0))
+                        .put("name", c.getString(1))
+                        .put("sortOrder", c.getInt(2))
+                        .put("createdAt", c.getLong(3))
+                        .put("updatedAt", c.getLong(4))
+                        .put("items", itemsByGroup[c.getString(0)] ?: JSONArray())
+                )
+            }
+        }
+        return arr
+    }
+
+    private fun requireShelfGroup(groupId: String): JSONObject {
+        val groups = listShelfGroups()
+        for (i in 0 until groups.length()) {
+            val group = groups.getJSONObject(i)
+            if (group.getString("id") == groupId) return group
+        }
+        throw IllegalArgumentException("分组不存在")
+    }
+
+    fun createShelfGroup(rawName: String): JSONObject {
+        val name = normalizeShelfGroupName(rawName)
+        assertUniqueShelfGroupName(name, null)
+        val id = UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        writableDatabase.execSQL(
+            "INSERT INTO shelf_groups (id, name, sort_order, created_at, updated_at) VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1) + 1 FROM shelf_groups), ?, ?)",
+            arrayOf<Any>(id, name, now, now)
+        )
+        return requireShelfGroup(id)
+    }
+
+    fun renameShelfGroup(groupId: String, rawName: String): JSONObject {
+        requireShelfGroup(groupId)
+        val name = normalizeShelfGroupName(rawName)
+        assertUniqueShelfGroupName(name, groupId)
+        writableDatabase.execSQL(
+            "UPDATE shelf_groups SET name = ?, updated_at = ? WHERE id = ?",
+            arrayOf<Any>(name, System.currentTimeMillis(), groupId)
+        )
+        return requireShelfGroup(groupId)
+    }
+
+    fun deleteShelfGroup(groupId: String) {
+        writableDatabase.delete("shelf_groups", "id = ?", arrayOf(groupId))
+    }
+
+    fun reorderShelfGroups(groupIds: List<String>): JSONArray {
+        val existing = shelfGroupIds()
+        val ordered = groupIds.distinct().filter { it in existing }
+        val finalOrder = ordered + existing.filter { it !in ordered }
+        writableDatabase.beginTransaction()
+        try {
+            finalOrder.forEachIndexed { index, id ->
+                writableDatabase.execSQL("UPDATE shelf_groups SET sort_order = ? WHERE id = ?", arrayOf<Any>(index, id))
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+        return listShelfGroups()
+    }
+
+    fun setItemShelfGroups(itemId: String, groupIds: List<String>, owner: String = "document"): JSONArray {
+        if (owner != "document") throw IllegalArgumentException("移动端仅支持文档分组")
+        val exists = readableDatabase.rawQuery("SELECT 1 FROM documents WHERE id = ?", arrayOf(itemId)).use { it.moveToFirst() }
+        if (!exists) throw IllegalArgumentException("目标项目不存在")
+        val validIds = shelfGroupIds()
+        val targetIds = groupIds.distinct().filter { it in validIds }
+        val now = System.currentTimeMillis()
+        writableDatabase.beginTransaction()
+        try {
+            writableDatabase.delete("shelf_group_items", "item_owner = ? AND item_id = ?", arrayOf(owner, itemId))
+            for (groupId in targetIds) {
+                val values = ContentValues().apply {
+                    put("group_id", groupId)
+                    put("item_id", itemId)
+                    put("item_owner", owner)
+                    put("added_at", now)
+                }
+                writableDatabase.insert("shelf_group_items", null, values)
+            }
+            writableDatabase.setTransactionSuccessful()
+        } finally {
+            writableDatabase.endTransaction()
+        }
+        return listShelfGroups()
     }
 
     fun listDocuments(): JSONArray {
@@ -484,6 +657,7 @@ class LibraryDatabase(
             arrayOf(docId)
         ).use { c -> while (c.moveToNext()) imagePaths.add(c.getString(0)) }
 
+        writableDatabase.delete("shelf_group_items", "item_owner = ? AND item_id = ?", arrayOf("document", docId))
         writableDatabase.delete("documents", "id = ?", arrayOf(docId))
 
         val relPath = doc.optString("filePath", "")
