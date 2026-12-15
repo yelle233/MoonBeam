@@ -4478,7 +4478,7 @@ test('Android shelf groups mirror the desktop schema and wire all six shelf-grou
   const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
   const preloadSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
 
-  assert.ok(kotlinDb.includes('null, 5)'), 'Android SQLiteOpenHelper version is bumped to 5')
+  assert.ok(kotlinDb.includes('null, 6)'), 'Android SQLiteOpenHelper version is bumped to 6')
   const onCreateStart = kotlinDb.indexOf('override fun onCreate(')
   const onUpgradeStart = kotlinDb.indexOf('override fun onUpgrade(')
   const helperStart = kotlinDb.indexOf('private fun createShelfTables(')
@@ -5349,7 +5349,7 @@ test('P1 cache optimizations: popover stable system prefix, LRU translation cach
   assert.ok(mobileBar.includes('alreadyDescribedImage'), 'mobile selection bar skips resending image after first answer')
 
   const dbKt = read('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt')
-  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 5)') && dbKt.includes('tutor_replays'))
+  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 6)') && dbKt.includes('tutor_replays'))
   assert.ok(dbKt.includes('fun getTutorReplay(') && dbKt.includes('fun saveTutorReplay(') && dbKt.includes('fun deleteTutorReplay('))
 
   const llmKt = read('android/app/src/main/java/com/moonbeam/reader/LlmClient.kt')
@@ -6159,7 +6159,7 @@ test('Android and bridge wiring covers shelf group covers: schema v5, cover chan
   const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
   const preloadSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
 
-  assert.ok(kotlinDb.includes('null, 5)'), 'Android SQLiteOpenHelper version is 5')
+  assert.ok(kotlinDb.includes('null, 6)'), 'Android SQLiteOpenHelper version is 6')
   assert.ok(kotlinDb.includes('if (oldVersion < 5)'), 'onUpgrade creates cover table for older installs')
   assert.ok(kotlinDb.includes('CREATE TABLE IF NOT EXISTS shelf_group_covers'), 'Android cover table DDL')
   assert.ok(kotlinDb.includes('LEFT JOIN shelf_group_covers') && kotlinDb.includes('"coverId"'), 'listShelfGroups returns coverId')
@@ -6278,4 +6278,69 @@ test('Android long-press drag suppresses native text selection and callouts, and
   assert.ok(mobile.includes('dismissNativeTextSelection') && mobile.includes("from '../nativeBridge'"), 'drag start dismisses native selection')
   assert.ok(mobile.includes('onDragStart:') && mobile.includes('m-shelf-root'), 'drag start hook and shelf root class are wired')
   assert.ok(mobile.includes('onContextMenu={(event) => event.preventDefault()}'), 'mobile cards block the native context menu')
+})
+
+test('Android SQLite v6 DocSite schema, FTS4 full-site search, and PluginStore sites:profile wiring', () => {
+  const dbKt = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt'), 'utf8')
+  const pluginKt = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/PluginStore.kt'), 'utf8')
+  const fnBody = (src, signature) => {
+    const start = src.indexOf(signature)
+    assert.ok(start >= 0, `missing ${signature}`)
+    const next = src.indexOf('\n    fun ', start + signature.length)
+    const nextPrivate = src.indexOf('\n    private fun ', start + signature.length)
+    const ends = [next, nextPrivate].filter(i => i > start)
+    return src.slice(start, ends.length ? Math.min(...ends) : src.length)
+  }
+
+  assert.ok(dbKt.includes('null, 6)'), 'Android SQLiteOpenHelper is schema v6')
+  const onCreate = fnBody(dbKt, 'override fun onCreate(')
+  const upgrade = fnBody(dbKt, 'override fun onUpgrade(')
+  assert.ok(onCreate.includes('CREATE TABLE IF NOT EXISTS doc_sites'), 'onCreate creates doc_sites')
+  assert.ok(onCreate.includes('createSiteTables(db)') && onCreate.includes('createChunkFts(db)'), 'onCreate creates site tables and FTS4')
+  assert.ok(upgrade.includes('if (oldVersion < 6)') && upgrade.includes('upgradeToSiteSchema(db)'), 'onUpgrade migrates older installs to v6')
+  const siteSchema = fnBody(dbKt, 'private fun upgradeToSiteSchema(')
+  for (const step of ['addColumnIfMissing(db, "documents", "site_id"', 'createSiteTables(db)', 'rebuildChatTablesForSites(db)', 'createChunkFts(db)', 'backfillChunkFts(db)']) {
+    assert.ok(siteSchema.includes(step), `upgrade step ${step}`)
+  }
+  assert.ok(dbKt.includes('tutor_replays_v6') && dbKt.includes('ALTER TABLE chat_sessions_v6 RENAME TO chat_sessions'), 'chat_sessions rebuild preserves tutor replays')
+  const sitesTables = fnBody(dbKt, 'private fun createSiteTables(')
+  for (const table of ['site_nav_nodes', 'site_covers', 'site_assets']) assert.ok(sitesTables.includes(`CREATE TABLE IF NOT EXISTS ${table}`), `site table ${table}`)
+  for (const index of ['idx_site_nav_children', 'idx_site_nav_target', 'idx_site_assets_pending', 'idx_site_path', 'idx_site_order']) {
+    assert.ok(dbKt.includes(index), `site index ${index}`)
+  }
+  assert.ok(dbKt.includes('CHECK ((doc_id IS NOT NULL) != (site_id IS NOT NULL))'), 'chat_sessions enforces exactly one owner')
+  assert.ok(dbKt.includes('site_id TEXT REFERENCES doc_sites(id) ON DELETE CASCADE') && dbKt.includes('source_removed INTEGER NOT NULL DEFAULT 0'), 'documents carries site columns')
+  assert.ok(dbKt.includes('USING fts4(') && dbKt.includes('cjk_bigrams') && dbKt.includes('tokenize=unicode61'), 'FTS4 table with CJK bigram column')
+  assert.ok(dbKt.includes('INSERT INTO doc_chunks_fts(docid, heading_path, content, cjk_bigrams)'), 'FTS rows keyed by explicit docid')
+  assert.ok(dbKt.includes('private fun buildCjkBigrams(') && dbKt.includes('private fun tokenizeSiteQuery('), 'CJK bigram tokenizer matches siteDb.ts')
+
+  const deleteBody = fnBody(dbKt, 'fun deleteDocument(')
+  assert.ok(deleteBody.includes('purgeChunkFts("doc_id = ?", docId)'), 'deleteDocument purges FTS before cascade')
+  assert.ok(fnBody(dbKt, 'fun replaceChunks(').includes('replaceChunksIn(docId, chunks)'), 'replaceChunks syncs FTS through replaceChunksIn')
+
+  for (const method of ['listDocSites', 'getDocSite', 'listSitePages', 'siteNavChildren', 'siteNavTrail', 'getSiteBreadcrumb', 'siteNavEntries', 'siteNeighbors', 'siteSnapshot', 'beginSite', 'publishInitialPage', 'discardPendingSitePage', 'setInitialNavigation', 'isSiteLazyAssets', 'registerSiteAssets', 'getSiteAsset', 'listPendingSiteAssets', 'markSiteAssetCached', 'markSiteAssetUnavailable', 'pruneSiteAssets', 'hasSiteAssetFile', 'writeDirectSiteAsset', 'siteAssetRefs', 'startSiteStage', 'stageWriteAsset', 'stageWritePage', 'commitSiteStage', 'abortSiteStage', 'recoverSiteStages', 'getSiteDeleteSummary', 'deleteSiteRecords', 'cleanupSiteFiles', 'searchSiteChunks', 'getSiteTocSummary', 'getNeighborChunksWithTitles', 'readSiteCover', 'setSiteCover', 'resetSiteCover']) {
+    assert.ok(dbKt.includes(`fun ${method}(`), `LibraryDatabase exposes ${method}`)
+  }
+  const search = fnBody(dbKt, 'fun searchSiteChunks(')
+  assert.ok(search.includes('coerceIn(1, 20)') && search.includes('ftsSiteCandidates(') && search.includes('likeSiteCandidates('), 'search clamps limit and falls back to LIKE')
+  assert.ok(search.includes('CASE WHEN instr(lower(d.title), ?) > 0') && search.includes('bm25') === false, 'title pass ranks by instr score')
+  assert.ok(dbKt.includes('WITH RECURSIVE target AS'), 'nav trail uses the same recursive CTE as siteDb.ts')
+  const commit = fnBody(dbKt, 'fun commitSiteStage(')
+  assert.ok(commit.includes('journal.json') && commit.includes('finishSiteStage(dir)'), 'commit journals moves and always cleans up')
+  assert.ok(commit.includes('站点版本已变化，请重新同步') && commit.includes('source_removed'), 'commit checks revision and retains referenced pages')
+  assert.ok(dbKt.includes('.site-stage-'), 'stage directories use the .site-stage- prefix')
+  const deleteRecords = fnBody(dbKt, 'fun deleteSiteRecords(')
+  assert.ok(deleteRecords.includes("arrayOf(\"site\", siteId)") || deleteRecords.includes('"site", siteId'), 'delete removes owner=site shelf items')
+
+  assert.ok(dbKt.includes("item_owner = 'site'") && dbKt.includes('FROM doc_sites WHERE doc_sites.id = shelf_group_items.item_id'), 'listShelfGroups includes site items')
+  assert.ok(dbKt.includes('owner == "site"') && dbKt.includes('SELECT 1 FROM doc_sites WHERE id = ?'), 'owner-aware shelf/favorite/rename paths')
+  assert.ok(dbKt.includes('WHERE documents.site_id IS NULL') && dbKt.includes('documents.site_id IS NULL OR documents.file_path IS NOT NULL'), 'standalone vs site document visibility')
+  assert.ok(dbKt.includes('session_site_id') && dbKt.includes('d.title AS doc_title'), 'chat messages join site session and document titles')
+
+  assert.ok(pluginKt.includes('"reader:control", "sites:profile"'), 'PluginStore allows sites:profile')
+  assert.ok(pluginKt.includes('siteProfiles') && pluginKt.includes('必须在 permissions 中包含 sites:profile'), 'manifest validates siteProfiles against permissions')
+  assert.ok(pluginKt.includes('private fun validateSiteProfileJson(') && pluginKt.includes('站点画像必须声明安全的相对 .js 适配器路径'), 'profile JSON validation mirrors shared/plugins.ts')
+  assert.ok(pluginKt.includes('private fun validateProfileAssets(') && pluginKt.includes('val profileAssets = validateProfileAssets('), 'install validates and copies profiles and adapters')
+  assert.ok(pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$profileRel"') && pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$adapterRel"'), 'GitHub installs fetch profiles and adapters')
+  assert.ok(pluginKt.includes('fun listEnabledSiteProfiles(): JSONArray') && pluginKt.includes('prof.put("adapterCode"') && pluginKt.includes('pluginSafeMode'), 'listEnabledSiteProfiles loads adapter code and honors safe mode')
 })
