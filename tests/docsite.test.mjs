@@ -568,7 +568,8 @@ test('DocSite shared core: pure-JS sha256 matches node:crypto and Web-style Site
   const vite = await createVite()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-core-'))
   try {
-    const { sha256Hex, decodeUtf8, encodeUtf8, decodeBase64 } = await vite.ssrLoadModule('/src/shared/sites/platform.ts')
+    const { sha256Hex } = await vite.ssrLoadModule('/src/shared/sites/sha256.ts')
+    const { decodeUtf8, encodeUtf8, decodeBase64 } = await vite.ssrLoadModule('/src/shared/sites/platform.ts')
     const reference = data => createHash('sha256').update(data).digest('hex')
     const binary = Uint8Array.from({ length: 300 }, (_, i) => (i * 37 + 11) & 0xff)
     for (const sample of ['', 'abc', 'x'.repeat(55), 'x'.repeat(56), 'y'.repeat(1000), '中文文档站：MoonBeam 月光 🌙', binary]) {

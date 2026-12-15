@@ -6430,3 +6430,93 @@ test('Android site task lifecycle: batch cache runs get unique task ids, renders
   assert.ok(render.includes('SiteHttpClient.newBoundedTaskSet()') && !render.includes('cancelledTasks.remove(taskId)'), 'render cancellation persists across queued pages in a bounded set')
   assert.ok(render.includes('main.post {') && render.includes('renderCount++'), 'render counter is updated on the main thread')
 })
+
+test('Mobile DocSite bridge, shared-engine Android adapters, and bookshelf alignment', () => {
+  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8')
+  const platformSrc = mobile('sites/webSitePlatform.ts')
+  const sourceSrc = mobile('sites/androidSiteSource.ts')
+  const storeSrc = mobile('sites/androidSiteStore.ts')
+  const tasksSrc = mobile('sites/androidSiteTasks.ts')
+  const bridgeSrc = mobile('nativeBridge.ts')
+  const appSrc = mobile('MobileApp.tsx')
+  const bookshelfSrc = mobile('components/MobileBookshelf.tsx')
+  const cssSrc = mobile('styles/mobile.css')
+  const sha256Src = fs.readFileSync(path.resolve('src/shared/sites/sha256.ts'), 'utf8')
+
+  // Shared pure-JS SHA-256: one implementation, no Node built-ins, reused by the web platform and the tests.
+  assert.ok(!/node:|Buffer/.test(sha256Src), 'sha256.ts has no Node dependencies')
+  assert.ok(sha256Src.includes('export function sha256Hex('), 'sha256.ts exports sha256Hex')
+  assert.ok(fs.readFileSync(path.resolve('src/shared/sites/platform.ts'), 'utf8').includes("export { sha256Hex } from './sha256'"), 'platform.ts re-exports the shared sha256')
+  assert.ok(fs.readFileSync(path.resolve('tests/docsite.test.mjs'), 'utf8').includes("ssrLoadModule('/src/shared/sites/sha256.ts')"), 'docsite tests use the shared sha256')
+  assert.ok(platformSrc.includes("from '../../shared/sites/sha256'") && platformSrc.includes('new DOMParser().parseFromString(html, \'text/html\')') && platformSrc.includes("parseFromString(xml, 'text/xml')"), 'web platform uses DOMParser html and xml')
+  assert.ok(platformSrc.includes('randomUUID') && platformSrc.includes('getRandomValues') && platformSrc.includes('BASE64_CHUNK') && platformSrc.includes('export function encodeBase64('), 'web platform uuid fallback and chunked base64')
+
+  // Android source: native fetch, scope rules, 404/410 as ENOENT, image magic bytes.
+  assert.ok(sourceSrc.includes("'site-http:fetch'") && sourceSrc.includes('limitActive(downloadSlots)'), 'source fetches through native site-http with bounded concurrency')
+  assert.ok(sourceSrc.includes("withCode(new Error(`无法读取 ${label}（HTTP ${res.status}）`), 'ENOENT')"), 'missing resources carry the ENOENT code')
+  assert.ok(sourceSrc.includes("'ERR_OUT_OF_SCOPE'") && sourceSrc.includes('请求超出文档站来源或路径范围'), 'out-of-scope requests fail like Desktop')
+  assert.ok(sourceSrc.includes('detectImageMime(bytes)') && sourceSrc.includes('imageExtension(probed, bytes)'), 'images validated by magic bytes')
+  assert.ok(sourceSrc.includes('explicitLanOrigin: kind === \'external-image\' ? null : origin') && sourceSrc.includes('sameOriginOnly: sameOriginKind'), 'LAN origin and same-origin rules per request kind')
+  assert.ok(sourceSrc.includes("'site-render:page'") && sourceSrc.includes('scopeOrigin: req.scopeOrigin'), 'renderer goes through the native sandbox')
+  assert.ok(sourceSrc.includes('export async function openAndroidSiteSource(') && sourceSrc.includes('export function createAndroidSiteSourceForRoot('), 'import and resync open sources')
+
+  // Store: every native channel the shared engine needs, with beginSite scoping and the single stage commit.
+  for (const channel of ['site-store:begin', 'site:get', 'site:list', 'site:pages', 'site-store:snapshot', 'site-store:nav-entries', 'site-store:is-lazy', 'site-store:has-asset', 'site-store:write-asset', 'site-store:publish-initial', 'site-store:discard-pending', 'site-store:set-initial-nav', 'site-store:register-assets', 'site-store:prune-assets', 'site:delete', 'site-store:stage-start', 'site-store:stage-write-asset', 'site-store:stage-write-page', 'site-store:stage-commit', 'site-store:stage-abort', 'site-store:asset-refs']) {
+    assert.ok(storeSrc.includes(`'${channel}'`), `store calls ${channel}`)
+  }
+  assert.ok(storeSrc.includes('scoped: typeof pageId === \'function\''), 'beginSite scopes ids only for scoped profiles')
+  assert.ok(storeSrc.includes('stageId, siteId') || (storeSrc.includes('stageId: this.stageId') && storeSrc.includes('changesJson') && storeSrc.includes('lazyRegistrationsJson') && storeSrc.includes('pruneLazy')), 'commit sends the full native payload')
+  assert.ok(storeSrc.includes('finally {\n      this.onDone()') || storeSrc.includes('this.onDone()'), 'stage slot is released after commit or abort')
+
+  // Tasks: profile loading, cancellation wiring, bounded delete wait, and engine entry points.
+  assert.ok(tasksSrc.includes("'plugin:list-site-profiles'") && tasksSrc.includes('importDocSiteCore(') && tasksSrc.includes('resyncDocSiteCore('), 'tasks load profiles and run the shared engine')
+  assert.ok(tasksSrc.includes("taskId: `import:${requestId}`") && tasksSrc.includes("taskId: `sync:${siteId}:${Date.now()}`"), 'import and sync task ids')
+  assert.ok(tasksSrc.includes("'site-http:cancel'") && tasksSrc.includes("'site-render:cancel'") && tasksSrc.includes('WRITER_SETTLE_MS'), 'abort cancels native work and deletion waits for writers')
+  assert.ok(tasksSrc.includes("invokeNative('site:delete'") && tasksSrc.includes("'site:get'"), 'delete and reload use native channels')
+
+  // Bridge: real DocSite methods, progress routing, and owner forwarding on every owner-aware method.
+  assert.ok(bridgeSrc.includes("channel === 'site:progress'") && bridgeSrc.includes('siteProgressListeners') && bridgeSrc.includes('function emitSiteProgress('), 'site progress events reach listeners')
+  for (const method of ['onSiteProgress', 'listDocSites', 'listSitePages', 'resyncSite', 'cancelSiteSync', 'getSiteDeleteSummary', 'deleteSite', 'listSiteNavTrail', 'listSiteNavChildren', 'getSiteNeighbors', 'searchSiteChunks', 'getSiteTocSummary', 'importSiteUrl', 'cancelSiteImport', 'cacheSiteAssets', 'cancelSiteAssetCache', 'getDocument']) {
+    assert.ok(bridgeSrc.includes(`    ${method}:`), `window.api implements ${method}`)
+  }
+  assert.ok(bridgeSrc.includes("'doc:set-favorite', [docId, isFavorite, owner]") && bridgeSrc.includes("'doc:rename', [docId, title, owner]") && bridgeSrc.includes("'doc:choose-cover', [docId, owner]") && bridgeSrc.includes("'doc:read-cover', [docId, coverId, owner]") && bridgeSrc.includes("'doc:reset-cover', [docId, owner]"), 'document owner forwarding')
+  assert.ok(bridgeSrc.includes("'shelf-group:set-item-groups', [itemId, groupIds, owner]") && bridgeSrc.includes("'chat:sessions', [docId, owner]") && bridgeSrc.includes("'chat:create', [docId, null, owner]"), 'shelf and chat owner forwarding')
+  assert.ok(bridgeSrc.includes("'site:cache-assets'") && bridgeSrc.includes("'site:cancel-cache'") && bridgeSrc.includes("'site:search'") && bridgeSrc.includes("'site:toc-summary'"), 'DocSite bridge channels')
+
+  // MobileApp: uses the shared renderer hook, keeps refs synced, and routes owner-aware actions.
+  assert.ok(appSrc.includes("import { useDocSite } from '../renderer/src/hooks/useDocSite'") && appSrc.includes('const docSite = useDocSite({'), 'mobile app uses the shared DocSite hook')
+  assert.ok(appSrc.includes('activeDocIdRef.current = activeDoc?.id') && appSrc.includes('openDocRef.current = openDoc'), 'refs stay in sync with the active document')
+  assert.ok(appSrc.includes('const handleOpenSite = useCallback(') && appSrc.includes('const handleDeleteSite = useCallback(') && appSrc.includes('void docSite.refreshSites()'), 'site open, delete, and refresh flows')
+  assert.ok(appSrc.includes("owner: ShelfOwner = 'document'") && appSrc.includes("docSite.updateSiteCover(docId, coverId)") && appSrc.includes("docSite.updateSiteTitle(docId, saved)"), 'owner-aware cover and rename update sites')
+  assert.ok(appSrc.includes('sites={docSite.sites}') && appSrc.includes('onImportUrl={(url) => void docSite.importSiteUrl(url)}') && appSrc.includes('onDeleteSite={(siteId) => void handleDeleteSite(siteId)}'), 'bookshelf receives DocSite props')
+
+  // Bookshelf: html format, unified entries, import chooser and paste sheet, site actions, delete confirmation.
+  assert.ok(bookshelfSrc.includes("{ value: 'html', label: '文档站' }"), 'format filter includes DocSite')
+  assert.ok(bookshelfSrc.includes('type ShelfEntry =') && bookshelfSrc.includes('function entryInScope(') && bookshelfSrc.includes('filterShelfFoldersAndItems({'), 'unified documents and sites share filters and folders')
+  assert.ok(bookshelfSrc.includes('const MobileSiteCard') && bookshelfSrc.includes('useItemCoverSrc({ id: site.id, coverId: site.coverId, owner: \'site\' })'), 'site card with custom cover support')
+  assert.ok(bookshelfSrc.includes('导入内容') && bookshelfSrc.includes('粘贴文档站链接') && bookshelfSrc.includes('取消导入') && bookshelfSrc.includes('m-site-import-banner'), 'import chooser, paste sheet, cancel, and active-import banner')
+  assert.ok(bookshelfSrc.includes('缓存离线图片（待缓存') && bookshelfSrc.includes('管理分组') && bookshelfSrc.includes("owner: 'site' as ShelfOwner"), 'site action sheet routes owner-aware actions')
+  assert.ok(bookshelfSrc.includes('将删除 ${siteDeleteSummary.pages} 个页面') && bookshelfSrc.includes('getSiteDeleteSummary(site.id)'), 'delete confirmation shows the summary')
+  assert.ok(bookshelfSrc.includes('dragging?.payload.owner === \'site\'') && bookshelfSrc.includes('const beginSiteDrag'), 'long-press drag supports sites')
+  assert.ok(!bookshelfSrc.includes('payload.doc'), 'drag payload no longer assumes a document')
+
+  // Styling for the new surfaces.
+  for (const selector of ['.m-site-cover', '.m-site-art', '.m-site-import-banner', '.m-import-option', '.m-link-cap.is-native', '.m-site-delete-summary']) {
+    assert.ok(cssSrc.includes(selector), `mobile.css styles ${selector}`)
+  }
+})
+
+test('Mobile DocSite source keeps Desktop origin and entry rules, and folders show site covers', () => {
+  const sourceSrc = fs.readFileSync(path.resolve('src/mobile/sites/androidSiteSource.ts'), 'utf8')
+  const bookshelfSrc = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+
+  assert.ok(sourceSrc.includes('const originImageAllowed = (url: URL) =>\n    url.origin === root.origin && !url.username && !url.password && safePath(url)'), 'origin images stay on the scope origin with safe paths')
+  assert.ok(sourceSrc.includes("const sameOriginKind = kind !== 'external-image'"), 'origin images are same-origin only on the native fetch')
+  assert.ok(sourceSrc.includes('const customEntry = Boolean(rawEntry)') && sourceSrc.includes('[rawEntry!, new URL(\'index.html\', root), root]'), 'a pasted page entry is tried before index.html')
+  assert.ok(sourceSrc.includes('const rawEntry = new URL(rawUrl)') && sourceSrc.includes('createAndroidSiteSource(root, { taskId, invokeNative, signal }, rawEntry)'), 'openAndroidSiteSource passes the cleaned entry URL')
+
+  assert.ok(bookshelfSrc.includes('function MobileFolderMiniTile({ entry }: { entry: ShelfEntry })'), 'folder tiles accept any shelf entry')
+  assert.ok(bookshelfSrc.includes('owner: \'site\'') && bookshelfSrc.includes('<Globe size={10} strokeWidth={1.5} />'), 'site folder tiles show the custom cover or a globe')
+  assert.ok(bookshelfSrc.includes('members: ShelfEntry[]') && bookshelfSrc.includes('.filter((entry): entry is ShelfEntry => entry !== null)'), 'folders resolve members by declared owner')
+  assert.ok(bookshelfSrc.includes("dragging.payload.format === 'html' ? <Globe size={14} strokeWidth={1.5} />"), 'drag ghost shows the globe for sites')
+})

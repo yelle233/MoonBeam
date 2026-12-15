@@ -21,10 +21,12 @@ import type {
   NoteMarkStyle,
   NoteRecord,
   ReadingPosition,
+  DocSite,
   ShelfGroup,
   ShelfOwner,
   UpdateCheckResult
 } from '../shared/types'
+import { useDocSite } from '../renderer/src/hooks/useDocSite'
 import { PluginRuntimeManager } from '../renderer/src/engine/pluginRuntime'
 import { MobileBookshelf } from './components/MobileBookshelf'
 import { MobileCalendar } from './components/MobileCalendar'
@@ -308,8 +310,17 @@ export const MobileApp: React.FC = () => {
     }, 0)
   }, [])
 
+  const activeDocIdRef = useRef<string | null>(null)
+  const openDocRef = useRef<(doc: DocumentRecord) => Promise<void>>(async () => undefined)
+  const [, setPdfPageJump] = useState<{ page: number; nonce: number } | null>(null)
+  const docSite = useDocSite({ activeDoc, activeDocIdRef, openDocRef, setPdfPageJump, showToast })
+  useEffect(() => {
+    activeDocIdRef.current = activeDoc?.id ?? null
+  }, [activeDoc?.id])
+
   const refreshLibrary = useCallback(async () => {
     const [list, groups] = await Promise.all([window.api.listDocuments(), window.api.listShelfGroups()])
+    void docSite.refreshSites()
     setDocs(list)
     setShelfGroups(groups)
     return list
@@ -464,8 +475,23 @@ export const MobileApp: React.FC = () => {
     }
   }, [openDoc, refreshLibrary, showToast])
 
+  useEffect(() => {
+    openDocRef.current = openDoc
+  }, [openDoc])
+
   const handleToggleFavorite = useCallback(
-    async (docId: string, nextFav: boolean) => {
+    async (docId: string, nextFav: boolean, owner: ShelfOwner = 'document') => {
+      if (owner === 'site') {
+        docSite.updateSiteFavorite(docId, nextFav)
+        try {
+          await window.api.setDocumentFavorite(docId, nextFav, 'site')
+          showToast(nextFav ? '文档站已添加到收藏' : '已取消收藏')
+        } catch {
+          docSite.updateSiteFavorite(docId, !nextFav)
+          showToast('更新收藏失败')
+        }
+        return
+      }
       setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, isFavorite: nextFav } : d)))
       setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, isFavorite: nextFav } : cur))
       try {
@@ -475,7 +501,7 @@ export const MobileApp: React.FC = () => {
         showToast('更新收藏失败')
       }
     },
-    [showToast]
+    [docSite, showToast]
   )
 
   const handleDeleteDoc = useCallback(
@@ -493,38 +519,51 @@ export const MobileApp: React.FC = () => {
   )
 
   const handleChooseCover = useCallback(
-    async (docId: string) => {
+    async (docId: string, owner: ShelfOwner = 'document') => {
       try {
-        const coverId = await window.api.chooseDocumentCover(docId)
+        const coverId = await window.api.chooseDocumentCover(docId, owner)
         if (!coverId) return
-        setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId } : d)))
-        setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId } : cur))
+        if (owner === 'site') {
+          docSite.updateSiteCover(docId, coverId)
+        } else {
+          setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId } : d)))
+          setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId } : cur))
+        }
         showToast('封面已更新')
       } catch (err) {
         showToast(err instanceof Error ? err.message : '更换封面失败')
       }
     },
-    [showToast]
+    [docSite, showToast]
   )
 
   const handleResetCover = useCallback(
-    async (docId: string) => {
+    async (docId: string, owner: ShelfOwner = 'document') => {
       try {
-        await window.api.resetDocumentCover(docId)
-        setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId: null } : d)))
-        setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId: null } : cur))
+        await window.api.resetDocumentCover(docId, owner)
+        if (owner === 'site') {
+          docSite.updateSiteCover(docId, null)
+        } else {
+          setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId: null } : d)))
+          setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId: null } : cur))
+        }
         showToast('已恢复默认封面')
       } catch {
         showToast('恢复默认封面失败')
       }
     },
-    [showToast]
+    [docSite, showToast]
   )
 
   const handleRenameDoc = useCallback(
-    async (docId: string, nextTitle: string) => {
+    async (docId: string, nextTitle: string, owner: ShelfOwner = 'document') => {
       try {
-        const saved = await window.api.renameDocument(docId, nextTitle)
+        const saved = await window.api.renameDocument(docId, nextTitle, owner)
+        if (owner === 'site') {
+          docSite.updateSiteTitle(docId, saved)
+          showToast('已重命名文档站')
+          return
+        }
         setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, title: saved } : d)))
         setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, title: saved } : cur))
         showToast('已重命名文档')
@@ -533,7 +572,46 @@ export const MobileApp: React.FC = () => {
         throw err
       }
     },
-    [showToast]
+    [docSite, showToast]
+  )
+
+  // A DocSite card opens its current page, or the first ready page when the site has no recorded position.
+  const handleOpenSite = useCallback(
+    async (site: DocSite) => {
+      try {
+        let pageId = site.openPageId
+        if (!pageId) {
+          const pages = await window.api.listSitePages(site.id)
+          pageId = pages.find((page) => page.ready)?.id ?? null
+        }
+        if (!pageId) {
+          showToast('文档站还没有可阅读的页面')
+          return
+        }
+        const doc = await window.api.getDocument(pageId)
+        if (!doc) {
+          showToast('找不到该页面')
+          return
+        }
+        await openDoc(doc)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '打开文档站失败')
+      }
+    },
+    [openDoc, showToast]
+  )
+
+  const handleDeleteSite = useCallback(
+    async (siteId: string) => {
+      try {
+        await docSite.deleteSite(siteId)
+        if (activeDoc?.siteId === siteId) setActiveDoc(null)
+        await refreshLibrary()
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '删除文档站失败')
+      }
+    },
+    [activeDoc?.siteId, docSite, refreshLibrary, showToast]
   )
 
   const refreshChatSessions = useCallback(async (docId: string) => {
@@ -893,7 +971,7 @@ export const MobileApp: React.FC = () => {
                 onOpenDoc={(doc) => void openDoc(doc)}
                 onImport={() => void handleImport()}
                 onOpenSample={() => void handleImportSample()}
-                onToggleFavorite={(id, fav) => void handleToggleFavorite(id, fav)}
+                onToggleFavorite={(id, fav, owner) => void handleToggleFavorite(id, fav, owner)}
                 onRenameDoc={handleRenameDoc}
                 onChooseCover={handleChooseCover}
                 onResetCover={handleResetCover}
@@ -909,6 +987,16 @@ export const MobileApp: React.FC = () => {
                 onChooseGroupCover={chooseShelfGroupCover}
                 onResetGroupCover={resetShelfGroupCover}
                 onNotice={showToast}
+                sites={docSite.sites}
+                siteImport={docSite.siteImport}
+                syncingSites={docSite.syncingSites}
+                cachingSites={docSite.cachingSites}
+                onOpenSite={(site) => void handleOpenSite(site)}
+                onImportUrl={(url) => void docSite.importSiteUrl(url)}
+                onCancelImport={() => void docSite.cancelSiteImport()}
+                onSyncSite={(site) => void docSite.syncSite(site)}
+                onCacheSiteAssets={(site) => void docSite.cacheSiteAssets(site)}
+                onDeleteSite={(siteId) => void handleDeleteSite(siteId)}
               />
             ) : homeTab === 'calendar' ? (
               <MobileCalendar docs={docs} onOpenDoc={(doc) => void openDoc(doc)} />
