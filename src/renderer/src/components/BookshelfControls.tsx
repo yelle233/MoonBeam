@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { Check, ChevronLeft, FileText, Link2, Paintbrush, Palette, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
+import { AlertCircle, BookOpen, Check, ChevronLeft, FileText, FolderPlus, Globe, Home, Link2, Paintbrush, Palette, Plus, Puzzle, Search, SlidersHorizontal, X } from 'lucide-react'
 import type { DocFormat, SiteImportActivity } from '../../../shared/types'
 import { formatLabels } from '../engine/formatLabels'
 import { AppearanceControls } from './AppearanceControls'
@@ -50,8 +50,8 @@ function PanelChoices<Value extends string>({ title, name, selected, choices, on
 }
 
 const importLabels = {
-  queued: '等待开始', home: '正在连接并读取首页', index: '正在读取页面索引', paths: '正在确认页面路径',
-  page: '正在读取页面', asset: '正在下载图片', navigation: '正在整理导航'
+  queued: '等待中', home: '连接首页', index: '读取索引', paths: '确认路径',
+  page: '读取页面', asset: '下载图片', navigation: '整理导航'
 } satisfies Record<SiteImportActivity['phase'], string>
 
 const invalidUrlHint = '请输入有效网址'
@@ -67,16 +67,21 @@ function isSiteUrl(value: string): boolean {
 function ImportStatus({ activity, cancelling, onCancel }: {
   activity: SiteImportActivity; cancelling: boolean; onCancel: () => void
 }) {
-  const count = activity.phase === 'paths' ? `已确认 ${activity.checked} / ${activity.total} 项`
-    : 'ready' in activity ? `已完成 ${activity.ready} / ${activity.total} 页` : ''
+  const checked = activity.phase === 'paths' ? activity.checked : 'ready' in activity ? activity.ready : undefined
+  const total = 'total' in activity ? activity.total : undefined
+  const fraction = checked !== undefined && total !== undefined ? `${checked}/${total}` : undefined
   return (
     <div className="shelf-import-status">
-      <p id="bookshelf-link-hint" role="status">{importLabels[activity.phase]}</p>
-      <progress aria-label="导入进度" aria-valuetext={count || undefined} value={activity.phase === 'paths' ? activity.checked : 'ready' in activity ? activity.ready : undefined} max={'total' in activity ? activity.total : undefined} />
+      <div className="shelf-import-head">
+        <Globe size={13} aria-hidden="true" />
+        <p id="bookshelf-link-hint" role="status">{importLabels[activity.phase]}</p>
+        {fraction && <span className="shelf-count-badge">{fraction}</span>}
+      </div>
+      <progress aria-label="导入进度" aria-valuetext={fraction} value={checked} max={total} />
       {'resource' in activity && <p className="shelf-import-resource" dir="auto" title={activity.resource}>{activity.resource}</p>}
-      <div className="shelf-import-actions"><span>{count}</span>
+      <div className="shelf-import-actions">
         <button type="button" className="btn-secondary btn-sm" disabled={cancelling} onClick={onCancel}
-          title="停止导入并移除本次未完成的站点">{cancelling ? '正在取消…' : '取消添加'}</button>
+          title="停止导入并移除本次未完成的站点"><X size={13} aria-hidden="true" /> {cancelling ? '取消中…' : '取消'}</button>
       </div>
     </div>
   )
@@ -101,6 +106,8 @@ interface BookshelfControlsProps {
   onCancelImport: () => void
   siteImport: ShelfLinkImport | null
   onNotice: (message: string) => void
+  onOpenGroupManager: () => void
+  groupManagerOpen?: boolean
 }
 
 export function BookshelfControls({
@@ -110,7 +117,7 @@ export function BookshelfControls({
   onQueryChange,
   onFiltersChange,
   onAppearanceChange,
-  onImport, onImportUrl, onCancelImport, siteImport, onNotice
+  onImport, onImportUrl, onCancelImport, siteImport, onNotice, onOpenGroupManager, groupManagerOpen
 }: BookshelfControlsProps) {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [searchOpen, setSearchOpen] = useState(false)
@@ -218,6 +225,16 @@ export function BookshelfControls({
           >
             <SlidersHorizontal strokeWidth={1.8} aria-hidden="true" />
           </button>
+          <button
+            className="shelf-toolbar-button"
+            type="button"
+            aria-label="新建或管理分组"
+            aria-expanded={Boolean(groupManagerOpen)}
+            title="新建或管理分组"
+            onClick={onOpenGroupManager}
+          >
+            <FolderPlus strokeWidth={1.8} aria-hidden="true" />
+          </button>
           <button className="shelf-toolbar-button shelf-toolbar-import" type="button" aria-label="添加到书架" title="添加到书架" popoverTarget="bookshelf-add-panel">
             <Plus strokeWidth={1.85} aria-hidden="true" />
           </button>
@@ -254,10 +271,20 @@ export function BookshelfControls({
         onBeforeToggle={event => { if (event.newState === 'open') setEnteringLink(false) }}>
         {enteringLink ? (
           <form noValidate onSubmit={event => { event.preventDefault(); void submitLink() }}>
-            <label htmlFor="bookshelf-add-url">粘贴链接</label>
-            <input id="bookshelf-add-url" ref={linkInput} className="form-input" type="url" autoFocus required readOnly={!!siteImport}
-              value={siteImport?.url ?? link} placeholder="https://…" aria-describedby="bookshelf-link-hint" aria-invalid={linkError === invalidUrlHint || undefined}
-              onChange={event => { setLink(event.target.value); setLinkError('') }} />
+            <div className="shelf-add-header">
+              <button type="button" className="shelf-add-back" aria-label="返回" title="返回" disabled={Boolean(siteImport)}
+                onClick={() => { setEnteringLink(false); setLinkError('') }}>
+                <ChevronLeft size={15} aria-hidden="true" />
+              </button>
+              <Globe size={15} aria-hidden="true" />
+              <label htmlFor="bookshelf-add-url">文档站链接</label>
+            </div>
+            <div className="shelf-add-url-wrap">
+              <Link2 size={14} className="shelf-add-url-icon" aria-hidden="true" />
+              <input id="bookshelf-add-url" ref={linkInput} className="form-input" type="url" autoFocus required readOnly={!!siteImport}
+                value={siteImport?.url ?? link} placeholder="https://docs.example.com/" aria-describedby="bookshelf-link-hint" aria-invalid={linkError === invalidUrlHint || undefined}
+                onChange={event => { setLink(event.target.value); setLinkError('') }} />
+            </div>
             {siteImport ? (
               <ImportStatus activity={siteImport.activity} cancelling={siteImport.cancelling} onCancel={() => {
                 setLink(siteImport.url)
@@ -265,10 +292,19 @@ export function BookshelfControls({
               }} />
             ) : (
               <>
-                <p id="bookshelf-link-hint" aria-live="polite" aria-atomic="true" className={linkError ? 'shelf-add-error' : undefined}>
-                  {linkError || '原生支持 Sphinx，其余文档站可通过插件扩展，请粘贴文档首页网址。'}
-                </p>
-                <button type="submit" className="btn-primary btn-sm" disabled={!link.trim()}>添加到书架</button>
+                {linkError ? (
+                  <p id="bookshelf-link-hint" role="alert" aria-live="polite" aria-atomic="true" className="shelf-add-error">
+                    <AlertCircle size={13} aria-hidden="true" />
+                    <span>{linkError}</span>
+                  </p>
+                ) : (
+                  <div id="bookshelf-link-hint" className="shelf-add-caps" aria-label="支持说明">
+                    <span className="shelf-add-cap is-native" title="原生内置支持 Sphinx 文档站"><BookOpen size={12} aria-hidden="true" /><span>Sphinx</span></span>
+                    <span className="shelf-add-cap" title="其他文档站框架可通过插件扩展"><Puzzle size={12} aria-hidden="true" /><span>插件扩展</span></span>
+                    <span className="shelf-add-cap" title="请粘贴文档站首页网址"><Home size={12} aria-hidden="true" /><span>首页 URL</span></span>
+                  </div>
+                )}
+                <button type="submit" className="btn-primary btn-sm" disabled={!link.trim()}><Plus size={14} aria-hidden="true" /> 导入</button>
               </>
             )}
           </form>

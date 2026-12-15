@@ -301,6 +301,7 @@ export class SiteDatabase {
     this.tx(() => {
       this.db.prepare('DELETE FROM site_nav_nodes WHERE site_id = ?').run(id)
       this.db.prepare('DELETE FROM site_assets WHERE site_id = ?').run(id)
+      this.db.prepare('DELETE FROM shelf_group_items WHERE item_owner = ? AND item_id = ?').run('site', id)
       this.db.prepare('DELETE FROM doc_sites WHERE id = ?').run(id)
     }, true)
 

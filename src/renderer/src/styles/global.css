@@ -1077,6 +1077,86 @@ body:has(dialog[open]) .topbar,
   font-size: var(--ui-text-13);
 }
 
+.settings-data-dir-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-data-dir-tag {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--ui-text-12);
+  white-space: nowrap;
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.settings-data-dir-error {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: var(--ui-text-13);
+  color: var(--danger);
+  background: var(--bg-elevated);
+  border: 1px solid var(--danger);
+}
+
+.settings-data-dir-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  font-size: var(--ui-text-13);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.settings-data-dir-plan-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.settings-data-dir-plan-row span {
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+
+.settings-data-dir-plan-options,
+.settings-data-dir-plan-options label,
+.settings-data-dir-plan-check {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-data-dir-plan-options label,
+.settings-data-dir-plan-check {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.settings-data-dir-plan-note {
+  margin: 0;
+  font-size: var(--ui-text-12-5);
+  color: var(--text-secondary);
+}
+
+.settings-data-dir-plan-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .flow-capture-stage.capture-mode,
 .flow-capture-stage.capture-mode * {
   cursor: crosshair !important;
@@ -2861,7 +2941,7 @@ body:has(dialog[open]) .topbar,
   line-height: 1.5;
 }
 
-.prose-paper svg {
+.prose-paper svg:not(.katex svg) {
   max-width: 100%;
   height: auto;
   display: block;

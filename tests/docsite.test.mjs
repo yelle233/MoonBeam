@@ -462,7 +462,7 @@ test('DocSite DB: legacy v0 -> v1 migration, session ownership, and searchSiteCh
 
     db = new LibraryDatabase(dbPath, root)
     const raw = new DatabaseSync(dbPath)
-    assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 1)
+    assert.equal(raw.prepare('PRAGMA user_version').get().user_version, 2)
     assert.equal(raw.prepare('PRAGMA foreign_key_check').all().length, 0)
     assert.throws(() => raw.prepare('INSERT INTO chat_sessions (id, doc_id, site_id, document_version, updated_at) VALUES (?, NULL, NULL, ?, ?)').run('b1', '', 1))
     assert.throws(() => raw.prepare('INSERT INTO chat_sessions (id, doc_id, site_id, document_version, updated_at) VALUES (?, ?, ?, ?, ?)').run('b2', 'doc-1', 'site-1', '', 1))

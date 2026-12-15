@@ -67,7 +67,7 @@ class MainActivity : AppCompatActivity() {
         "app:get-contributors"
     )
     private var pendingImportCallId: String? = null
-    private var pendingCoverCall: Pair<String, String>? = null
+    private var pendingCoverCall: Triple<String, String, String>? = null
     private var pendingExportCall: Pair<String, String>? = null
     private var pendingFontImportCallId: String? = null
     private var pendingPluginInstallCallId: String? = null
@@ -166,7 +166,7 @@ class MainActivity : AppCompatActivity() {
         val pending = pendingCoverCall
         pendingCoverCall = null
         if (pending == null) return@registerForActivityResult
-        val (callId, docId) = pending
+        val (callId, targetId, kind) = pending
         if (uri == null) {
             sendNativeResponse(callId, true, "null")
             return@registerForActivityResult
@@ -193,7 +193,11 @@ class MainActivity : AppCompatActivity() {
                 resized.compress(Bitmap.CompressFormat.PNG, 100, out)
                 if (resized !== decoded) resized.recycle()
                 decoded.recycle()
-                val coverId = db.setDocumentCover(docId, out.toByteArray())
+                val coverId = if (kind == "group") {
+                    db.setShelfGroupCover(targetId, out.toByteArray())
+                } else {
+                    db.setDocumentCover(targetId, out.toByteArray())
+                }
                 sendNativeResponse(callId, true, JSONObject.quote(coverId))
             } catch (e: Exception) {
                 val err = JSONObject().apply { put("message", e.message ?: "更换封面失败") }
@@ -1070,7 +1074,16 @@ class MainActivity : AppCompatActivity() {
                 val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
                 val docId = args.getString(0)
                 runOnUiThread {
-                    pendingCoverCall = callId to docId
+                    pendingCoverCall = Triple(callId, docId, "doc")
+                    chooseCoverLauncher.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
+                }
+                return
+            }
+            if (method == "shelf-group:choose-cover") {
+                val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
+                val groupId = args.getString(0)
+                runOnUiThread {
+                    pendingCoverCall = Triple(callId, groupId, "group")
                     chooseCoverLauncher.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
                 }
                 return
@@ -1144,6 +1157,18 @@ class MainActivity : AppCompatActivity() {
                         }
                         "doc:update-outline" -> { db.updateOutline(args.getString(0), args.getString(1)); null }
                         "doc:delete" -> { db.deleteDocument(args.getString(0)); null }
+                        "shelf-group:list" -> db.listShelfGroups()
+                        "shelf-group:read-cover" -> db.readShelfGroupCover(args.getString(0), args.getString(1))
+                        "shelf-group:reset-cover" -> { db.resetShelfGroupCover(args.getString(0)); null }
+                        "shelf-group:create" -> db.createShelfGroup(args.getString(0))
+                        "shelf-group:rename" -> db.renameShelfGroup(args.getString(0), args.getString(1))
+                        "shelf-group:delete" -> { db.deleteShelfGroup(args.getString(0)); null }
+                        "shelf-group:reorder" -> db.reorderShelfGroups(args.getJSONArray(0).let { ids -> (0 until ids.length()).map { ids.getString(it) } })
+                        "shelf-group:set-item-groups" -> db.setItemShelfGroups(
+                            args.getString(0),
+                            args.getJSONArray(1).let { ids -> (0 until ids.length()).map { ids.getString(it) } },
+                            args.optString(2, "document")
+                        )
                         "capture:save" -> {
                             val dataUrl = args.getString(0)
                             val b64 = dataUrl.substringAfter("base64,", "")

@@ -7,6 +7,7 @@ import type {
   DocumentRecord,
   LlmStreamEvent,
   PluginAiStreamEvent,
+  ShelfGroup,
   UpdateDownloadState
 } from '../shared/types'
 
@@ -413,6 +414,18 @@ export function installMobileApi(): void {
         : Promise.resolve(),
     deleteDocument: (docId) =>
       nativeAvailable ? invokeNative('doc:delete', [docId]) : Promise.resolve(),
+    listShelfGroups: () =>
+      nativeAvailable ? invokeNative<ShelfGroup[]>('shelf-group:list') : Promise.resolve([]),
+    createShelfGroup: (name) => invokeNative<ShelfGroup>('shelf-group:create', [name]),
+    renameShelfGroup: (groupId, name) => invokeNative<ShelfGroup>('shelf-group:rename', [groupId, name]),
+    deleteShelfGroup: (groupId) => invokeNative<void>('shelf-group:delete', [groupId]),
+    reorderShelfGroups: (groupIds) => invokeNative<ShelfGroup[]>('shelf-group:reorder', [groupIds]),
+    setItemShelfGroups: (itemId, groupIds, owner = 'document') =>
+      invokeNative<ShelfGroup[]>('shelf-group:set-item-groups', [itemId, groupIds, owner]),
+    readShelfGroupCover: (groupId, coverId) =>
+      nativeAvailable ? invokeNative<string | null>('shelf-group:read-cover', [groupId, coverId]) : Promise.resolve(null),
+    chooseShelfGroupCover: (groupId) => invokeNative<string | null>('shelf-group:choose-cover', [groupId]),
+    resetShelfGroupCover: (groupId) => invokeNative<void>('shelf-group:reset-cover', [groupId]),
 
     saveCapture: (dataUrl) => invokeNative('capture:save', [dataUrl]),
     capturePageRegion: (rect) => invokeNative('capture:page-region', [rect]),
@@ -445,6 +458,13 @@ export function installMobileApi(): void {
     getDataDir: () =>
       nativeAvailable ? invokeNative('settings:get-data-dir') : Promise.resolve(''),
     openDataDir: () => Promise.resolve(),
+    getDataDirInfo: () =>
+      (nativeAvailable ? invokeNative<string>('settings:get-data-dir') : Promise.resolve(''))
+        .then((dir) => ({ currentDir: dir, defaultDir: dir, isCustom: false, isEnvOverride: false })),
+    chooseDataDir: () => Promise.resolve(null),
+    inspectDataDirTarget: () => Promise.resolve({ ok: false, error: '移动端暂不支持自定义数据目录' }),
+    changeDataDir: () => Promise.resolve({ ok: false, error: '移动端暂不支持自定义数据目录' }),
+    resetDataDir: () => Promise.resolve({ ok: false, error: '移动端暂不支持自定义数据目录' }),
     getAppVersion: () =>
       nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.8'),
     checkForUpdates: (force?: boolean) =>

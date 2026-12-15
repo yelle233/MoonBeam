@@ -3949,6 +3949,569 @@ test('Markdown math protection leaves dollar signs inside nested and indented co
   }
 })
 
+test('KaTeX extensible SVG and matrix delimiters keep their SVG geometry and are not restyled by prose (#83, #84)', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const formulas = [
+      String.raw`\sqrt{x^2 + 1}`,
+      String.raw`\widehat{abc}`,
+      String.raw`\overrightarrow{AB}`,
+      String.raw`\overbrace{a+b}`,
+      String.raw`\begin{pmatrix} 1 & 2 \\ 3 & 4 \\ 5 & 6 \end{pmatrix}`,
+      String.raw`\begin{bmatrix} a & b \\ c & d \\ e & f \end{bmatrix}`,
+      String.raw`\begin{cases} x & x > 0 \\ -x & x \le 0 \end{cases}`
+    ]
+    let svgTotal = 0
+    for (const tex of formulas) {
+      const html = renderMarkdownWithMath(`$$\n${tex}\n$$\n`)
+      const raw = katex.renderToString(tex, { displayMode: true })
+      for (const pattern of [/<svg\b/g, /<path\b/g, /viewBox="/g]) {
+        assert.equal(count(html, pattern), count(raw, pattern), `${tex} keeps ${pattern.source} after sanitization`)
+      }
+      svgTotal += count(html, /<svg\b/g)
+      assert.ok(html.includes('height:') && html.includes('top:'), `${tex} keeps KaTeX vertical layout styles`)
+    }
+    assert.ok(svgTotal > 0, 'extensible KaTeX formulas render SVG')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Prose SVG rules exclude KaTeX SVG and KaTeX SVG geometry is restored in every stylesheet (#83, #84)', () => {
+  const globalCss = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  const paperCss = fs.readFileSync(path.resolve('src/renderer/src/styles/paper.css'), 'utf8')
+  const mobileCss = fs.readFileSync(path.resolve('src/mobile/styles/mobile.css'), 'utf8')
+
+  assert.ok(globalCss.includes('.prose-paper svg:not(.katex svg)'), '#83 global prose svg rule excludes KaTeX svg')
+  assert.ok(!/\.prose-paper svg\s*\{/.test(globalCss), '#83 global prose svg rule must not match KaTeX svg')
+  const mobileProseSvgIndex = mobileCss.indexOf('.m-flow-stage .prose-paper svg {')
+  const mobileKatexSvgIndex = mobileCss.indexOf('.m-flow-stage .prose-paper .katex svg {')
+  assert.ok(mobileProseSvgIndex !== -1, '#84 mobile prose svg rule exists (CSS2 selector for Android 8.0 WebView)')
+  assert.ok(mobileKatexSvgIndex > mobileProseSvgIndex, '#84 mobile .katex svg restoration follows the prose svg rule')
+
+  const ruleBodies = (css, selector) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, sel]) => sel.includes(selector))
+    .map(([, , body]) => body)
+    .join('\n')
+  const paperSvg = ruleBodies(paperCss, '.katex svg')
+  for (const declaration of ['max-width: none', 'height: inherit', 'margin: 0']) {
+    assert.ok(paperSvg.includes(declaration), `#83 paper.css restores ${declaration} on .katex svg`)
+  }
+  assert.ok(ruleBodies(paperCss, '.katex *').includes('box-sizing: content-box'), '#83 paper.css restores content-box on .katex *')
+  const mobileSvg = ruleBodies(mobileCss, '.m-flow-stage .prose-paper .katex svg')
+  for (const declaration of ['max-width: none', 'height: inherit', 'margin: 0']) {
+    assert.ok(mobileSvg.includes(declaration), `#84 mobile.css restores ${declaration} on .katex svg`)
+  }
+})
+
+function seedMoonBeamDataDir(root, LibraryDatabase, label) {
+  fs.mkdirSync(path.join(root, 'files'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'captures'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'exports'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'plugins', 'sample-plugin'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'files', 'paper.pdf'), `%PDF-1.4 ${label}`)
+  fs.writeFileSync(path.join(root, 'captures', 'cap.png'), Buffer.from([137, 80, 78, 71, label.length]))
+  fs.writeFileSync(path.join(root, 'exports', 'notes.md'), `# ${label}`)
+  fs.writeFileSync(path.join(root, 'plugins', 'sample-plugin', 'manifest.json'), JSON.stringify({ id: 'sample-plugin' }))
+  fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ theme: 'dark', label }))
+  const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+  db.insertDocument({ id: `doc-${label}`, title: `Doc ${label}`, format: 'pdf', filePath: 'files/paper.pdf', fileHash: `hash-${label}` })
+  db.createNote({ docId: `doc-${label}`, quoteText: 'quoted', contentMd: `note ${label}`, imagePath: 'captures/cap.png' })
+  return db
+}
+
+test('Data directory pointer resolves default, custom, and env override precedence and resets cleanly (#81)', async () => {
+  const server = await createSettingsTestServer()
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-pointer-'))
+  const saved = { moon: process.env.MOONBEAM_DATA_DIR, bandu: process.env.BANDU_DATA_DIR }
+  delete process.env.MOONBEAM_DATA_DIR
+  delete process.env.BANDU_DATA_DIR
+  try {
+    const paths = await server.ssrLoadModule('/src/main/paths.ts')
+    const defaultDir = path.join(base, 'MoonBeam')
+    const customDir = path.join(base, 'external', 'MoonBeamData')
+    const pointer = paths.getBootstrapConfigPath(defaultDir)
+    assert.equal(path.basename(pointer), 'data-dir.json')
+    assert.equal(paths.readConfiguredDataDir(defaultDir), null)
+    assert.deepEqual(paths.resolveDataDir(defaultDir), { rootDir: defaultDir, defaultDir, isCustom: false, isEnvOverride: false })
+
+    paths.writeConfiguredDataDir(customDir, defaultDir)
+    assert.equal(paths.readConfiguredDataDir(defaultDir), path.resolve(customDir))
+    assert.deepEqual(paths.resolveDataDir(defaultDir), {
+      rootDir: path.resolve(customDir), defaultDir, isCustom: true, isEnvOverride: false
+    })
+
+    process.env.MOONBEAM_DATA_DIR = path.join(base, 'env-dir')
+    assert.deepEqual(paths.resolveDataDir(defaultDir), {
+      rootDir: path.join(base, 'env-dir'), defaultDir, isCustom: true, isEnvOverride: true, envVarName: 'MOONBEAM_DATA_DIR'
+    })
+    delete process.env.MOONBEAM_DATA_DIR
+    process.env.BANDU_DATA_DIR = path.join(base, 'bandu-dir')
+    assert.equal(paths.resolveDataDir(defaultDir).envVarName, 'BANDU_DATA_DIR')
+    delete process.env.BANDU_DATA_DIR
+
+    paths.writeConfiguredDataDir(null, defaultDir)
+    assert.equal(fs.existsSync(pointer), false)
+    assert.equal(paths.resolveDataDir(defaultDir).rootDir, defaultDir)
+
+    fs.mkdirSync(defaultDir, { recursive: true })
+    fs.writeFileSync(pointer, '{ corrupt')
+    assert.equal(paths.readConfiguredDataDir(defaultDir), null)
+    fs.writeFileSync(pointer, JSON.stringify({ dataDir: 'relative/dir' }))
+    assert.equal(paths.readConfiguredDataDir(defaultDir), null)
+    paths.writeConfiguredDataDir(defaultDir, defaultDir)
+    assert.equal(fs.existsSync(pointer), false)
+  } finally {
+    if (saved.moon === undefined) delete process.env.MOONBEAM_DATA_DIR
+    else process.env.MOONBEAM_DATA_DIR = saved.moon
+    if (saved.bandu === undefined) delete process.env.BANDU_DATA_DIR
+    else process.env.BANDU_DATA_DIR = saved.bandu
+    await server.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Data directory target inspection rejects unsafe or non-empty targets and accepts clean folders (#81)', async () => {
+  const { inspectDataDirTarget } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-inspect-'))
+  try {
+    const currentDir = path.join(base, 'current')
+    fs.mkdirSync(currentDir)
+    fs.writeFileSync(path.join(currentDir, 'library.db'), 'x'.repeat(64))
+    const defaultDir = path.join(base, 'default')
+    const reject = (overrides, pattern) => {
+      const result = inspectDataDirTarget({ currentDir, defaultDir, targetDir: '', ...overrides })
+      assert.equal(result.ok, false)
+      assert.match(result.error, pattern)
+    }
+    reject({ targetDir: path.join(base, 'x'), isEnvOverride: true, envVarName: 'MOONBEAM_DATA_DIR' }, /MOONBEAM_DATA_DIR/)
+    reject({ targetDir: 'relative/path' }, /绝对路径/)
+    reject({ targetDir: currentDir }, /相同/)
+    reject({ targetDir: path.join(currentDir, 'nested') }, /子目录或父目录/)
+    reject({ targetDir: base }, /子目录或父目录/)
+    const notDir = path.join(base, 'file.txt')
+    fs.writeFileSync(notDir, 'x')
+    reject({ targetDir: notDir }, /不是文件夹/)
+    const busy = path.join(base, 'busy')
+    fs.mkdirSync(busy)
+    fs.writeFileSync(path.join(busy, 'random.txt'), 'user data')
+    reject({ targetDir: busy }, /非空/)
+
+    const empty = path.join(base, 'empty')
+    fs.mkdirSync(empty)
+    fs.writeFileSync(path.join(empty, '.DS_Store'), '')
+    const emptyResult = inspectDataDirTarget({ currentDir, defaultDir, targetDir: empty })
+    assert.equal(emptyResult.ok, true)
+    assert.equal(emptyResult.isEmpty, true)
+    assert.equal(emptyResult.hasExistingLibrary, false)
+    assert.equal(emptyResult.targetDir, path.resolve(empty))
+    assert.ok(emptyResult.estimatedBytes >= 64)
+
+    fs.mkdirSync(defaultDir)
+    fs.writeFileSync(path.join(defaultDir, 'data-dir.json'), '{}')
+    const defaultResult = inspectDataDirTarget({ currentDir, defaultDir, targetDir: defaultDir })
+    assert.equal(defaultResult.ok, true)
+    assert.equal(defaultResult.isEmpty, true)
+
+    const libraryTarget = path.join(base, 'library-target')
+    fs.mkdirSync(libraryTarget)
+    fs.writeFileSync(path.join(libraryTarget, 'library.db'), 'existing')
+    const libraryResult = inspectDataDirTarget({ currentDir, defaultDir, targetDir: libraryTarget })
+    assert.equal(libraryResult.ok, true)
+    assert.equal(libraryResult.hasExistingLibrary, true)
+    assert.equal(libraryResult.isEmpty, false)
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Data directory migration copies and verifies the full library, then repoints to the new folder (#81)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { migrateOrSwitchDataDir } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const { readConfiguredDataDirAt } = await importTypeScript('../src/main/dataDirConfig.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-migrate-'))
+  let db = null
+  try {
+    const defaultDir = path.join(base, 'MoonBeam')
+    const targetDir = path.join(base, 'external', 'MoonBeamData')
+    db = seedMoonBeamDataDir(defaultDir, LibraryDatabase, 'source')
+    const sourceDocIds = db.listDocuments().map((doc) => doc.id)
+    const sourceNotes = db.listNotes('doc-source').map((note) => note.contentMd)
+    const sourceCount = db.getDocumentCount()
+    const settingsBefore = fs.readFileSync(path.join(defaultDir, 'settings.json'), 'utf8')
+    let reopened = 0
+
+    const result = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'migrate',
+      cleanupOldData: false,
+      closeDb: () => db.checkpointAndClose(),
+      reopenDb: () => {
+        reopened += 1
+        db.reopen()
+      },
+      sourceDocCount: sourceCount
+    })
+    assert.equal(result.ok, true, result.error)
+    assert.equal(result.newDir, path.resolve(targetDir))
+    assert.equal(result.migratedFiles, 6)
+    assert.equal(reopened, 0)
+    assert.equal(readConfiguredDataDirAt(defaultDir), path.resolve(targetDir))
+
+    for (const rel of ['library.db', 'settings.json', 'files/paper.pdf', 'captures/cap.png', 'exports/notes.md', 'plugins/sample-plugin/manifest.json']) {
+      assert.deepEqual(fs.readFileSync(path.join(targetDir, rel)), fs.readFileSync(path.join(defaultDir, rel)), `${rel} copied byte-for-byte`)
+    }
+    assert.equal(fs.readFileSync(path.join(targetDir, 'settings.json'), 'utf8'), settingsBefore)
+
+    const migrated = new LibraryDatabase(path.join(targetDir, 'library.db'), targetDir)
+    try {
+      assert.deepEqual(migrated.listDocuments().map((doc) => doc.id), sourceDocIds)
+      assert.deepEqual(migrated.listNotes('doc-source').map((note) => note.contentMd), sourceNotes)
+      assert.equal(migrated.getDocumentCount(), sourceCount)
+    } finally {
+      migrated.close()
+    }
+    assert.ok(fs.existsSync(path.join(defaultDir, 'library.db')), 'old library is preserved when cleanup is off')
+    assert.ok(fs.existsSync(path.join(defaultDir, 'files', 'paper.pdf')))
+  } finally {
+    db?.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Migration cleanup removes only MoonBeam artifacts from the old folder and keeps the bootstrap pointer (#81)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { migrateOrSwitchDataDir } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const { readConfiguredDataDirAt } = await importTypeScript('../src/main/dataDirConfig.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-cleanup-'))
+  let db = null
+  try {
+    const defaultDir = path.join(base, 'MoonBeam')
+    const targetDir = path.join(base, 'external', 'MoonBeamData')
+    db = seedMoonBeamDataDir(defaultDir, LibraryDatabase, 'source')
+    fs.writeFileSync(path.join(defaultDir, 'user-notes.txt'), 'keep me')
+
+    const result = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'migrate',
+      cleanupOldData: true,
+      closeDb: () => db.checkpointAndClose(),
+      reopenDb: () => db.reopen(),
+      sourceDocCount: db.getDocumentCount()
+    })
+    assert.equal(result.ok, true, result.error)
+    for (const name of ['library.db', 'settings.json', 'files', 'captures', 'exports', 'plugins']) {
+      assert.equal(fs.existsSync(path.join(defaultDir, name)), false, `${name} removed from old folder`)
+    }
+    assert.equal(fs.existsSync(path.join(defaultDir, 'data-dir.json')), true, 'bootstrap pointer is never deleted by cleanup')
+    assert.equal(readConfiguredDataDirAt(defaultDir), path.resolve(targetDir))
+    assert.equal(fs.readFileSync(path.join(defaultDir, 'user-notes.txt'), 'utf8'), 'keep me')
+    assert.ok(fs.existsSync(path.join(targetDir, 'library.db')))
+  } finally {
+    db?.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Switch repoints without overwriting an existing library, and migrate with backup keeps the target library (#81)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { migrateOrSwitchDataDir } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const { readConfiguredDataDirAt, writeConfiguredDataDirAt } = await importTypeScript('../src/main/dataDirConfig.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-switch-'))
+  let source = null
+  try {
+    const defaultDir = path.join(base, 'MoonBeam')
+    const targetDir = path.join(base, 'external', 'existing')
+    source = seedMoonBeamDataDir(defaultDir, LibraryDatabase, 'source')
+    const targetDb = seedMoonBeamDataDir(targetDir, LibraryDatabase, 'target')
+    targetDb.checkpointAndClose()
+    const targetLibraryBefore = fs.readFileSync(path.join(targetDir, 'library.db'))
+
+    const switched = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'switch',
+      closeDb: () => source.checkpointAndClose(),
+      reopenDb: () => source.reopen()
+    })
+    assert.equal(switched.ok, true, switched.error)
+    assert.equal(readConfiguredDataDirAt(defaultDir), path.resolve(targetDir))
+    assert.deepEqual(fs.readFileSync(path.join(targetDir, 'library.db')), targetLibraryBefore)
+    const switchedDb = new LibraryDatabase(path.join(targetDir, 'library.db'), targetDir)
+    try {
+      assert.deepEqual(switchedDb.listDocuments().map((doc) => doc.id), ['doc-target'])
+    } finally {
+      switchedDb.close()
+    }
+
+    writeConfiguredDataDirAt(null, defaultDir)
+    source.reopen()
+    const migrated = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'migrate',
+      backupExisting: true,
+      closeDb: () => source.checkpointAndClose(),
+      reopenDb: () => source.reopen(),
+      sourceDocCount: source.getDocumentCount()
+    })
+    assert.equal(migrated.ok, true, migrated.error)
+    const backups = fs.readdirSync(targetDir).filter((name) => name.startsWith('backup-'))
+    assert.equal(backups.length, 1)
+    assert.deepEqual(fs.readFileSync(path.join(targetDir, backups[0], 'library.db')), targetLibraryBefore)
+    const movedDb = new LibraryDatabase(path.join(targetDir, 'library.db'), targetDir)
+    try {
+      assert.deepEqual(movedDb.listDocuments().map((doc) => doc.id), ['doc-source'])
+    } finally {
+      movedDb.close()
+    }
+    assert.equal(readConfiguredDataDirAt(defaultDir), path.resolve(targetDir))
+  } finally {
+    source?.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('A failed migration rolls back copies, leaves the pointer unchanged, and reopens the original database (#81)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { migrateOrSwitchDataDir } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const { readConfiguredDataDirAt } = await importTypeScript('../src/main/dataDirConfig.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-rollback-'))
+  const db = seedMoonBeamDataDir(path.join(base, 'MoonBeam'), LibraryDatabase, 'source')
+  try {
+    const defaultDir = path.join(base, 'MoonBeam')
+    const targetDir = path.join(base, 'external', 'fresh')
+    let reopened = 0
+
+    const result = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'migrate',
+      closeDb: () => db.checkpointAndClose(),
+      reopenDb: () => {
+        reopened += 1
+        db.reopen()
+      },
+      sourceDocCount: db.getDocumentCount() + 3
+    })
+    assert.equal(result.ok, false)
+    assert.match(result.error, /文档数量校验不一致/)
+    assert.equal(reopened, 1)
+    assert.equal(readConfiguredDataDirAt(defaultDir), null)
+    assert.equal(fs.existsSync(targetDir), false, 'rollback removes the target folder it created')
+    assert.ok(fs.existsSync(path.join(defaultDir, 'files', 'paper.pdf')))
+    assert.deepEqual(db.listDocuments().map((doc) => doc.id), ['doc-source'])
+    db.close()
+    db.close()
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Data directory size estimate counts each MoonBeam file once, including settings.json (#81 review)', async () => {
+  const { inspectDataDirTarget } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-estimate-'))
+  try {
+    const currentDir = path.join(base, 'current')
+    fs.mkdirSync(path.join(currentDir, 'files'), { recursive: true })
+    fs.writeFileSync(path.join(currentDir, 'library.db'), Buffer.alloc(100))
+    fs.writeFileSync(path.join(currentDir, 'library.db-wal'), Buffer.alloc(20))
+    fs.writeFileSync(path.join(currentDir, 'settings.json'), Buffer.alloc(50))
+    fs.writeFileSync(path.join(currentDir, 'files', 'paper.pdf'), Buffer.alloc(30))
+    const empty = path.join(base, 'empty')
+    fs.mkdirSync(empty)
+    const result = inspectDataDirTarget({ currentDir, defaultDir: path.join(base, 'default'), targetDir: empty })
+    assert.equal(result.ok, true)
+    assert.equal(result.estimatedBytes, 200)
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+function shelfUserVersion(dbPath) {
+  const raw = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    return Number(raw.prepare('PRAGMA user_version').get().user_version)
+  } finally {
+    raw.close()
+  }
+}
+
+test('Shelf groups schema is v2 on fresh libraries and upgrades a v1 library in place without losing data (#82)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-shelf-migrate-'))
+  const dbPath = path.join(root, 'library.db')
+  try {
+    let db = new LibraryDatabase(dbPath, root)
+    try {
+      db.insertDocument({ id: 'doc-v1', title: 'Legacy', format: 'pdf', filePath: 'files/legacy.pdf', fileHash: 'h1' })
+      db.createNote({ docId: 'doc-v1', quoteText: 'q', contentMd: 'kept note' })
+    } finally {
+      db.checkpointAndClose()
+    }
+    assert.equal(shelfUserVersion(dbPath), 2)
+
+    const raw = new DatabaseSync(dbPath)
+    raw.exec('DROP TABLE shelf_group_items; DROP TABLE shelf_groups; PRAGMA user_version = 1;')
+    raw.close()
+    assert.equal(shelfUserVersion(dbPath), 1)
+
+    db = new LibraryDatabase(dbPath, root)
+    try {
+      assert.equal(shelfUserVersion(dbPath), 2)
+      assert.deepEqual(db.listShelfGroups(), [])
+      assert.equal(db.getDocument('doc-v1').title, 'Legacy')
+      assert.equal(db.listNotes('doc-v1')[0].contentMd, 'kept note')
+      assert.equal(db.createShelfGroup('Migrated').name, 'Migrated')
+    } finally {
+      db.close()
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Shelf group CRUD validates names, keeps order across reopen, and never touches documents or notes (#82)', async () => {
+  const { LibraryDatabase, normalizeShelfGroupName } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-shelf-crud-'))
+  const dbPath = path.join(root, 'library.db')
+  let db = new LibraryDatabase(dbPath, root)
+  try {
+    assert.throws(() => normalizeShelfGroupName('   '), /分组名称不能为空/)
+    assert.throws(() => normalizeShelfGroupName('a'.repeat(41)), /分组名称不能超过 40 个字符/)
+    assert.equal(normalizeShelfGroupName(` ${'a'.repeat(40)} `), 'a'.repeat(40))
+
+    db.insertDocument({ id: 'doc-a', title: 'Attention', format: 'pdf', filePath: 'files/a.pdf', fileHash: 'ha' })
+    db.insertDocument({ id: 'doc-b', title: 'Bayes', format: 'md', filePath: 'files/b.md', fileHash: 'hb' })
+    db.createNote({ docId: 'doc-a', quoteText: 'q', contentMd: 'note a' })
+
+    const ml = db.createShelfGroup('Machine Learning')
+    const cv = db.createShelfGroup('Vision')
+    assert.throws(() => db.createShelfGroup('machine learning'), /已存在同名分组/)
+    assert.throws(() => db.createShelfGroup('   '), /分组名称不能为空/)
+    assert.deepEqual(db.listShelfGroups().map((group) => group.name), ['Machine Learning', 'Vision'])
+
+    assert.equal(db.renameShelfGroup(cv.id, 'Computer Vision').name, 'Computer Vision')
+    assert.throws(() => db.renameShelfGroup(cv.id, 'MACHINE LEARNING'), /已存在同名分组/)
+    assert.throws(() => db.renameShelfGroup('missing', 'X'), /分组不存在/)
+
+    let groups = db.setItemShelfGroups('doc-a', [ml.id, cv.id, 'unknown-group', ml.id], 'document')
+    assert.deepEqual(groups.find((group) => group.id === ml.id).items, [{ id: 'doc-a', owner: 'document' }])
+    assert.deepEqual(groups.find((group) => group.id === cv.id).items, [{ id: 'doc-a', owner: 'document' }])
+    groups = db.setItemShelfGroups('doc-a', [cv.id], 'document')
+    assert.deepEqual(groups.find((group) => group.id === ml.id).items, [])
+    assert.throws(() => db.setItemShelfGroups('missing-doc', [ml.id]), /目标项目不存在/)
+
+    db.setItemShelfGroups('doc-b', [ml.id], 'document')
+    db.reorderShelfGroups([cv.id, ml.id])
+    db.checkpointAndClose()
+    db = new LibraryDatabase(dbPath, root)
+    assert.deepEqual(db.listShelfGroups().map((group) => group.name), ['Computer Vision', 'Machine Learning'])
+    assert.deepEqual(db.listShelfGroups().map((group) => group.sortOrder), [0, 1])
+
+    db.deleteShelfGroup(cv.id)
+    assert.deepEqual(db.listShelfGroups().map((group) => group.name), ['Machine Learning'])
+    assert.equal(db.listDocuments().length, 2)
+    assert.equal(db.listNotes('doc-a').length, 1)
+    assert.equal(db.getDocument('doc-a').title, 'Attention')
+
+    const raw = new DatabaseSync(dbPath)
+    raw.prepare('INSERT INTO shelf_group_items (group_id, item_id, item_owner, added_at) VALUES (?, ?, ?, ?)').run(ml.id, 'ghost-doc', 'document', 1)
+    raw.close()
+    assert.equal(db.listShelfGroups()[0].items.some((member) => member.id === 'ghost-doc'), false, 'orphan memberships are never returned')
+
+    db.deleteDocument('doc-b')
+    assert.deepEqual(db.listShelfGroups()[0].items, [])
+    const countRaw = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      assert.equal(countRaw.prepare("SELECT COUNT(*) AS c FROM shelf_group_items WHERE item_id = 'doc-b'").get().c, 0)
+    } finally {
+      countRaw.close()
+    }
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Shelf groups hold DocSite memberships and drop them when the site is deleted (#82)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-shelf-site-'))
+  const dbPath = path.join(root, 'library.db')
+  const db = new LibraryDatabase(dbPath, root)
+  try {
+    const raw = new DatabaseSync(dbPath)
+    raw.prepare('INSERT INTO doc_sites (id, title, profile_id, source_root) VALUES (?, ?, ?, ?)')
+      .run('site-1', 'Sphinx Docs', 'sphinx', 'https://example.com/docs/')
+    raw.close()
+    const group = db.createShelfGroup('Docs')
+    const groups = db.setItemShelfGroups('site-1', [group.id], 'site')
+    assert.deepEqual(groups[0].items, [{ id: 'site-1', owner: 'site' }])
+    assert.throws(() => db.setItemShelfGroups('no-such-site', [group.id], 'site'), /目标项目不存在/)
+
+    db.deleteSiteRecords('site-1')
+    assert.deepEqual(db.listShelfGroups()[0].items, [])
+    const countRaw = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      assert.equal(countRaw.prepare("SELECT COUNT(*) AS c FROM shelf_group_items WHERE item_id = 'site-1'").get().c, 0)
+    } finally {
+      countRaw.close()
+    }
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Android shelf groups mirror the desktop schema and wire all six shelf-group bridge channels (#82)', () => {
+  const kotlinDb = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt'), 'utf8')
+  const mainActivity = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt'), 'utf8')
+  const nativeBridgeSrc = fs.readFileSync(path.resolve('src/mobile/nativeBridge.ts'), 'utf8')
+  const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
+  const preloadSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
+
+  assert.ok(kotlinDb.includes('null, 5)'), 'Android SQLiteOpenHelper version is bumped to 5')
+  const onCreateStart = kotlinDb.indexOf('override fun onCreate(')
+  const onUpgradeStart = kotlinDb.indexOf('override fun onUpgrade(')
+  const helperStart = kotlinDb.indexOf('private fun createShelfTables(')
+  assert.ok(onCreateStart !== -1 && helperStart > onCreateStart && onUpgradeStart > helperStart, 'Android schema helper sits between onCreate and onUpgrade')
+  assert.ok(kotlinDb.slice(onCreateStart, helperStart).includes('createShelfTables(db)'), 'onCreate creates shelf tables')
+  const upgradeBody = kotlinDb.slice(onUpgradeStart, kotlinDb.indexOf('private fun isPathInsideDir'))
+  assert.ok(upgradeBody.includes('if (oldVersion < 5)') && upgradeBody.includes('createShelfTables(db)'), 'onUpgrade creates shelf tables for v3 installs')
+  const helperBody = kotlinDb.slice(helperStart, kotlinDb.indexOf('override fun onUpgrade('))
+  for (const fragment of [
+    'CREATE TABLE IF NOT EXISTS shelf_groups',
+    'CREATE TABLE IF NOT EXISTS shelf_group_items',
+    "CHECK (item_owner IN ('document', 'site'))",
+    'PRIMARY KEY (group_id, item_id, item_owner)',
+    'idx_shelf_groups_order',
+    'idx_shelf_group_items_item'
+  ]) {
+    assert.ok(helperBody.includes(fragment), `Android shelf schema includes ${fragment}`)
+  }
+  const deleteBody = kotlinDb.slice(kotlinDb.indexOf('fun deleteDocument('), kotlinDb.indexOf('private fun removeUnreferencedCaptures'))
+  assert.ok(deleteBody.includes('shelf_group_items'), 'Android deleteDocument removes shelf memberships')
+  for (const method of ['listShelfGroups', 'createShelfGroup', 'renameShelfGroup', 'deleteShelfGroup', 'reorderShelfGroups', 'setItemShelfGroups']) {
+    assert.ok(kotlinDb.includes(`fun ${method}(`), `Android LibraryDatabase exposes ${method}`)
+  }
+
+  const channels = ['shelf-group:list', 'shelf-group:create', 'shelf-group:rename', 'shelf-group:delete', 'shelf-group:reorder', 'shelf-group:set-item-groups']
+  for (const channel of channels) {
+    assert.ok(mainActivity.includes(`"${channel}" ->`), `MainActivity handles ${channel}`)
+    assert.ok(nativeBridgeSrc.includes(`'${channel}'`), `nativeBridge invokes ${channel}`)
+    assert.ok(ipcSrc.includes(`'${channel}'`), `desktop IPC handles ${channel}`)
+    assert.ok(preloadSrc.includes(`'${channel}'`), `preload forwards ${channel}`)
+  }
+})
+
 test('Exported note screenshots stay linked when the export file name contains spaces or brackets', async () => {
   const server = await createSettingsTestServer()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-export-link-'))
@@ -4786,7 +5349,7 @@ test('P1 cache optimizations: popover stable system prefix, LRU translation cach
   assert.ok(mobileBar.includes('alreadyDescribedImage'), 'mobile selection bar skips resending image after first answer')
 
   const dbKt = read('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt')
-  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 3)') && dbKt.includes('tutor_replays'))
+  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 5)') && dbKt.includes('tutor_replays'))
   assert.ok(dbKt.includes('fun getTutorReplay(') && dbKt.includes('fun saveTutorReplay(') && dbKt.includes('fun deleteTutorReplay('))
 
   const llmKt = read('android/app/src/main/java/com/moonbeam/reader/LlmClient.kt')
@@ -5544,4 +6107,175 @@ test('Android IME inset resizing (#76), native selection handle dismissal (#77),
 
   const appearance = read('src/renderer/src/components/AppearanceControls.tsx')
   assert.ok(appearance.includes('flowLayoutMode') && appearance.includes("'翻页'"))
+})
+
+test('Shelf group covers persist as PNG, reset cleanly, cascade on group delete, and reject unknown groups (#82)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-shelf-cover-'))
+  const dbPath = path.join(root, 'library.db')
+  const db = new LibraryDatabase(dbPath, root)
+  try {
+    db.insertDocument({ id: 'doc-cover', title: 'Cover doc', format: 'pdf', filePath: 'files/c.pdf', fileHash: 'hc' })
+    const group = db.createShelfGroup('Covered')
+    db.setItemShelfGroups('doc-cover', [group.id], 'document')
+    assert.equal(group.coverId, null)
+
+    const png = Uint8Array.of(137, 80, 78, 71, 1, 2, 3)
+    const coverId = db.setShelfGroupCover(group.id, png)
+    assert.equal(db.listShelfGroups()[0].coverId, coverId)
+    assert.deepEqual(Buffer.from(db.readShelfGroupCover(group.id, coverId)), Buffer.from(png))
+    assert.equal(db.readShelfGroupCover(group.id, 'wrong-cover-id'), null)
+
+    const replacedId = db.setShelfGroupCover(group.id, Uint8Array.of(9, 9))
+    assert.notEqual(replacedId, coverId)
+    assert.equal(db.listShelfGroups()[0].coverId, replacedId)
+    assert.equal(db.readShelfGroupCover(group.id, coverId), null, 'replaced cover is no longer readable')
+
+    db.resetShelfGroupCover(group.id)
+    assert.equal(db.listShelfGroups()[0].coverId, null)
+    assert.equal(db.readShelfGroupCover(group.id, replacedId), null)
+
+    db.setShelfGroupCover(group.id, png)
+    db.deleteShelfGroup(group.id)
+    const raw = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      assert.equal(raw.prepare('SELECT COUNT(*) AS c FROM shelf_group_covers').get().c, 0, 'cover row cascades with its group')
+    } finally {
+      raw.close()
+    }
+    assert.equal(db.getDocument('doc-cover').title, 'Cover doc')
+    assert.equal(db.listDocuments().length, 1)
+    assert.throws(() => db.setShelfGroupCover('missing-group', png), /分组不存在/)
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Android and bridge wiring covers shelf group covers: schema v5, cover channels, and picker routing (#82)', () => {
+  const kotlinDb = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt'), 'utf8')
+  const mainActivity = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt'), 'utf8')
+  const nativeBridgeSrc = fs.readFileSync(path.resolve('src/mobile/nativeBridge.ts'), 'utf8')
+  const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
+  const preloadSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
+
+  assert.ok(kotlinDb.includes('null, 5)'), 'Android SQLiteOpenHelper version is 5')
+  assert.ok(kotlinDb.includes('if (oldVersion < 5)'), 'onUpgrade creates cover table for older installs')
+  assert.ok(kotlinDb.includes('CREATE TABLE IF NOT EXISTS shelf_group_covers'), 'Android cover table DDL')
+  assert.ok(kotlinDb.includes('LEFT JOIN shelf_group_covers') && kotlinDb.includes('"coverId"'), 'listShelfGroups returns coverId')
+  for (const method of ['readShelfGroupCover', 'setShelfGroupCover', 'resetShelfGroupCover']) {
+    assert.ok(kotlinDb.includes(`fun ${method}(`), `Android LibraryDatabase exposes ${method}`)
+  }
+  assert.ok(mainActivity.includes('Triple<String, String, String>'), 'pending cover call tracks its target kind')
+  assert.ok(mainActivity.includes('kind == "group"') && mainActivity.includes('db.setShelfGroupCover('), 'picker stores group covers')
+  assert.ok(mainActivity.includes('"shelf-group:choose-cover"') && mainActivity.includes('Triple(callId, groupId, "group")'), 'choose-cover routes to the group picker')
+  for (const channel of ['shelf-group:read-cover', 'shelf-group:choose-cover', 'shelf-group:reset-cover']) {
+    assert.ok(nativeBridgeSrc.includes(`'${channel}'`), `nativeBridge invokes ${channel}`)
+    assert.ok(ipcSrc.includes(`'${channel}'`), `desktop IPC handles ${channel}`)
+    assert.ok(preloadSrc.includes(`'${channel}'`), `preload forwards ${channel}`)
+  }
+  assert.ok(mainActivity.includes('"shelf-group:read-cover" ->') && mainActivity.includes('"shelf-group:reset-cover" ->'), 'MainActivity handles read and reset cover')
+})
+
+test('Bookshelf sidebar keeps only the library views and no shelf group markup (#82 refinement)', () => {
+  const bookshelfSrc = fs.readFileSync(path.resolve('src/renderer/src/components/Bookshelf.tsx'), 'utf8')
+  const sidebar = bookshelfSrc.slice(bookshelfSrc.indexOf('<aside className="shelf-sidebar"'), bookshelfSrc.indexOf('</aside>'))
+  assert.ok(sidebar.includes('shelf-nav'), 'sidebar still renders the library views')
+  assert.equal(sidebar.includes('shelf-groups-nav'), false, 'sidebar has no group section')
+  assert.equal(bookshelfSrc.includes('shelf-groups-nav'), false, 'group section markup is gone everywhere in Bookshelf')
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/bookshelf.css'), 'utf8')
+  assert.equal(css.includes('.shelf-groups-nav'), false, 'sidebar group styles are removed')
+})
+
+test('Shelf folders: root hides grouped items, folder views, drag move and move-out, search, and format filters (#82 unified grid)', async () => {
+  const { buildGroupMembership, filterShelfFoldersAndItems, computeAddItemToGroup, computeRemoveItemFromGroup, getItemGroupIds } =
+    await importTypeScript('../src/renderer/src/engine/shelfFolders.ts')
+  const items = [
+    { id: 'a', title: 'Attention Is All You Need', format: 'pdf', owner: 'document' },
+    { id: 'b', title: 'Bayes Notes', format: 'md', owner: 'document' },
+    { id: 'c', title: 'Calculus Handbook', format: 'epub', owner: 'document' },
+    { id: 's1', title: 'Sphinx Docs', format: 'html', owner: 'site' }
+  ]
+  const makeGroup = (id, name, members) => ({
+    id, name, sortOrder: 0, createdAt: 0, updatedAt: 0, coverId: null,
+    items: members.map(([memberId, owner]) => ({ id: memberId, owner }))
+  })
+  const groups = [makeGroup('g-ml', 'Machine Learning', [['a', 'document']]), makeGroup('g-empty', 'Empty Folder', [])]
+  const membership = buildGroupMembership(groups)
+  const view = (overrides, current = { groups, membership }) => filterShelfFoldersAndItems({
+    items, groups: current.groups, membership: current.membership, inAllView: true, activeGroupId: null, format: 'all', query: '', ...overrides
+  })
+
+  const root = view({})
+  assert.deepEqual(root.visibleFolders.map((group) => group.id), ['g-ml', 'g-empty'], 'root shows every folder, including empty ones')
+  assert.deepEqual(root.visibleItems.map((item) => item.id), ['b', 'c', 's1'], 'root hides grouped items')
+
+  const folder = view({ activeGroupId: 'g-ml' })
+  assert.deepEqual(folder.visibleFolders, [])
+  assert.deepEqual(folder.visibleItems.map((item) => item.id), ['a'], 'opening a folder shows only its members')
+
+  const moved = computeAddItemToGroup(getItemGroupIds(membership, 'b', 'document'), 'g-ml')
+  assert.equal(moved.changed, true)
+  const groupsAfterDrop = [makeGroup('g-ml', 'Machine Learning', [['a', 'document'], ['b', 'document']]), makeGroup('g-empty', 'Empty Folder', [])]
+  const membershipAfterDrop = buildGroupMembership(groupsAfterDrop)
+  const afterDrop = { groups: groupsAfterDrop, membership: membershipAfterDrop }
+  assert.deepEqual(view({}, afterDrop).visibleItems.map((item) => item.id), ['c', 's1'], 'moved item leaves the root')
+  assert.deepEqual(view({ activeGroupId: 'g-ml' }, afterDrop).visibleItems.map((item) => item.id), ['a', 'b'], 'moved item appears in its folder')
+  assert.equal(computeAddItemToGroup(getItemGroupIds(membershipAfterDrop, 'b', 'document'), 'g-ml').changed, false, 'dropping on the same folder is a no-op')
+
+  const removed = computeRemoveItemFromGroup(['g-ml'], 'g-ml')
+  assert.deepEqual(removed, { nextGroupIds: [], changed: true })
+  assert.equal(computeRemoveItemFromGroup(['g-ml'], 'other').changed, false)
+  const restored = view({}, { groups: [makeGroup('g-ml', 'Machine Learning', [])], membership: buildGroupMembership([makeGroup('g-ml', 'Machine Learning', [])]) })
+  assert.ok(restored.visibleItems.some((item) => item.id === 'a'), 'moving an item out restores it to the root')
+
+  assert.deepEqual(view({ query: 'machine' }).visibleFolders.map((group) => group.id), ['g-ml'], 'search matches folder names at root')
+  const searchItems = view({ query: 'attention' })
+  assert.deepEqual(searchItems.visibleItems.map((item) => item.id), ['a'], 'search finds grouped items at root')
+  assert.deepEqual(searchItems.visibleFolders, [])
+
+  assert.deepEqual(view({ format: 'epub' }).visibleFolders, [], 'format filter hides folders without matching members')
+  assert.deepEqual(view({ format: 'epub' }).visibleItems.map((item) => item.id), ['c'])
+  assert.deepEqual(view({ format: 'pdf' }).visibleFolders.map((group) => group.id), ['g-ml'], 'format filter keeps folders with matching members')
+  assert.deepEqual(view({ format: 'pdf' }).visibleItems, [], 'grouped pdf stays inside its folder at root')
+
+  const recent = filterShelfFoldersAndItems({ items, groups, membership, inAllView: false, activeGroupId: null, format: 'all', query: '' })
+  assert.deepEqual(recent.visibleFolders, [], 'non-all views hide folder cards')
+  assert.deepEqual(recent.visibleItems.map((item) => item.id), ['a', 'b', 'c', 's1'], 'non-all views still show grouped items')
+})
+
+test('Bookshelf structure: unified grid, toolbar group manager, visual add-link popover, and pointer drag wiring (#82 refinement)', () => {
+  const controls = fs.readFileSync(path.resolve('src/renderer/src/components/BookshelfControls.tsx'), 'utf8')
+  assert.ok(controls.includes('FolderPlus') && controls.includes('新建或管理分组'), 'group manager lives in the toolbar')
+  assert.ok(controls.includes('shelf-add-caps') && controls.includes('shelf-add-header'), 'DocSite link popover uses visual capability badges')
+  assert.equal(controls.includes('原生支持 Sphinx，其余文档站可通过插件扩展'), false, 'verbose link sentence is removed')
+
+  const bookshelf = fs.readFileSync(path.resolve('src/renderer/src/components/Bookshelf.tsx'), 'utf8')
+  assert.equal(bookshelf.includes('shelf-folder-grid'), false, 'separate folder grid is gone')
+  assert.ok(bookshelf.includes('className="book-grid"') && bookshelf.includes('<GroupFolderCard'), 'folders render inside the book grid')
+  assert.ok(bookshelf.includes('data-drop-folder-id={group.id}') && bookshelf.includes('data-drop-root="true"'), 'drop targets are marked')
+  assert.ok(bookshelf.includes('useShelfPointerDrag') && bookshelf.includes('draggable={false}'), 'pointer drag is wired without native image drag')
+
+  const mobile = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+  assert.ok(mobile.includes('className="m-shelf-grid"') && mobile.includes('MobileFolderCard'), 'mobile folders render inside the book grid')
+  assert.equal(mobile.includes('m-folder-strip'), false, 'mobile folder strip is removed')
+  assert.ok(mobile.includes('useShelfPointerDrag') && mobile.includes('data-drop-root="true"'), 'mobile drag and drop targets are wired')
+})
+
+test('Android long-press drag suppresses native text selection and callouts, and drives touch drags via touch events (#82 touch fix)', () => {
+  const mobileCss = fs.readFileSync(path.resolve('src/mobile/styles/mobile.css'), 'utf8')
+  assert.match(mobileCss, /\.m-book-card[^{]*\{[^}]*-webkit-touch-callout: none/, 'book cards suppress touch callouts')
+  assert.match(mobileCss, /\.m-book-card[^{]*\{[^}]*-webkit-user-select: none/, 'book cards suppress webkit text selection')
+  assert.match(mobileCss, /\.m-book-card[^{]*\{[^}]*user-select: none/, 'book cards suppress text selection')
+  assert.match(mobileCss, /\.m-shelf-root\.is-dragging-item[^{]*\{[^}]*touch-action: none/, 'dragging shelf disables panning')
+
+  const hook = fs.readFileSync(path.resolve('src/renderer/src/components/useShelfPointerDrag.ts'), 'utf8')
+  assert.ok(hook.includes("'contextmenu', blockEvent") && hook.includes("'selectstart', blockEvent"), 'hook blocks contextmenu and selectstart')
+  assert.ok(hook.includes("'touchmove', onTouchMove, { passive: false, capture: true }"), 'touch drag uses non-passive touchmove')
+  assert.ok(hook.includes("'touchend', onTouchEnd") && hook.includes("'touchcancel', onCancel"), 'touch drag finishes on touchend and touchcancel')
+
+  const mobile = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+  assert.ok(mobile.includes('dismissNativeTextSelection') && mobile.includes("from '../nativeBridge'"), 'drag start dismisses native selection')
+  assert.ok(mobile.includes('onDragStart:') && mobile.includes('m-shelf-root'), 'drag start hook and shelf root class are wired')
+  assert.ok(mobile.includes('onContextMenu={(event) => event.preventDefault()}'), 'mobile cards block the native context menu')
 })
