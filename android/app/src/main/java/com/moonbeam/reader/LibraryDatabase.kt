@@ -516,7 +516,8 @@ class LibraryDatabase(
                     bindLong(1, c.getLong(0))
                     if (c.isNull(1)) bindNull(2) else bindString(2, c.getString(1))
                     bindString(3, c.getString(2) ?: "")
-                    bindString(4, buildCjkBigrams(c.getString(2) ?: "").joinToString(" "))
+                    val heading = if (c.isNull(1)) "" else c.getString(1)
+                    bindString(4, buildCjkBigrams("$heading ${c.getString(2) ?: ""}").joinToString(" "))
                     executeInsert()
                 }
             }
@@ -1016,7 +1017,7 @@ class LibraryDatabase(
         stmt.bindLong(1, rowId)
         if (headingPath == null) stmt.bindNull(2) else stmt.bindString(2, headingPath)
         stmt.bindString(3, content)
-        stmt.bindString(4, buildCjkBigrams(content).joinToString(" "))
+        stmt.bindString(4, buildCjkBigrams("${headingPath.orEmpty()} $content").joinToString(" "))
         stmt.executeInsert()
     }
 

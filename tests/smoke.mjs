@@ -6167,7 +6167,7 @@ test('Android and bridge wiring covers shelf group covers: schema v5, cover chan
     assert.ok(kotlinDb.includes(`fun ${method}(`), `Android LibraryDatabase exposes ${method}`)
   }
   assert.ok(mainActivity.includes('Triple<String, String, String>'), 'pending cover call tracks its target kind')
-  assert.ok(mainActivity.includes('kind == "group"') && mainActivity.includes('db.setShelfGroupCover('), 'picker stores group covers')
+  assert.ok(mainActivity.includes('"group" -> db.setShelfGroupCover(') && mainActivity.includes('"site" -> db.setSiteCover('), 'picker stores group and site covers')
   assert.ok(mainActivity.includes('"shelf-group:choose-cover"') && mainActivity.includes('Triple(callId, groupId, "group")'), 'choose-cover routes to the group picker')
   for (const channel of ['shelf-group:read-cover', 'shelf-group:choose-cover', 'shelf-group:reset-cover']) {
     assert.ok(nativeBridgeSrc.includes(`'${channel}'`), `nativeBridge invokes ${channel}`)
@@ -6343,4 +6343,90 @@ test('Android SQLite v6 DocSite schema, FTS4 full-site search, and PluginStore s
   assert.ok(pluginKt.includes('private fun validateProfileAssets(') && pluginKt.includes('val profileAssets = validateProfileAssets('), 'install validates and copies profiles and adapters')
   assert.ok(pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$profileRel"') && pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$adapterRel"'), 'GitHub installs fetch profiles and adapters')
   assert.ok(pluginKt.includes('fun listEnabledSiteProfiles(): JSONArray') && pluginKt.includes('prof.put("adapterCode"') && pluginKt.includes('pluginSafeMode'), 'listEnabledSiteProfiles loads adapter code and honors safe mode')
+})
+
+test('Android native DocSite host: SSRF HTTP, on-demand/batch image cache, sandboxed WebView renderer, cross-page AI tutor, and MainActivity channels', () => {
+  const dir = 'android/app/src/main/java/com/moonbeam/reader/'
+  const http = fs.readFileSync(path.resolve(dir + 'SiteHttpClient.kt'), 'utf8')
+  const cache = fs.readFileSync(path.resolve(dir + 'SiteAssetCache.kt'), 'utf8')
+  const render = fs.readFileSync(path.resolve(dir + 'SiteRenderHost.kt'), 'utf8')
+  const llm = fs.readFileSync(path.resolve(dir + 'LlmClient.kt'), 'utf8')
+  const main = fs.readFileSync(path.resolve(dir + 'MainActivity.kt'), 'utf8')
+  const db = fs.readFileSync(path.resolve(dir + 'LibraryDatabase.kt'), 'utf8')
+
+  // SiteHttpClient: SSRF blocklist, scheme and credential checks, manual redirects, caps, cancellation.
+  for (const range of ['0.0.0.0', '10.0.0.0', '100.64.0.0', '127.0.0.0', '169.254.0.0', '172.16.0.0', '192.0.0.0', '192.0.2.0', '192.88.99.0', '192.168.0.0', '198.18.0.0', '198.51.100.0', '203.0.113.0', '224.0.0.0', '240.0.0.0']) {
+    assert.ok(http.includes(`"${range}"`), `IPv4 blocklist includes ${range}`)
+  }
+  for (const range of ['fc00::', 'fe80::', 'ff00::', '2001:db8::']) assert.ok(http.includes(`"${range}"`), `IPv6 blocklist includes ${range}`)
+  assert.ok(http.includes('url.userInfo != null') && http.includes('url.protocol != "http" && url.protocol != "https"'), 'SSRF rejects credentials and non-http schemes')
+  assert.ok(http.includes('InetAddress.getAllByName') && http.includes('explicit && isLanAddress(it)'), 'every resolved address is checked, LAN only for the declared origin')
+  assert.ok(http.includes('conn.instanceFollowRedirects = false') && http.includes('for (hop in 0..MAX_REDIRECTS)') && http.includes('isHostSafe(current, explicitLanOrigin)'), 'redirects are followed manually and revalidated per hop')
+  assert.ok(http.includes('"Accept-Encoding", "gzip"') && http.includes('GZIPInputStream') && http.includes('MoonBeam-Android/${BuildConfig.VERSION_NAME}'), 'gzip decoding and app User-Agent')
+  assert.ok(http.includes('If-None-Match') && http.includes('If-Modified-Since') && http.includes('code == 304'), 'conditional GET from stamps')
+  assert.ok(http.includes('"errorCode", "ENOENT"') && http.includes('code == 404 || code == 410'), '404/410 come back as structured results')
+  assert.ok(http.includes('fun cancelTask(taskId: String)') && http.includes('it.disconnect()') && http.includes('checkCancelled(taskId)'), 'cancelTask disconnects in-flight sockets and reads check cancellation')
+  assert.ok(http.includes('ConcurrentHashMap<String, CopyOnWriteArrayList<HttpURLConnection>>') || http.includes('CopyOnWriteArrayList<HttpURLConnection>'), 'active connections tracked per task')
+  assert.ok(http.includes('fun detectImageMime(bytes: ByteArray)') && http.includes('fun imageExtension(mime: String, bytes: ByteArray)'), 'magic-byte helpers are exposed')
+  for (const sig of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/svg+xml']) assert.ok(http.includes(`"${sig}"`), `magic-byte MIME ${sig}`)
+
+  // SiteAssetCache: dedupe, magic validation, permanent failures, atomic write, bounded batch with progress/cancel.
+  assert.ok(cache.includes('ConcurrentHashMap<String, CompletableFuture<CachedAsset?>>') && cache.includes('fun fetchAssetOnDemand(siteId: String, stored: String): CachedAsset?'), 'on-demand fetch deduplicates per asset')
+  assert.ok(cache.includes('db.getSiteAsset(siteId, stored)') && cache.includes('row.optInt("cached") == 2') && cache.includes('markSiteAssetUnavailable'), 'unavailable assets are remembered')
+  assert.ok(cache.includes('explicitLanOrigin') && cache.includes('kind != "external"'), 'site and origin assets may use the declared LAN origin, external ones may not')
+  assert.ok(cache.includes('detectImageMime(bytes)') && cache.includes('File(dest.parentFile, "$stored.${UUID.randomUUID()}.tmp")') && cache.includes('temp.renameTo(dest)'), 'atomic write after magic-byte validation')
+  assert.ok(cache.includes('fun cacheSiteAssets(siteId: String, onProgress: (JSONObject) -> Unit): JSONObject') && cache.includes('CACHE_CONCURRENCY = 6') && cache.includes('"cancelled"') && cache.includes('250'), 'batch cache is bounded, throttles progress, and reports cancellation')
+  assert.ok(cache.includes('fun cancelSiteCache(siteId: String)') && cache.includes('http.cancelTask(active.taskId)') && cache.includes('http.clearTask(active.taskId)') && cache.includes('ActiveCache(AtomicBoolean(false), "cache:$siteId:'), 'cancelSiteCache interrupts the unique batch task and each run clears its own task')
+
+  // SiteRenderHost: serialized renders, SSRF-checking intercept, JS completion bridge, recycle policy.
+  assert.ok(render.includes('Executors.newSingleThreadExecutor()') && render.includes('coordinator.submit'), 'renders are serialized on one coordinator thread')
+  assert.ok(render.includes('javaScriptEnabled = true') && render.includes('domStorageEnabled = false') && render.includes('allowFileAccess = false') && render.includes('allowContentAccess = false') && render.includes('mediaPlaybackRequiresUserGesture = true'), 'WebView sandbox settings')
+  assert.ok(render.includes('setAcceptThirdPartyCookies(view, false)') && render.includes('layout(0, 0, RENDER_WIDTH, RENDER_HEIGHT)'), 'third-party cookies off and offscreen layout')
+  assert.ok(render.includes('override fun shouldInterceptRequest(') && render.includes('SiteHttpClient.isHostSafe(url, req.explicitLanOrigin)') && render.includes('forbidden()'), 'every sub-resource passes the SSRF check')
+  assert.ok(render.includes('request.isForMainFrame') && render.includes('originKey(url) != req.scopeOrigin') && render.includes('url.path.startsWith(prefix)'), 'main-frame requests must stay in the scope origin and prefix')
+  assert.ok(render.includes('override fun shouldOverrideUrlLoading(') && render.includes('onReceivedHttpError') && render.includes('404 || code == 410'), 'navigation and HTTP error handling')
+  assert.ok(render.includes('window.__MB_RENDER_DONE__') && render.includes('window.__MB_RENDER_ERR__') && render.includes('@JavascriptInterface'), 'async JS result returns through the bridge callbacks')
+  assert.ok(render.includes('const deadline = Date.now() + 4500') && render.includes('if (++clicks > 40) break') && render.includes('Math.min(3000') || render.includes('coerceIn(50, 3000)'), 'ready/settle/expand loop matches siteBrowser.ts')
+  assert.ok(render.includes('RECYCLE_AFTER_RENDERS = 25') && render.includes('IDLE_CLOSE_MS = 20_000L') && render.includes('RENDER_TIMEOUT_MS = 15_000L'), 'recycle and timeout policy')
+  assert.ok(render.includes('fun dispose()') && render.includes('fun cancelTask(taskId: String)') && render.includes('webView?.destroy') || render.includes('it.destroy()'), 'dispose and cancel clean up the WebView')
+  assert.ok(render.includes('finalUrl') && render.includes('浏览器渲染跳转到允许来源之外'), 'final URL stays inside the scope origin')
+
+  // LlmClient: site-scoped tutor branch with cross-page context and [原文 N] evidence.
+  assert.ok(llm.includes('val siteId = session.opt("siteId") as? String') && llm.includes('startSiteTutorChat('), 'site-scoped sessions branch before document validation')
+  assert.ok(llm.includes('当前文档站：《') && llm.includes('当前页：《') && llm.includes('引用原文时统一使用对应的 [原文 N]（按本轮编号从 1 开始）'), 'site prefix and policy text match siteTutor.ts')
+  assert.ok(llm.includes('db.searchSiteChunks(siteId, retrievalQuery, 8)') && llm.includes('db.getNeighborChunksWithTitles(docId, indices.toList())') && llm.includes('db.getSiteBreadcrumb(siteId, activeDocId)') && llm.includes('db.siteNeighbors(activeDocId)'), 'cross-page retrieval and neighbors')
+  assert.ok(llm.includes('put("siteRevision", site.optInt("revision", 0))') && llm.includes('put("docTitle", docTitle)') && llm.includes('"$docTitle · $headingPath"') || llm.includes('"$docTitle · $headingPath"') || llm.includes('" · $headingPath"'), 'evidence carries docTitle, headingPath, and siteRevision')
+  assert.ok(llm.includes('private fun headingOf(chunk: JSONObject)') && llm.includes('val heading = headingOf(chunk)'), 'headingPath null is not read as the string "null"')
+  assert.ok(llm.includes('db.addChatMessage(sessionId, activeDocId, "user"') && llm.includes('db.addChatMessage(sessionId, activeDocId, "assistant"'), 'messages record the active page within the site session')
+
+  // MainActivity: dedicated executor, startup recovery, dispose, on-demand image proxy, owner-aware and site channels.
+  assert.ok(main.includes('siteNetExecutor = Executors.newFixedThreadPool(12)') && main.includes('siteNetMethods = setOf("site-http:fetch", "site:cache-assets", "site-render:page")'), 'site network calls use a dedicated pool')
+  assert.ok(main.includes('ioExecutor.execute { db.recoverSiteStages() }') && main.includes('siteRenderHost.dispose()'), 'stage recovery on startup and renderer disposal on destroy')
+  assert.ok(main.includes('siteAssetCache.fetchAssetOnDemand(siteAsset.groupValues[1], stored)') && main.includes('Regex("^files/site-([^/'), 'serveUserAsset proxies missing site assets on demand')
+  assert.ok(main.includes('"site" -> db.setSiteCover(targetId, out.toByteArray())'), 'cover picker writes site covers')
+  assert.ok(main.includes('val owner = args.optString(1, "document")') && main.includes('if (owner == "site") "site" else "doc"'), 'doc:choose-cover accepts an owner')
+  for (const channel of ['site:list', 'site:get', 'site:pages', 'site:nav-trail', 'site:nav-children', 'site:neighbors', 'site:search', 'site:toc-summary', 'site:delete-summary', 'site:delete', 'site:cache-assets', 'site:cancel-cache', 'plugin:list-site-profiles', 'site-http:fetch', 'site-http:cancel', 'site-render:page', 'site-render:cancel', 'site-store:begin', 'site-store:snapshot', 'site-store:nav-entries', 'site-store:is-lazy', 'site-store:has-asset', 'site-store:write-asset', 'site-store:publish-initial', 'site-store:discard-pending', 'site-store:set-initial-nav', 'site-store:register-assets', 'site-store:prune-assets', 'site-store:asset-refs', 'site-store:stage-start', 'site-store:stage-write-asset', 'site-store:stage-write-page', 'site-store:stage-commit', 'site-store:stage-abort', 'doc:get']) {
+    assert.ok(main.includes(`"${channel}" ->`), `MainActivity dispatches ${channel}`)
+  }
+  assert.ok(main.includes('args.optString(2, "document") == "site"') && main.includes('db.readSiteCover(') && main.includes('db.resetSiteCover('), 'owner-aware cover channels')
+  assert.ok(main.includes('args.optString(2, "document"))') && main.includes('args.optString(1, "document"))') && main.includes('args.optString(2, "document")\n'), 'owner-aware favorite, rename, and chat channels')
+  assert.ok(main.includes('sendNativeEvent("site:progress"'), 'batch cache progress is forwarded as site:progress events')
+
+  // LibraryDatabase: CJK bigrams cover heading path and content (Desktop db.ts parity).
+  assert.ok(db.includes('buildCjkBigrams("${headingPath.orEmpty()} $content")'), 'indexChunkFts bigrams include the heading path')
+  assert.ok(db.includes('buildCjkBigrams("$heading ${c.getString(2) ?: ""}")'), 'FTS backfill bigrams include the heading path')
+})
+
+test('Android site task lifecycle: batch cache runs get unique task ids, renders count on the main thread, and cancelled task sets stay bounded', () => {
+  const dir = 'android/app/src/main/java/com/moonbeam/reader/'
+  const http = fs.readFileSync(path.resolve(dir + 'SiteHttpClient.kt'), 'utf8')
+  const cache = fs.readFileSync(path.resolve(dir + 'SiteAssetCache.kt'), 'utf8')
+  const render = fs.readFileSync(path.resolve(dir + 'SiteRenderHost.kt'), 'utf8')
+
+  assert.ok(http.includes('fun clearTask(taskId: String)') && http.includes('MAX_TRACKED_TASKS = 128') && http.includes('Collections.synchronizedSet'), 'cancelled-task set is bounded and clearable')
+  assert.ok(!http.includes('if (taskId != null) cancelledTasks.remove(taskId)'), 'fetch does not drop a task cancellation between queued requests')
+  assert.ok(cache.includes('private data class ActiveCache(val cancelled: AtomicBoolean, val taskId: String)'), 'batch runs carry their own cancel flag and task id')
+  assert.ok(!cache.includes('fetchDeduplicated(siteId, stored, "cache:$siteId")'), 'batch fetches no longer share one task id per site')
+  assert.ok(render.includes('SiteHttpClient.newBoundedTaskSet()') && !render.includes('cancelledTasks.remove(taskId)'), 'render cancellation persists across queued pages in a bounded set')
+  assert.ok(render.includes('main.post {') && render.includes('renderCount++'), 'render counter is updated on the main thread')
 })
