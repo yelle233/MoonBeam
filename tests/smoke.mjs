@@ -4478,14 +4478,14 @@ test('Android shelf groups mirror the desktop schema and wire all six shelf-grou
   const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
   const preloadSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
 
-  assert.ok(kotlinDb.includes('null, 4)'), 'Android SQLiteOpenHelper version is bumped to 4')
+  assert.ok(kotlinDb.includes('null, 5)'), 'Android SQLiteOpenHelper version is bumped to 5')
   const onCreateStart = kotlinDb.indexOf('override fun onCreate(')
   const onUpgradeStart = kotlinDb.indexOf('override fun onUpgrade(')
   const helperStart = kotlinDb.indexOf('private fun createShelfTables(')
   assert.ok(onCreateStart !== -1 && helperStart > onCreateStart && onUpgradeStart > helperStart, 'Android schema helper sits between onCreate and onUpgrade')
   assert.ok(kotlinDb.slice(onCreateStart, helperStart).includes('createShelfTables(db)'), 'onCreate creates shelf tables')
   const upgradeBody = kotlinDb.slice(onUpgradeStart, kotlinDb.indexOf('private fun isPathInsideDir'))
-  assert.ok(upgradeBody.includes('if (oldVersion < 4)') && upgradeBody.includes('createShelfTables(db)'), 'onUpgrade creates shelf tables for v3 installs')
+  assert.ok(upgradeBody.includes('if (oldVersion < 5)') && upgradeBody.includes('createShelfTables(db)'), 'onUpgrade creates shelf tables for v3 installs')
   const helperBody = kotlinDb.slice(helperStart, kotlinDb.indexOf('override fun onUpgrade('))
   for (const fragment of [
     'CREATE TABLE IF NOT EXISTS shelf_groups',
@@ -5349,7 +5349,7 @@ test('P1 cache optimizations: popover stable system prefix, LRU translation cach
   assert.ok(mobileBar.includes('alreadyDescribedImage'), 'mobile selection bar skips resending image after first answer')
 
   const dbKt = read('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt')
-  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 4)') && dbKt.includes('tutor_replays'))
+  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 5)') && dbKt.includes('tutor_replays'))
   assert.ok(dbKt.includes('fun getTutorReplay(') && dbKt.includes('fun saveTutorReplay(') && dbKt.includes('fun deleteTutorReplay('))
 
   const llmKt = read('android/app/src/main/java/com/moonbeam/reader/LlmClient.kt')
@@ -6107,4 +6107,175 @@ test('Android IME inset resizing (#76), native selection handle dismissal (#77),
 
   const appearance = read('src/renderer/src/components/AppearanceControls.tsx')
   assert.ok(appearance.includes('flowLayoutMode') && appearance.includes("'翻页'"))
+})
+
+test('Shelf group covers persist as PNG, reset cleanly, cascade on group delete, and reject unknown groups (#82)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-shelf-cover-'))
+  const dbPath = path.join(root, 'library.db')
+  const db = new LibraryDatabase(dbPath, root)
+  try {
+    db.insertDocument({ id: 'doc-cover', title: 'Cover doc', format: 'pdf', filePath: 'files/c.pdf', fileHash: 'hc' })
+    const group = db.createShelfGroup('Covered')
+    db.setItemShelfGroups('doc-cover', [group.id], 'document')
+    assert.equal(group.coverId, null)
+
+    const png = Uint8Array.of(137, 80, 78, 71, 1, 2, 3)
+    const coverId = db.setShelfGroupCover(group.id, png)
+    assert.equal(db.listShelfGroups()[0].coverId, coverId)
+    assert.deepEqual(Buffer.from(db.readShelfGroupCover(group.id, coverId)), Buffer.from(png))
+    assert.equal(db.readShelfGroupCover(group.id, 'wrong-cover-id'), null)
+
+    const replacedId = db.setShelfGroupCover(group.id, Uint8Array.of(9, 9))
+    assert.notEqual(replacedId, coverId)
+    assert.equal(db.listShelfGroups()[0].coverId, replacedId)
+    assert.equal(db.readShelfGroupCover(group.id, coverId), null, 'replaced cover is no longer readable')
+
+    db.resetShelfGroupCover(group.id)
+    assert.equal(db.listShelfGroups()[0].coverId, null)
+    assert.equal(db.readShelfGroupCover(group.id, replacedId), null)
+
+    db.setShelfGroupCover(group.id, png)
+    db.deleteShelfGroup(group.id)
+    const raw = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      assert.equal(raw.prepare('SELECT COUNT(*) AS c FROM shelf_group_covers').get().c, 0, 'cover row cascades with its group')
+    } finally {
+      raw.close()
+    }
+    assert.equal(db.getDocument('doc-cover').title, 'Cover doc')
+    assert.equal(db.listDocuments().length, 1)
+    assert.throws(() => db.setShelfGroupCover('missing-group', png), /分组不存在/)
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Android and bridge wiring covers shelf group covers: schema v5, cover channels, and picker routing (#82)', () => {
+  const kotlinDb = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt'), 'utf8')
+  const mainActivity = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt'), 'utf8')
+  const nativeBridgeSrc = fs.readFileSync(path.resolve('src/mobile/nativeBridge.ts'), 'utf8')
+  const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
+  const preloadSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
+
+  assert.ok(kotlinDb.includes('null, 5)'), 'Android SQLiteOpenHelper version is 5')
+  assert.ok(kotlinDb.includes('if (oldVersion < 5)'), 'onUpgrade creates cover table for older installs')
+  assert.ok(kotlinDb.includes('CREATE TABLE IF NOT EXISTS shelf_group_covers'), 'Android cover table DDL')
+  assert.ok(kotlinDb.includes('LEFT JOIN shelf_group_covers') && kotlinDb.includes('"coverId"'), 'listShelfGroups returns coverId')
+  for (const method of ['readShelfGroupCover', 'setShelfGroupCover', 'resetShelfGroupCover']) {
+    assert.ok(kotlinDb.includes(`fun ${method}(`), `Android LibraryDatabase exposes ${method}`)
+  }
+  assert.ok(mainActivity.includes('Triple<String, String, String>'), 'pending cover call tracks its target kind')
+  assert.ok(mainActivity.includes('kind == "group"') && mainActivity.includes('db.setShelfGroupCover('), 'picker stores group covers')
+  assert.ok(mainActivity.includes('"shelf-group:choose-cover"') && mainActivity.includes('Triple(callId, groupId, "group")'), 'choose-cover routes to the group picker')
+  for (const channel of ['shelf-group:read-cover', 'shelf-group:choose-cover', 'shelf-group:reset-cover']) {
+    assert.ok(nativeBridgeSrc.includes(`'${channel}'`), `nativeBridge invokes ${channel}`)
+    assert.ok(ipcSrc.includes(`'${channel}'`), `desktop IPC handles ${channel}`)
+    assert.ok(preloadSrc.includes(`'${channel}'`), `preload forwards ${channel}`)
+  }
+  assert.ok(mainActivity.includes('"shelf-group:read-cover" ->') && mainActivity.includes('"shelf-group:reset-cover" ->'), 'MainActivity handles read and reset cover')
+})
+
+test('Bookshelf sidebar keeps only the library views and no shelf group markup (#82 refinement)', () => {
+  const bookshelfSrc = fs.readFileSync(path.resolve('src/renderer/src/components/Bookshelf.tsx'), 'utf8')
+  const sidebar = bookshelfSrc.slice(bookshelfSrc.indexOf('<aside className="shelf-sidebar"'), bookshelfSrc.indexOf('</aside>'))
+  assert.ok(sidebar.includes('shelf-nav'), 'sidebar still renders the library views')
+  assert.equal(sidebar.includes('shelf-groups-nav'), false, 'sidebar has no group section')
+  assert.equal(bookshelfSrc.includes('shelf-groups-nav'), false, 'group section markup is gone everywhere in Bookshelf')
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/bookshelf.css'), 'utf8')
+  assert.equal(css.includes('.shelf-groups-nav'), false, 'sidebar group styles are removed')
+})
+
+test('Shelf folders: root hides grouped items, folder views, drag move and move-out, search, and format filters (#82 unified grid)', async () => {
+  const { buildGroupMembership, filterShelfFoldersAndItems, computeAddItemToGroup, computeRemoveItemFromGroup, getItemGroupIds } =
+    await importTypeScript('../src/renderer/src/engine/shelfFolders.ts')
+  const items = [
+    { id: 'a', title: 'Attention Is All You Need', format: 'pdf', owner: 'document' },
+    { id: 'b', title: 'Bayes Notes', format: 'md', owner: 'document' },
+    { id: 'c', title: 'Calculus Handbook', format: 'epub', owner: 'document' },
+    { id: 's1', title: 'Sphinx Docs', format: 'html', owner: 'site' }
+  ]
+  const makeGroup = (id, name, members) => ({
+    id, name, sortOrder: 0, createdAt: 0, updatedAt: 0, coverId: null,
+    items: members.map(([memberId, owner]) => ({ id: memberId, owner }))
+  })
+  const groups = [makeGroup('g-ml', 'Machine Learning', [['a', 'document']]), makeGroup('g-empty', 'Empty Folder', [])]
+  const membership = buildGroupMembership(groups)
+  const view = (overrides, current = { groups, membership }) => filterShelfFoldersAndItems({
+    items, groups: current.groups, membership: current.membership, inAllView: true, activeGroupId: null, format: 'all', query: '', ...overrides
+  })
+
+  const root = view({})
+  assert.deepEqual(root.visibleFolders.map((group) => group.id), ['g-ml', 'g-empty'], 'root shows every folder, including empty ones')
+  assert.deepEqual(root.visibleItems.map((item) => item.id), ['b', 'c', 's1'], 'root hides grouped items')
+
+  const folder = view({ activeGroupId: 'g-ml' })
+  assert.deepEqual(folder.visibleFolders, [])
+  assert.deepEqual(folder.visibleItems.map((item) => item.id), ['a'], 'opening a folder shows only its members')
+
+  const moved = computeAddItemToGroup(getItemGroupIds(membership, 'b', 'document'), 'g-ml')
+  assert.equal(moved.changed, true)
+  const groupsAfterDrop = [makeGroup('g-ml', 'Machine Learning', [['a', 'document'], ['b', 'document']]), makeGroup('g-empty', 'Empty Folder', [])]
+  const membershipAfterDrop = buildGroupMembership(groupsAfterDrop)
+  const afterDrop = { groups: groupsAfterDrop, membership: membershipAfterDrop }
+  assert.deepEqual(view({}, afterDrop).visibleItems.map((item) => item.id), ['c', 's1'], 'moved item leaves the root')
+  assert.deepEqual(view({ activeGroupId: 'g-ml' }, afterDrop).visibleItems.map((item) => item.id), ['a', 'b'], 'moved item appears in its folder')
+  assert.equal(computeAddItemToGroup(getItemGroupIds(membershipAfterDrop, 'b', 'document'), 'g-ml').changed, false, 'dropping on the same folder is a no-op')
+
+  const removed = computeRemoveItemFromGroup(['g-ml'], 'g-ml')
+  assert.deepEqual(removed, { nextGroupIds: [], changed: true })
+  assert.equal(computeRemoveItemFromGroup(['g-ml'], 'other').changed, false)
+  const restored = view({}, { groups: [makeGroup('g-ml', 'Machine Learning', [])], membership: buildGroupMembership([makeGroup('g-ml', 'Machine Learning', [])]) })
+  assert.ok(restored.visibleItems.some((item) => item.id === 'a'), 'moving an item out restores it to the root')
+
+  assert.deepEqual(view({ query: 'machine' }).visibleFolders.map((group) => group.id), ['g-ml'], 'search matches folder names at root')
+  const searchItems = view({ query: 'attention' })
+  assert.deepEqual(searchItems.visibleItems.map((item) => item.id), ['a'], 'search finds grouped items at root')
+  assert.deepEqual(searchItems.visibleFolders, [])
+
+  assert.deepEqual(view({ format: 'epub' }).visibleFolders, [], 'format filter hides folders without matching members')
+  assert.deepEqual(view({ format: 'epub' }).visibleItems.map((item) => item.id), ['c'])
+  assert.deepEqual(view({ format: 'pdf' }).visibleFolders.map((group) => group.id), ['g-ml'], 'format filter keeps folders with matching members')
+  assert.deepEqual(view({ format: 'pdf' }).visibleItems, [], 'grouped pdf stays inside its folder at root')
+
+  const recent = filterShelfFoldersAndItems({ items, groups, membership, inAllView: false, activeGroupId: null, format: 'all', query: '' })
+  assert.deepEqual(recent.visibleFolders, [], 'non-all views hide folder cards')
+  assert.deepEqual(recent.visibleItems.map((item) => item.id), ['a', 'b', 'c', 's1'], 'non-all views still show grouped items')
+})
+
+test('Bookshelf structure: unified grid, toolbar group manager, visual add-link popover, and pointer drag wiring (#82 refinement)', () => {
+  const controls = fs.readFileSync(path.resolve('src/renderer/src/components/BookshelfControls.tsx'), 'utf8')
+  assert.ok(controls.includes('FolderPlus') && controls.includes('新建或管理分组'), 'group manager lives in the toolbar')
+  assert.ok(controls.includes('shelf-add-caps') && controls.includes('shelf-add-header'), 'DocSite link popover uses visual capability badges')
+  assert.equal(controls.includes('原生支持 Sphinx，其余文档站可通过插件扩展'), false, 'verbose link sentence is removed')
+
+  const bookshelf = fs.readFileSync(path.resolve('src/renderer/src/components/Bookshelf.tsx'), 'utf8')
+  assert.equal(bookshelf.includes('shelf-folder-grid'), false, 'separate folder grid is gone')
+  assert.ok(bookshelf.includes('className="book-grid"') && bookshelf.includes('<GroupFolderCard'), 'folders render inside the book grid')
+  assert.ok(bookshelf.includes('data-drop-folder-id={group.id}') && bookshelf.includes('data-drop-root="true"'), 'drop targets are marked')
+  assert.ok(bookshelf.includes('useShelfPointerDrag') && bookshelf.includes('draggable={false}'), 'pointer drag is wired without native image drag')
+
+  const mobile = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+  assert.ok(mobile.includes('className="m-shelf-grid"') && mobile.includes('MobileFolderCard'), 'mobile folders render inside the book grid')
+  assert.equal(mobile.includes('m-folder-strip'), false, 'mobile folder strip is removed')
+  assert.ok(mobile.includes('useShelfPointerDrag') && mobile.includes('data-drop-root="true"'), 'mobile drag and drop targets are wired')
+})
+
+test('Android long-press drag suppresses native text selection and callouts, and drives touch drags via touch events (#82 touch fix)', () => {
+  const mobileCss = fs.readFileSync(path.resolve('src/mobile/styles/mobile.css'), 'utf8')
+  assert.match(mobileCss, /\.m-book-card[^{]*\{[^}]*-webkit-touch-callout: none/, 'book cards suppress touch callouts')
+  assert.match(mobileCss, /\.m-book-card[^{]*\{[^}]*-webkit-user-select: none/, 'book cards suppress webkit text selection')
+  assert.match(mobileCss, /\.m-book-card[^{]*\{[^}]*user-select: none/, 'book cards suppress text selection')
+  assert.match(mobileCss, /\.m-shelf-root\.is-dragging-item[^{]*\{[^}]*touch-action: none/, 'dragging shelf disables panning')
+
+  const hook = fs.readFileSync(path.resolve('src/renderer/src/components/useShelfPointerDrag.ts'), 'utf8')
+  assert.ok(hook.includes("'contextmenu', blockEvent") && hook.includes("'selectstart', blockEvent"), 'hook blocks contextmenu and selectstart')
+  assert.ok(hook.includes("'touchmove', onTouchMove, { passive: false, capture: true }"), 'touch drag uses non-passive touchmove')
+  assert.ok(hook.includes("'touchend', onTouchEnd") && hook.includes("'touchcancel', onCancel"), 'touch drag finishes on touchend and touchcancel')
+
+  const mobile = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+  assert.ok(mobile.includes('dismissNativeTextSelection') && mobile.includes("from '../nativeBridge'"), 'drag start dismisses native selection')
+  assert.ok(mobile.includes('onDragStart:') && mobile.includes('m-shelf-root'), 'drag start hook and shelf root class are wired')
+  assert.ok(mobile.includes('onContextMenu={(event) => event.preventDefault()}'), 'mobile cards block the native context menu')
 })

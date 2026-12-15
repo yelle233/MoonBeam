@@ -61,6 +61,9 @@ const api: BanduApi = {
   reorderShelfGroups: (groupIds: string[]) => ipcRenderer.invoke('shelf-group:reorder', groupIds),
   setItemShelfGroups: (itemId: string, groupIds: string[], owner?: ShelfOwner) =>
     ipcRenderer.invoke('shelf-group:set-item-groups', itemId, groupIds, owner),
+  readShelfGroupCover: (groupId: string, coverId: string) => ipcRenderer.invoke('shelf-group:read-cover', groupId, coverId),
+  chooseShelfGroupCover: (groupId: string) => ipcRenderer.invoke('shelf-group:choose-cover', groupId),
+  resetShelfGroupCover: (groupId: string) => ipcRenderer.invoke('shelf-group:reset-cover', groupId),
   openFileDialog: () => ipcRenderer.invoke('doc:open-dialog'),
   importPaths: (paths: string[]) => ipcRenderer.invoke('doc:import-paths', paths),
   importSampleDocument: () => ipcRenderer.invoke('doc:import-sample'),

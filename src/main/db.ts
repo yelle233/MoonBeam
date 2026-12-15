@@ -402,6 +402,11 @@ export class LibraryDatabase {
         added_at INTEGER NOT NULL,
         PRIMARY KEY (group_id, item_id, item_owner)
       );
+      CREATE TABLE IF NOT EXISTS shelf_group_covers (
+        group_id TEXT PRIMARY KEY REFERENCES shelf_groups(id) ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        png BLOB NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS idx_shelf_groups_order ON shelf_groups(sort_order, created_at);
       CREATE INDEX IF NOT EXISTS idx_shelf_group_items_item ON shelf_group_items(item_owner, item_id);
     `)
@@ -758,8 +763,11 @@ export class LibraryDatabase {
 
   listShelfGroups(): ShelfGroup[] {
     const groups = this.db
-      .prepare('SELECT id, name, sort_order, created_at, updated_at FROM shelf_groups ORDER BY sort_order ASC, created_at ASC')
-      .all() as Array<{ id: string; name: string; sort_order: number; created_at: number; updated_at: number }>
+      .prepare(`SELECT shelf_groups.id, shelf_groups.name, shelf_groups.sort_order, shelf_groups.created_at, shelf_groups.updated_at,
+          shelf_group_covers.id AS cover_id
+        FROM shelf_groups LEFT JOIN shelf_group_covers ON shelf_group_covers.group_id = shelf_groups.id
+        ORDER BY shelf_groups.sort_order ASC, shelf_groups.created_at ASC`)
+      .all() as Array<{ id: string; name: string; sort_order: number; created_at: number; updated_at: number; cover_id: string | null }>
     const members = this.db
       .prepare(`SELECT group_id, item_id, item_owner FROM shelf_group_items
         WHERE (item_owner = 'document' AND EXISTS (SELECT 1 FROM documents d WHERE d.id = shelf_group_items.item_id AND d.site_id IS NULL))
@@ -778,8 +786,26 @@ export class LibraryDatabase {
       sortOrder: Number(group.sort_order),
       createdAt: Number(group.created_at),
       updatedAt: Number(group.updated_at),
+      coverId: group.cover_id ?? null,
       items: itemsByGroup.get(group.id) ?? []
     }))
+  }
+
+  readShelfGroupCover(groupId: string, coverId: string): Uint8Array | null {
+    const row = this.db.prepare('SELECT png FROM shelf_group_covers WHERE group_id = ? AND id = ?')
+      .get(groupId, coverId) as { png: Uint8Array } | undefined
+    return row?.png ?? null
+  }
+
+  setShelfGroupCover(groupId: string, png: Uint8Array): string {
+    this.requireShelfGroup(groupId)
+    const coverId = crypto.randomUUID()
+    this.db.prepare('INSERT OR REPLACE INTO shelf_group_covers (group_id, id, png) VALUES (?, ?, ?)').run(groupId, coverId, png)
+    return coverId
+  }
+
+  resetShelfGroupCover(groupId: string): void {
+    this.db.prepare('DELETE FROM shelf_group_covers WHERE group_id = ?').run(groupId)
   }
 
   private requireShelfGroup(groupId: string): ShelfGroup {

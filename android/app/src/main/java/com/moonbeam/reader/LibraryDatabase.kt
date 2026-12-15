@@ -16,7 +16,7 @@ import java.util.UUID
 class LibraryDatabase(
     context: Context,
     private val rootDir: File
-) : SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 4) {
+) : SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 5) {
 
     val filesDir: File = File(rootDir, "files").apply { mkdirs() }
     val capturesDir: File = File(rootDir, "captures").apply { mkdirs() }
@@ -177,10 +177,19 @@ class LibraryDatabase(
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_shelf_groups_order ON shelf_groups(sort_order, created_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_shelf_group_items_item ON shelf_group_items(item_owner, item_id)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS shelf_group_covers (
+              group_id TEXT PRIMARY KEY REFERENCES shelf_groups(id) ON DELETE CASCADE,
+              id TEXT NOT NULL,
+              png BLOB NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < 4) {
+        if (oldVersion < 5) {
             createShelfTables(db)
         }
         if (oldVersion < 2) {
@@ -348,7 +357,12 @@ class LibraryDatabase(
         }
         val arr = JSONArray()
         readableDatabase.rawQuery(
-            "SELECT id, name, sort_order, created_at, updated_at FROM shelf_groups ORDER BY sort_order ASC, created_at ASC",
+            """
+            SELECT shelf_groups.id, shelf_groups.name, shelf_groups.sort_order, shelf_groups.created_at, shelf_groups.updated_at,
+                   shelf_group_covers.id AS cover_id
+            FROM shelf_groups LEFT JOIN shelf_group_covers ON shelf_group_covers.group_id = shelf_groups.id
+            ORDER BY shelf_groups.sort_order ASC, shelf_groups.created_at ASC
+            """.trimIndent(),
             null
         ).use { c ->
             while (c.moveToNext()) {
@@ -359,6 +373,7 @@ class LibraryDatabase(
                         .put("sortOrder", c.getInt(2))
                         .put("createdAt", c.getLong(3))
                         .put("updatedAt", c.getLong(4))
+                        .put("coverId", if (c.isNull(5)) JSONObject.NULL else c.getString(5))
                         .put("items", itemsByGroup[c.getString(0)] ?: JSONArray())
                 )
             }
@@ -396,6 +411,33 @@ class LibraryDatabase(
             arrayOf<Any>(name, System.currentTimeMillis(), groupId)
         )
         return requireShelfGroup(groupId)
+    }
+
+    fun readShelfGroupCover(groupId: String, coverId: String): String? {
+        readableDatabase.rawQuery(
+            "SELECT png FROM shelf_group_covers WHERE group_id = ? AND id = ?",
+            arrayOf(groupId, coverId)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            val bytes = c.getBlob(0) ?: return null
+            return "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }
+    }
+
+    fun setShelfGroupCover(groupId: String, png: ByteArray): String {
+        if (!shelfGroupIds().contains(groupId)) throw IllegalArgumentException("分组不存在")
+        val coverId = UUID.randomUUID().toString()
+        val cv = ContentValues().apply {
+            put("group_id", groupId)
+            put("id", coverId)
+            put("png", png)
+        }
+        writableDatabase.insertWithOnConflict("shelf_group_covers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return coverId
+    }
+
+    fun resetShelfGroupCover(groupId: String) {
+        writableDatabase.delete("shelf_group_covers", "group_id = ?", arrayOf(groupId))
     }
 
     fun deleteShelfGroup(groupId: String) {

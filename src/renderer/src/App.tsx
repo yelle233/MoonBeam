@@ -604,6 +604,19 @@ export const App: React.FC = () => {
     setShelfGroups(await window.api.setItemShelfGroups(itemId, groupIds, owner))
   }, [])
 
+  const chooseShelfGroupCover = useCallback(async (groupId: string): Promise<void> => {
+    const coverId = await window.api.chooseShelfGroupCover(groupId)
+    if (!coverId) return
+    setShelfGroups(await window.api.listShelfGroups())
+    showToast('已更新分组封面')
+  }, [showToast])
+
+  const resetShelfGroupCover = useCallback(async (groupId: string): Promise<void> => {
+    await window.api.resetShelfGroupCover(groupId)
+    setShelfGroups(await window.api.listShelfGroups())
+    showToast('已恢复默认封面')
+  }, [showToast])
+
   const activeDocRef = useRef<DocumentRecord | null>(null)
   const notesRef = useRef<NoteRecord[]>([])
   const pdfPageRef = useRef<number>(1)
@@ -1419,6 +1432,8 @@ export const App: React.FC = () => {
           onDeleteGroup={deleteShelfGroup}
           onReorderGroups={reorderShelfGroups}
           onSetItemGroups={setItemShelfGroups}
+          onChooseGroupCover={chooseShelfGroupCover}
+          onResetGroupCover={resetShelfGroupCover}
           onViewChange={setShelfView}
           onFiltersChange={setShelfFilters}
           onAppearanceChange={saveQuickAppearance}

@@ -45,6 +45,38 @@ const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
 const MAX_COVER_WIDTH = 540
 const MAX_COVER_HEIGHT = 800
 
+async function pickAndResizeCoverPng(win: BrowserWindow | null): Promise<Buffer | null> {
+  const options: OpenDialogOptions = {
+    title: '选择封面图片',
+    properties: ['openFile'],
+    filters: [{ name: '封面图片（PNG、JPEG、WebP）', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+  }
+  const { canceled, filePaths } = win
+    ? await dialog.showOpenDialog(win, options)
+    : await dialog.showOpenDialog(options)
+  if (canceled || !filePaths[0]) return null
+
+  const file = await fs.promises.open(filePaths[0], 'r')
+  try {
+    const { size } = await file.stat()
+    if (size > MAX_COVER_FILE_BYTES) throw new Error('封面图片不能超过 20 MB')
+    const bytes = Buffer.alloc(size)
+    const { bytesRead } = await file.read(bytes, 0, size, 0)
+    const image = nativeImage.createFromBuffer(bytes.subarray(0, bytesRead))
+    if (image.isEmpty()) throw new Error('无法读取图片，请选择有效的 PNG、JPEG 或 WebP 文件')
+    const { width, height } = image.getSize()
+    const scale = Math.min(1, MAX_COVER_WIDTH / width, MAX_COVER_HEIGHT / height)
+    const cover = scale === 1 ? image : image.resize({
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+      quality: 'best'
+    })
+    return cover.toPNG()
+  } finally {
+    await file.close()
+  }
+}
+
 function extToFormat(ext: string): DocFormat | null {
   switch (ext.toLowerCase()) {
     case '.pdf':
@@ -371,6 +403,16 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('shelf-group:set-item-groups', (_e, itemId: string, groupIds: string[], owner: ShelfOwner = 'document') =>
     db.setItemShelfGroups(itemId, groupIds, owner)
   )
+  ipcMain.handle('shelf-group:read-cover', (_e, groupId: string, coverId: string) => {
+    const png = db.readShelfGroupCover(groupId, coverId)
+    return png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null
+  })
+  ipcMain.handle('shelf-group:choose-cover', async (_e, groupId: string) => {
+    if (!db.listShelfGroups().some((group) => group.id === groupId)) throw new Error('分组不存在')
+    const png = await pickAndResizeCoverPng(getMainWindow())
+    return png ? db.setShelfGroupCover(groupId, png) : null
+  })
+  ipcMain.handle('shelf-group:reset-cover', (_e, groupId: string) => db.resetShelfGroupCover(groupId))
 
   ipcMain.handle('doc:open-dialog', async () => {
     const win = getMainWindow()
@@ -444,36 +486,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
 
   ipcMain.handle('doc:choose-cover', async (_e, docId: string, owner?: ShelfOwner) => {
     if (!(owner === 'site' ? db.listDocSites(docId)[0] : db.getDocument(docId))) throw new Error('未找到文档')
-    const options: OpenDialogOptions = {
-      title: '选择封面图片',
-      properties: ['openFile'],
-      filters: [{ name: '封面图片（PNG、JPEG）', extensions: ['png', 'jpg', 'jpeg'] }]
-    }
-    const win = getMainWindow()
-    const { canceled, filePaths } = win
-      ? await dialog.showOpenDialog(win, options)
-      : await dialog.showOpenDialog(options)
-    if (canceled || !filePaths[0]) return null
-
-    const file = await fs.promises.open(filePaths[0], 'r')
-    try {
-      const { size } = await file.stat()
-      if (size > MAX_COVER_FILE_BYTES) throw new Error('封面图片不能超过 20 MB')
-      const bytes = Buffer.alloc(size)
-      const { bytesRead } = await file.read(bytes, 0, size, 0)
-      const image = nativeImage.createFromBuffer(bytes.subarray(0, bytesRead))
-      if (image.isEmpty()) throw new Error('无法读取图片，请选择有效的 PNG 或 JPEG 文件')
-      const { width, height } = image.getSize()
-      const scale = Math.min(1, MAX_COVER_WIDTH / width, MAX_COVER_HEIGHT / height)
-      const cover = scale === 1 ? image : image.resize({
-        width: Math.max(1, Math.round(width * scale)),
-        height: Math.max(1, Math.round(height * scale)),
-        quality: 'best'
-      })
-      return db.setDocumentCover(docId, cover.toPNG(), owner)
-    } finally {
-      await file.close()
-    }
+    const png = await pickAndResizeCoverPng(getMainWindow())
+    return png ? db.setDocumentCover(docId, png, owner) : null
   })
 
   ipcMain.handle('doc:reset-cover', (_e, docId: string, owner?: ShelfOwner) => db.resetDocumentCover(docId, owner))

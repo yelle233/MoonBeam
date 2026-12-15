@@ -339,6 +339,19 @@ export const MobileApp: React.FC = () => {
     setShelfGroups(await window.api.setItemShelfGroups(itemId, groupIds, owner))
   }, [])
 
+  const chooseShelfGroupCover = useCallback(async (groupId: string): Promise<void> => {
+    const coverId = await window.api.chooseShelfGroupCover(groupId)
+    if (!coverId) return
+    setShelfGroups(await window.api.listShelfGroups())
+    showToast('已更新分组封面')
+  }, [showToast])
+
+  const resetShelfGroupCover = useCallback(async (groupId: string): Promise<void> => {
+    await window.api.resetShelfGroupCover(groupId)
+    setShelfGroups(await window.api.listShelfGroups())
+    showToast('已恢复默认封面')
+  }, [showToast])
+
   const handleCloseReader = useCallback(() => {
     navEpochRef.current += 1
     sessionEpochRef.current += 1
@@ -893,6 +906,9 @@ export const MobileApp: React.FC = () => {
                 onDeleteGroup={deleteShelfGroup}
                 onReorderGroups={reorderShelfGroups}
                 onSetItemGroups={setItemShelfGroups}
+                onChooseGroupCover={chooseShelfGroupCover}
+                onResetGroupCover={resetShelfGroupCover}
+                onNotice={showToast}
               />
             ) : homeTab === 'calendar' ? (
               <MobileCalendar docs={docs} onOpenDoc={(doc) => void openDoc(doc)} />

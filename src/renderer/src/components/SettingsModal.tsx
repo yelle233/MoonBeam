@@ -1785,24 +1785,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
                 )}
-
-                <label
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    marginTop: 12,
-                    fontSize: 'var(--ui-text-13-5)',
-                    cursor: 'pointer'
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={autoCheckUpdates}
-                    onChange={(e) => setAutoCheckUpdates(e.target.checked)}
-                  />
-                  <span>启动时自动检查 GitHub Releases 新版本通知</span>
-                </label>
               </section>
             </>
           )}
@@ -2082,14 +2064,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-card-box">
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                   <strong style={{ fontSize: 'var(--ui-text-13-5)' }}>版本更新状态</strong>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 'var(--ui-text-13)', cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={autoCheckUpdates}
-                      onChange={(e) => setAutoCheckUpdates(e.target.checked)}
-                    />
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 'var(--ui-text-13)', color: 'var(--text-secondary)' }}>
                     <span>启动时自动检查</span>
-                  </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoCheckUpdates}
+                      aria-label="启动时自动检查更新"
+                      title={autoCheckUpdates ? '已开启启动时自动检查更新' : '已关闭启动时自动检查更新'}
+                      className={`mb-switch${autoCheckUpdates ? ' is-checked' : ''}`}
+                      onClick={() => setAutoCheckUpdates((prev) => !prev)}
+                    >
+                      <span className="mb-switch-thumb" />
+                    </button>
+                  </div>
                 </div>
 
                 {!updateResult ? (

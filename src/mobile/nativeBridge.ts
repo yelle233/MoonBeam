@@ -422,6 +422,10 @@ export function installMobileApi(): void {
     reorderShelfGroups: (groupIds) => invokeNative<ShelfGroup[]>('shelf-group:reorder', [groupIds]),
     setItemShelfGroups: (itemId, groupIds, owner = 'document') =>
       invokeNative<ShelfGroup[]>('shelf-group:set-item-groups', [itemId, groupIds, owner]),
+    readShelfGroupCover: (groupId, coverId) =>
+      nativeAvailable ? invokeNative<string | null>('shelf-group:read-cover', [groupId, coverId]) : Promise.resolve(null),
+    chooseShelfGroupCover: (groupId) => invokeNative<string | null>('shelf-group:choose-cover', [groupId]),
+    resetShelfGroupCover: (groupId) => invokeNative<void>('shelf-group:reset-cover', [groupId]),
 
     saveCapture: (dataUrl) => invokeNative('capture:save', [dataUrl]),
     capturePageRegion: (rect) => invokeNative('capture:page-region', [rect]),

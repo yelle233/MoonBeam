@@ -625,6 +625,7 @@ export interface ShelfGroup {
   sortOrder: number
   createdAt: number
   updatedAt: number
+  coverId: string | null
   items: ShelfGroupMember[]
 }
 
@@ -709,6 +710,9 @@ export interface BanduApi {
   deleteShelfGroup: (groupId: string) => Promise<void>
   reorderShelfGroups: (groupIds: string[]) => Promise<ShelfGroup[]>
   setItemShelfGroups: (itemId: string, groupIds: string[], owner?: ShelfOwner) => Promise<ShelfGroup[]>
+  readShelfGroupCover: (groupId: string, coverId: string) => Promise<string | null>
+  chooseShelfGroupCover: (groupId: string) => Promise<string | null>
+  resetShelfGroupCover: (groupId: string) => Promise<void>
   getAppVersion: () => Promise<string>
   checkForUpdates: (force?: boolean) => Promise<UpdateCheckResult>
   getUpdateDownloadState: () => Promise<UpdateDownloadState>
