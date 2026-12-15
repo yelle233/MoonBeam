@@ -631,6 +631,9 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
         {pluginErrors[rec.manifest.id] && (
           <div className="m-plugin-error" role="alert">加载失败：{pluginErrors[rec.manifest.id]}</div>
         )}
+        {rec.manifest.permissions.includes('sites:profile') && (
+          <span className="m-plugin-badge is-site-adapter">文档站适配器</span>
+        )}
         {rec.manifest.permissions.length > 0 && (
           <div className="m-plugin-perms">
             {rec.manifest.permissions.map((perm) => (
@@ -786,6 +789,9 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
           <div style={{ fontSize: 12, color: incompatible ? 'var(--danger)' : 'var(--text-muted)', marginBottom: 8 }}>
             需要 MoonBeam v{entry.minAppVersion} 或更高版本
           </div>
+        )}
+        {entry.permissions.includes('sites:profile') && (
+          <span className="m-plugin-badge is-site-adapter">文档站适配器</span>
         )}
         {entry.permissions.length > 0 && (
           <details

@@ -93,6 +93,11 @@ function pluginRuntimeRefInit(): PluginRuntimeManager {
   return (globalThis as { __mbMobilePluginRuntime?: PluginRuntimeManager }).__mbMobilePluginRuntime!
 }
 
+// Site pages share one conversation per site; plain documents keep their own.
+function chatTarget(doc: DocumentRecord): [string, ShelfOwner] {
+  return doc.siteId ? [doc.siteId, 'site'] : [doc.id, 'document']
+}
+
 export const MobileApp: React.FC = () => {
   const [homeTab, setHomeTab] = useState<HomeTab>('shelf')
   const [docs, setDocs] = useState<DocumentRecord[]>([])
@@ -311,12 +316,15 @@ export const MobileApp: React.FC = () => {
   }, [])
 
   const activeDocIdRef = useRef<string | null>(null)
+  const activeDocRef = useRef<DocumentRecord | null>(null)
+  const [pendingSiteFragment, setPendingSiteFragment] = useState<{ docId: string; fragment: string; nonce: number } | null>(null)
   const openDocRef = useRef<(doc: DocumentRecord) => Promise<void>>(async () => undefined)
   const [, setPdfPageJump] = useState<{ page: number; nonce: number } | null>(null)
   const docSite = useDocSite({ activeDoc, activeDocIdRef, openDocRef, setPdfPageJump, showToast })
   useEffect(() => {
     activeDocIdRef.current = activeDoc?.id ?? null
-  }, [activeDoc?.id])
+    activeDocRef.current = activeDoc
+  }, [activeDoc])
 
   const refreshLibrary = useCallback(async () => {
     const [list, groups] = await Promise.all([window.api.listDocuments(), window.api.listShelfGroups()])
@@ -376,21 +384,40 @@ export const MobileApp: React.FC = () => {
 
   const openDoc = useCallback(
     async (doc: DocumentRecord) => {
+      const prevSiteId = activeDocRef.current?.siteId ?? null
+      const sameSite = Boolean(prevSiteId && doc.siteId && prevSiteId === doc.siteId)
       const epoch = ++navEpochRef.current
-      setNotes([])
-      setChatSessions([])
-      setActiveSessionIdSynced(null)
-      setChatMessages([])
       const openedAt = Date.now()
       const nextDoc = { ...doc, lastOpenedAt: openedAt }
+      if (!sameSite) {
+        setNotes([])
+        setChatSessions([])
+        setActiveSessionIdSynced(null)
+        setChatMessages([])
+      }
+      docSite.abortPendingEvidenceJump(doc.id)
       setActiveDoc(nextDoc)
       setDocs((prev) => prev.map((d) => (d.id === doc.id ? { ...d, lastOpenedAt: openedAt } : d)))
 
       void window.api.markDocumentOpened(doc.id).catch(() => undefined)
+      docSite.markSitePageOpened(doc, openedAt)
+      if (sameSite) {
+        // The site conversation and any live stream carry over, but notes belong to the page.
+        setNotes([])
+        try {
+          const noteList = await window.api.listNotes(doc.id)
+          if (epoch === navEpochRef.current) setNotes(noteList)
+        } catch {
+          if (epoch === navEpochRef.current) showToast('无法加载笔记')
+        }
+        docSite.flushPendingEvidenceJump(doc.id)
+        return
+      }
       try {
+        const [target, owner] = chatTarget(doc)
         const [noteList, sessionList] = await Promise.all([
           window.api.listNotes(doc.id),
-          window.api.listChatSessions(doc.id)
+          window.api.listChatSessions(target, owner)
         ])
         if (epoch !== navEpochRef.current) return
         setNotes(noteList)
@@ -405,11 +432,43 @@ export const MobileApp: React.FC = () => {
         } else {
           setChatMessages([])
         }
+        docSite.flushPendingEvidenceJump(doc.id)
       } catch {
         if (epoch === navEpochRef.current) showToast('无法加载笔记与对话')
       }
     },
+    [docSite, showToast]
+  )
+
+  // A link to a page that is not synced yet falls back to the original site URL in the browser.
+  const handleSiteLinkMissing = useCallback(
+    (siteUrl: string | null) => {
+      if (siteUrl && /^https?:\/\//i.test(siteUrl)) {
+        void window.api.openExternal(siteUrl)
+        showToast('该页面尚未同步，已在浏览器中打开')
+        return
+      }
+      showToast('该页面尚未同步到本地')
+    },
     [showToast]
+  )
+
+  // Opens a page for an internal link. A same-page fragment only re-scrolls the open reader.
+  const handleOpenSitePage = useCallback(
+    async (docId: string, fragment?: string, siteUrl?: string) => {
+      if (docId === activeDocRef.current?.id && fragment) {
+        setPendingSiteFragment({ docId, fragment, nonce: Date.now() })
+        return
+      }
+      const nextDoc = await window.api.getDocument(docId)
+      if (!nextDoc) {
+        handleSiteLinkMissing(siteUrl ?? null)
+        return
+      }
+      if (fragment) setPendingSiteFragment({ docId, fragment, nonce: Date.now() })
+      await openDoc(nextDoc)
+    },
+    [handleSiteLinkMissing, openDoc]
   )
 
   useEffect(() => {
@@ -614,8 +673,8 @@ export const MobileApp: React.FC = () => {
     [activeDoc?.siteId, docSite, refreshLibrary, showToast]
   )
 
-  const refreshChatSessions = useCallback(async (docId: string) => {
-    const list = await window.api.listChatSessions(docId).catch(() => null)
+  const refreshChatSessions = useCallback(async (docId: string, owner: ShelfOwner = 'document') => {
+    const list = await window.api.listChatSessions(docId, owner).catch(() => null)
     if (list) setChatSessions(list)
     return list
   }, [])
@@ -640,8 +699,9 @@ export const MobileApp: React.FC = () => {
   const handleCreateSession = useCallback(async (): Promise<ChatSession | null> => {
     if (!activeDoc) return null
     try {
-      const created = await window.api.createChatSession(activeDoc.id)
-      await refreshChatSessions(activeDoc.id)
+      const [target, owner] = chatTarget(activeDoc)
+      const created = await window.api.createChatSession(target, owner)
+      await refreshChatSessions(target, owner)
       sessionEpochRef.current += 1
       setActiveSessionIdSynced(created.id)
       setChatMessages([])
@@ -657,7 +717,7 @@ export const MobileApp: React.FC = () => {
       if (!activeDoc) return
       try {
         await window.api.setChatSessionArchived(sessionId, archived)
-        await refreshChatSessions(activeDoc.id)
+        await refreshChatSessions(...chatTarget(activeDoc))
 
         showToast(archived ? '已归档会话' : '已恢复会话')
       } catch {
@@ -672,7 +732,7 @@ export const MobileApp: React.FC = () => {
       if (!activeDoc) return
       try {
         await window.api.deleteChatSession(sessionId)
-        const list = await refreshChatSessions(activeDoc.id)
+        const list = await refreshChatSessions(...chatTarget(activeDoc))
         if (sessionId === activeSessionId) {
           const next = list?.find((s) => !s.archivedAt)
           if (next) {
@@ -699,7 +759,7 @@ export const MobileApp: React.FC = () => {
       if (msg.sessionId === activeSessionIdRef.current) {
         setChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
       }
-      if (activeDoc) void refreshChatSessions(activeDoc.id)
+      if (activeDoc) void refreshChatSessions(...chatTarget(activeDoc))
     },
     [activeDoc, refreshChatSessions, setActiveSessionIdSynced]
   )
@@ -905,7 +965,20 @@ export const MobileApp: React.FC = () => {
     <div className="m-app">
       {activeDoc ? (
         <MobileReader
-          key={activeDoc.id}
+          site={docSite.activeSite ?? undefined}
+          siteNeighbors={docSite.siteNeighbors}
+          activeChunkIndex={docSite.activeChunkIndex}
+          onCurrentChunkChange={docSite.setActiveChunkIndex}
+          evidenceJumpTarget={docSite.evidenceJumpTarget}
+          onEvidenceJumpResult={docSite.handleEvidenceJumpResult}
+          pendingSiteFragment={pendingSiteFragment}
+          onOpenSitePage={(docId, fragment, siteUrl) => void handleOpenSitePage(docId, fragment, siteUrl)}
+          onOpenSiteSearchHit={(hit) => void docSite.handleOpenSiteSearchHit(hit)}
+          onJumpToEvidence={docSite.handleJumpToEvidence}
+          onSiteLinkMissing={handleSiteLinkMissing}
+          syncingSite={Boolean(docSite.activeSite && docSite.syncingSites.has(docSite.activeSite.id))}
+          onSyncSite={(site) => void docSite.syncSite(site)}
+          key={activeDoc.siteId ? `site:${activeDoc.siteId}` : activeDoc.id}
           doc={activeDoc}
           docs={docs}
           settings={settings}

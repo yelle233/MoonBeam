@@ -6520,3 +6520,144 @@ test('Mobile DocSite source keeps Desktop origin and entry rules, and folders sh
   assert.ok(bookshelfSrc.includes('members: ShelfEntry[]') && bookshelfSrc.includes('.filter((entry): entry is ShelfEntry => entry !== null)'), 'folders resolve members by declared owner')
   assert.ok(bookshelfSrc.includes("dragging.payload.format === 'html' ? <Globe size={14} strokeWidth={1.5} />"), 'drag ghost shows the globe for sites')
 })
+
+test('Mobile DocSite reader: site nav drawer, full-site search, internal links, site-scoped AI continuity, cross-page evidence jump, and plugin sites:profile UI', () => {
+  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8')
+  const app = mobile('MobileApp.tsx')
+  const reader = mobile('components/MobileReader.tsx')
+  const flow = mobile('components/MobileFlowReader.tsx')
+  const plugins = mobile('components/MobilePluginsSheet.tsx')
+  const css = mobile('styles/mobile.css')
+  const shared = fs.readFileSync(path.resolve('src/shared/plugins.ts'), 'utf8')
+
+  // MobileApp: site-keyed reader, same-site continuity, owner-aware chat calls, fragment routing.
+  assert.ok(app.includes('key={activeDoc.siteId ? `site:${activeDoc.siteId}` : activeDoc.id}'), 'reader keeps one mount per site')
+  assert.ok(app.includes('const sameSite = Boolean(prevSiteId && doc.siteId && prevSiteId === doc.siteId)'), 'same-site page switches are detected')
+  assert.ok(app.includes('if (!sameSite) {') && app.includes('setChatSessions([])') && app.includes('setChatMessages([])'), 'chat state is cleared only when the site changes')
+  assert.ok(app.includes('// The site conversation and any live stream carry over, but notes belong to the page.'), 'same-site switch keeps the conversation and live stream')
+  assert.ok(app.includes('function chatTarget(doc: DocumentRecord): [string, ShelfOwner]') && app.includes("doc.siteId ? [doc.siteId, 'site'] : [doc.id, 'document']"), 'site pages use the site as the chat owner')
+  assert.ok(app.includes('window.api.listChatSessions(target, owner)') && app.includes('window.api.createChatSession(target, owner)') && app.includes('refreshChatSessions(...chatTarget(activeDoc))'), 'chat calls pass the owner')
+  assert.ok(app.includes('docSite.abortPendingEvidenceJump(doc.id)') && app.includes('docSite.markSitePageOpened(doc, openedAt)') && app.includes('docSite.flushPendingEvidenceJump(doc.id)'), 'evidence jumps and page-open tracking run in openDoc')
+  assert.ok(app.includes('const handleOpenSitePage = useCallback(') && app.includes('if (docId === activeDocRef.current?.id && fragment)'), 'same-page fragments re-scroll without reloading')
+  assert.ok(app.includes("showToast('该页面尚未同步到本地')") && app.includes('window.api.openExternal(siteUrl)'), 'unsynced links fall back to the site URL in the browser')
+  assert.ok(app.includes('onJumpToEvidence={docSite.handleJumpToEvidence}') && app.includes('onEvidenceJumpResult={docSite.handleEvidenceJumpResult}') && app.includes('evidenceJumpTarget={docSite.evidenceJumpTarget}'), 'evidence jump is wired into the reader')
+  assert.ok(app.includes('onCurrentChunkChange={docSite.setActiveChunkIndex}') && app.includes('activeChunkIndex={docSite.activeChunkIndex}'), 'visible chunk is tracked for the tutor')
+
+  // MobileFlowReader: site links, fragment candidates, external links, evidence jump, chunk report, removed notice, neighbors.
+  assert.ok(flow.includes("link.getAttribute('data-linked-doc-id')") && flow.includes("link.getAttribute('data-linked-heading')") && flow.includes('onOpenSitePage(linkedDocId, fragment, siteUrl)'), 'internal site links use the engine attributes')
+  assert.ok(!flow.includes('data-site-doc'), 'reader does not invent a data-site-doc attribute')
+  assert.ok(flow.includes("const SITE_ANCHOR_PREFIX = 'site-anchor-'") && flow.includes('headingId.startsWith(SITE_ANCHOR_PREFIX)') && flow.includes('[data-heading-id="'), 'fragment jumps try the bare and site-anchor forms')
+  assert.ok(flow.includes("if (fragment) jumpToHeadingId(decodeURIComponent(fragment))") && flow.includes('void window.api.openExternal(rawHref)'), 'in-page and external links are handled')
+  assert.ok(flow.includes("import { computeViewportChunkIndex, locateEvidenceInSections } from '../../renderer/src/engine/evidenceLocator'"), 'evidence locator is shared with desktop')
+  assert.ok(flow.includes("kind: 'evidence'; blockIndex: number") && flow.includes("setFlashBlock(hit.blockIndex)") && flow.includes("classList.add('m-evidence-flash')"), 'evidence jump flashes the located block')
+  assert.ok(flow.includes('reportResult(true)') && flow.includes("reportResult(false)") && flow.includes('onEvidenceJumpResultRef.current?.(pending.nonce, { ok: true })'), 'evidence jump reports its outcome')
+  assert.ok(flow.includes('const reportCurrentChunk = useCallback(') && flow.includes('onCurrentChunkChangeRef.current') && flow.includes('reportCurrentChunk()'), 'visible chunk is reported on scroll')
+  assert.ok(flow.includes('className="m-site-removed-banner"') && flow.includes('该页面已从原文档站移除，因包含笔记或对话而保留离线副本。'), 'removed-source notice')
+  assert.ok(flow.includes('className="m-site-neighbors"') && flow.includes('← 上一页') && flow.includes('下一页') && flow.includes('→'), 'prev/next footer')
+
+  // MobileReader: site navigation drawer, page-switch reset that keeps the AI stream, tutor args, citations.
+  assert.ok(reader.includes("import { SiteNavigation } from '../../renderer/src/components/SiteNavigation'") && reader.includes('<SiteNavigation'), 'site drawer uses the desktop navigation component')
+  assert.ok(reader.includes("['site', 'toc', 'ai'] as const") && reader.includes("'站点目录' : tab === 'toc' ? '本页标题' : 'AI 导读'"), 'three site tabs')
+  assert.ok(reader.includes("useState<'site' | 'toc' | 'ai'>(doc.siteId ? 'site' : 'toc')"), 'site tab is the default for DocSite pages')
+  assert.ok(reader.includes('// Same-site page switches keep this component mounted, so reset only page-local state here.') && reader.includes('}, [doc.id])'), 'page-local state resets on doc change')
+  const resetStart = reader.indexOf('// Same-site page switches keep')
+  const resetEnd = reader.indexOf('  useEffect(() => {\n    if (!pendingSiteFragment')
+  assert.ok(resetStart >= 0 && resetEnd > resetStart, 'page reset block is located')
+  const resetBlock = reader.slice(resetStart, resetEnd)
+  for (const aiField of ['setIsStreaming', 'setStreamingText', 'setStreamingSources', 'setStreamingStatus', 'setChatError', 'setChatInput', 'activeReqRef']) {
+    assert.ok(!resetBlock.includes(aiField), `page reset leaves ${aiField} alone`)
+  }
+  assert.ok(reader.includes("setTocJumpTarget({ headingId: pendingSiteFragment.fragment, nonce: pendingSiteFragment.nonce })"), 'pending fragment scrolls the new page')
+  assert.ok(reader.includes('activeDocId: doc.id') && reader.includes('currentChunkIndex: activeChunkIndex'), 'tutor request carries the active page and visible chunk')
+  assert.ok(reader.includes('citationLabels={Object.fromEntries(') && reader.includes('onCitationClick={(index) =>'), 'inline [原文 N] citations are clickable')
+  assert.ok(reader.includes('await onJumpToEvidence(ev)'), 'evidence click jumps through the shared handler')
+  assert.ok(reader.includes("res.reason === 'removed' ? '引用所在页面已在最近同步中移除' : '原文内容已变化，无法定位该引用'"), 'friendly removed and changed toasts')
+  assert.ok(reader.includes('className="m-evidence-strip"') && reader.includes('className="m-evidence-chip"'), 'collapsible evidence strip with chips')
+  assert.ok(reader.includes('来自：《{msg.docTitle}》') && reader.includes('className="m-msg-page-badge"'), 'cross-page source badge')
+
+  // Plugins: updated sites:profile description and adapter badge.
+  assert.ok(shared.includes("'挂载额外文档站框架画像，在桌面端与 Android 端导入时运行适配器 .js 脚本以识别、枚举与提取正文'"), 'sites:profile is no longer desktop-only')
+  assert.ok(!shared.includes('仅桌面端生效'), 'desktop-only wording removed')
+  assert.ok(plugins.includes("includes('sites:profile')") && plugins.includes('文档站适配器') && plugins.includes('m-plugin-badge is-site-adapter'), 'adapter badge in installed and marketplace lists')
+
+  // Styling for the reader surfaces.
+  for (const selector of ['.site-navigation', '.site-tree-row', '.site-search-input', '.site-search-hit', '.site-neighbors', '.m-site-neighbors', '.m-site-removed-banner', '.m-evidence-flash', '.tutor-inline-cite', '.m-evidence-strip', '.m-evidence-chip', '.m-msg-page-badge']) {
+    assert.ok(css.includes(selector), `mobile.css styles ${selector}`)
+  }
+  assert.ok(css.includes('@keyframes m-evidence-flash'), 'evidence flash has an animation')
+})
+
+test('Mobile DocSite reader 5B fixes: site session read-only, per-page notes, site-scoped session refresh, fragment readiness, navigation CSS, and single evidence strip', () => {
+  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8')
+  const app = mobile('MobileApp.tsx')
+  const reader = mobile('components/MobileReader.tsx')
+  const flow = mobile('components/MobileFlowReader.tsx')
+  const css = mobile('styles/mobile.css')
+
+  // Site sessions are not locked by the document hash.
+  assert.ok(reader.includes('(!doc.siteId && activeSession.documentVersion && activeSession.documentVersion !== doc.fileHash)'), 'site sessions skip the document-version lock')
+  assert.ok(reader.includes('activeSession.archivedAt !== null'), 'read-only check uses strict archive state')
+
+  // Same-site switches reload this page's notes and keep the conversation.
+  const sameSiteStart = app.indexOf('      if (sameSite) {')
+  const sameSiteEnd = app.indexOf('        docSite.flushPendingEvidenceJump(doc.id)\n        return\n      }', sameSiteStart)
+  assert.ok(sameSiteStart >= 0 && sameSiteEnd > sameSiteStart, 'same-site branch is located')
+  const sameSiteBlock = app.slice(sameSiteStart, sameSiteEnd)
+  assert.ok(sameSiteBlock.includes('setNotes([])') && sameSiteBlock.includes('window.api.listNotes(doc.id)') && sameSiteBlock.includes('if (epoch === navEpochRef.current) setNotes(noteList)'), 'same-site switch reloads per-page notes behind the epoch guard')
+  for (const sessionState of ['setChatSessions', 'setChatMessages', 'setActiveSessionIdSynced', 'sessionEpochRef']) {
+    assert.ok(!sameSiteBlock.includes(sessionState), `same-site switch leaves ${sessionState} alone`)
+  }
+  assert.ok(app.slice(sameSiteStart, sameSiteEnd + 60).includes('docSite.flushPendingEvidenceJump(doc.id)'), 'same-site switch still flushes the evidence jump')
+
+  // Site session refresh uses the site owner after archive and delete.
+  const archiveStart = app.indexOf('const handleArchiveSession')
+  const deleteStart = app.indexOf('const handleDeleteSession')
+  assert.ok(archiveStart >= 0 && deleteStart >= 0, 'archive and delete handlers exist')
+  assert.ok(!app.includes('await refreshChatSessions(activeDoc.id)') && !app.includes('refreshChatSessions(activeDoc.id)\n'), 'no document-only session refresh remains')
+  assert.ok(app.includes('await refreshChatSessions(...chatTarget(activeDoc))'), 'archive refreshes the site-scoped list')
+  assert.ok(app.includes('const list = await refreshChatSessions(...chatTarget(activeDoc))'), 'delete refreshes the site-scoped list')
+
+  // Unsynced internal links forward the site URL to the browser fallback.
+  assert.ok(app.includes('async (docId: string, fragment?: string, siteUrl?: string) =>'), 'handleOpenSitePage accepts siteUrl')
+  assert.ok(app.includes('onOpenSitePage={(docId, fragment, siteUrl) => void handleOpenSitePage(docId, fragment, siteUrl)}'), 'MobileReader receives siteUrl end-to-end')
+  assert.ok(app.includes('handleSiteLinkMissing(siteUrl ?? null)'), 'missing target uses the forwarded site URL')
+  assert.ok(flow.includes('onOpenSitePage?: (docId: string, fragment?: string, siteUrl?: string) => void'), 'reader callback type carries siteUrl')
+  assert.ok(flow.includes("const siteUrl = link.getAttribute('data-site-url') ?? undefined") && flow.includes('onOpenSitePage(linkedDocId, fragment, siteUrl)'), 'reader forwards data-site-url')
+
+  // Cross-page #fragment waits until the new page has parsed.
+  assert.ok(flow.includes('if (!tocJumpTarget || loading) return') && flow.includes('if (handledTocNonceRef.current === tocJumpTarget.nonce) return'), 'TOC jump waits for parse and runs once per nonce')
+  assert.ok(flow.includes('}, [tocJumpTarget, loading, jumpToHeadingId])'), 'TOC jump re-runs when loading finishes')
+  assert.ok(flow.includes('const handledTocNonceRef = useRef<number | null>(null)'), 'TOC nonce ref is declared')
+
+  // Evidence expansion is per message and renders once.
+  assert.ok(reader.includes('const handleEvidenceClick = async (messageId: string, ev: DocumentEvidence)'), 'evidence click carries the message id')
+  assert.ok(reader.includes('setEvidenceStripOpen((cur) => ({ ...cur, [messageId]: true }))'), 'failed jump expands only that message')
+  assert.ok(!reader.includes('evidenceFocus'), 'global evidence focus state is gone')
+  assert.ok(reader.includes('{evidenceStripOpen[msg.id] && msg.evidence.map((ev) => ('), 'excerpts render only for expanded messages')
+  assert.ok(!reader.includes('className="m-tutor-evidence"'), 'duplicate evidence block is removed')
+  assert.equal(reader.split('className="m-evidence-strip"').length - 1, 1, 'exactly one evidence strip renders')
+
+  // Navigation drawer receives the current fragment and reuses the real AI and TOC branches.
+  assert.ok(reader.includes("fragment={pendingSiteFragment?.docId === doc.id ? pendingSiteFragment.fragment : ''}"), 'drawer receives the pending fragment')
+  assert.ok(!reader.includes('m-site-ai-hint'), 'static AI stub is gone')
+  assert.ok(reader.includes("outlineTab === 'plugins' && !(doc.siteId && site)") && reader.includes("outlineTab === 'library' && !(doc.siteId && site)"), 'site pages fall through to the TOC and generator branch')
+  assert.ok(reader.includes("{!(doc.siteId && site && siteTab === 'toc') && (") && reader.includes('AI 全文架构导读'), '本页标题 hides the AI outline card')
+  assert.ok(reader.includes("{!(doc.siteId && site && siteTab === 'ai') && (") && reader.includes('文档目录 ('), 'AI 导读 hides the heading tree')
+  assert.ok(reader.includes('生成导读') && reader.includes('handleGenerateOutline'), 'AI 导读 keeps its generator on site pages')
+
+  // Hook order: the reset and fragment effects come after their state declarations.
+  const evidenceStripDecl = reader.indexOf('const [evidenceStripOpen')
+  const resetEffect = reader.indexOf('// Same-site page switches keep this component mounted')
+  const fragmentEffect = reader.indexOf('if (!pendingSiteFragment || pendingSiteFragment.docId !== doc.id) return')
+  assert.ok(evidenceStripDecl >= 0 && resetEffect > evidenceStripDecl, 'reset effect follows its state declarations')
+  assert.ok(fragmentEffect > evidenceStripDecl, 'fragment effect follows its state declarations')
+
+  // CSS uses the classes SiteNavigation actually renders, and the phantom selectors are gone.
+  for (const selector of ['.site-navigation', '.site-search-box', '.site-search-icon', '.site-search-input', '.site-search-clear', '.site-search-results', '.site-search-status', '.site-search-list', '.site-search-hit', '.site-search-hit-title', '.site-search-hit-heading', '.site-search-hit-snippet', '.site-tree-scroll', '.site-tree-row', '.site-tree-group', '.site-tree-marker', '.site-tree-label', '.site-neighbors']) {
+    assert.ok(css.includes(selector), `mobile.css styles ${selector}`)
+  }
+  for (const phantom of ['.site-nav {', '.site-nav-search', '.site-nav-tree', '.site-nav-row', '.site-nav-hit', '.site-nav-footer']) {
+    assert.ok(!css.includes(phantom), `phantom selector ${phantom} is removed`)
+  }
+  assert.ok(css.includes('.site-tree-row[data-current]') && css.includes('.site-tree-label[aria-current]') && css.includes('.site-tree-label:disabled'), 'active and dimmed states use the component attributes')
+})

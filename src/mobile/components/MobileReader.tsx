@@ -47,7 +47,9 @@ import type {
   ChatSession,
   DocChunk,
   DocChunkInput,
+  DocSite,
   DocumentAnchor,
+  DocumentEvidence,
   DocumentRecord,
   HighlightColor,
   NoteMarkStyle,
@@ -55,10 +57,13 @@ import type {
   PaperBgPreset,
   ReadingPosition,
   SearchSource,
+  SiteNeighbors,
   TocItem
 } from '../../shared/types'
+import type { SiteSearchHit } from '../../renderer/src/components/SiteNavigation'
 import { TEXT_ENCODING_OPTIONS, type TextEncodingOption } from '../../shared/textEncoding'
 import { MarkdownView } from '../../renderer/src/components/MarkdownView'
+import { SiteNavigation } from '../../renderer/src/components/SiteNavigation'
 import { extractSurroundingContext, type MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
 import { PluginPanel } from '../../renderer/src/components/PluginPanel'
 import type {
@@ -88,6 +93,19 @@ type ActiveSheet = null | 'outline' | 'tutor' | 'notes' | 'appearance'
 
 interface MobileReaderProps {
   doc: DocumentRecord
+  site?: DocSite
+  siteNeighbors?: SiteNeighbors | null
+  activeChunkIndex?: number
+  onCurrentChunkChange?: (chunkIndex: number) => void
+  evidenceJumpTarget?: { docId: string; evidence: DocumentEvidence; nonce: number } | null
+  onEvidenceJumpResult?: (nonce: number, result: { ok: boolean; reason?: 'removed' | 'changed' }) => void
+  pendingSiteFragment?: { docId: string; fragment: string; nonce: number } | null
+  onOpenSitePage?: (docId: string, fragment?: string, siteUrl?: string) => void
+  onOpenSiteSearchHit?: (hit: SiteSearchHit) => void
+  onJumpToEvidence?: (ev: DocumentEvidence) => Promise<{ ok: boolean; reason?: 'removed' | 'changed' }>
+  syncingSite?: boolean
+  onSyncSite?: (site: DocSite) => void
+  onSiteLinkMissing?: (siteUrl: string | null) => void
   docs: DocumentRecord[]
   settings: AppSettings
   readerFontFamily: string
@@ -228,16 +246,40 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   onSwitchProvider,
   onNotice,
   availableUpdateVersion,
-  onOpenUpdateNotice
+  onOpenUpdateNotice,
+  site,
+  siteNeighbors,
+  activeChunkIndex,
+  onCurrentChunkChange,
+  evidenceJumpTarget,
+  onEvidenceJumpResult,
+  pendingSiteFragment,
+  onOpenSitePage,
+  onOpenSiteSearchHit,
+  onJumpToEvidence,
+  syncingSite,
+  onSyncSite,
+  onSiteLinkMissing
 }) => {
   useReadingHistory(doc.id)
 
   const activeSession = chatSessions.find((sess) => sess.id === activeSessionId) ?? null
   const sessionReadOnly = Boolean(
     activeSession &&
-      (activeSession.archivedAt != null ||
-        (activeSession.documentVersion && activeSession.documentVersion !== doc.fileHash))
+      (activeSession.archivedAt !== null ||
+        (!doc.siteId && activeSession.documentVersion && activeSession.documentVersion !== doc.fileHash))
   )
+
+  const handleEvidenceClick = async (messageId: string, ev: DocumentEvidence): Promise<void> => {
+    if (!onJumpToEvidence) return
+    const res = await onJumpToEvidence(ev)
+    if (res.ok) {
+      setActiveSheet(null)
+      return
+    }
+    setEvidenceStripOpen((cur) => ({ ...cur, [messageId]: true }))
+    onNotice(res.reason === 'removed' ? '引用所在页面已在最近同步中移除' : '原文内容已变化，无法定位该引用')
+  }
 
   const handleCreateSession = (): void => {
     const active = chatSessions.find((sess) => sess.id === activeSessionId)
@@ -290,6 +332,32 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   const [outlineStream, setOutlineStream] = useState('')
   const [outlineError, setOutlineError] = useState<string | null>(null)
   const outlineAbortRef = useRef<AbortController | null>(null)
+  const [siteTab, setSiteTab] = useState<'site' | 'toc' | 'ai'>(doc.siteId ? 'site' : 'toc')
+  const [evidenceStripOpen, setEvidenceStripOpen] = useState<Record<string, boolean>>({})
+
+  // Same-site page switches keep this component mounted, so reset only page-local state here.
+  useEffect(() => {
+    outlineAbortRef.current?.abort()
+    outlineAbortRef.current = null
+    setToc([])
+    setChunks([])
+    setJumpTarget(null)
+    setTocJumpTarget(null)
+    setSelection(null)
+    setOutlineStream('')
+    setOutlineError(null)
+    setOutlineProgress('')
+    setOutlineGenerating(false)
+    setFindOpen(false)
+    setFindQuery('')
+    setFindTotal(0)
+    setFindActiveIndex(0)
+  }, [doc.id])
+
+  useEffect(() => {
+    if (!pendingSiteFragment || pendingSiteFragment.docId !== doc.id) return
+    setTocJumpTarget({ headingId: pendingSiteFragment.fragment, nonce: pendingSiteFragment.nonce })
+  }, [pendingSiteFragment, doc.id])
 
   // Tutor chat state
   const [chatInput, setChatInput] = useState('')
@@ -610,6 +678,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         priorExplanation: prior,
         imagePath: imgPath,
         currentPage: doc.format === 'pdf' ? pdfPage : undefined,
+        activeDocId: doc.id,
+        currentChunkIndex: activeChunkIndex,
         includeFullText,
         enableWebSearch
       })
@@ -1336,6 +1406,13 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           notes={notes}
           jumpTarget={jumpTarget}
           tocJumpTarget={tocJumpTarget}
+          evidenceJumpTarget={evidenceJumpTarget}
+          onEvidenceJumpResult={onEvidenceJumpResult}
+          onCurrentChunkChange={onCurrentChunkChange}
+          siteNeighbors={siteNeighbors}
+          onOpenSitePage={onOpenSitePage}
+          sourceRemoved={doc.sourceRemoved}
+          onSiteLinkMissing={onSiteLinkMissing}
           encoding={encodingOverride}
           markdownHooks={markdownHooks}
           findState={findState}
@@ -1431,6 +1508,21 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         title="目录与导读"
         tall
         headerExtra={
+          doc.siteId && site ? (
+          <div style={{ display: 'flex', gap: 6 }}>
+            {(['site', 'toc', 'ai'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                className={`m-pill ${siteTab === tab ? 'active' : ''}`}
+                style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+                onClick={() => setSiteTab(tab)}
+              >
+                {tab === 'site' ? '站点目录' : tab === 'toc' ? '本页标题' : 'AI 导读'}
+              </button>
+            ))}
+          </div>
+          ) : (
           <div style={{ display: 'flex', gap: 6 }}>
             <button
               type="button"
@@ -1459,10 +1551,37 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
               </button>
             )}
           </div>
+          )
         }
         onClose={() => setActiveSheet(null)}
       >
-        {outlineTab === 'plugins' ? (
+        {doc.siteId && site && siteTab === 'site' ? (
+          <div className="m-site-nav-sheet">
+            <div className="m-site-nav-head">
+              <span>{site.title}</span>
+              {onSyncSite && (
+                <button type="button" className="m-pill" disabled={syncingSite} onClick={() => onSyncSite(site)}>
+                  {syncingSite ? '同步中…' : '同步'}
+                </button>
+              )}
+            </div>
+            <SiteNavigation
+              siteId={site.id}
+              title={site.title}
+              current={doc.id}
+              fragment={pendingSiteFragment?.docId === doc.id ? pendingSiteFragment.fragment : ''}
+              readyCount={site.readyCount}
+              onOpen={(docId, fragment) => {
+                setActiveSheet(null)
+                onOpenSitePage?.(docId, fragment)
+              }}
+              onOpenSearchHit={(hit) => {
+                setActiveSheet(null)
+                onOpenSiteSearchHit?.(hit)
+              }}
+            />
+          </div>
+        ) : outlineTab === 'plugins' && !(doc.siteId && site) ? (
           <div>
             {(pluginCommands ?? []).length > 0 && (
               <>
@@ -1505,7 +1624,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
               </>
             )}
           </div>
-        ) : outlineTab === 'library' ? (
+        ) : outlineTab === 'library' && !(doc.siteId && site) ? (
           <div className="m-select-list">
             {docs.map((item) => {
               const active = item.id === doc.id
@@ -1531,6 +1650,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           </div>
         ) : (
           <>
+            {!(doc.siteId && site && siteTab === 'toc') && (
             <div className="m-card-elevated" style={{ marginBottom: 14 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                 <strong style={{ fontSize: 14 }}>AI 全文架构导读</strong>
@@ -1558,12 +1678,17 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 </div>
               )}
             </div>
+            )}
 
+            {!(doc.siteId && site && siteTab === 'ai') && (
+            <>
             <div className="m-section-label">文档目录 ({toc.length})</div>
             {outlineTree.length === 0 ? (
               <div style={{ fontSize: 13.5, color: 'var(--text-muted)' }}>本文档未检测到章节标题</div>
             ) : (
               <div>{renderTocNodes(outlineTree)}</div>
+            )}
+            </>
             )}
           </>
         )}
@@ -1794,30 +1919,45 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                         )}
                       </div>
                     )}
-                    <MarkdownView content={msg.content} />
+                    {msg.docTitle && (
+                      <span className="m-msg-page-badge">来自：《{msg.docTitle}》</span>
+                    )}
+                    <MarkdownView
+                      content={msg.content}
+                      citationLabels={Object.fromEntries((msg.evidence ?? []).map((ev) => [ev.index, ev.label || `原文 ${ev.index}`]))}
+                      onCitationClick={(index) => {
+                        const ev = (msg.evidence ?? []).find((item) => item.index === index)
+                        if (ev) void handleEvidenceClick(msg.id, ev)
+                      }}
+                    />
                     {msg.evidence && msg.evidence.length > 0 && (
-                      <details className="m-tutor-evidence">
-                        <summary>原文依据 · {msg.evidence.length} 段</summary>
-                        {msg.evidence.map((item) => (
-                          <div key={`${msg.id}-ev-${item.index}`} className="m-tutor-evidence-item">
-                            <div className="m-tutor-evidence-head">
-                              <span>{item.label || `原文 ${item.index}`}</span>
-                              {item.pageNumber != null && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setActiveSheet(null)
-                                    setPdfPageJump({ page: item.pageNumber!, nonce: Date.now() })
-                                  }}
-                                >
-                                  跳转
-                                </button>
-                              )}
-                            </div>
-                            <p>{item.excerpt}</p>
+                      <div className="m-evidence-strip">
+                        <button
+                          type="button"
+                          className="m-evidence-toggle"
+                          onClick={() => setEvidenceStripOpen((cur) => ({ ...cur, [msg.id]: !cur[msg.id] }))}
+                        >
+                          原文依据 · {msg.evidence.length} 段
+                        </button>
+                        <div className="m-evidence-chips">
+                          {msg.evidence.map((ev) => (
+                            <button
+                              key={`${msg.id}-chip-${ev.index}`}
+                              type="button"
+                              className="m-evidence-chip"
+                              onClick={() => void handleEvidenceClick(msg.id, ev)}
+                            >
+                              [原文 {ev.index}] {ev.label}
+                            </button>
+                          ))}
+                        </div>
+                        {evidenceStripOpen[msg.id] && msg.evidence.map((ev) => (
+                          <div key={`${msg.id}-ex-${ev.index}`} className="m-evidence-excerpt">
+                            <strong>[原文 {ev.index}] {ev.label}</strong>
+                            <p>{ev.excerpt}</p>
                           </div>
                         ))}
-                      </details>
+                      </div>
                     )}
                     {msg.usage && (
                       <div className="m-tutor-usage">
