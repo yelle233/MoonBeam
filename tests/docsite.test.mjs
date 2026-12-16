@@ -774,3 +774,53 @@ test('DocSite shared core: pure-JS sha256 matches node:crypto and Web-style Site
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('DocSite Android entry: cross-origin entry redirect rebinds the root and imports, and HTTPS-to-HTTP downgrade is rejected', async () => {
+  const vite = await createVite()
+  try {
+    const { openAndroidSiteSource } = await vite.ssrLoadModule('/src/mobile/sites/androidSiteSource.ts')
+    const pageHtml = '<html><body><h1>Home</h1></body></html>'
+    const bodyBase64 = Buffer.from(pageHtml, 'utf8').toString('base64')
+
+    // Models the native fetcher: a redirect is followed and reported through finalUrl.
+    const redirectingNative = (method, args) => {
+      assert.equal(method, 'site-http:fetch')
+      const req = args[0]
+      const requested = new URL(req.url)
+      // The entry on the old host is redirected to the new host.
+      const finalUrl = requested.hostname === 'docs.old.test'
+        ? req.url.replace('docs.old.test', 'www.docs.new.test')
+        : req.url
+      return Promise.resolve({ status: 200, notModified: false, stamp: JSON.stringify([finalUrl, 'hash', 'x']), contentType: 'text/html', bytesBase64: bodyBase64, finalUrl })
+    }
+    const source = await openAndroidSiteSource('https://docs.old.test/zh/', 'import:cross', redirectingNative)
+    const entry = await source.openEntry()
+    assert.equal(entry.source.root, 'https://www.docs.new.test/zh/', 'cross-origin entry rebinds the scope root')
+    assert.equal(entry.resource.basePath, 'index.html', 'redirected entry resolves to the new root index')
+
+    // HTTPS -> HTTP downgrade: the native side rejects it with ERR_OUT_OF_SCOPE, which must surface to the caller.
+    const downgradingNative = (method, args) => {
+      const req = args[0]
+      if (req.noDowngrade && req.url.startsWith('https://')) {
+        // The redirect target is plain HTTP; the native hop check refuses it.
+        return Promise.reject(Object.assign(new Error('文档站禁止从 HTTPS 降级重定向到 HTTP'), { code: 'ERR_OUT_OF_SCOPE' }))
+      }
+      return Promise.resolve({ status: 200, notModified: false, stamp: '', contentType: 'text/html', bytesBase64: bodyBase64, finalUrl: req.url })
+    }
+    const downgraded = await openAndroidSiteSource('https://docs.secure.test/zh/', 'import:down', downgradingNative)
+    await assert.rejects(downgraded.openEntry(), error => error.code === 'ERR_OUT_OF_SCOPE', 'HTTPS entry is never downgraded to HTTP')
+
+    // A payload carrying noDowngrade is sent only for HTTPS entry requests.
+    const sent = []
+    const recording = (method, args) => {
+      sent.push(args[0])
+      return Promise.resolve({ status: 200, notModified: false, stamp: '', contentType: 'text/html', bytesBase64: bodyBase64, finalUrl: args[0].url })
+    }
+    const recorded = await openAndroidSiteSource('https://docs.record.test/zh/', 'import:rec', recording)
+    await recorded.openEntry()
+    assert.ok(sent.some(req => req.noDowngrade === true), 'HTTPS entry requests ask native to refuse downgrades')
+    assert.ok(sent.every(req => req.noDowngrade === false || req.url.startsWith('https://')), 'noDowngrade is only set for HTTPS entries')
+  } finally {
+    await vite.close()
+  }
+})

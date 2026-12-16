@@ -6361,7 +6361,7 @@ test('Android native DocSite host: SSRF HTTP, on-demand/batch image cache, sandb
   for (const range of ['fc00::', 'fe80::', 'ff00::', '2001:db8::']) assert.ok(http.includes(`"${range}"`), `IPv6 blocklist includes ${range}`)
   assert.ok(http.includes('url.userInfo != null') && http.includes('url.protocol != "http" && url.protocol != "https"'), 'SSRF rejects credentials and non-http schemes')
   assert.ok(http.includes('InetAddress.getAllByName') && http.includes('explicit && isLanAddress(it)'), 'every resolved address is checked, LAN only for the declared origin')
-  assert.ok(http.includes('conn.instanceFollowRedirects = false') && http.includes('for (hop in 0..MAX_REDIRECTS)') && http.includes('isHostSafe(current, explicitLanOrigin)'), 'redirects are followed manually and revalidated per hop')
+  assert.ok(http.includes('conn.instanceFollowRedirects = false') && http.includes('for (hop in 0..MAX_REDIRECTS)') && http.includes('checkHostSafety(current, explicitLanOrigin, taskId)'), 'redirects are followed manually and revalidated per hop')
   assert.ok(http.includes('"Accept-Encoding", "gzip"') && http.includes('GZIPInputStream') && http.includes('MoonBeam-Android/${BuildConfig.VERSION_NAME}'), 'gzip decoding and app User-Agent')
   assert.ok(http.includes('If-None-Match') && http.includes('If-Modified-Since') && http.includes('code == 304'), 'conditional GET from stamps')
   assert.ok(http.includes('"errorCode", "ENOENT"') && http.includes('code == 404 || code == 410'), '404/410 come back as structured results')
@@ -6488,7 +6488,7 @@ test('Mobile DocSite bridge, shared-engine Android adapters, and bookshelf align
   assert.ok(appSrc.includes('activeDocIdRef.current = activeDoc?.id') && appSrc.includes('openDocRef.current = openDoc'), 'refs stay in sync with the active document')
   assert.ok(appSrc.includes('const handleOpenSite = useCallback(') && appSrc.includes('const handleDeleteSite = useCallback(') && appSrc.includes('void docSite.refreshSites()'), 'site open, delete, and refresh flows')
   assert.ok(appSrc.includes("owner: ShelfOwner = 'document'") && appSrc.includes("docSite.updateSiteCover(docId, coverId)") && appSrc.includes("docSite.updateSiteTitle(docId, saved)"), 'owner-aware cover and rename update sites')
-  assert.ok(appSrc.includes('sites={docSite.sites}') && appSrc.includes('onImportUrl={(url) => void docSite.importSiteUrl(url)}') && appSrc.includes('onDeleteSite={(siteId) => void handleDeleteSite(siteId)}'), 'bookshelf receives DocSite props')
+  assert.ok(appSrc.includes('sites={docSite.sites}') && appSrc.includes('onImportUrl={docSite.importSiteUrl}') && appSrc.includes('onDeleteSite={(siteId) => void handleDeleteSite(siteId)}'), 'bookshelf receives DocSite props')
 
   // Bookshelf: html format, unified entries, import chooser and paste sheet, site actions, delete confirmation.
   assert.ok(bookshelfSrc.includes("{ value: 'html', label: '文档站' }"), 'format filter includes DocSite')
@@ -6660,4 +6660,59 @@ test('Mobile DocSite reader 5B fixes: site session read-only, per-page notes, si
     assert.ok(!css.includes(phantom), `phantom selector ${phantom} is removed`)
   }
   assert.ok(css.includes('.site-tree-row[data-current]') && css.includes('.site-tree-label[aria-current]') && css.includes('.site-tree-label:disabled'), 'active and dimmed states use the component attributes')
+})
+
+test('Mobile DocSite import: no silent failure, error surfacing, native Fake-IP VPN verification, noDowngrade, and JSON-null-safe parsing', () => {
+  const read = (p) => fs.readFileSync(path.resolve(p), 'utf8')
+  const app = read('src/mobile/MobileApp.tsx')
+  const sheet = read('src/mobile/components/MobileBookshelf.tsx')
+  const hook = read('src/renderer/src/hooks/useDocSite.ts')
+  const http = read('android/app/src/main/java/com/moonbeam/reader/SiteHttpClient.kt')
+  const render = read('android/app/src/main/java/com/moonbeam/reader/SiteRenderHost.kt')
+  const cache = read('android/app/src/main/java/com/moonbeam/reader/SiteAssetCache.kt')
+  const source = read('src/mobile/sites/androidSiteSource.ts')
+
+  // Import path: the callback is passed directly, so a rejected import reaches the sheet.
+  assert.ok(app.includes('onImportUrl={docSite.importSiteUrl}'), 'MobileApp passes the import callback without swallowing rejections')
+  assert.ok(!app.includes('onImportUrl={(url) => void docSite.importSiteUrl(url)}'), 'the silent void wrapper is gone')
+  assert.ok(hook.includes('const id = safeRandomUuid()') && hook.includes('function safeRandomUuid(): string'), 'import id uses the safe UUID helper')
+  assert.ok(!hook.includes('crypto.randomUUID()'), 'no bare crypto.randomUUID call remains in the hook')
+  assert.ok(hook.includes("showToast(err instanceof Error ? err.message : String(err))"), 'toast shows the clean error message')
+
+  // Sheet: awaits the import, keeps itself open until success, and surfaces failures.
+  assert.ok(sheet.includes('onImportUrl: (url: string) => Promise<boolean>'), 'import callback is typed as async')
+  assert.ok(sheet.includes('const pasteOpenRef = useRef(false)') && sheet.includes('pasteOpenRef.current = pasteOpen'), 'open state is mirrored for async failures')
+  assert.ok(sheet.includes('const ok = await onImportUrl(url)') && sheet.includes('setPasteOpen(false)'), 'sheet closes only after a successful import')
+  const submit = sheet.slice(sheet.indexOf('const submitPasteUrl'), sheet.indexOf('const shelfRootRef'))
+  assert.ok(submit.indexOf('setPasteOpen(false)') > submit.indexOf('await onImportUrl(url)') && submit.indexOf('setPasteOpen(false)') > 0, 'sheet closes only after the import resolves')
+  assert.ok(submit.includes('catch (err)') && submit.includes('setPasteError(message)') && submit.includes('if (!pasteOpenRef.current) onNotice?.(message)'), 'failures are shown in the sheet, or as a notice when it is dismissed')
+  assert.ok(submit.includes("/^https?:\\/\\//i.test(url)") && submit.includes('parsed.username') && submit.includes("setPasteError('请输入 HTTP(S) 文档站地址')"), 'URL is validated for scheme and credentials')
+  assert.ok(sheet.includes('onKeyDown={(event) => {') && sheet.includes("event.key === 'Enter'") && sheet.includes('disabled={Boolean(siteImport)}'), 'Enter submits and the input locks during import')
+  assert.ok(sheet.includes('可关闭弹窗在后台继续导入'), 'user is told the import continues in the background')
+
+  // Native: Fake-IP verification via DoH, descriptive transient errors, noDowngrade, and null-safe parsing.
+  assert.ok(http.includes('fun optNonBlankString(obj: JSONObject, key: String): String?'), 'shared null-safe string helper exists')
+  assert.ok(http.includes('val noDowngrade = req.optBoolean("noDowngrade", false)') && http.includes('文档站禁止从 HTTPS 降级重定向到 HTTP'), 'redirect hops refuse HTTPS downgrades')
+  assert.ok(http.includes('FAKE_V4_NETS = listOf(InetAddress.getByName("198.18.0.0").address to 15)') && http.includes('FAKE_V6_NETS = listOf(InetAddress.getByName("fc00::").address to 18)'), 'Fake-IP ranges match the proxy defaults')
+  assert.ok(http.includes('fun verifyPublicHostViaDoH(host: String, taskId: String?, isCancelled: (String?) -> Boolean): Boolean?'), 'DoH verification returns true, false, or indeterminate')
+  for (const endpoint of ['https://1.1.1.1/dns-query', 'https://8.8.8.8/resolve', 'https://223.5.5.5/resolve']) {
+    assert.ok(http.includes(`"${endpoint}"`), `DoH resolver ${endpoint} is configured`)
+  }
+  assert.ok(http.includes('val fakeIpSafeCache') && http.includes('FAKE_IP_CACHE_TTL_MS = 5 * 60 * 1000L') && http.includes('FAKE_IP_CACHE_CAP = 256'), 'Fake-IP verdicts are cached with a TTL and cap')
+  assert.ok(http.includes('"ERR_DNS", "无法解析域名') && http.includes('"ERR_DNS", "代理/VPN 模式下无法校验'), 'resolution and indeterminate failures are transient ERR_DNS')
+  assert.ok(http.includes('fun isIpLiteral(host: String): Boolean'), 'IP literals are never treated as Fake-IP domains')
+  assert.ok(http.includes('fun checkHostSafety(') && http.includes('checkHostSafety(current, explicitLanOrigin, taskId)'), 'fetch uses the descriptive safety check')
+  assert.ok(!http.includes('if (!isHostSafe(current, explicitLanOrigin))'), 'fetch no longer uses the boolean check')
+  assert.ok(!/optString\("(taskId|explicitLanOrigin|allowedOrigin|referer|stamp)", ""\)\.ifBlank/.test(http), 'nullable request fields no longer use optString().ifBlank')
+  assert.ok(render.includes('SiteHttpClient.optNonBlankString(req, "scopePrefix")') && render.includes('SiteHttpClient.optNonBlankString(req, "readySelector")') && render.includes('SiteHttpClient.optNonBlankString(req, "expandSelector")'), 'render host uses the null-safe reads')
+  assert.ok(!/optString\("(scopePrefix|explicitLanOrigin|readySelector|expandSelector)"/.test(render), 'render host has no optString for nullable fields')
+  assert.ok(cache.includes('SiteHttpClient.optNonBlankString(res, "contentType")') && cache.includes('contentType == "application/octet-stream"') && cache.includes('SiteHttpClient.optNonBlankString(row, "kind") ?: "external"'), 'asset cache reads contentType and kind null-safely')
+  assert.ok(!cache.includes('res.optString("contentType"') && !cache.includes('row.optString("kind"'), 'asset cache has no JSON-null-unsafe optString for those fields')
+
+  // Entry parity: cross-origin entry redirects, noSlash, rebase, and the final-URL scope check.
+  assert.ok(source.includes('const entryRedirectAllowed = (url: URL) =>') && source.includes("!(root.protocol === 'https:' && url.protocol !== 'https:')"), 'entry redirects allow other origins but never HTTPS-to-HTTP')
+  assert.ok(source.includes("const sameOriginKind = kind !== 'external-image' && kind !== 'entry'") && source.includes("noDowngrade: kind === 'entry' && target.protocol === 'https:'"), 'entry requests skip the same-origin pin and ask for no downgrade')
+  assert.ok(source.includes("if (!allowed(finalUrl)) throw withCode(") , 'the final redirect target is scope-checked')
+  assert.ok(source.includes('const noSlash = root.pathname.length > 1'), 'trailing-slash fallback is tried')
+  assert.ok(source.includes('rebase(pathname: string)'), 'rebase mirrors Desktop')
 })

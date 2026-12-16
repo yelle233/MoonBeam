@@ -124,7 +124,7 @@ interface MobileBookshelfProps {
   syncingSites: Set<string>
   cachingSites: Set<string>
   onOpenSite: (site: DocSite) => void
-  onImportUrl: (url: string) => void
+  onImportUrl: (url: string) => Promise<boolean>
   onCancelImport: () => void
   onSyncSite: (site: DocSite) => void
   onCacheSiteAssets: (site: DocSite) => void
@@ -534,6 +534,8 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteDraft, setPasteDraft] = useState('')
   const [pasteError, setPasteError] = useState<string | null>(null)
+  const pasteOpenRef = useRef(false)
+  pasteOpenRef.current = pasteOpen
   const [siteMenuId, setSiteMenuId] = useState<string | null>(null)
   const [siteDeleteTarget, setSiteDeleteTarget] = useState<DocSite | null>(null)
   const [siteDeleteSummary, setSiteDeleteSummary] = useState<SiteDeleteSummary | null>(null)
@@ -790,6 +792,36 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     if (currentMobileGroup) moveOutOfFolder(payload, currentMobileGroup)
   }
 
+  const submitPasteUrl = async (): Promise<void> => {
+    if (siteImport) return
+    const url = pasteDraft.trim()
+    let valid = /^https?:\/\//i.test(url)
+    if (valid) {
+      try {
+        const parsed = new URL(url)
+        valid = !parsed.username && !parsed.password
+      } catch {
+        valid = false
+      }
+    }
+    if (!valid) {
+      setPasteError('请输入 HTTP(S) 文档站地址')
+      return
+    }
+    setPasteError(null)
+    try {
+      const ok = await onImportUrl(url)
+      if (ok) {
+        setPasteDraft('')
+        setPasteError(null)
+        setPasteOpen(false)
+      }
+    } catch (err) {
+      const message = (err instanceof Error ? err.message : String(err)).replace(/^Error:\s*/i, '').trim() || '导入文档站失败'
+      setPasteError(message)
+      if (!pasteOpenRef.current) onNotice?.(message)
+    }
+  }
   const shelfRootRef = useRef<HTMLDivElement>(null)
   const drag = useShelfPointerDrag<MobileDragPayload>({
     resolveTarget: (x, y) => {
@@ -1260,12 +1292,19 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               inputMode="url"
               placeholder="https://docs.example.com/"
               value={pasteDraft}
+              disabled={Boolean(siteImport)}
               onChange={(event) => {
                 setPasteDraft(event.target.value)
                 setPasteError(null)
               }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void submitPasteUrl()
+                }
+              }}
             />
-            {pasteDraft && (
+            {pasteDraft && !siteImport && (
               <button type="button" className="m-icon-btn" aria-label="清空链接" onClick={() => setPasteDraft('')}>
                 <X size={15} />
               </button>
@@ -1295,22 +1334,14 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
                 <X size={15} />
                 取消导入
               </button>
+              <p className="m-site-import-hint">可关闭弹窗在后台继续导入</p>
             </div>
           ) : (
             <button
               type="button"
               className="m-btn m-btn-primary"
               disabled={!pasteDraft.trim()}
-              onClick={() => {
-                const url = pasteDraft.trim()
-                if (!/^https?:\/\//i.test(url)) {
-                  setPasteError('请输入 HTTP(S) 文档站地址')
-                  return
-                }
-                setPasteOpen(false)
-                setPasteDraft('')
-                onImportUrl(url)
-              }}
+              onClick={() => void submitPasteUrl()}
             >
               <Plus size={15} />
               导入

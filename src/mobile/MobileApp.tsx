@@ -1065,7 +1065,7 @@ export const MobileApp: React.FC = () => {
                 syncingSites={docSite.syncingSites}
                 cachingSites={docSite.cachingSites}
                 onOpenSite={(site) => void handleOpenSite(site)}
-                onImportUrl={(url) => void docSite.importSiteUrl(url)}
+                onImportUrl={docSite.importSiteUrl}
                 onCancelImport={() => void docSite.cancelSiteImport()}
                 onSyncSite={(site) => void docSite.syncSite(site)}
                 onCacheSiteAssets={(site) => void docSite.cacheSiteAssets(site)}

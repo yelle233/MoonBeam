@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URL
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -70,7 +71,7 @@ class SiteAssetCache(
             val bytes = dest.readBytes()
             return CachedAsset(bytes, SiteHttpClient.detectImageMime(bytes) ?: "application/octet-stream")
         }
-        val kind = row.optString("kind", "external")
+        val kind = SiteHttpClient.optNonBlankString(row, "kind") ?: "external"
         val remoteUrl = row.getString("remoteUrl")
         val req = JSONObject()
             .put("taskId", taskId)
@@ -92,9 +93,10 @@ class SiteAssetCache(
         }
         if (status !in 200..299 || res.isNull("bytesBase64")) return null
         val bytes = Base64.decode(res.getString("bytesBase64"), Base64.DEFAULT)
-        val contentType = res.optString("contentType", "")
+        val contentType = SiteHttpClient.optNonBlankString(res, "contentType").orEmpty().lowercase(Locale.ROOT)
         val mime = SiteHttpClient.detectImageMime(bytes)
-        if (mime == null || (contentType.isNotEmpty() && !contentType.startsWith("image/"))) {
+        val typeAccepted = contentType.isEmpty() || contentType.startsWith("image/") || contentType == "application/octet-stream"
+        if (mime == null || !typeAccepted) {
             db.markSiteAssetUnavailable(siteId, stored)
             return null
         }
@@ -106,7 +108,7 @@ class SiteAssetCache(
         } finally {
             if (temp.exists()) temp.delete()
         }
-        db.markSiteAssetCached(siteId, stored, mime, res.optString("stamp", ""))
+        db.markSiteAssetCached(siteId, stored, mime, SiteHttpClient.optNonBlankString(res, "stamp").orEmpty())
         return CachedAsset(bytes, mime)
     }
 

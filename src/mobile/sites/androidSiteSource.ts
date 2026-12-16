@@ -76,7 +76,11 @@ export function createAndroidSiteSource(root: URL, ctx: AndroidSourceContext, ra
   const transport = limitActive(downloadSlots)
 
   const pageAllowed = (url: URL) => inScope(root, url)
-  const entryAllowed = (url: URL) => inScope(root, url)
+  // Entry pages may move across origins (docs.old -> www.docs.new), but never down from HTTPS.
+  const entryRedirectAllowed = (url: URL) =>
+    ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password && safePath(url) &&
+    !(root.protocol === 'https:' && url.protocol !== 'https:')
+  const noSlash = root.pathname.length > 1 ? new URL(root.href.slice(0, -1)) : null
   const originImageAllowed = (url: URL) =>
     url.origin === root.origin && !url.username && !url.password && safePath(url)
   // A pasted page other than index.html is the entry point, as customEntry is on Desktop.
@@ -96,7 +100,7 @@ export function createAndroidSiteSource(root: URL, ctx: AndroidSourceContext, ra
     return transport(async () => {
       if (ctx.signal?.aborted) throw ctx.signal.reason
       if (!allowed(target)) throw withCode(new Error('请求超出文档站来源或路径范围'), 'ERR_OUT_OF_SCOPE')
-      const sameOriginKind = kind !== 'external-image'
+      const sameOriginKind = kind !== 'external-image' && kind !== 'entry'
       const res = await ctx.invokeNative<NativeFetchResult>('site-http:fetch', [{
         taskId: ctx.taskId,
         url: target.href,
@@ -106,6 +110,7 @@ export function createAndroidSiteSource(root: URL, ctx: AndroidSourceContext, ra
         explicitLanOrigin: kind === 'external-image' ? null : origin,
         sameOriginOnly: sameOriginKind,
         allowedOrigin: sameOriginKind ? origin : null,
+        noDowngrade: kind === 'entry' && target.protocol === 'https:',
         referer: root.href,
       }])
       if (res.notModified || res.status === 304) return { stamp: res.stamp ?? stamp ?? '' }
@@ -114,6 +119,7 @@ export function createAndroidSiteSource(root: URL, ctx: AndroidSourceContext, ra
       }
       if (res.status < 200 || res.status > 299) throw new Error(`无法读取 ${label}（HTTP ${res.status}）`)
       const finalUrl = new URL(res.finalUrl)
+      if (!allowed(finalUrl)) throw withCode(new Error('请求超出文档站来源或路径范围'), 'ERR_OUT_OF_SCOPE')
       if (method === 'HEAD') {
         return { stamp: '', basePath: relativePath(root, finalUrl) }
       }
@@ -148,9 +154,9 @@ export function createAndroidSiteSource(root: URL, ctx: AndroidSourceContext, ra
 
   // Redirects that leave the scope root rebind the source, the same as fetchEntryWithRedirect on Desktop.
   async function fetchEntryWithRedirect(target: URL): Promise<{ source: SiteSource; resource: SiteResource }> {
-    if (!entryAllowed(target)) throw withCode(new Error('请求超出文档站来源或路径范围'), 'ERR_OUT_OF_SCOPE')
+    if (!entryRedirectAllowed(target)) throw withCode(new Error('请求超出文档站来源或路径范围'), 'ERR_OUT_OF_SCOPE')
     const label = relativePath(root, target) || 'index.html'
-    const resource = await request(target, label, 'GET', undefined, 'entry', entryAllowed)
+    const resource = await request(target, label, 'GET', undefined, 'entry', entryRedirectAllowed)
     const finalHref = resource.stamp ? finalUrlFromStamp(resource.stamp) ?? target.href : target.href
     const finalUrl = new URL(finalHref)
     const nextRoot = rootOfUrl(finalUrl)
@@ -166,7 +172,7 @@ export function createAndroidSiteSource(root: URL, ctx: AndroidSourceContext, ra
     async openEntry() {
       const candidates = customEntry
         ? [rawEntry!, new URL('index.html', root), root]
-        : [new URL('index.html', root), root]
+        : [new URL('index.html', root), root, ...(noSlash ? [noSlash] : [])]
       let lastError: unknown
       for (const target of candidates) {
         try {
@@ -177,6 +183,17 @@ export function createAndroidSiteSource(root: URL, ctx: AndroidSourceContext, ra
         }
       }
       throw lastError
+    },
+    // Mirrors Desktop rebase(): re-root the scope at a child path on the same origin.
+    rebase(pathname: string) {
+      const next = new URL(pathname, root)
+      next.hash = ''
+      next.search = ''
+      next.pathname = next.pathname.replace(/[^/]+\.html?$/i, '').replace(/\/?$/, '/')
+      if (next.origin !== root.origin || next.username || next.password || !safePath(next)) {
+        throw withCode(new Error('请求超出文档站来源或路径范围'), 'ERR_OUT_OF_SCOPE')
+      }
+      return createAndroidSiteSource(next, ctx)
     },
     async followEntryRedirect(href: string, fromHref?: string) {
       const target = new URL(href, fromHref ? new URL(fromHref) : root)

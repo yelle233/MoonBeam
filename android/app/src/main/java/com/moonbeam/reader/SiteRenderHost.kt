@@ -139,12 +139,12 @@ class SiteRenderHost(private val activity: Activity, private val http: SiteHttpC
         if (cancelledTasks.contains(taskId)) throw IOException("已取消渲染")
         val url = URL(req.getString("url"))
         val scopeOrigin = req.getString("scopeOrigin").lowercase()
-        val scopePrefix = req.optString("scopePrefix", "").ifBlank { null }
-        val explicitLanOrigin = req.optString("explicitLanOrigin", "").ifBlank { null }
+        val scopePrefix = SiteHttpClient.optNonBlankString(req, "scopePrefix")
+        val explicitLanOrigin = SiteHttpClient.optNonBlankString(req, "explicitLanOrigin")
         if (SiteHttpClient.originKey(url) != scopeOrigin) throw IOException("浏览器渲染跳转到允许来源之外")
-        if (!SiteHttpClient.isHostSafe(url, explicitLanOrigin)) throw IOException("渲染地址不在允许的范围内")
-        val readySelector = req.optString("readySelector", "").ifBlank { null }
-        val expandSelector = req.optString("expandSelector", "").ifBlank { null }
+        SiteHttpClient.checkHostSafety(url, explicitLanOrigin)
+        val readySelector = SiteHttpClient.optNonBlankString(req, "readySelector")
+        val expandSelector = SiteHttpClient.optNonBlankString(req, "expandSelector")
         val settleMs = req.optInt("settleMs", 250).coerceIn(50, 3000)
 
         hostSafety.clear()

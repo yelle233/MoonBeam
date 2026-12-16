@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -44,15 +45,16 @@ class SiteHttpClient {
      * Responses always carry `status` and `finalUrl`, so 404/410 reach the caller as structured results.
      */
     fun fetch(req: JSONObject): JSONObject {
-        val taskId = req.optString("taskId", "").ifBlank { null }
+        val taskId = optNonBlankString(req, "taskId")
         val method = req.optString("method", "GET").uppercase(Locale.ROOT)
         if (method != "GET" && method != "HEAD") throw SiteHttpException("EINVAL", "不支持的请求方法：$method")
         val maxBytes = req.optInt("maxBytes", DEFAULT_MAX_BYTES).coerceIn(1, MAX_BYTES_CAP)
-        val explicitLanOrigin = req.optString("explicitLanOrigin", "").ifBlank { null }
+        val explicitLanOrigin = optNonBlankString(req, "explicitLanOrigin")
         val sameOriginOnly = req.optBoolean("sameOriginOnly", false)
-        val allowedOrigin = req.optString("allowedOrigin", "").ifBlank { null }
-        val referer = req.optString("referer", "").ifBlank { null }
-        val stamp = req.optString("stamp", "").ifBlank { null }
+        val allowedOrigin = optNonBlankString(req, "allowedOrigin")
+        val referer = optNonBlankString(req, "referer")
+        val stamp = optNonBlankString(req, "stamp")
+        val noDowngrade = req.optBoolean("noDowngrade", false)
         val start = URL(req.getString("url"))
         val conditional = parseStamp(stamp)
         if (taskId != null && cancelledTasks.contains(taskId)) throw SiteHttpException("ECANCELED", "已取消")
@@ -61,9 +63,10 @@ class SiteHttpClient {
             var current = start
             for (hop in 0..MAX_REDIRECTS) {
                 checkCancelled(taskId)
-                if (!isHostSafe(current, explicitLanOrigin)) {
-                    throw SiteHttpException("ERR_UNSAFE_HOST", "请求地址不在允许的范围内")
+                if (noDowngrade && !current.protocol.equals("https", ignoreCase = true)) {
+                    throw SiteHttpException("ERR_OUT_OF_SCOPE", "文档站禁止从 HTTPS 降级重定向到 HTTP")
                 }
+                checkHostSafety(current, explicitLanOrigin, taskId) { id -> id != null && cancelledTasks.contains(id) }
                 if (sameOriginOnly && !sameOrigin(current, start, allowedOrigin)) {
                     throw SiteHttpException("ERR_OUT_OF_SCOPE", "请求超出文档站来源或路径范围")
                 }
@@ -236,19 +239,161 @@ class SiteHttpClient {
             addr.isLoopbackAddress || addr.isSiteLocalAddress || addr.isLinkLocalAddress ||
                 (addr is Inet6Address && (normalizedBytes(addr).size == 16) && (addr.address[0].toInt() and 0xFE) == 0xFC)
 
-        fun isHostSafe(url: URL, explicitLanOrigin: String?): Boolean {
-            if (url.protocol != "http" && url.protocol != "https") return false
-            if (url.userInfo != null) return false
-            val host = url.host?.takeIf { it.isNotBlank() } ?: return false
-            val addresses = try {
-                InetAddress.getAllByName(host.removePrefix("[").removeSuffix("]"))
-            } catch (_: Exception) {
-                return false
-            }
-            if (addresses.isEmpty()) return false
-            val explicit = explicitLanOrigin?.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT) == originKey(url)
-            return addresses.all { isPublicIp(it) || (explicit && isLanAddress(it)) }
+        /** Null-safe string read: JSON null and blank values both become null, never the text "null". */
+        fun optNonBlankString(obj: JSONObject, key: String): String? =
+            if (obj.isNull(key)) null else obj.optString(key, "").ifBlank { null }
+
+        private val FAKE_V4_NETS = listOf(InetAddress.getByName("198.18.0.0").address to 15)
+        private val FAKE_V6_NETS = listOf(InetAddress.getByName("fc00::").address to 18)
+        private val IPV4_LITERAL = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+        private const val FAKE_IP_CACHE_TTL_MS = 5 * 60 * 1000L
+        private const val FAKE_IP_CACHE_CAP = 256
+        private val fakeIpSafeCache = ConcurrentHashMap<String, Pair<Boolean, Long>>()
+        private val DOH_ENDPOINTS = listOf(
+            "https://1.1.1.1/dns-query",
+            "https://8.8.8.8/resolve",
+            "https://223.5.5.5/resolve"
+        )
+
+        fun isIpLiteral(host: String): Boolean = IPV4_LITERAL.matches(host) || host.contains(':')
+
+        /** Proxy/VPN Fake-IP answers, which the public check cannot tell from a private address. */
+        fun isFakeIp(addr: InetAddress): Boolean {
+            val bytes = normalizedBytes(addr)
+            val nets = if (bytes.size == 4) FAKE_V4_NETS else FAKE_V6_NETS
+            return nets.any { (net, bits) -> inCidr(bytes, net, bits) }
         }
+
+        /**
+         * Confirms a Fake-IP host by asking public DoH resolvers directly, bypassing the system proxy.
+         * true = every answer is public, false = a non-public answer, null = no resolver answered (transient).
+         */
+        fun verifyPublicHostViaDoH(host: String, taskId: String?, isCancelled: (String?) -> Boolean): Boolean? {
+            val encoded = java.net.URLEncoder.encode(host, "UTF-8")
+            for (endpoint in DOH_ENDPOINTS) {
+                if (isCancelled(taskId)) throw SiteHttpException("ECANCELED", "已取消")
+                val body = try {
+                    dohQuery("$endpoint?name=$encoded&type=A", taskId, isCancelled) ?: continue
+                } catch (error: SiteHttpException) {
+                    if (error.code == "ECANCELED") throw error
+                    continue
+                } catch (_: IOException) {
+                    continue
+                }
+                val json = try {
+                    JSONObject(body)
+                } catch (_: Exception) {
+                    continue
+                }
+                if (json.optInt("Status", -1) != 0) return false
+                val answers = json.optJSONArray("Answer") ?: return false
+                val ips = mutableListOf<InetAddress>()
+                for (i in 0 until answers.length()) {
+                    val entry = answers.optJSONObject(i) ?: continue
+                    val type = entry.optInt("type", -1)
+                    if (type != 1 && type != 28) continue
+                    val ip = entry.optString("data", "")
+                    if (!isIpLiteral(ip)) return false
+                    ips.add(InetAddress.getByName(ip))
+                }
+                if (ips.isEmpty()) return false
+                return ips.all { isPublicIp(it) }
+            }
+            return null
+        }
+
+        private fun dohQuery(url: String, taskId: String?, isCancelled: (String?) -> Boolean): String? {
+            val conn = URL(url).openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 4_000
+            conn.readTimeout = 5_000
+            conn.setRequestProperty("Accept", "application/dns-json")
+            try {
+                if (isCancelled(taskId)) throw SiteHttpException("ECANCELED", "已取消")
+                if (conn.responseCode != 200) return null
+                return readLimited(conn.inputStream, 64 * 1024)
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+        private fun readLimited(stream: InputStream, maxBytes: Int): String {
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            stream.use { input ->
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read == -1) break
+                    if (out.size() + read > maxBytes) throw IOException("DoH 响应过大")
+                    out.write(buffer, 0, read)
+                }
+            }
+            return out.toString(Charsets.UTF_8.name())
+        }
+
+        private fun cachedFakeIpVerdict(host: String): Boolean? {
+            val entry = fakeIpSafeCache[host] ?: return null
+            if (System.currentTimeMillis() - entry.second > FAKE_IP_CACHE_TTL_MS) {
+                fakeIpSafeCache.remove(host)
+                return null
+            }
+            return entry.first
+        }
+
+        private fun rememberFakeIpVerdict(host: String, safe: Boolean) {
+            if (fakeIpSafeCache.size >= FAKE_IP_CACHE_CAP) fakeIpSafeCache.clear()
+            fakeIpSafeCache[host] = safe to System.currentTimeMillis()
+        }
+
+        /** Throws a descriptive SiteHttpException; ERR_DNS is transient and must not poison caches. */
+        fun checkHostSafety(
+            url: URL,
+            explicitLanOrigin: String?,
+            taskId: String? = null,
+            isCancelled: (String?) -> Boolean = { false }
+        ) {
+            if (url.protocol != "http" && url.protocol != "https") throw SiteHttpException("ERR_UNSAFE_HOST", "请求地址格式无效")
+            if (url.userInfo != null) throw SiteHttpException("ERR_UNSAFE_HOST", "请求地址格式无效")
+            val cleanHost = url.host?.removePrefix("[")?.removeSuffix("]")?.takeIf { it.isNotBlank() }
+                ?: throw SiteHttpException("ERR_UNSAFE_HOST", "请求地址格式无效")
+            val addresses = try {
+                InetAddress.getAllByName(cleanHost)
+            } catch (_: Exception) {
+                throw SiteHttpException("ERR_DNS", "无法解析域名 $cleanHost，请检查网络连接")
+            }
+            if (addresses.isEmpty()) throw SiteHttpException("ERR_DNS", "无法解析域名 $cleanHost，请检查网络连接")
+            val explicit = explicitLanOrigin?.takeIf { it.isNotBlank() }?.lowercase(Locale.ROOT) == originKey(url)
+            if (addresses.all { isPublicIp(it) || (explicit && isLanAddress(it)) }) return
+
+            val denied = "仅支持公网域名或直接指定的局域网 IP 地址"
+            if (!isIpLiteral(cleanHost) && addresses.any { isFakeIp(it) } && addresses.all { isPublicIp(it) || isFakeIp(it) }) {
+                val lower = cleanHost.lowercase(Locale.ROOT)
+                val cached = cachedFakeIpVerdict(lower)
+                if (cached == true) return
+                if (cached == false) throw SiteHttpException("ERR_UNSAFE_HOST", denied)
+                when (verifyPublicHostViaDoH(cleanHost, taskId, isCancelled)) {
+                    true -> {
+                        rememberFakeIpVerdict(lower, true)
+                        return
+                    }
+                    false -> {
+                        rememberFakeIpVerdict(lower, false)
+                        throw SiteHttpException("ERR_UNSAFE_HOST", denied)
+                    }
+                    null -> throw SiteHttpException("ERR_DNS", "代理/VPN 模式下无法校验 $cleanHost 的公网地址，请检查网络后重试")
+                }
+            }
+            throw SiteHttpException("ERR_UNSAFE_HOST", denied)
+        }
+
+        /** Boolean view for callers that only need allow/deny (for example the render sandbox). */
+        fun isHostSafe(url: URL, explicitLanOrigin: String?): Boolean =
+            try {
+                checkHostSafety(url, explicitLanOrigin)
+                true
+            } catch (_: SiteHttpException) {
+                false
+            }
 
         fun sha256Hex(data: ByteArray): String =
             MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
