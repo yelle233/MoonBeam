@@ -3,6 +3,8 @@ import type { ContributorInfo } from './contributors'
 import type { CustomPrompts } from './defaultPrompts'
 import type { HighlightColor, NoteMarkStyle } from './highlightColors'
 import type {
+  ComicSourceAuthField,
+  ComicSourceProfile,
   InstalledPluginRecord,
   MarketplacePluginEntry,
   PluginBundle,
@@ -14,6 +16,8 @@ import type {
 } from './plugins'
 
 export type {
+  ComicSourceAuthField,
+  ComicSourceProfile,
   ContributorInfo,
   CustomPrompts,
   HighlightColor,
@@ -114,6 +118,7 @@ export type DocumentAnchor =
   | {
       kind: 'comic'
       pageNumber: number
+      chapterId?: string
       rects: Array<{ x: number; y: number; w: number; h: number }>
       quote?: string
       imagePath?: string
@@ -139,6 +144,10 @@ export type ComicPageLocator =
   | {
       kind: 'remote'
       url: string
+      headers?: Record<string, string>
+      cachedFile?: string
+      mime?: string
+      byteSize?: number
       cacheKey?: string
     }
 
@@ -150,6 +159,11 @@ export interface ComicChapter {
   pageCount: number
   remoteUrl?: string
   cached?: boolean
+  remoteId?: string
+  sourceUrl?: string
+  updatedAt?: number
+  pagesLoaded?: boolean
+  cachedCount?: number
 }
 
 export interface ComicPage {
@@ -172,7 +186,72 @@ export interface ComicManifest {
     sourcePluginId: string
     remoteId?: string
     lastSyncedAt?: number
+    author?: string
+    description?: string
+    coverUrl?: string
+    newChapterCount?: number
+    etag?: string
+    headers?: Record<string, string>
   }
+}
+
+export interface ComicSourceSummary {
+  id: string
+  name: string
+  builtin: boolean
+  pluginId?: string
+  authFields: ComicSourceAuthField[]
+  urlPatterns: string[]
+}
+
+export interface ComicSourceAuthMeta {
+  sourceId: string
+  configuredKeys: string[]
+}
+
+export interface ComicImportUrlResult {
+  doc: DocumentRecord
+  manifest: ComicManifest
+  sourceName: string
+}
+
+export interface ComicSyncResult {
+  docId: string
+  manifest: ComicManifest
+  addedChapters: number
+  totalChapters: number
+}
+
+export interface ComicChapterPagesResult {
+  manifest: ComicManifest
+  chapter: ComicChapter
+  pageRemap: Record<number, number>
+}
+
+export interface ComicCacheProgressEvent {
+  docId: string
+  phase: 'expanding' | 'downloading' | 'done' | 'cancelled' | 'error'
+  chapterId?: string
+  completedPages: number
+  totalPages: number
+  failedPages: number
+  error?: string
+}
+
+export interface ComicCacheResult {
+  docId: string
+  cached: number
+  failed: number
+  cancelled: boolean
+  manifest: ComicManifest
+}
+
+export interface ComicCacheStats {
+  docId: string
+  totalPages: number
+  loadedPages: number
+  cachedPages: number
+  cachedBytes: number
 }
 
 export type ComicLayoutMode = 'strip' | 'single' | 'double'
@@ -729,6 +808,17 @@ export interface BanduApi {
   importSampleDocument: () => Promise<DocumentRecord>
   readDocumentBytes: (docId: string) => Promise<Uint8Array>
   readComicManifest: (docId: string) => Promise<ComicManifest>
+  listComicSources: () => Promise<ComicSourceSummary[]>
+  getComicSourceAuthMeta: (sourceId: string) => Promise<ComicSourceAuthMeta>
+  saveComicSourceAuth: (sourceId: string, values: Record<string, string>) => Promise<ComicSourceAuthMeta>
+  importComicUrl: (url: string, sourceId?: string) => Promise<ComicImportUrlResult>
+  syncComicSource: (docId: string) => Promise<ComicSyncResult>
+  ensureComicChapterPages: (docId: string, chapterId: string) => Promise<ComicChapterPagesResult>
+  downloadComicChapters: (docId: string, chapterIds?: string[]) => Promise<ComicCacheResult>
+  cancelComicDownload: (docId: string) => Promise<void>
+  clearComicCache: (docId: string) => Promise<ComicCacheStats>
+  getComicCacheStats: (docId: string) => Promise<ComicCacheStats>
+  onComicCacheProgress: (callback: (event: ComicCacheProgressEvent) => void) => () => void
   readDocumentCover: (docId: string, coverId: string, owner?: ShelfOwner) => Promise<string | null>
   chooseDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<string | null>
   resetDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<void>
