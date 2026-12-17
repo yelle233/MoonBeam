@@ -9,92 +9,23 @@ import { downloadSlots, limitActive, waitWithSignal } from "./importConcurrency"
 import { imageExtension } from "./siteImage";
 import { setTimeout as delay } from "node:timers/promises";
 
-export interface Resource {
-  stamp: string;
-  bytes?: Buffer;
-  basePath?: string;
-  imageExt?: string;
-  imageMime?: string;
-}
-export interface SiteRenderRequest {
-  url: string;
-  scopeOrigin: string;
-  scopePrefix?: string;
-  readySelector?: string;
-  expandSelector?: string;
-  settleMs?: number;
-}
-export interface SiteRenderResult {
-  html: string;
-  finalUrl: string;
-}
-export type SiteRenderFn = (req: SiteRenderRequest) => Promise<SiteRenderResult>;
-export interface SiteSource {
-  root: string;
-  /** The same origin and transport limits with a shorter path scope. HTTP only. */
-  rebase?(pathname: string): SiteSource;
-  openEntry?(): Promise<{ source: SiteSource; resource: Resource }>;
-  followEntryRedirect?(
-    href: string,
-    fromHref?: string,
-  ): Promise<{ source: SiteSource; resource: Resource }>;
-  readEntry?(): Promise<Resource>;
-  readFallbackEntry?(): Promise<Resource>;
-  readSitemap(childUrl?: string): Promise<Resource>;
-  externalImages: {
-    resolve(src: string): string | null;
-    read(url: string, previous?: string): Promise<Resource>;
-  };
-  originImages?: {
-    resolve(page: string, src: string): string | null;
-    read(url: string, previous?: string): Promise<Resource>;
-  };
-  resolve(
-    page: string,
-    href: string,
-  ): { relative: string; fragment: string } | null;
-  exists(relative: string): Promise<boolean>;
-  probe?(relative: string): Promise<string | null>;
-  read(relative: string, previous?: string): Promise<Resource>;
-}
+import type {
+  Resource,
+  SiteRenderFn,
+  SiteRenderRequest,
+  SiteRenderResult,
+  SiteSource,
+} from "../../shared/sites/platform";
+import { encodePath, inScope, relativePath, resolveSiteRef, safePath } from "../../shared/sites/siteUrl";
+export type {
+  Resource,
+  SiteRenderFn,
+  SiteRenderRequest,
+  SiteRenderResult,
+  SiteSource,
+} from "../../shared/sites/platform";
+export { encodePath, inScope, resolveSiteRef } from "../../shared/sites/siteUrl";
 
-export const encodePath = (p: string) =>
-  p.split("/").map(encodeURIComponent).join("/");
-function safePath(url: URL) {
-  // Encoded separators (including double encoding) are interpreted differently by static servers.
-  return (
-    !/%(?:2f|5c|25|00)/i.test(url.pathname) &&
-    !/[\\\x00-\x1f]/.test(decodeURIComponent(url.pathname))
-  );
-}
-export function inScope(root: URL, url: URL) {
-  return (
-    url.origin === root.origin &&
-    !url.username &&
-    !url.password &&
-    url.pathname.startsWith(root.pathname) &&
-    safePath(url)
-  );
-}
-function relativePath(root: URL, url: URL) {
-  return (
-    decodeURIComponent(url.pathname.slice(root.pathname.length)) +
-    (url.pathname.endsWith("/") ? "index.html" : "")
-  );
-}
-export function resolveSiteRef(root: URL, page: string, href: string) {
-  try {
-    const url = new URL(href, new URL(encodePath(page), root));
-    return inScope(root, url)
-      ? {
-          relative: relativePath(root, url),
-          fragment: decodeURIComponent(url.hash.slice(1)),
-        }
-      : null;
-  } catch {
-    return null;
-  }
-}
 const notFound = (error: unknown) =>
   (error as NodeJS.ErrnoException)?.code === "ENOENT";
 
@@ -561,7 +492,7 @@ function bindHttpScope(
         const resource = await transport.run(() =>
           transport.request(root, target, target.pathname, "GET", undefined, "sitemap", (u) => u.href === target.href),
         0);
-        if (/^\s*(?:<!doctype html|<html)\b/i.test(resource.bytes!.toString("utf8", 0, 256))) {
+        if (/^\s*(?:<!doctype html|<html)\b/i.test(Buffer.from(resource.bytes!.buffer, resource.bytes!.byteOffset, Math.min(256, resource.bytes!.length)).toString("utf8"))) {
           throw new Error(`无效的 sitemap XML：${target.pathname}`);
         }
         return resource;
@@ -577,7 +508,7 @@ function bindHttpScope(
             const resource = await transport.run(() =>
               transport.request(root, url, url.pathname, "GET", undefined, "sitemap", (u) => u.href === url.href),
             0);
-            if (!/^\s*(?:<!doctype html|<html)\b/i.test(resource.bytes!.toString("utf8", 0, 256))) {
+            if (!/^\s*(?:<!doctype html|<html)\b/i.test(Buffer.from(resource.bytes!.buffer, resource.bytes!.byteOffset, Math.min(256, resource.bytes!.length)).toString("utf8"))) {
               return { resource };
             }
             return { miss: true as const };

@@ -21,10 +21,12 @@ import type {
   NoteMarkStyle,
   NoteRecord,
   ReadingPosition,
+  DocSite,
   ShelfGroup,
   ShelfOwner,
   UpdateCheckResult
 } from '../shared/types'
+import { useDocSite } from '../renderer/src/hooks/useDocSite'
 import { PluginRuntimeManager } from '../renderer/src/engine/pluginRuntime'
 import { MobileBookshelf } from './components/MobileBookshelf'
 import { MobileCalendar } from './components/MobileCalendar'
@@ -89,6 +91,11 @@ function pluginRuntimeRefInit(): PluginRuntimeManager {
       new PluginRuntimeManager()
   }
   return (globalThis as { __mbMobilePluginRuntime?: PluginRuntimeManager }).__mbMobilePluginRuntime!
+}
+
+// Site pages share one conversation per site; plain documents keep their own.
+function chatTarget(doc: DocumentRecord): [string, ShelfOwner] {
+  return doc.siteId ? [doc.siteId, 'site'] : [doc.id, 'document']
 }
 
 export const MobileApp: React.FC = () => {
@@ -212,8 +219,11 @@ export const MobileApp: React.FC = () => {
       styleEl.id = 'mb-android-fonts'
       document.head.appendChild(styleEl)
     }
-    styleEl.textContent = rules.join('\n')
-  }, [fontInventory, settings.uiFontFamily, settings.readerFontFamily])
+    const nextCss = rules.join('\n')
+    if (styleEl.textContent !== nextCss) {
+      styleEl.textContent = nextCss
+    }
+  }, [fontInventory])
 
   const resolveMobileFont = (value: string, role: 'reader' | 'ui', uiOverrideStack?: string): string => {
     const base = resolveFontStack(value, role, uiOverrideStack)
@@ -228,6 +238,7 @@ export const MobileApp: React.FC = () => {
 
   const uiStack = resolveMobileFont(settings.uiFontFamily, 'ui')
   const readerStack = resolveMobileFont(settings.readerFontFamily, 'reader', uiStack)
+  const hasActiveDoc = Boolean(activeDoc)
 
   // Apply theme CSS variables & sync Android status/navigation bar colors
   useEffect(() => {
@@ -257,9 +268,9 @@ export const MobileApp: React.FC = () => {
     root.style.setProperty('--bg-muted', palette.bgMuted)
     root.style.setProperty('--bg-hover', palette.bgHover)
 
-    const barBg = activeDoc ? palette.bgPaper : getWindowBgColor(theme, settings.paperBgPreset)
+    const barBg = hasActiveDoc ? palette.bgPaper : getWindowBgColor(theme, settings.paperBgPreset)
     syncMobileSystemBars(theme === 'dark', barBg)
-  }, [settings, uiStack, readerStack, activeDoc])
+  }, [settings, uiStack, readerStack, hasActiveDoc])
 
   // #69: silent background startup update check — never blocks rendering and
   // stays completely silent on network errors or when already up-to-date.
@@ -308,12 +319,53 @@ export const MobileApp: React.FC = () => {
     }, 0)
   }, [])
 
+  const activeDocIdRef = useRef<string | null>(null)
+  const activeDocRef = useRef<DocumentRecord | null>(null)
+  const [pendingSiteFragment, setPendingSiteFragment] = useState<{ docId: string; fragment: string; nonce: number } | null>(null)
+  const openDocRef = useRef<(doc: DocumentRecord) => Promise<void>>(async () => undefined)
+  const [, setPdfPageJump] = useState<{ page: number; nonce: number } | null>(null)
+  const {
+    sites,
+    activeSite,
+    siteImport,
+    syncingSites,
+    cachingSites,
+    activeChunkIndex,
+    setActiveChunkIndex,
+    siteNeighbors,
+    evidenceJumpTarget,
+    abortPendingEvidenceJump,
+    flushPendingEvidenceJump,
+    markSitePageOpened,
+    setSites,
+    cacheSiteAssets,
+    syncSite,
+    importSiteUrl,
+    cancelSiteImport,
+    deleteSite,
+    updateSiteCover,
+    updateSiteFavorite,
+    updateSiteTitle,
+    handleEvidenceJumpResult,
+    handleJumpToEvidence,
+    handleOpenSiteSearchHit
+  } = useDocSite({ activeDoc, activeDocIdRef, openDocRef, setPdfPageJump, showToast })
+  useEffect(() => {
+    activeDocIdRef.current = activeDoc?.id ?? null
+    activeDocRef.current = activeDoc
+  }, [activeDoc])
+
   const refreshLibrary = useCallback(async () => {
-    const [list, groups] = await Promise.all([window.api.listDocuments(), window.api.listShelfGroups()])
+    const [list, siteList, groups] = await Promise.all([
+      window.api.listDocuments(),
+      window.api.listDocSites(),
+      window.api.listShelfGroups()
+    ])
     setDocs(list)
+    setSites(siteList)
     setShelfGroups(groups)
     return list
-  }, [])
+  }, [setSites])
 
   const createShelfGroup = useCallback(async (name: string): Promise<ShelfGroup> => {
     const group = await window.api.createShelfGroup(name)
@@ -365,21 +417,40 @@ export const MobileApp: React.FC = () => {
 
   const openDoc = useCallback(
     async (doc: DocumentRecord) => {
+      const prevSiteId = activeDocRef.current?.siteId ?? null
+      const sameSite = Boolean(prevSiteId && doc.siteId && prevSiteId === doc.siteId)
       const epoch = ++navEpochRef.current
-      setNotes([])
-      setChatSessions([])
-      setActiveSessionIdSynced(null)
-      setChatMessages([])
       const openedAt = Date.now()
       const nextDoc = { ...doc, lastOpenedAt: openedAt }
+      if (!sameSite) {
+        setNotes([])
+        setChatSessions([])
+        setActiveSessionIdSynced(null)
+        setChatMessages([])
+      }
+      abortPendingEvidenceJump(doc.id)
       setActiveDoc(nextDoc)
       setDocs((prev) => prev.map((d) => (d.id === doc.id ? { ...d, lastOpenedAt: openedAt } : d)))
 
       void window.api.markDocumentOpened(doc.id).catch(() => undefined)
+      markSitePageOpened(doc, openedAt)
+      if (sameSite) {
+        // The site conversation and any live stream carry over, but notes belong to the page.
+        setNotes([])
+        try {
+          const noteList = await window.api.listNotes(doc.id)
+          if (epoch === navEpochRef.current) setNotes(noteList)
+        } catch {
+          if (epoch === navEpochRef.current) showToast('无法加载笔记')
+        }
+        flushPendingEvidenceJump(doc.id)
+        return
+      }
       try {
+        const [target, owner] = chatTarget(doc)
         const [noteList, sessionList] = await Promise.all([
           window.api.listNotes(doc.id),
-          window.api.listChatSessions(doc.id)
+          window.api.listChatSessions(target, owner)
         ])
         if (epoch !== navEpochRef.current) return
         setNotes(noteList)
@@ -394,26 +465,60 @@ export const MobileApp: React.FC = () => {
         } else {
           setChatMessages([])
         }
+        flushPendingEvidenceJump(doc.id)
       } catch {
         if (epoch === navEpochRef.current) showToast('无法加载笔记与对话')
       }
     },
+    [abortPendingEvidenceJump, flushPendingEvidenceJump, markSitePageOpened, setActiveSessionIdSynced, showToast]
+  )
+
+  // A link to a page that is not synced yet falls back to the original site URL in the browser.
+  const handleSiteLinkMissing = useCallback(
+    (siteUrl: string | null) => {
+      if (siteUrl && /^https?:\/\//i.test(siteUrl)) {
+        void window.api.openExternal(siteUrl)
+        showToast('该页面尚未同步，已在浏览器中打开')
+        return
+      }
+      showToast('该页面尚未同步到本地')
+    },
     [showToast]
+  )
+
+  // Opens a page for an internal link. A same-page fragment only re-scrolls the open reader.
+  const handleOpenSitePage = useCallback(
+    async (docId: string, fragment?: string, siteUrl?: string) => {
+      if (docId === activeDocRef.current?.id && fragment) {
+        setPendingSiteFragment({ docId, fragment, nonce: Date.now() })
+        return
+      }
+      const nextDoc = await window.api.getDocument(docId)
+      if (!nextDoc) {
+        handleSiteLinkMissing(siteUrl ?? null)
+        return
+      }
+      if (fragment) setPendingSiteFragment({ docId, fragment, nonce: Date.now() })
+      await openDoc(nextDoc)
+    },
+    [handleSiteLinkMissing, openDoc]
   )
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
-        const [loadedSettings, list, groups] = await Promise.all([
+        const [loadedSettings, list, siteList, groups] = await Promise.all([
           window.api.getSettings(),
           window.api.listDocuments(),
+          window.api.listDocSites(),
           window.api.listShelfGroups()
         ])
         void refreshFonts()
         if (cancelled) return
         setSettings(loadedSettings)
         setDocs(list)
+        setSites(siteList)
         setShelfGroups(groups)
       } catch {
         if (!cancelled) showToast('加载本地数据失败')
@@ -433,7 +538,7 @@ export const MobileApp: React.FC = () => {
       cancelled = true
       unsubOpen()
     }
-  }, [openDoc, refreshLibrary, showToast])
+  }, [openDoc, refreshLibrary, setSites, showToast])
 
   const handleImport = useCallback(async () => {
     try {
@@ -483,8 +588,23 @@ export const MobileApp: React.FC = () => {
     }
   }, [openDoc, refreshLibrary, showToast])
 
+  useEffect(() => {
+    openDocRef.current = openDoc
+  }, [openDoc])
+
   const handleToggleFavorite = useCallback(
-    async (docId: string, nextFav: boolean) => {
+    async (docId: string, nextFav: boolean, owner: ShelfOwner = 'document') => {
+      if (owner === 'site') {
+        updateSiteFavorite(docId, nextFav)
+        try {
+          await window.api.setDocumentFavorite(docId, nextFav, 'site')
+          showToast(nextFav ? '文档站已添加到收藏' : '已取消收藏')
+        } catch {
+          updateSiteFavorite(docId, !nextFav)
+          showToast('更新收藏失败')
+        }
+        return
+      }
       setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, isFavorite: nextFav } : d)))
       setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, isFavorite: nextFav } : cur))
       try {
@@ -494,7 +614,7 @@ export const MobileApp: React.FC = () => {
         showToast('更新收藏失败')
       }
     },
-    [showToast]
+    [showToast, updateSiteFavorite]
   )
 
   const handleDeleteDoc = useCallback(
@@ -512,38 +632,51 @@ export const MobileApp: React.FC = () => {
   )
 
   const handleChooseCover = useCallback(
-    async (docId: string) => {
+    async (docId: string, owner: ShelfOwner = 'document') => {
       try {
-        const coverId = await window.api.chooseDocumentCover(docId)
+        const coverId = await window.api.chooseDocumentCover(docId, owner)
         if (!coverId) return
-        setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId } : d)))
-        setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId } : cur))
+        if (owner === 'site') {
+          updateSiteCover(docId, coverId)
+        } else {
+          setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId } : d)))
+          setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId } : cur))
+        }
         showToast('封面已更新')
       } catch (err) {
         showToast(err instanceof Error ? err.message : '更换封面失败')
       }
     },
-    [showToast]
+    [showToast, updateSiteCover]
   )
 
   const handleResetCover = useCallback(
-    async (docId: string) => {
+    async (docId: string, owner: ShelfOwner = 'document') => {
       try {
-        await window.api.resetDocumentCover(docId)
-        setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId: null } : d)))
-        setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId: null } : cur))
+        await window.api.resetDocumentCover(docId, owner)
+        if (owner === 'site') {
+          updateSiteCover(docId, null)
+        } else {
+          setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, coverId: null } : d)))
+          setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, coverId: null } : cur))
+        }
         showToast('已恢复默认封面')
       } catch {
         showToast('恢复默认封面失败')
       }
     },
-    [showToast]
+    [showToast, updateSiteCover]
   )
 
   const handleRenameDoc = useCallback(
-    async (docId: string, nextTitle: string) => {
+    async (docId: string, nextTitle: string, owner: ShelfOwner = 'document') => {
       try {
-        const saved = await window.api.renameDocument(docId, nextTitle)
+        const saved = await window.api.renameDocument(docId, nextTitle, owner)
+        if (owner === 'site') {
+          updateSiteTitle(docId, saved)
+          showToast('已重命名文档站')
+          return
+        }
         setDocs((prev) => prev.map((d) => (d.id === docId ? { ...d, title: saved } : d)))
         setActiveDoc((cur) => (cur && cur.id === docId ? { ...cur, title: saved } : cur))
         showToast('已重命名文档')
@@ -552,11 +685,50 @@ export const MobileApp: React.FC = () => {
         throw err
       }
     },
-    [showToast]
+    [showToast, updateSiteTitle]
   )
 
-  const refreshChatSessions = useCallback(async (docId: string) => {
-    const list = await window.api.listChatSessions(docId).catch(() => null)
+  // A DocSite card opens its current page, or the first ready page when the site has no recorded position.
+  const handleOpenSite = useCallback(
+    async (site: DocSite) => {
+      try {
+        let pageId = site.openPageId
+        if (!pageId) {
+          const pages = await window.api.listSitePages(site.id)
+          pageId = pages.find((page) => page.ready)?.id ?? null
+        }
+        if (!pageId) {
+          showToast('文档站还没有可阅读的页面')
+          return
+        }
+        const doc = await window.api.getDocument(pageId)
+        if (!doc) {
+          showToast('找不到该页面')
+          return
+        }
+        await openDoc(doc)
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '打开文档站失败')
+      }
+    },
+    [openDoc, showToast]
+  )
+
+  const handleDeleteSite = useCallback(
+    async (siteId: string) => {
+      try {
+        await deleteSite(siteId)
+        if (activeDoc?.siteId === siteId) setActiveDoc(null)
+        await refreshLibrary()
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '删除文档站失败')
+      }
+    },
+    [activeDoc?.siteId, deleteSite, refreshLibrary, showToast]
+  )
+
+  const refreshChatSessions = useCallback(async (docId: string, owner: ShelfOwner = 'document') => {
+    const list = await window.api.listChatSessions(docId, owner).catch(() => null)
     if (list) setChatSessions(list)
     return list
   }, [])
@@ -581,8 +753,9 @@ export const MobileApp: React.FC = () => {
   const handleCreateSession = useCallback(async (): Promise<ChatSession | null> => {
     if (!activeDoc) return null
     try {
-      const created = await window.api.createChatSession(activeDoc.id)
-      await refreshChatSessions(activeDoc.id)
+      const [target, owner] = chatTarget(activeDoc)
+      const created = await window.api.createChatSession(target, owner)
+      await refreshChatSessions(target, owner)
       sessionEpochRef.current += 1
       setActiveSessionIdSynced(created.id)
       setChatMessages([])
@@ -598,7 +771,7 @@ export const MobileApp: React.FC = () => {
       if (!activeDoc) return
       try {
         await window.api.setChatSessionArchived(sessionId, archived)
-        await refreshChatSessions(activeDoc.id)
+        await refreshChatSessions(...chatTarget(activeDoc))
 
         showToast(archived ? '已归档会话' : '已恢复会话')
       } catch {
@@ -613,7 +786,7 @@ export const MobileApp: React.FC = () => {
       if (!activeDoc) return
       try {
         await window.api.deleteChatSession(sessionId)
-        const list = await refreshChatSessions(activeDoc.id)
+        const list = await refreshChatSessions(...chatTarget(activeDoc))
         if (sessionId === activeSessionId) {
           const next = list?.find((s) => !s.archivedAt)
           if (next) {
@@ -640,7 +813,7 @@ export const MobileApp: React.FC = () => {
       if (msg.sessionId === activeSessionIdRef.current) {
         setChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]))
       }
-      if (activeDoc) void refreshChatSessions(activeDoc.id)
+      if (activeDoc) void refreshChatSessions(...chatTarget(activeDoc))
     },
     [activeDoc, refreshChatSessions, setActiveSessionIdSynced]
   )
@@ -845,7 +1018,20 @@ export const MobileApp: React.FC = () => {
     <div className="m-app">
       {activeDoc ? (
         <MobileReader
-          key={activeDoc.id}
+          site={activeSite ?? undefined}
+          siteNeighbors={siteNeighbors}
+          activeChunkIndex={activeChunkIndex}
+          onCurrentChunkChange={setActiveChunkIndex}
+          evidenceJumpTarget={evidenceJumpTarget}
+          onEvidenceJumpResult={handleEvidenceJumpResult}
+          pendingSiteFragment={pendingSiteFragment}
+          onOpenSitePage={(docId, fragment, siteUrl) => void handleOpenSitePage(docId, fragment, siteUrl)}
+          onOpenSiteSearchHit={(hit) => void handleOpenSiteSearchHit(hit)}
+          onJumpToEvidence={handleJumpToEvidence}
+          onSiteLinkMissing={handleSiteLinkMissing}
+          syncingSite={Boolean(activeSite && syncingSites.has(activeSite.id))}
+          onSyncSite={(site) => void syncSite(site)}
+          key={activeDoc.siteId ? `site:${activeDoc.siteId}` : activeDoc.id}
           doc={activeDoc}
           docs={docs}
           settings={settings}
@@ -912,7 +1098,7 @@ export const MobileApp: React.FC = () => {
                 onImport={() => void handleImport()}
                 onImportComicFolder={handleImportComicFolder}
                 onOpenSample={() => void handleImportSample()}
-                onToggleFavorite={(id, fav) => void handleToggleFavorite(id, fav)}
+                onToggleFavorite={(id, fav, owner) => void handleToggleFavorite(id, fav, owner)}
                 onRenameDoc={handleRenameDoc}
                 onChooseCover={handleChooseCover}
                 onResetCover={handleResetCover}
@@ -928,6 +1114,16 @@ export const MobileApp: React.FC = () => {
                 onChooseGroupCover={chooseShelfGroupCover}
                 onResetGroupCover={resetShelfGroupCover}
                 onNotice={showToast}
+                sites={sites}
+                siteImport={siteImport}
+                syncingSites={syncingSites}
+                cachingSites={cachingSites}
+                onOpenSite={(site) => void handleOpenSite(site)}
+                onImportUrl={importSiteUrl}
+                onCancelImport={() => void cancelSiteImport()}
+                onSyncSite={(site) => void syncSite(site)}
+                onCacheSiteAssets={(site) => void cacheSiteAssets(site)}
+                onDeleteSite={(siteId) => void handleDeleteSite(siteId)}
               />
             ) : homeTab === 'calendar' ? (
               <MobileCalendar docs={docs} onOpenDoc={(doc) => void openDoc(doc)} />

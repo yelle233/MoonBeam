@@ -67,6 +67,11 @@ class MainActivity : AppCompatActivity() {
         "settings:test-llm", "settings:fetch-llm-models", "app:check-updates", "app:download-update",
         "app:get-contributors"
     )
+    private val siteNetExecutor = Executors.newFixedThreadPool(12)
+    private val siteHttpClient = SiteHttpClient()
+    private lateinit var siteAssetCache: SiteAssetCache
+    private lateinit var siteRenderHost: SiteRenderHost
+    private val siteNetMethods = setOf("site-http:fetch", "site:cache-assets", "site-render:page")
     private var pendingImportCallId: String? = null
     private var pendingComicFolderCallId: String? = null
     private var pendingCoverCall: Triple<String, String, String>? = null
@@ -215,10 +220,10 @@ class MainActivity : AppCompatActivity() {
                 resized.compress(Bitmap.CompressFormat.PNG, 100, out)
                 if (resized !== decoded) resized.recycle()
                 decoded.recycle()
-                val coverId = if (kind == "group") {
-                    db.setShelfGroupCover(targetId, out.toByteArray())
-                } else {
-                    db.setDocumentCover(targetId, out.toByteArray())
+                val coverId = when (kind) {
+                    "group" -> db.setShelfGroupCover(targetId, out.toByteArray())
+                    "site" -> db.setSiteCover(targetId, out.toByteArray())
+                    else -> db.setDocumentCover(targetId, out.toByteArray())
                 }
                 sendNativeResponse(callId, true, JSONObject.quote(coverId))
             } catch (e: Exception) {
@@ -270,9 +275,12 @@ class MainActivity : AppCompatActivity() {
         dataRootDir = File(filesDir, "moonbeam").apply { mkdirs() }
         db = LibraryDatabase(this, dataRootDir)
         db.cleanupOrphanCaptures()
+        ioExecutor.execute { db.recoverSiteStages() }
         settingsStore = SettingsStore(this, dataRootDir)
         llmClient = LlmClient(settingsStore, dataRootDir)
         pluginStore = PluginStore(this, dataRootDir, settingsStore)
+        siteAssetCache = SiteAssetCache(db, siteHttpClient, db.filesDir)
+        siteRenderHost = SiteRenderHost(this, siteHttpClient)
         appUpdater = AppUpdater(this)
 
         extractExternalUri(intent)?.let { pendingExternalUri = it }
@@ -326,6 +334,8 @@ class MainActivity : AppCompatActivity() {
         ioExecutor.shutdownNow()
         netExecutor.shutdownNow()
         ComicArchive.closeAll()
+        siteRenderHost.dispose()
+        siteNetExecutor.shutdownNow()
         db.close()
         webView.destroy()
         super.onDestroy()
@@ -792,6 +802,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun serveUserAsset(relPath: String): WebResourceResponse {
         val target = File(dataRootDir, relPath).canonicalFile
+        val siteAsset = Regex("^files/site-([^/\\\\]+)-assets/([^/\\\\]+)$").matchEntire(relPath.replace('\\', '/'))
+        if (siteAsset != null && !target.exists()) {
+            val stored = siteAsset.groupValues[2]
+            val asset = if (stored == "." || stored == "..") null
+            else siteAssetCache.fetchAssetOnDemand(siteAsset.groupValues[1], stored)
+            if (asset != null) {
+                return WebResourceResponse(asset.mime, null, 200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(asset.bytes))
+            }
+        }
         val captures = db.capturesDir.canonicalFile.toPath()
         val files = db.filesDir.canonicalFile.toPath()
         val tPath = target.toPath()
@@ -1299,8 +1318,9 @@ class MainActivity : AppCompatActivity() {
             if (method == "doc:choose-cover") {
                 val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
                 val docId = args.getString(0)
+                val owner = args.optString(1, "document")
                 runOnUiThread {
-                    pendingCoverCall = Triple(callId, docId, "doc")
+                    pendingCoverCall = Triple(callId, docId, if (owner == "site") "site" else "doc")
                     chooseCoverLauncher.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
                 }
                 return
@@ -1356,16 +1376,29 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
-            (if (method in networkMethods) netExecutor else ioExecutor).execute {
+            val executor = when {
+                method in siteNetMethods -> siteNetExecutor
+                method in networkMethods -> netExecutor
+                else -> ioExecutor
+            }
+            executor.execute {
                 try {
                     val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
                     val result: Any? = when (method) {
                         "font:list" -> listInstalledFonts()
                         "doc:list" -> db.listDocuments()
                         "doc:import-sample" -> importSampleDocument()
-                        "doc:read-cover" -> db.readDocumentCover(args.getString(0), args.getString(1))
-                        "doc:reset-cover" -> { db.resetDocumentCover(args.getString(0)); null }
-                        "doc:set-favorite" -> { db.setDocumentFavorite(args.getString(0), args.getBoolean(1)); null }
+                        "doc:read-cover" -> if (args.optString(2, "document") == "site") {
+                            db.readSiteCover(args.getString(0), args.getString(1))
+                        } else {
+                            db.readDocumentCover(args.getString(0), args.getString(1))
+                        }
+                        "doc:reset-cover" -> {
+                            if (args.optString(1, "document") == "site") db.resetSiteCover(args.getString(0))
+                            else db.resetDocumentCover(args.getString(0))
+                            null
+                        }
+                        "doc:set-favorite" -> { db.setDocumentFavorite(args.getString(0), args.getBoolean(1), args.optString(2, "document")); null }
                         "doc:mark-opened" -> db.markDocumentOpened(args.getString(0))
                         "reading:record-interval" -> {
                             db.recordReadingInterval(args.getString(0), args.getLong(1), args.getLong(2))
@@ -1435,12 +1468,16 @@ class MainActivity : AppCompatActivity() {
                         "note:create" -> db.createNote(args.getJSONObject(0))
                         "note:update" -> db.updateNote(args.getJSONObject(0))
                         "note:delete" -> { db.deleteNote(args.getString(0)); null }
-                        "doc:rename" -> db.renameDocument(args.getString(0), args.getString(1))
+                        "doc:rename" -> db.renameDocument(args.getString(0), args.getString(1), args.optString(2, "document"))
                         "doc:pdf-index-next-page" -> db.getPdfIndexNextPage(args.getString(0))
                         "doc:pdf-index-append" -> db.appendPdfIndexBatch(args.getString(0), args.getInt(1), args.getJSONArray(2), args.getInt(3))
                         "doc:pdf-outline-context" -> db.getPdfOutlineContext(args.getString(0))
-                        "chat:sessions" -> db.listChatSessions(args.getString(0))
-                        "chat:create" -> db.createChatSession(args.getString(0))
+                        "chat:sessions" -> db.listChatSessions(args.getString(0), args.optString(1, "document"))
+                        "chat:create" -> db.createChatSession(
+                            args.getString(0),
+                            if (args.length() > 1 && !args.isNull(1)) args.optString(1) else null,
+                            args.optString(2, "document")
+                        )
                         "chat:archive" -> {
                             val sessionId = args.getString(0)
                             llmClient.abortSession(sessionId)
@@ -1553,6 +1590,112 @@ class MainActivity : AppCompatActivity() {
                             null
                         }
                         "llm:stream-abort" -> llmClient.abort(args.getString(0))
+                        "doc:get" -> db.getDocument(args.getString(0))
+                        "site:list" -> db.listDocSites()
+                        "site:get" -> db.getDocSite(args.getString(0))
+                        "site:pages" -> db.listSitePages(args.getString(0))
+                        "site:nav-trail" -> JSONArray(db.siteNavTrail(args.getString(0), args.getString(1), args.optString(2, "")))
+                        "site:nav-children" -> db.siteNavChildren(args.getString(0), if (args.isNull(1)) null else args.getInt(1))
+                        "site:neighbors" -> db.siteNeighbors(args.getString(0))
+                        "site:search" -> db.searchSiteChunks(args.getString(0), args.getString(1), args.optInt(2, 6))
+                        "site:toc-summary" -> db.getSiteTocSummary(args.getString(0), if (args.length() > 1 && !args.isNull(1)) args.optString(1) else null)
+                        "site:delete-summary" -> db.getSiteDeleteSummary(args.getString(0))
+                        "site:delete" -> {
+                            val siteId = args.getString(0)
+                            siteAssetCache.cancelSiteCache(siteId)
+                            val cleanup = db.deleteSiteRecords(siteId)
+                            ioExecutor.execute { db.cleanupSiteFiles(cleanup) }
+                            null
+                        }
+                        "site:cache-assets" -> siteAssetCache.cacheSiteAssets(args.getString(0)) { site ->
+                            sendNativeEvent("site:progress", site.toString())
+                        }
+                        "site:cancel-cache" -> { siteAssetCache.cancelSiteCache(args.getString(0)); null }
+                        "plugin:list-site-profiles" -> pluginStore.listEnabledSiteProfiles()
+                        "site-http:fetch" -> siteHttpClient.fetch(args.getJSONObject(0))
+                        "site-http:cancel" -> { siteHttpClient.cancelTask(args.getString(0)); null }
+                        "site-render:page" -> siteRenderHost.render(args.getString(0), args.getJSONObject(1))
+                        "site-render:cancel" -> { siteRenderHost.cancelTask(args.getString(0)); null }
+                        "site-store:begin" -> {
+                            val p = args.getJSONObject(0)
+                            db.beginSite(
+                                p.getString("root"),
+                                p.getString("title"),
+                                p.getString("profile"),
+                                p.getJSONArray("pages"),
+                                p.getJSONArray("entries"),
+                                if (p.isNull("scope")) null else p.getString("scope"),
+                                p.optBoolean("lazyAssets", false),
+                                p.optBoolean("scoped", false)
+                            )
+                        }
+                        "site-store:snapshot" -> db.siteSnapshot(args.getString(0))
+                        "site-store:nav-entries" -> db.siteNavEntries(args.getString(0))
+                        "site-store:is-lazy" -> db.isSiteLazyAssets(args.getString(0))
+                        "site-store:has-asset" -> db.hasSiteAssetFile(args.getString(0), args.getString(1))
+                        "site-store:write-asset" -> {
+                            db.writeDirectSiteAsset(args.getString(0), args.getString(1), Base64.decode(args.getString(2), Base64.DEFAULT))
+                            null
+                        }
+                        "site-store:publish-initial" -> {
+                            val p = args.getJSONObject(0)
+                            db.publishInitialPage(
+                                p.getString("siteId"),
+                                p.getString("docId"),
+                                p.getString("html"),
+                                p.getString("hash"),
+                                p.getJSONArray("chunks"),
+                                p.getString("title"),
+                                p.getString("inputsJson"),
+                                p.getJSONArray("lazyEntries")
+                            )
+                            null
+                        }
+                        "site-store:discard-pending" -> { db.discardPendingSitePage(args.getString(0), args.getString(1)); null }
+                        "site-store:set-initial-nav" -> {
+                            val p = args.getJSONObject(0)
+                            db.setInitialNavigation(
+                                p.getString("siteId"),
+                                p.getJSONArray("positions"),
+                                if (p.isNull("entries")) null else p.getJSONArray("entries")
+                            )
+                            null
+                        }
+                        "site-store:register-assets" -> { db.registerSiteAssets(args.getString(0), args.getJSONArray(1)); null }
+                        "site-store:prune-assets" -> {
+                            val arr = args.getJSONArray(1)
+                            val live = (0 until arr.length()).map { arr.getString(it) }.toSet()
+                            db.pruneSiteAssets(args.getString(0), live)
+                            null
+                        }
+                        "site-store:asset-refs" -> JSONArray(db.siteAssetRefs(args.getString(0), args.getJSONObject(1)))
+                        "site-store:stage-start" -> db.startSiteStage(args.getString(0))
+                        "site-store:stage-write-asset" -> {
+                            db.stageWriteAsset(args.getString(0), args.getString(1), Base64.decode(args.getString(2), Base64.DEFAULT))
+                            null
+                        }
+                        "site-store:stage-write-page" -> db.stageWritePage(
+                            args.getString(0), args.getString(1), args.getString(2), args.getString(3), args.getString(4)
+                        )
+                        "site-store:stage-commit" -> {
+                            val p = args.getJSONObject(0)
+                            db.commitSiteStage(
+                                p.getString("stageId"),
+                                p.getString("siteId"),
+                                p.getInt("revision"),
+                                p.getString("title"),
+                                p.getString("changesJson"),
+                                p.getString("missingJson"),
+                                p.getString("navJson"),
+                                if (p.isNull("entriesJson")) null else p.getString("entriesJson"),
+                                p.getString("targetsJson"),
+                                p.getString("retiredJson"),
+                                p.getString("lazyRegistrationsJson"),
+                                p.optBoolean("pruneLazy", false)
+                            )
+                            null
+                        }
+                        "site-store:stage-abort" -> { db.abortSiteStage(args.getString(0)); null }
                         "app:renderer-ready" -> {
                             rendererReady = true
                             val ext = pendingExternalUri
