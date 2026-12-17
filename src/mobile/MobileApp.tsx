@@ -454,6 +454,25 @@ export const MobileApp: React.FC = () => {
     }
   }, [openDoc, refreshLibrary, showToast])
 
+  const handleImportComicFolder = useCallback(async () => {
+    try {
+      const result = await window.api.importComicFolder()
+      if (result.imported.length > 0) {
+        await refreshLibrary()
+        showToast(
+          result.imported.length === 1
+            ? `已导入《${result.imported[0].title}》`
+            : `已导入 ${result.imported.length} 份漫画`
+        )
+        void openDoc(result.imported[0])
+      } else if (result.skipped.length > 0) {
+        showToast(result.skipped[0].reason)
+      }
+    } catch {
+      showToast('无法导入漫画文件夹')
+    }
+  }, [openDoc, refreshLibrary, showToast])
+
   const handleImportSample = useCallback(async () => {
     try {
       const doc = await window.api.importSampleDocument()
@@ -775,16 +794,15 @@ export const MobileApp: React.FC = () => {
       getNotes: () => mobileNotesRef.current,
       getReaderState: () => {
         const cur = mobileActiveDocRef.current
+        const isPaged = cur?.format === 'pdf' || cur?.format === 'comic'
         return {
           docId: cur?.id ?? null,
           title: cur?.title ?? '',
           format: cur?.format ?? null,
-          currentPage:
-            cur?.format === 'pdf'
-              ? (mobileReaderControlRef.current?.getCurrentPage() ?? cur?.lastPdfPage ?? 1)
-              : (cur?.lastPdfPage ?? 1),
-          totalPages:
-            cur?.format === 'pdf' ? (mobileReaderControlRef.current?.getTotalPages() ?? 0) : 0
+          currentPage: isPaged
+            ? (mobileReaderControlRef.current?.getCurrentPage() ?? cur?.lastPdfPage ?? 1)
+            : (cur?.lastPdfPage ?? 1),
+          totalPages: isPaged ? (mobileReaderControlRef.current?.getTotalPages() ?? 0) : 0
         }
       },
       openDocument: async (docId: string) => {
@@ -892,6 +910,7 @@ export const MobileApp: React.FC = () => {
                 }
                 onOpenDoc={(doc) => void openDoc(doc)}
                 onImport={() => void handleImport()}
+                onImportComicFolder={handleImportComicFolder}
                 onOpenSample={() => void handleImportSample()}
                 onToggleFavorite={(id, fav) => void handleToggleFavorite(id, fav)}
                 onRenameDoc={handleRenameDoc}

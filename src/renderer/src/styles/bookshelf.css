@@ -590,6 +590,13 @@
   background: linear-gradient(145deg, #f0dcc2, #f6e9d8);
 }
 
+.book-cover[data-format='comic'].is-placeholder {
+  --cover-wave: linear-gradient(135deg, rgba(168, 85, 247, 0.34), rgba(168, 85, 247, 0.12));
+  padding-top: clamp(25px, 4.5vw, 68px);
+  color: #2f1b4e;
+  background: linear-gradient(155deg, rgba(168, 85, 247, 0.18), rgba(168, 85, 247, 0.06)), #f5f0fb;
+}
+
 .book-cover.is-placeholder::before {
   position: absolute;
   z-index: -1;
@@ -1145,6 +1152,7 @@
 .folder-mini[data-format=docx] { background: linear-gradient(155deg, rgba(47, 109, 184, 0.14), rgba(47, 109, 184, 0.04)); }
 .folder-mini[data-format=txt] { background: linear-gradient(155deg, rgba(164, 132, 74, 0.14), rgba(164, 132, 74, 0.04)); }
 .folder-mini[data-format=epub] { background: linear-gradient(155deg, rgba(185, 106, 69, 0.16), rgba(125, 63, 34, 0.05)); }
+.folder-mini[data-format=comic] { background: linear-gradient(155deg, rgba(168, 85, 247, 0.16), rgba(168, 85, 247, 0.05)); }
 
 .folder-cover-empty {
   display: grid;
@@ -1514,6 +1522,7 @@
 .shelf-drag-ghost-cover[data-format='txt'] { background: linear-gradient(155deg, rgba(164, 132, 74, 0.14), rgba(164, 132, 74, 0.04)); }
 .shelf-drag-ghost-cover[data-format='epub'] { background: linear-gradient(155deg, rgba(185, 106, 69, 0.16), rgba(125, 63, 34, 0.05)); }
 .shelf-drag-ghost-cover[data-format='html'] { background: linear-gradient(155deg, rgba(40, 73, 63, 0.24), rgba(40, 73, 63, 0.08)); }
+.shelf-drag-ghost-cover[data-format='comic'] { background: linear-gradient(155deg, rgba(168, 85, 247, 0.16), rgba(168, 85, 247, 0.05)); }
 
 @media (prefers-reduced-motion: reduce) {
   .folder-card-open:hover .folder-cover,

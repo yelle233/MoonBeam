@@ -21,6 +21,11 @@ import { calculateReadingPercent, getScrollReadingPercent } from '../engine/read
 import { useScrollSave } from '../engine/useScrollSave'
 import type { PopoverSelectionPayload } from './SelectionPopover'
 
+export interface ComicReaderHandle {
+  zoomIn: () => void
+  zoomOut: () => void
+}
+
 export interface ComicReaderProps {
   docId: string
   initialPage: number
@@ -29,6 +34,7 @@ export interface ComicReaderProps {
   captureMode: boolean
   prefsNonce?: number
   prefs: ComicViewPrefs | null
+  actionsRef?: React.MutableRefObject<ComicReaderHandle | null>
   onPrefsInit: (prefs: ComicViewPrefs) => void
   onManifestLoaded: (manifest: ComicManifest) => void
   onPageChange: (page: number, totalPages: number) => void
@@ -37,6 +43,7 @@ export interface ComicReaderProps {
   onSelection: (payload: PopoverSelectionPayload) => void
   onHoverNote: (note: NoteRecord, rect: DOMRect) => void
   onLeaveNote: () => void
+  onNotice?: (message: string) => void
   jumpTarget: { noteId: string; anchor: Extract<DocumentAnchor, { kind: 'comic' }>; nonce: number } | null
   pageJumpRequest: { page: number; nonce: number } | null
   onToggleChrome?: () => void
@@ -99,6 +106,7 @@ function probePageDimensions(docId: string, pages: ComicPage[]): Promise<Array<{
       if (hasValidDimensions(page.width, page.height)) return
       remaining += 1
       const img = new Image()
+      img.crossOrigin = 'anonymous'
       const doneOne = (): void => {
         remaining -= 1
         if (remaining <= 0) finish()
@@ -127,6 +135,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   captureMode,
   prefsNonce,
   prefs,
+  actionsRef,
   onPrefsInit,
   onManifestLoaded,
   onPageChange,
@@ -135,6 +144,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   onSelection,
   onHoverNote,
   onLeaveNote,
+  onNotice,
   jumpTarget,
   pageJumpRequest,
   onToggleChrome
@@ -143,6 +153,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   const frameRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const prevFrameHeightsRef = useRef<Map<number, number>>(new Map())
   const lastObservedStageWidthRef = useRef<number>(0)
+  const lastObservedZoomRef = useRef<number>(1)
   const suppressCompensationRef = useRef(false)
   const suppressClickRef = useRef(false)
   const preloadedUrlsRef = useRef<Set<string>>(new Set())
@@ -151,6 +162,12 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   const flashTimerRef = useRef<number | null>(null)
   const scrollRafRef = useRef<number | null>(null)
   const pendingRestoreRef = useRef<{ page: number; scrollPos: number } | null>(null)
+  const pendingZoomFocalRef = useRef<{
+    focalXRatio: number
+    focalYRatio: number
+    contentXRatio: number
+    contentYRatio: number
+  } | null>(null)
   const initialRestoreRef = useRef({ docId, page: initialPage, scrollPos: initialScrollPos })
   if (initialRestoreRef.current.docId !== docId) {
     initialRestoreRef.current = { docId, page: initialPage, scrollPos: initialScrollPos }
@@ -170,6 +187,8 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   const [retryTokens, setRetryTokens] = useState<Record<number, number>>({})
   const [currentPage, setCurrentPage] = useState(Math.max(1, initialPage || 1))
   const [zoom, setZoom] = useState(1)
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 960, height: 720 })
   const [scrubberDraft, setScrubberDraft] = useState<number | null>(null)
   const [flashNoteId, setFlashNoteId] = useState<string | null>(null)
@@ -191,7 +210,8 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     onManifestLoaded,
     onPageChange,
     onCancelCapture,
-    onSelection
+    onSelection,
+    onNotice
   })
   useLayoutEffect(() => {
     callbacksRef.current = {
@@ -199,9 +219,10 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       onManifestLoaded,
       onPageChange,
       onCancelCapture,
-      onSelection
+      onSelection,
+      onNotice
     }
-  }, [onPrefsInit, onManifestLoaded, onPageChange, onCancelCapture, onSelection])
+  }, [onPrefsInit, onManifestLoaded, onPageChange, onCancelCapture, onSelection, onNotice])
 
   // Persist prefs whenever updated by parent
   useEffect(() => {
@@ -225,6 +246,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     setFailedPages({})
     setRetryTokens({})
     setZoom(1)
+    pendingZoomFocalRef.current = null
     setScrubberDraft(null)
     setFlashNoteId(null)
     setMarquee(null)
@@ -396,10 +418,15 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     (targetPage: number, normYOffset?: number) => {
       if (!manifest || totalPages === 0 || !prefs) return
       const clamped = clamp(Math.round(targetPage), 1, totalPages)
-      const snappedPage =
+      const targetSpread =
         prefs.mode === 'double'
-          ? (spreads[findSpreadIndexForPage(spreads, clamped)]?.pageNumbers[0] ?? clamped)
-          : clamped
+          ? spreads[findSpreadIndexForPage(spreads, clamped)]
+          : undefined
+      const snappedPage = targetSpread?.pageNumbers[0] ?? clamped
+      const percentPage =
+        targetSpread && targetSpread.pageNumbers.length > 0
+          ? Math.max(...targetSpread.pageNumbers)
+          : snappedPage
 
       currentPageRef.current = snappedPage
       setCurrentPage(snappedPage)
@@ -422,7 +449,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
         saveScroll({
           scrollPos: 0,
           pdfPage: snappedPage,
-          readingPercent: calculateReadingPercent(snappedPage, totalPages)
+          readingPercent: calculateReadingPercent(percentPage, totalPages)
         }, true)
       }
     },
@@ -481,15 +508,43 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     prevModeRef.current = prefs.mode
   }, [manifest, prefs, scrollStripToPage])
 
+  // Keep focal point anchored after zoom changes
+  useLayoutEffect(() => {
+    const focal = pendingZoomFocalRef.current
+    const stage = stageRef.current
+    if (!focal || !stage) return
+    pendingZoomFocalRef.current = null
+    const nextLeft = Math.max(
+      0,
+      Math.min(
+        Math.max(0, stage.scrollWidth - stage.clientWidth),
+        focal.contentXRatio * stage.scrollWidth - stage.clientWidth * focal.focalXRatio
+      )
+    )
+    const nextTop = Math.max(
+      0,
+      Math.min(
+        Math.max(0, stage.scrollHeight - stage.clientHeight),
+        focal.contentYRatio * stage.scrollHeight - stage.clientHeight * focal.focalYRatio
+      )
+    )
+    stage.scrollTo({ left: nextLeft, top: nextTop, behavior: 'instant' })
+  }, [zoom])
+
   // Strip mode: persistent ResizeObserver for scrollHeight anchor compensation on mounted frames only
   useEffect(() => {
     if (!stageReady || prefs?.mode !== 'strip') return
     const stage = stageRef.current
     if (!stage) return
 
+    lastObservedStageWidthRef.current = stage.clientWidth
+    lastObservedZoomRef.current = zoomRef.current
+
     const ro = new ResizeObserver((entries) => {
       const currentWidth = stage.clientWidth
       const widthChanged = Math.abs(currentWidth - lastObservedStageWidthRef.current) > 1
+      const currentZoom = zoomRef.current
+      const zoomChanged = Math.abs(currentZoom - lastObservedZoomRef.current) > 0.005
 
       for (const entry of entries) {
         const el = entry.target as HTMLDivElement
@@ -502,6 +557,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
 
         if (
           widthChanged ||
+          zoomChanged ||
           suppressCompensationRef.current ||
           stage.scrollTop <= 2 ||
           prevHeight === undefined ||
@@ -516,6 +572,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       }
 
       lastObservedStageWidthRef.current = currentWidth
+      lastObservedZoomRef.current = currentZoom
     })
 
     stripResizeObserverRef.current = ro
@@ -565,6 +622,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       if (preloadedUrlsRef.current.has(url)) continue
       preloadedUrlsRef.current.add(url)
       const img = new Image()
+      img.crossOrigin = 'anonymous'
       img.src = url
     }
   }, [activeSpread, currentPage, docId, failedPages, manifest, prefs, retryTokens, totalPages])
@@ -630,6 +688,41 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [captureMode, prefs, stepSpread, totalPages])
 
+  const captureFocalPoint = useCallback((stage: HTMLDivElement, clientX: number, clientY: number) => {
+    const sr = stage.getBoundingClientRect()
+    const focalX = clamp(clientX - sr.left, 0, Math.max(1, stage.clientWidth))
+    const focalY = clamp(clientY - sr.top, 0, Math.max(1, stage.clientHeight))
+    const focalXRatio = focalX / Math.max(1, stage.clientWidth)
+    const focalYRatio = focalY / Math.max(1, stage.clientHeight)
+    const contentXRatio = (stage.scrollLeft + focalX) / Math.max(1, stage.scrollWidth)
+    const contentYRatio = (stage.scrollTop + focalY) / Math.max(1, stage.scrollHeight)
+    pendingZoomFocalRef.current = { focalXRatio, focalYRatio, contentXRatio, contentYRatio }
+  }, [])
+
+  const applyToolbarZoom = useCallback(
+    (factor: number) => {
+      const stage = stageRef.current
+      if (!stage) return
+      const next = Number(clamp(zoomRef.current * factor, MIN_ZOOM, MAX_ZOOM).toFixed(3))
+      if (next === zoomRef.current) return
+      const rect = stage.getBoundingClientRect()
+      captureFocalPoint(stage, rect.left + rect.width * 0.5, rect.top + rect.height * 0.5)
+      setZoom(next)
+    },
+    [captureFocalPoint]
+  )
+
+  useLayoutEffect(() => {
+    if (!actionsRef) return
+    actionsRef.current = {
+      zoomIn: () => applyToolbarZoom(1.15),
+      zoomOut: () => applyToolbarZoom(1 / 1.15)
+    }
+    return () => {
+      actionsRef.current = null
+    }
+  }, [actionsRef, applyToolbarZoom])
+
   // Ctrl/Cmd + wheel zoom
   useEffect(() => {
     const stage = stageRef.current
@@ -638,11 +731,15 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       if (!e.ctrlKey && !e.metaKey) return
       e.preventDefault()
       const factor = e.deltaY < 0 ? 1.1 : 1 / 1.1
-      setZoom((prev) => Number(clamp(prev * factor, MIN_ZOOM, MAX_ZOOM).toFixed(3)))
+      const next = Number(clamp(zoomRef.current * factor, MIN_ZOOM, MAX_ZOOM).toFixed(3))
+      if (next !== zoomRef.current) {
+        captureFocalPoint(stage, e.clientX, e.clientY)
+        setZoom(next)
+      }
     }
     stage.addEventListener('wheel', onWheel, { passive: false })
     return () => stage.removeEventListener('wheel', onWheel)
-  }, [stageReady])
+  }, [captureFocalPoint, stageReady])
 
   const registerFrameRef = useCallback((pageNum: number, el: HTMLDivElement | null) => {
     if (el) {
@@ -770,43 +867,48 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       const ctx = canvas.getContext('2d')
       if (!ctx) return
 
-      ctx.drawImage(targetImg, srcX, srcY, srcW, srcH, 0, 0, outW, outH)
-      const dataUrl = canvas.toDataURL('image/png')
-      const imagePath = await window.api.saveCapture(dataUrl)
+      try {
+        ctx.drawImage(targetImg, srcX, srcY, srcW, srcH, 0, 0, outW, outH)
+        const dataUrl = canvas.toDataURL('image/png')
+        const imagePath = await window.api.saveCapture(dataUrl)
 
-      const pageNumber = Number(targetImg.dataset.comicPage)
-      const normRect = {
-        x: Number(normX.toFixed(4)),
-        y: Number(normY.toFixed(4)),
-        w: Number(normW.toFixed(4)),
-        h: Number(normH.toFixed(4))
-      }
-
-      callbacksRef.current.onSelection({
-        kind: 'capture',
-        quote: '',
-        surroundingExplain: '',
-        surroundingTranslate: '',
-        imagePath,
-        imageDataUrl: dataUrl,
-        captureAnchor: {
-          element: targetImg,
-          rect: { left: normRect.x, top: normRect.y, width: normRect.w, height: normRect.h },
-          normalized: true
-        },
-        anchor: {
-          kind: 'comic',
-          pageNumber,
-          rects: [normRect],
-          imagePath
-        },
-        rect: {
-          left: box.left,
-          top: box.top,
-          right: box.left + box.width,
-          bottom: box.top + box.height
+        const pageNumber = Number(targetImg.dataset.comicPage)
+        const normRect = {
+          x: Number(normX.toFixed(4)),
+          y: Number(normY.toFixed(4)),
+          w: Number(normW.toFixed(4)),
+          h: Number(normH.toFixed(4))
         }
-      })
+
+        callbacksRef.current.onSelection({
+          kind: 'capture',
+          quote: '',
+          surroundingExplain: '',
+          surroundingTranslate: '',
+          imagePath,
+          imageDataUrl: dataUrl,
+          captureAnchor: {
+            element: targetImg,
+            rect: { left: normRect.x, top: normRect.y, width: normRect.w, height: normRect.h },
+            normalized: true
+          },
+          anchor: {
+            kind: 'comic',
+            pageNumber,
+            rects: [normRect],
+            imagePath
+          },
+          rect: {
+            left: box.left,
+            top: box.top,
+            right: box.left + box.width,
+            bottom: box.top + box.height
+          }
+        })
+      } catch (err) {
+        const msg = err instanceof Error && err.message ? err.message : '区域截图失败'
+        callbacksRef.current.onNotice?.(`区域截图失败：${msg}`)
+      }
     },
     []
   )
@@ -859,7 +961,13 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       const cleanup = (): void => {
         window.removeEventListener('mousemove', onMove)
         window.removeEventListener('mouseup', onUp)
+        window.removeEventListener('blur', onBlur)
         activeDragCleanupRef.current = null
+      }
+
+      const onBlur = (): void => {
+        cleanup()
+        setMarquee(null)
       }
 
       const onUp = (): void => {
@@ -876,6 +984,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       activeDragCleanupRef.current = cleanup
       window.addEventListener('mousemove', onMove)
       window.addEventListener('mouseup', onUp)
+      window.addEventListener('blur', onBlur)
       return
     }
 
@@ -904,8 +1013,13 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       const cleanup = (): void => {
         window.removeEventListener('mousemove', onMove)
         window.removeEventListener('mouseup', onUp)
+        window.removeEventListener('blur', onBlur)
         setIsPanning(false)
         activeDragCleanupRef.current = null
+      }
+
+      const onBlur = (): void => {
+        cleanup()
       }
 
       const onUp = (): void => {
@@ -922,6 +1036,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       activeDragCleanupRef.current = cleanup
       window.addEventListener('mousemove', onMove)
       window.addEventListener('mouseup', onUp)
+      window.addEventListener('blur', onBlur)
     }
   }
 
@@ -1147,6 +1262,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
                       key={`${page.index}-${retryToken}`}
                       data-comic-page={page.index}
                       src={getComicPageUrl(docId, page.index, retryToken)}
+                      crossOrigin="anonymous"
                       alt={page.name}
                       draggable={false}
                       onLoad={(ev) => handleImageLoad(page.index, ev.currentTarget)}
@@ -1188,6 +1304,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
                           key={`${page.index}-${retryToken}`}
                           data-comic-page={page.index}
                           src={getComicPageUrl(docId, page.index, retryToken)}
+                          crossOrigin="anonymous"
                           alt={page.name}
                           draggable={false}
                           style={

@@ -81,6 +81,7 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
   const runEpochRef = useRef(0)
   const tree = useMemo(() => buildOutlineTree(toc), [toc])
   const isPdf = activeDoc.format === 'pdf'
+  const isComic = activeDoc.format === 'comic'
 
   useEffect(() => {
     runEpochRef.current += 1
@@ -284,22 +285,30 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
       </button>
       {rootOpen && (
         <div className="outline-root-content">
-          <div className="outline-summary-header">
-            {displayedOutline ? (
-              <button type="button" className="outline-summary-toggle" aria-expanded={!outlineCollapsed} onClick={() => setOutlineCollapsed((current) => !current)}>
-                <ChevronRight size={14} />
-                {isPdf ? 'PDF 导读' : '全文导读'}
-              </button>
-            ) : <span>{isPdf ? 'PDF 导读' : '全文导读'}</span>}
-            <button className="btn-secondary btn-sm" type="button" onClick={() => void handleGenerateOutline()} disabled={generating}>
-              {generating ? <RefreshCw size={12} /> : <Sparkles size={12} />}
-              {displayedOutline ? '重新生成' : '生成脉络'}
-            </button>
-          </div>
-          {progressLabel && <p className="reader-dock-message" role="status">{progressLabel}</p>}
-          {outlineError && <p className="reader-dock-message is-error" role="alert">{outlineError}</p>}
-          {!outlineCollapsed && displayedOutline && <MarkdownView content={displayedOutline} />}
-          {tree.length ? renderTree(tree) : <p className="reader-dock-message">未检测到标题目录</p>}
+          {!isComic && (
+            <>
+              <div className="outline-summary-header">
+                {displayedOutline ? (
+                  <button type="button" className="outline-summary-toggle" aria-expanded={!outlineCollapsed} onClick={() => setOutlineCollapsed((current) => !current)}>
+                    <ChevronRight size={14} />
+                    {isPdf ? 'PDF 导读' : '全文导读'}
+                  </button>
+                ) : <span>{isPdf ? 'PDF 导读' : '全文导读'}</span>}
+                <button className="btn-secondary btn-sm" type="button" onClick={() => void handleGenerateOutline()} disabled={generating}>
+                  {generating ? <RefreshCw size={12} /> : <Sparkles size={12} />}
+                  {displayedOutline ? '重新生成' : '生成脉络'}
+                </button>
+              </div>
+              {progressLabel && <p className="reader-dock-message" role="status">{progressLabel}</p>}
+              {outlineError && <p className="reader-dock-message is-error" role="alert">{outlineError}</p>}
+              {!outlineCollapsed && displayedOutline && <MarkdownView content={displayedOutline} />}
+            </>
+          )}
+          {tree.length ? renderTree(tree) : (
+            <p className="reader-dock-message">
+              {isComic ? '本漫画为单章节，无分话目录' : '未检测到标题目录'}
+            </p>
+          )}
         </div>
       )}
     </div>

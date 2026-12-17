@@ -521,7 +521,8 @@ if (!gotLock) {
               headers: {
                 'Content-Type': page.mime,
                 'Cache-Control': 'public, max-age=31536000, immutable',
-                'X-Content-Type-Options': 'nosniff'
+                'X-Content-Type-Options': 'nosniff',
+                'Access-Control-Allow-Origin': '*'
               }
             })
           }
@@ -532,7 +533,14 @@ if (!gotLock) {
             if (relToPages === '' || relToPages.startsWith('..') || path.isAbsolute(relToPages) || !fs.existsSync(pageAbs)) {
               return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
             }
-            return net.fetch(pathToFileURL(pageAbs).toString())
+            const upstream = await net.fetch(pathToFileURL(pageAbs).toString())
+            const headers = new Headers(upstream.headers)
+            headers.set('Access-Control-Allow-Origin', '*')
+            return new Response(upstream.body, {
+              status: upstream.status,
+              statusText: upstream.statusText,
+              headers
+            })
           }
           return new Response('Not Implemented', { status: 501 })
         }

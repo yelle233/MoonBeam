@@ -463,7 +463,7 @@ object ComicArchive {
             val header = ByteArray(46)
             var remaining = cdSize
             var checked = 0L
-            while (checked < cdCount) {
+            while (checked < cdCount || remaining > 0L) {
                 if (remaining < 46L) {
                     throw IllegalArgumentException("漫画压缩包中央目录已损坏或截断。")
                 }

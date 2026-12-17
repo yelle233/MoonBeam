@@ -444,10 +444,15 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
     (targetPage: number, normYOffset?: number) => {
       if (!manifest || totalPages === 0 || !effectivePrefs) return
       const clamped = clamp(Math.round(targetPage), 1, totalPages)
-      const snappedPage =
+      const targetSpread =
         effectivePrefs.mode === 'double'
-          ? (spreads[findSpreadIndexForPage(spreads, clamped)]?.pageNumbers[0] ?? clamped)
-          : clamped
+          ? spreads[findSpreadIndexForPage(spreads, clamped)]
+          : undefined
+      const snappedPage = targetSpread?.pageNumbers[0] ?? clamped
+      const percentPage =
+        targetSpread && targetSpread.pageNumbers.length > 0
+          ? Math.max(...targetSpread.pageNumbers)
+          : snappedPage
 
       currentPageRef.current = snappedPage
       setCurrentPage(snappedPage)
@@ -470,7 +475,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
         saveScroll({
           scrollPos: 0,
           pdfPage: snappedPage,
-          readingPercent: calculateReadingPercent(snappedPage, totalPages)
+          readingPercent: calculateReadingPercent(percentPage, totalPages)
         }, true)
       }
     },

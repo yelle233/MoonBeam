@@ -31,10 +31,9 @@ import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
 import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
 import type { BookshelfFilters } from './components/BookshelfControls'
-import { ComicReader } from './components/ComicReader'
+import { ComicReader, type ComicReaderHandle } from './components/ComicReader'
 import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
-import { saveComicPrefs } from './engine/comicPrefs'
 import type { ZoomFocalPoint } from './engine/zoomAnchor'
 import { LeftDrawer } from './components/LeftDrawer'
 import { useDocSite } from './hooks/useDocSite'
@@ -212,6 +211,7 @@ export const App: React.FC = () => {
   const [comicPage, setComicPage] = useState(1)
   const [comicTotalPages, setComicTotalPages] = useState(0)
   const [comicPageJump, setComicPageJump] = useState<{ page: number; nonce: number } | null>(null)
+  const comicActionsRef = useRef<ComicReaderHandle | null>(null)
 
   const [jumpTarget, setJumpTarget] = useState<{
     anchor: DocumentAnchor
@@ -696,7 +696,7 @@ export const App: React.FC = () => {
         return true
       },
       scrollToText: (query: string) => {
-        if (!activeDocRef.current) return false
+        if (!activeDocRef.current || activeDocRef.current.format === 'comic') return false
         setFindOpen(true)
         setFindQuery(query)
         setFindActiveIndex(0)
@@ -1196,16 +1196,11 @@ export const App: React.FC = () => {
 
   const handleChangeComicPrefs = useCallback(
     (patch: Partial<ComicViewPrefs>) => {
-      if (!activeDoc || activeDoc.format !== 'comic') return
-      setComicPrefs((prev) => {
-        if (!prev) return prev
-        const next = { ...prev, ...patch }
-        saveComicPrefs(activeDoc.id, next)
-        return next
-      })
+      if (!activeDoc?.id || activeDoc.format !== 'comic') return
+      setComicPrefs((prev) => (prev ? { ...prev, ...patch } : prev))
       setComicPrefsNonce((n) => n + 1)
     },
-    [activeDoc]
+    [activeDoc?.id, activeDoc?.format]
   )
 
   // Ctrl + Mouse Wheel zoom in reading viewport (#11)
@@ -1476,6 +1471,8 @@ export const App: React.FC = () => {
           onChangeComicPrefs={handleChangeComicPrefs}
           onComicCaptureToggle={() => setCaptureMode((v) => !v)}
           comicCaptureActive={captureMode}
+          onZoomIn={isComic ? () => comicActionsRef.current?.zoomIn() : undefined}
+          onZoomOut={isComic ? () => comicActionsRef.current?.zoomOut() : undefined}
           onMinimizeWindow={() => void window.api.minimizeWindow()}
           onToggleMaximizeWindow={() => void window.api.toggleMaximizeWindow()}
           onCloseWindow={() => void window.api.closeWindow()}
@@ -1666,6 +1663,8 @@ export const App: React.FC = () => {
                 captureMode={captureMode}
                 prefsNonce={comicPrefsNonce}
                 prefs={comicPrefs}
+                actionsRef={comicActionsRef}
+                onNotice={showToast}
                 onPrefsInit={(resolved) => {
                   if (activeDocIdRef.current !== activeDoc.id) return
                   setComicPrefs(resolved)

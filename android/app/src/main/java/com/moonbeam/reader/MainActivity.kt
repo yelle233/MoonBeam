@@ -305,6 +305,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        ComicArchive.closeAll()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            ComicArchive.closeAll()
+        }
+    }
+
     override fun onDestroy() {
         appUpdater.cancelDownload {}
         llmClient.abortAll()

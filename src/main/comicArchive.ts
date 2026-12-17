@@ -129,34 +129,139 @@ export function parseCbzEntries(cbzAbsPath: string): ZipCdEntry[] {
       throw new Error('无效的漫画包：找不到 ZIP 中央目录。')
     }
 
-    const cdCount = tail.readUInt16LE(eocdPos + 10)
-    const cdSize = tail.readUInt32LE(eocdPos + 12)
-    const cdOffset = tail.readUInt32LE(eocdPos + 16)
-    if (cdOffset + cdSize > stat.size) {
+    const eocdFileOffset = tailOffset + eocdPos
+    const eocdCdCount = tail.readUInt16LE(eocdPos + 10)
+    const eocdCdSize = tail.readUInt32LE(eocdPos + 12)
+    const eocdCdOffset = tail.readUInt32LE(eocdPos + 16)
+
+    let cdCount: number
+    let cdSize: number
+    let cdOffset: number
+
+    if (eocdCdCount === 0xffff || eocdCdSize === 0xffffffff || eocdCdOffset === 0xffffffff) {
+      if (eocdFileOffset < 20) {
+        throw new Error('无效的漫画包：ZIP64 中央目录定位信息缺失。')
+      }
+      const locatorFileOffset = eocdFileOffset - 20
+      const locator = Buffer.alloc(20)
+      if (readExactSync(fd, locator, 20, locatorFileOffset) < 20) {
+        throw new Error('无效的漫画包：ZIP64 中央目录定位器已截断。')
+      }
+      if (locator.readUInt32LE(0) !== 0x07064b50) {
+        throw new Error('无效的漫画包：找不到 ZIP64 中央目录定位器。')
+      }
+      const locatorDisk = locator.readUInt32LE(4)
+      const zip64EocdOffsetBig = locator.readBigUInt64LE(8)
+      const totalDisks = locator.readUInt32LE(16)
+      if (locatorDisk !== 0 || (totalDisks !== 0 && totalDisks !== 1)) {
+        throw new Error('暂不支持分卷压缩的漫画压缩包。')
+      }
+      if (zip64EocdOffsetBig > BigInt(Number.MAX_SAFE_INTEGER)) {
+        throw new Error('无效的漫画包：ZIP64 中央目录参数溢出。')
+      }
+      const zip64EocdOffset = Number(zip64EocdOffsetBig)
+      if (zip64EocdOffset < 0 || locatorFileOffset - zip64EocdOffset < 56) {
+        throw new Error('无效的漫画包：ZIP64 中央目录记录偏移异常。')
+      }
+
+      const zip64Eocd = Buffer.alloc(56)
+      if (readExactSync(fd, zip64Eocd, 56, zip64EocdOffset) < 56) {
+        throw new Error('无效的漫画包：ZIP64 中央目录记录已截断。')
+      }
+      if (zip64Eocd.readUInt32LE(0) !== 0x06064b50) {
+        throw new Error('无效的漫画包：ZIP64 中央目录记录签名无效。')
+      }
+      const recordSizeBig = zip64Eocd.readBigUInt64LE(4)
+      if (recordSizeBig < 44n || recordSizeBig > BigInt(locatorFileOffset - zip64EocdOffset - 12)) {
+        throw new Error('无效的漫画包：ZIP64 中央目录记录长度异常。')
+      }
+      const diskNum = zip64Eocd.readUInt32LE(16)
+      const cdStartDisk = zip64Eocd.readUInt32LE(20)
+      if (diskNum !== 0 || cdStartDisk !== 0) {
+        throw new Error('暂不支持分卷压缩的漫画压缩包。')
+      }
+      const z64CountBig = zip64Eocd.readBigUInt64LE(32)
+      const z64SizeBig = zip64Eocd.readBigUInt64LE(40)
+      const z64OffsetBig = zip64Eocd.readBigUInt64LE(48)
+      if (
+        z64CountBig > BigInt(Number.MAX_SAFE_INTEGER) ||
+        z64SizeBig > BigInt(Number.MAX_SAFE_INTEGER) ||
+        z64OffsetBig > BigInt(Number.MAX_SAFE_INTEGER)
+      ) {
+        throw new Error('无效的漫画包：ZIP64 中央目录参数溢出。')
+      }
+      cdCount = Number(z64CountBig)
+      cdSize = Number(z64SizeBig)
+      cdOffset = Number(z64OffsetBig)
+    } else {
+      cdCount = eocdCdCount
+      cdSize = eocdCdSize
+      cdOffset = eocdCdOffset
+    }
+
+    if (cdOffset < 0 || cdSize < 0 || cdOffset > eocdFileOffset || cdSize > eocdFileOffset - cdOffset) {
       throw new Error('漫画压缩包中央目录偏移异常。')
     }
     const cdBuf = Buffer.alloc(cdSize)
-    readExactSync(fd, cdBuf, cdSize, cdOffset)
+    if (readExactSync(fd, cdBuf, cdSize, cdOffset) < cdSize) {
+      throw new Error('漫画压缩包中央目录已损坏或截断。')
+    }
 
     const images: ZipCdEntry[] = []
     let pos = 0
     let totalBytes = 0
-    for (let e = 0; e < cdCount && pos + 46 <= cdBuf.length; e++) {
-      if (cdBuf.readUInt32LE(pos) !== 0x02014b50) break
+    let e = 0
+    while (e < cdCount || pos < cdBuf.length) {
+      if (pos + 46 > cdBuf.length || cdBuf.readUInt32LE(pos) !== 0x02014b50) {
+        throw new Error('漫画压缩包中央目录已损坏或截断。')
+      }
       const flags = cdBuf.readUInt16LE(pos + 8)
       const method = cdBuf.readUInt16LE(pos + 10)
-      const compressedSize = cdBuf.readUInt32LE(pos + 20)
-      const uncompressedSize = cdBuf.readUInt32LE(pos + 24)
+      let compressedSize = cdBuf.readUInt32LE(pos + 20)
+      let uncompressedSize = cdBuf.readUInt32LE(pos + 24)
       const nameLen = cdBuf.readUInt16LE(pos + 28)
       const extraLen = cdBuf.readUInt16LE(pos + 30)
       const commentLen = cdBuf.readUInt16LE(pos + 32)
-      const localOffset = cdBuf.readUInt32LE(pos + 42)
+      let localOffset = cdBuf.readUInt32LE(pos + 42)
       const entryEnd = pos + 46 + nameLen + extraLen + commentLen
       if (entryEnd > cdBuf.length) {
         throw new Error('漫画压缩包中央目录已损坏或截断。')
       }
       const nameBuf = cdBuf.subarray(pos + 46, pos + 46 + nameLen)
+      if (uncompressedSize === 0xffffffff || compressedSize === 0xffffffff || localOffset === 0xffffffff) {
+        const extraBuf = cdBuf.subarray(pos + 46 + nameLen, pos + 46 + nameLen + extraLen)
+        let ep = 0
+        while (ep + 4 <= extraBuf.length) {
+          const headerId = extraBuf.readUInt16LE(ep)
+          const dataSize = extraBuf.readUInt16LE(ep + 2)
+          ep += 4
+          if (ep + dataSize > extraBuf.length) break
+          if (headerId === 0x0001) {
+            let zPos = ep
+            if (uncompressedSize === 0xffffffff && zPos + 8 <= ep + dataSize) {
+              const v = extraBuf.readBigUInt64LE(zPos)
+              if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('无效的漫画包：ZIP64 参数溢出。')
+              uncompressedSize = Number(v)
+              zPos += 8
+            }
+            if (compressedSize === 0xffffffff && zPos + 8 <= ep + dataSize) {
+              const v = extraBuf.readBigUInt64LE(zPos)
+              if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('无效的漫画包：ZIP64 参数溢出。')
+              compressedSize = Number(v)
+              zPos += 8
+            }
+            if (localOffset === 0xffffffff && zPos + 8 <= ep + dataSize) {
+              const v = extraBuf.readBigUInt64LE(zPos)
+              if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('无效的漫画包：ZIP64 参数溢出。')
+              localOffset = Number(v)
+            }
+            break
+          }
+          ep += dataSize
+        }
+      }
       pos = entryEnd
+      e += 1
 
       if ((flags & 0x0001) !== 0) {
         throw new Error('暂不支持加密的漫画压缩包，请解密后导入。')

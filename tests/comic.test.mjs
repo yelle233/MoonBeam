@@ -124,6 +124,7 @@ test('comicLayout builds strip/single/double spreads, isolates wide spreads, and
       resolveComicPrefs,
       saveComicPrefs
     } = await server.ssrLoadModule('/src/renderer/src/engine/comicPrefs.ts')
+    const { calculateReadingPercent } = await server.ssrLoadModule('/src/renderer/src/engine/readingPercent.ts')
 
     assert.equal(detectWideSpread(1600, 1200), true)
     assert.equal(detectWideSpread(800, 1200), false)
@@ -161,6 +162,9 @@ test('comicLayout builds strip/single/double spreads, isolates wide spreads, and
     assert.equal(stepComicSpread(4, 'right', rtlSpreads, 'rtl'), 2)
     assert.equal(stepComicSpread(1, 'next', rtlSpreads, 'rtl'), 2)
     assert.equal(stepComicSpread(1, 'prev', rtlSpreads, 'rtl'), 1)
+
+    const finalRtlSpread = rtlSpreads[findSpreadIndexForPage(rtlSpreads, 5)]
+    assert.equal(calculateReadingPercent(Math.max(...finalRtlSpread.pageNumbers), pages.length), 100)
 
     const ltrSpreads = buildComicSpreads(pages, { mode: 'double', direction: 'ltr', singleCover: false })
     assert.deepEqual(
@@ -471,8 +475,107 @@ test('comicArchive hardens ZIP bounds, archive asset paths, oversized folders, a
     assert.equal(commentEntries[0].relPath, '01.png')
 
     const truncatedCdPath = path.join(filesDir, 'truncated-cd.cbz')
-    fs.writeFileSync(truncatedCdPath, buildCraftedZip({ truncateCdBy: 2 }))
-    assert.throws(() => parseCbzEntries(truncatedCdPath), /中央目录/)
+    fs.writeFileSync(truncatedCdPath, buildCraftedZip({ truncateCdBy: 10 }))
+    assert.throws(() => parseCbzEntries(truncatedCdPath), /漫画压缩包中央目录已损坏或截断/)
+
+    // Crafted trailing encrypted entry hidden inside cdSize beyond cdCount = 1
+    {
+      const name1 = Buffer.from('01.png', 'utf8')
+      const lh = Buffer.alloc(30 + name1.length)
+      lh.writeUInt32LE(0x04034b50, 0)
+      lh.writeUInt16LE(20, 4)
+      lh.writeUInt16LE(0x0800, 6)
+      lh.writeUInt32LE(tinyPng.length, 18)
+      lh.writeUInt32LE(tinyPng.length, 22)
+      lh.writeUInt16LE(name1.length, 26)
+      name1.copy(lh, 30)
+
+      const makeCd = (nameBuf, flags) => {
+        const ch = Buffer.alloc(46 + nameBuf.length)
+        ch.writeUInt32LE(0x02014b50, 0)
+        ch.writeUInt16LE(20, 6)
+        ch.writeUInt16LE(flags, 8)
+        ch.writeUInt32LE(tinyPng.length, 20)
+        ch.writeUInt32LE(tinyPng.length, 24)
+        ch.writeUInt16LE(nameBuf.length, 28)
+        nameBuf.copy(ch, 46)
+        return ch
+      }
+      const cd1 = makeCd(name1, 0x0800)
+      const cd2 = makeCd(Buffer.from('02.png', 'utf8'), 0x0801)
+      const cdAll = Buffer.concat([cd1, cd2])
+      const cdOffset = lh.length + tinyPng.length
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(1, 8)
+      eocd.writeUInt16LE(1, 10)
+      eocd.writeUInt32LE(cdAll.length, 12)
+      eocd.writeUInt32LE(cdOffset, 16)
+      const hiddenEncPath = path.join(filesDir, 'hidden-trailing-enc.cbz')
+      fs.writeFileSync(hiddenEncPath, Buffer.concat([lh, tinyPng, cdAll, eocd]))
+      assert.throws(() => parseCbzEntries(hiddenEncPath), /加密/)
+    }
+
+    // Synthetic ZIP64 EOCD Record + Locator parsing
+    {
+      const nameBuf = Buffer.from('z64-01.png', 'utf8')
+      const lh = Buffer.alloc(30 + nameBuf.length)
+      lh.writeUInt32LE(0x04034b50, 0)
+      lh.writeUInt16LE(45, 4)
+      lh.writeUInt16LE(0x0800, 6)
+      lh.writeUInt32LE(tinyPng.length, 18)
+      lh.writeUInt32LE(tinyPng.length, 22)
+      lh.writeUInt16LE(nameBuf.length, 26)
+      nameBuf.copy(lh, 30)
+
+      const ch = Buffer.alloc(46 + nameBuf.length)
+      ch.writeUInt32LE(0x02014b50, 0)
+      ch.writeUInt16LE(45, 6)
+      ch.writeUInt16LE(0x0800, 8)
+      ch.writeUInt32LE(tinyPng.length, 20)
+      ch.writeUInt32LE(tinyPng.length, 24)
+      ch.writeUInt16LE(nameBuf.length, 28)
+      ch.writeUInt32LE(0, 42)
+      nameBuf.copy(ch, 46)
+
+      const cdOffset = lh.length + tinyPng.length
+      const z64EocdOffset = cdOffset + ch.length
+      const z64Eocd = Buffer.alloc(56)
+      z64Eocd.writeUInt32LE(0x06064b50, 0)
+      z64Eocd.writeBigUInt64LE(44n, 4)
+      z64Eocd.writeUInt16LE(45, 12)
+      z64Eocd.writeUInt16LE(45, 14)
+      z64Eocd.writeBigUInt64LE(1n, 24)
+      z64Eocd.writeBigUInt64LE(1n, 32)
+      z64Eocd.writeBigUInt64LE(BigInt(ch.length), 40)
+      z64Eocd.writeBigUInt64LE(BigInt(cdOffset), 48)
+
+      const z64Locator = Buffer.alloc(20)
+      z64Locator.writeUInt32LE(0x07064b50, 0)
+      z64Locator.writeUInt32LE(0, 4)
+      z64Locator.writeBigUInt64LE(BigInt(z64EocdOffset), 8)
+      z64Locator.writeUInt32LE(1, 16)
+
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(0xffff, 8)
+      eocd.writeUInt16LE(0xffff, 10)
+      eocd.writeUInt32LE(0xffffffff, 12)
+      eocd.writeUInt32LE(0xffffffff, 16)
+
+      const z64Path = path.join(filesDir, 'zip64-valid.cbz')
+      fs.writeFileSync(z64Path, Buffer.concat([lh, tinyPng, ch, z64Eocd, z64Locator, eocd]))
+      const z64Entries = parseCbzEntries(z64Path)
+      assert.equal(z64Entries.length, 1)
+      assert.equal(z64Entries[0].relPath, 'z64-01.png')
+
+      const badZ64Buf = Buffer.concat([lh, tinyPng, ch, z64Eocd, z64Locator, eocd])
+      const badLocPos = z64EocdOffset + 56
+      badZ64Buf.writeUInt32LE(0x12345678, badLocPos)
+      const badZ64Path = path.join(filesDir, 'zip64-bad-locator.cbz')
+      fs.writeFileSync(badZ64Path, badZ64Buf)
+      assert.throws(() => parseCbzEntries(badZ64Path), /ZIP64/)
+    }
 
     // 4. archiveComicFolder rejects oversized image (> MAX_COMIC_PAGE_BYTES) instead of skipping
     const oversizedFolder = path.join(root, 'OversizedFolder')

@@ -93,6 +93,7 @@ interface MobileBookshelfProps {
   onToggleTheme: () => void
   onOpenDoc: (doc: DocumentRecord) => void
   onImport: () => void
+  onImportComicFolder?: () => Promise<void>
   onOpenSample: () => void
   onToggleFavorite: (docId: string, nextFavorite: boolean) => void
   onRenameDoc: (docId: string, title: string) => Promise<void>
@@ -351,6 +352,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onToggleTheme,
   onOpenDoc,
   onImport,
+  onImportComicFolder,
   onOpenSample,
   onToggleFavorite,
   onRenameDoc,
@@ -533,16 +535,20 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     if (importingComicFolder) return
     setImportingComicFolder(true)
     try {
-      const result = await window.api.importComicFolder()
-      if (result.imported.length > 0) {
-        onNotice?.(
-          result.imported.length === 1
-            ? `已导入《${result.imported[0].title}》`
-            : `已导入 ${result.imported.length} 份漫画`
-        )
-        onOpenDoc(result.imported[0])
-      } else if (result.skipped.length > 0) {
-        onNotice?.(result.skipped[0].reason)
+      if (onImportComicFolder) {
+        await onImportComicFolder()
+      } else {
+        const result = await window.api.importComicFolder()
+        if (result.imported.length > 0) {
+          onNotice?.(
+            result.imported.length === 1
+              ? `已导入《${result.imported[0].title}》`
+              : `已导入 ${result.imported.length} 份漫画`
+          )
+          onOpenDoc(result.imported[0])
+        } else if (result.skipped.length > 0) {
+          onNotice?.(result.skipped[0].reason)
+        }
       }
     } catch {
       onNotice?.('无法导入漫画文件夹')
