@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, session, shell } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type {
   AppSettingsUpdate,
@@ -32,6 +32,8 @@ import {
   isComicImageDirectory,
   readOrRebuildComicManifest
 } from './comicArchive'
+import { ComicAuthStore } from './comicAuthStore'
+import { ComicRemoteService } from './comicRemoteService'
 import type { LibraryDatabase } from './db'
 import { registerSiteIpc } from './sites/siteIpc'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
@@ -465,6 +467,9 @@ export interface RegisterIpcDeps {
   llm: LlmGateway
   assetCache: SiteAssetCacheManager
   comicCache?: ComicManifestCache
+  pluginManager?: PluginManager
+  comicAuthStore?: ComicAuthStore
+  comicRemoteService?: ComicRemoteService
   getMainWindow: () => BrowserWindow | null
   onRendererReady: () => void
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
@@ -490,7 +495,24 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   const comicCache = deps.comicCache ?? new ComicManifestCache(8)
   let dataDirMigrating = false
 
-  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
+  const pluginManager = deps.pluginManager ?? new PluginManager(paths.pluginsDir, settingsStore, llm)
+  const comicAuthStore = deps.comicAuthStore ?? new ComicAuthStore(paths.pluginsDir)
+  const comicRemoteService =
+    deps.comicRemoteService ??
+    new ComicRemoteService({
+      db,
+      paths,
+      authStore: comicAuthStore,
+      pluginManager,
+      comicCache,
+      resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+      onProgress: (ev) => {
+        const win = getMainWindow()
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('comic:cache-progress', ev)
+        }
+      }
+    })
   registerSiteIpc({ db, paths, assetCache, pluginManager, getMainWindow })
   ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
 
@@ -583,6 +605,25 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     }
     return comicCache.get(docId, doc.filePath, paths.rootDir, paths.filesDir)
   })
+
+  ipcMain.handle('comic:list-sources', () => comicRemoteService.listSources())
+  ipcMain.handle('comic:get-auth-meta', (_e, sourceId: string) => comicRemoteService.getAuthMeta(sourceId))
+  ipcMain.handle('comic:save-auth', (_e, sourceId: string, values: Record<string, string>) =>
+    comicRemoteService.saveAuth(sourceId, values)
+  )
+  ipcMain.handle('comic:import-url', (_e, url: string, sourceId?: string) =>
+    comicRemoteService.importComicUrl(url, sourceId)
+  )
+  ipcMain.handle('comic:sync', (_e, docId: string) => comicRemoteService.syncComicSource(docId))
+  ipcMain.handle('comic:ensure-chapter-pages', (_e, docId: string, chapterId: string) =>
+    comicRemoteService.ensureComicChapterPages(docId, chapterId)
+  )
+  ipcMain.handle('comic:download-chapters', (_e, docId: string, chapterIds?: string[]) =>
+    comicRemoteService.downloadChapters(docId, chapterIds)
+  )
+  ipcMain.handle('comic:cancel-download', (_e, docId: string) => comicRemoteService.cancelDownload(docId))
+  ipcMain.handle('comic:clear-cache', (_e, docId: string) => comicRemoteService.clearCache(docId))
+  ipcMain.handle('comic:cache-stats', (_e, docId: string) => comicRemoteService.getCacheStats(docId))
 
   ipcMain.handle('doc:import-sample', () => {
     const buf = Buffer.from(SAMPLE_DOCUMENT_CONTENT, 'utf8')
@@ -690,7 +731,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     db.updateOutline(docId, outlineMd)
   })
 
-  ipcMain.handle('doc:delete', (_e, docId: string) => {
+  ipcMain.handle('doc:delete', async (_e, docId: string) => {
+    await comicRemoteService.cancelDownload(docId, 500)
     comicCache.invalidate(docId)
     db.deleteDocument(docId)
   })
@@ -813,6 +855,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
         sourceDocCount: db.getDocumentCount(),
         beforeCloseDb: async () => {
           assetCache.cancelAll()
+          comicRemoteService.cancelAll()
           const { waitForSiteWriters } = await import('./sites/siteTasks')
           await waitForSiteWriters()
         },

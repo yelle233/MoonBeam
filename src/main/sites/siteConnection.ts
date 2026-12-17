@@ -4,6 +4,7 @@ import http from "node:http";
 import https from "node:https";
 import { BlockList, isIP } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
+import zlib from "node:zlib";
 import { HttpsProxyAgent } from "https-proxy-agent";
 
 export type ProxyResolver = (url: string) => Promise<string>;
@@ -280,4 +281,314 @@ export function createSiteConnection(
       ...(family ? {} : { servername: host }),
     };
   };
+}
+
+const SAFE_HEADER_WHITELIST: Record<string, string> = {
+  referer: "Referer",
+  "user-agent": "User-Agent",
+  accept: "Accept",
+  authorization: "Authorization",
+  cookie: "Cookie",
+};
+
+const MAX_SAFE_REDIRECTS = 5;
+const DEFAULT_SAFE_HTTP_MAX_BYTES = 32 * 1024 * 1024;
+const DEFAULT_SAFE_HTTP_TIMEOUT_MS = 30_000;
+
+export interface SafeHttpRequestOptions {
+  url: string;
+  method?: "GET" | "HEAD";
+  headers?: Record<string, string>;
+  etag?: string;
+  maxBytes?: number;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  resolveProxy?: ProxyResolver;
+  explicitLanOrigin?: string;
+  checkHostSafety?: typeof checkSiteHostSafety;
+  createConnection?: typeof createSiteConnection;
+}
+
+export interface SafeHttpResponse {
+  status: number;
+  url: string;
+  headers: Record<string, string>;
+  bytes: Buffer;
+  notModified?: boolean;
+}
+
+function sanitizeHeaderVal(raw: string): string {
+  return raw.replace(/[\r\n]+/g, " ").trim();
+}
+
+function filterWhitelistedHeaders(raw?: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v !== "string") continue;
+    const canonical = SAFE_HEADER_WHITELIST[k.trim().toLowerCase()];
+    if (!canonical) continue;
+    const cleaned = sanitizeHeaderVal(v);
+    if (cleaned) out[canonical] = cleaned;
+  }
+  return out;
+}
+
+function normalizeIncomingHeaders(headers: http.IncomingHttpHeaders): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (typeof v === "string") {
+      out[k.toLowerCase()] = v;
+    } else if (Array.isArray(v) && v.length > 0) {
+      out[k.toLowerCase()] = v.join(", ");
+    }
+  }
+  return out;
+}
+
+async function readSafeDecodedBody(
+  res: http.IncomingMessage,
+  limit: number,
+  label: string,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  const enc = res.headers["content-encoding"]?.split(",", 1)[0].trim().toLowerCase();
+  const decoder =
+    enc === "gzip" || enc === "x-gzip"
+      ? zlib.createGunzip({ maxOutputLength: limit + 1 })
+      : enc === "deflate"
+        ? zlib.createInflate({ maxOutputLength: limit + 1 })
+        : enc === "br"
+          ? zlib.createBrotliDecompress({ maxOutputLength: limit + 1 })
+          : null;
+  if (enc && enc !== "identity" && !decoder) {
+    throw new Error(`不支持的响应压缩格式：${enc}`);
+  }
+
+  const onAbort = () => {
+    const err = signal?.reason instanceof Error ? signal.reason : new Error("请求已取消");
+    res.destroy(err);
+    decoder?.destroy(err);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+
+  let rawBytes = 0;
+  let stream: AsyncIterable<Buffer> = res;
+  if (decoder) {
+    res.on("data", (chunk: Buffer) => {
+      rawBytes += chunk.length;
+      if (rawBytes > limit) {
+        const err = new Error(`响应体过大（超过限制）：${label}`);
+        res.destroy(err);
+        decoder.destroy(err);
+      }
+    });
+    res.once("error", (err) => decoder.destroy(err));
+    res.pipe(decoder);
+    stream = decoder;
+  }
+
+  const parts: Buffer[] = [];
+  let total = 0;
+  try {
+    for await (const chunk of stream) {
+      total += chunk.length;
+      if (total > limit) {
+        throw new Error(`响应体过大（超过限制）：${label}`);
+      }
+      parts.push(chunk as Buffer);
+    }
+  } catch (err) {
+    res.destroy();
+    decoder?.destroy();
+    if (err instanceof Error && (err as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_SMALL") {
+      throw new Error(`响应体过大（超过限制）：${label}`);
+    }
+    throw err;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
+    decoder?.destroy();
+  }
+  return Buffer.concat(parts);
+}
+
+/**
+ * Fetches an HTTP/HTTPS resource with SSRF host safety checks on every hop,
+ * whitelisted request headers, manual redirect following (<= 5 hops), and
+ * explicit stripping of `Authorization` and `Cookie` on cross-origin redirects.
+ */
+export async function fetchSafeHttpResponse(
+  options: SafeHttpRequestOptions,
+): Promise<SafeHttpResponse> {
+  const maxBytes = options.maxBytes ?? DEFAULT_SAFE_HTTP_MAX_BYTES;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SAFE_HTTP_TIMEOUT_MS;
+  const hostSafety = options.checkHostSafety ?? checkSiteHostSafety;
+  const connFactory = options.createConnection ?? createSiteConnection;
+
+  let currentUrl: URL;
+  try {
+    currentUrl = new URL(options.url);
+  } catch {
+    throw denied();
+  }
+  if (!["http:", "https:"].includes(currentUrl.protocol) || currentUrl.username || currentUrl.password) {
+    throw denied();
+  }
+
+  let activeMethod: "GET" | "HEAD" = options.method ?? "GET";
+  const activeHeaders = filterWhitelistedHeaders(options.headers);
+  let activeEtag = options.etag?.trim() ? sanitizeHeaderVal(options.etag) : undefined;
+  const safetyCache = new Map<string, Promise<boolean>>();
+  const sharedProxies = new Map<string, HttpsProxyAgent<string>>();
+  const ownedAgents = new Set<http.Agent>();
+
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const combinedSignal = options.signal
+    ? AbortSignal.any([timeoutSignal, options.signal])
+    : timeoutSignal;
+
+  try {
+    for (let hop = 0; hop <= MAX_SAFE_REDIRECTS; hop++) {
+      combinedSignal.throwIfAborted();
+
+      const safe = await hostSafety(
+        currentUrl,
+        options.resolveProxy,
+        combinedSignal,
+        options.explicitLanOrigin,
+        safetyCache,
+      );
+      if (!safe) {
+        throw denied();
+      }
+
+      const allowExplicitLAN = Boolean(
+        options.explicitLanOrigin && currentUrl.origin === options.explicitLanOrigin,
+      );
+      const getConn = connFactory(
+        currentUrl,
+        options.resolveProxy,
+        allowExplicitLAN,
+        sharedProxies,
+      );
+      const reqOpts = await getConn(currentUrl, combinedSignal);
+      if (
+        !options.createConnection &&
+        reqOpts.agent &&
+        typeof reqOpts.agent === "object" &&
+        typeof (reqOpts.agent as http.Agent).destroy === "function" &&
+        !Array.from(sharedProxies.values()).includes(reqOpts.agent as HttpsProxyAgent<string>)
+      ) {
+        ownedAgents.add(reqOpts.agent as http.Agent);
+      }
+
+      const outgoingHeaders: Record<string, string> = {
+        ...activeHeaders,
+        ...(activeEtag ? { "If-None-Match": activeEtag } : {}),
+        "Accept-Encoding": "gzip, deflate, br",
+        Connection: "close",
+        Host: currentUrl.host,
+      };
+
+      const res = await new Promise<http.IncomingMessage>((resolve, reject) => {
+        const req = (currentUrl.protocol === "https:" ? https : http).request(
+          currentUrl,
+          {
+            ...reqOpts,
+            method: activeMethod,
+            signal: combinedSignal,
+            headers: outgoingHeaders,
+          },
+          resolve,
+        );
+        req.once("error", reject);
+        req.end();
+      });
+
+      const status = res.statusCode ?? 0;
+      const respHeaders = normalizeIncomingHeaders(res.headers);
+      const location = res.headers.location;
+
+      if ([301, 302, 303, 307, 308].includes(status) && location) {
+        res.destroy();
+        if (hop >= MAX_SAFE_REDIRECTS) {
+          throw new Error("重定向次数过多");
+        }
+        let nextUrl: URL;
+        try {
+          nextUrl = new URL(location, currentUrl);
+        } catch {
+          throw denied();
+        }
+        if (
+          !["http:", "https:"].includes(nextUrl.protocol) ||
+          nextUrl.username ||
+          nextUrl.password
+        ) {
+          throw denied();
+        }
+        if (nextUrl.origin !== currentUrl.origin) {
+          delete activeHeaders.Authorization;
+          delete activeHeaders.Cookie;
+          activeEtag = undefined;
+        }
+        if (status === 303 && activeMethod === "HEAD") {
+          activeMethod = "GET";
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      if (status === 304) {
+        res.resume();
+        return {
+          status,
+          url: currentUrl.toString(),
+          headers: respHeaders,
+          bytes: Buffer.alloc(0),
+          notModified: true,
+        };
+      }
+
+      if (activeMethod === "HEAD") {
+        res.resume();
+        return {
+          status,
+          url: currentUrl.toString(),
+          headers: respHeaders,
+          bytes: Buffer.alloc(0),
+        };
+      }
+
+      const contentLen = Number(res.headers["content-length"]);
+      if (Number.isFinite(contentLen) && contentLen > maxBytes) {
+        res.destroy();
+        throw new Error(`响应体过大（超过限制）：${currentUrl.toString()}`);
+      }
+
+      const bytes = await readSafeDecodedBody(
+        res,
+        maxBytes,
+        currentUrl.toString(),
+        combinedSignal,
+      );
+      return {
+        status,
+        url: currentUrl.toString(),
+        headers: respHeaders,
+        bytes,
+      };
+    }
+
+    throw new Error("重定向次数过多");
+  } finally {
+    for (const agent of ownedAgents) {
+      agent.destroy();
+    }
+    ownedAgents.clear();
+    for (const proxy of sharedProxies.values()) {
+      proxy.destroy();
+    }
+    sharedProxies.clear();
+  }
 }

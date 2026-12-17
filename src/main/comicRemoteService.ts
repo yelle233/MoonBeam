@@ -1,0 +1,1084 @@
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import { nativeImage } from 'electron'
+import { buildAuthHeaders } from '../shared/comics/builtinSources'
+import {
+  applyChapterPagesToManifest,
+  buildRemoteComicManifest,
+  computeRemoteComicStats,
+  mergeSyncedComicManifest
+} from '../shared/comics/manifestMerge'
+import {
+  assertValidComicUrl,
+  createComicSourceContext,
+  listComicSourceSummaries,
+  resolveComicSource
+} from '../shared/comics/sourceRegistry'
+import {
+  ComicSourceError,
+  type ComicHttpClient,
+  type ComicSourceContext
+} from '../shared/comics/types'
+import type { SiteRenderFn } from '../shared/sites/platform'
+import type {
+  ComicCacheProgressEvent,
+  ComicCacheResult,
+  ComicCacheStats,
+  ComicChapterPagesResult,
+  ComicImportUrlResult,
+  ComicManifest,
+  ComicPage,
+  ComicSourceAuthMeta,
+  ComicSourceSummary,
+  ComicSyncResult
+} from '../shared/types'
+import {
+  ComicManifestCache,
+  MAX_COMIC_PAGE_BYTES,
+  MAX_COMIC_TOTAL_BYTES
+} from './comicArchive'
+import type { ComicAuthStore } from './comicAuthStore'
+import type { LibraryDatabase } from './db'
+import { isPathInsideDir } from './markdownAssets'
+import type { AppPaths } from './paths'
+import type { PluginManager } from './pluginManager'
+import { nodeSitePlatform } from './sites/nodeSitePlatform'
+import { createElectronSiteBrowser, type IsolatedSiteBrowser } from './sites/siteBrowser'
+import {
+  checkSiteHostSafety,
+  createSiteConnection,
+  fetchSafeHttpResponse,
+  type ProxyResolver
+} from './sites/siteConnection'
+import { detectImageMime } from './sites/siteImage'
+
+const MAX_COMIC_TEXT_BYTES = 16 * 1024 * 1024
+const MAX_COVER_DOWNLOAD_BYTES = 20 * 1024 * 1024
+const MAX_COVER_WIDTH = 540
+const MAX_COVER_HEIGHT = 800
+const DOWNLOAD_CONCURRENCY = 3
+const PROGRESS_THROTTLE_MS = 200
+
+const COMIC_MIME_TO_EXT: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/avif': '.avif',
+  'image/bmp': '.bmp'
+}
+
+export interface ComicRemoteServiceDeps {
+  db: LibraryDatabase
+  paths: AppPaths
+  authStore: ComicAuthStore
+  pluginManager: PluginManager
+  comicCache: ComicManifestCache
+  resolveProxy?: ProxyResolver
+  onProgress?: (event: ComicCacheProgressEvent) => void
+  checkHostSafety?: typeof checkSiteHostSafety
+  createConnection?: typeof createSiteConnection
+}
+
+function isAvifBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 12) return false
+  if (
+    bytes[4] !== 0x66 || // f
+    bytes[5] !== 0x74 || // t
+    bytes[6] !== 0x79 || // y
+    bytes[7] !== 0x70 // p
+  ) {
+    return false
+  }
+  const declaredSize =
+    ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0
+  const boxEnd = Math.min(bytes.length, Math.max(12, Math.min(64, declaredSize || 64)))
+  const brands = Buffer.from(bytes.subarray(8, boxEnd)).toString('latin1')
+  return brands.includes('avif') || brands.includes('avis')
+}
+
+function detectComicImage(bytes: Uint8Array): { mime: string; ext: string } | null {
+  const detected = detectImageMime(bytes)
+  if (detected && Object.hasOwn(COMIC_MIME_TO_EXT, detected)) {
+    return { mime: detected, ext: COMIC_MIME_TO_EXT[detected] }
+  }
+  if (isAvifBytes(bytes)) {
+    return { mime: 'image/avif', ext: '.avif' }
+  }
+  return null
+}
+
+function convertImageCoverToPng(coverBytes: Buffer): Uint8Array | null {
+  try {
+    const image = (
+      nativeImage as unknown as {
+        createFromBuffer?: (buf: Buffer) => {
+          isEmpty(): boolean
+          getSize(): { width: number; height: number }
+          resize(opts: { width: number; height: number; quality: string }): unknown
+          toPNG(): Uint8Array
+        }
+      }
+    )?.createFromBuffer?.(coverBytes)
+    if (image && !image.isEmpty()) {
+      const { width, height } = image.getSize()
+      const scale = Math.min(1, MAX_COVER_WIDTH / width, MAX_COVER_HEIGHT / height)
+      const cover =
+        scale === 1
+          ? image
+          : (image.resize({
+              width: Math.max(1, Math.round(width * scale)),
+              height: Math.max(1, Math.round(height * scale)),
+              quality: 'best'
+            }) as typeof image)
+      return cover.toPNG()
+    }
+  } catch {
+    // fall through to raw PNG pass-through
+  }
+  if (
+    coverBytes.length > 8 &&
+    coverBytes[0] === 0x89 &&
+    coverBytes[1] === 0x50 &&
+    coverBytes[2] === 0x4e &&
+    coverBytes[3] === 0x47
+  ) {
+    return new Uint8Array(coverBytes)
+  }
+  return null
+}
+
+function saveBestEffortCover(db: LibraryDatabase, docId: string, coverBytes: Buffer | null): void {
+  if (!coverBytes || coverBytes.length === 0) return
+  const png = convertImageCoverToPng(coverBytes)
+  if (!png) return
+  try {
+    db.setDocumentCover(docId, png)
+  } catch {
+    // cover save is best-effort
+  }
+}
+
+function writeManifestAtomic(assetsDir: string, manifest: ComicManifest): void {
+  fs.mkdirSync(assetsDir, { recursive: true })
+  const dest = path.join(assetsDir, 'comic.json')
+  const tmp = `${dest}.${crypto.randomUUID()}.tmp`
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(manifest), 'utf8')
+    fs.renameSync(tmp, dest)
+  } catch (error) {
+    fs.rmSync(tmp, { force: true })
+    throw error
+  }
+}
+
+function getOriginSafe(rawUrl?: string): string | undefined {
+  if (!rawUrl) return undefined
+  try {
+    return new URL(rawUrl).origin
+  } catch {
+    return undefined
+  }
+}
+
+function recomputeChapterCacheCounts(manifest: ComicManifest): ComicManifest {
+  const countsByChapter = new Map<string, { loaded: number; cached: number }>()
+  for (const page of manifest.pages) {
+    let entry = countsByChapter.get(page.chapterId)
+    if (!entry) {
+      entry = { loaded: 0, cached: 0 }
+      countsByChapter.set(page.chapterId, entry)
+    }
+    entry.loaded += 1
+    if (page.locator.kind !== 'remote' || Boolean(page.locator.cachedFile)) {
+      entry.cached += 1
+    }
+  }
+
+  return {
+    ...manifest,
+    chapters: manifest.chapters.map((ch) => {
+      const stats = countsByChapter.get(ch.id)
+      const cachedCount = stats?.cached ?? 0
+      const loaded = stats?.loaded ?? 0
+      return {
+        ...ch,
+        cachedCount,
+        cached: loaded > 0 && cachedCount === loaded
+      }
+    })
+  }
+}
+
+/**
+ * Coordinates desktop remote comic importing, syncing, lazy chapter expansion,
+ * read-through disk caching, batch chapter downloading/cancellation, and cache cleanup.
+ */
+export class ComicRemoteService {
+  private readonly manifestLocks = new Map<string, Promise<void>>()
+  private readonly expandInflight = new Map<string, Promise<ComicChapterPagesResult>>()
+  private readonly pageInflight = new Map<string, Promise<{ bytes: Uint8Array; mime: string }>>()
+  private readonly inflightByDoc = new Map<string, Set<Promise<unknown>>>()
+  private readonly activeDownloads = new Map<
+    string,
+    { controller: AbortController; promise: Promise<ComicCacheResult> }
+  >()
+
+  constructor(private readonly deps: ComicRemoteServiceDeps) {}
+
+  listSources(): ComicSourceSummary[] {
+    return listComicSourceSummaries(this.deps.pluginManager.listEnabledComicSources())
+  }
+
+  getAuthMeta(sourceId: string): ComicSourceAuthMeta {
+    return this.deps.authStore.getAuthMeta(sourceId)
+  }
+
+  saveAuth(sourceId: string, values: Record<string, string>): ComicSourceAuthMeta {
+    return this.deps.authStore.saveAuth(sourceId, values)
+  }
+
+  private trackInflight<T>(docId: string, promise: Promise<T>): Promise<T> {
+    let set = this.inflightByDoc.get(docId)
+    if (!set) {
+      set = new Set()
+      this.inflightByDoc.set(docId, set)
+    }
+    set.add(promise)
+    const cleanup = () => {
+      set?.delete(promise)
+      if (set && set.size === 0) this.inflightByDoc.delete(docId)
+    }
+    promise.then(cleanup, cleanup)
+    return promise
+  }
+
+  private async withManifestLock<T>(docId: string, fn: () => Promise<T> | T): Promise<T> {
+    const prev = this.manifestLocks.get(docId) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => current)
+    this.manifestLocks.set(docId, tail)
+    await prev
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (this.manifestLocks.get(docId) === tail) {
+        this.manifestLocks.delete(docId)
+      }
+    }
+  }
+
+  private loadRemoteComic(docId: string): {
+    doc: NonNullable<ReturnType<LibraryDatabase['getDocument']>>
+    manifest: ComicManifest
+  } {
+    const doc = this.deps.db.getDocument(docId)
+    if (!doc || doc.format !== 'comic') {
+      throw new Error('漫画不存在')
+    }
+    const manifest = this.deps.comicCache.get(
+      doc.id,
+      doc.filePath,
+      this.deps.paths.rootDir,
+      this.deps.paths.filesDir
+    )
+    return { doc, manifest }
+  }
+
+  private createHttpClient(explicitLanOrigin?: string, signal?: AbortSignal): ComicHttpClient {
+    return {
+      request: async (req) => {
+        const res = await fetchSafeHttpResponse({
+          url: req.url,
+          method: req.method,
+          headers: req.headers,
+          etag: req.etag,
+          maxBytes: req.responseType === 'bytes' ? MAX_COMIC_PAGE_BYTES : MAX_COMIC_TEXT_BYTES,
+          signal: req.signal ?? signal,
+          resolveProxy: this.deps.resolveProxy,
+          explicitLanOrigin,
+          checkHostSafety: this.deps.checkHostSafety,
+          createConnection: this.deps.createConnection
+        })
+        return {
+          status: res.status,
+          url: res.url,
+          headers: res.headers,
+          ...(req.responseType === 'bytes'
+            ? { bodyBytes: new Uint8Array(res.bytes) }
+            : { bodyText: res.bytes.toString('utf8') }),
+          ...(res.notModified ? { notModified: true } : {})
+        }
+      }
+    }
+  }
+
+  private async withSourceContext<T>(
+    sourceUrl: string,
+    fn: (ctx: ComicSourceContext) => Promise<T>,
+    signal?: AbortSignal
+  ): Promise<T> {
+    const explicitLanOrigin = getOriginSafe(sourceUrl)
+    let browser: IsolatedSiteBrowser | null = null
+    const renderPage: SiteRenderFn = (req) => {
+      if (!browser) {
+        browser = createElectronSiteBrowser(this.deps.resolveProxy, signal)
+      }
+      return browser.render(req)
+    }
+    const ctx = createComicSourceContext({
+      platform: nodeSitePlatform,
+      http: this.createHttpClient(explicitLanOrigin, signal),
+      getAuth: (sourceId) => (sourceId ? this.deps.authStore.getAuth(sourceId) : {}),
+      renderPage,
+      signal
+    })
+    try {
+      return await fn(ctx)
+    } finally {
+      if (browser) {
+        await (browser as IsolatedSiteBrowser).dispose().catch(() => {})
+      }
+    }
+  }
+
+  private buildAssetHeaders(
+    targetUrl: string,
+    manifest: ComicManifest,
+    pageHeaders?: Record<string, string>
+  ): Record<string, string> {
+    const sourceUrl = manifest.sourceMeta?.sourceUrl
+    const sourceId = manifest.sourceMeta?.sourcePluginId
+    const sourceOrigin = getOriginSafe(sourceUrl)
+    const targetOrigin = getOriginSafe(targetUrl)
+    const sameOrigin = Boolean(sourceOrigin && targetOrigin && sourceOrigin === targetOrigin)
+
+    const merged: Record<string, string> = {}
+    if (manifest.sourceMeta?.headers) {
+      for (const [k, v] of Object.entries(manifest.sourceMeta.headers)) {
+        const lower = k.toLowerCase()
+        if (!sameOrigin && (lower === 'authorization' || lower === 'cookie')) continue
+        merged[k] = v
+      }
+    }
+    if (sameOrigin && sourceId) {
+      const authHeaders = buildAuthHeaders(this.deps.authStore.getAuth(sourceId))
+      for (const [k, v] of Object.entries(authHeaders)) {
+        merged[k] = v
+      }
+    }
+    if (pageHeaders) {
+      for (const [k, v] of Object.entries(pageHeaders)) {
+        const lower = k.toLowerCase()
+        if (!sameOrigin && (lower === 'authorization' || lower === 'cookie')) continue
+        merged[k] = v
+      }
+    }
+    return merged
+  }
+
+  private async fetchRemoteCoverBestEffort(
+    coverUrl: string | undefined,
+    manifest: ComicManifest
+  ): Promise<Buffer | null> {
+    if (!coverUrl) return null
+    try {
+      const sourceOrigin = getOriginSafe(manifest.sourceMeta?.sourceUrl)
+      const headers = this.buildAssetHeaders(coverUrl, manifest)
+      const res = await fetchSafeHttpResponse({
+        url: coverUrl,
+        method: 'GET',
+        headers,
+        maxBytes: MAX_COVER_DOWNLOAD_BYTES,
+        resolveProxy: this.deps.resolveProxy,
+        explicitLanOrigin: sourceOrigin,
+        checkHostSafety: this.deps.checkHostSafety,
+        createConnection: this.deps.createConnection
+      })
+      if (res.status < 200 || res.status >= 300 || res.bytes.length === 0) return null
+      if (!detectComicImage(res.bytes)) return null
+      return res.bytes
+    } catch {
+      return null
+    }
+  }
+
+  async importComicUrl(rawUrl: string, explicitSourceId?: string): Promise<ComicImportUrlResult> {
+    const normalizedUrl = assertValidComicUrl(rawUrl)
+    return this.withSourceContext(normalizedUrl, async (ctx) => {
+      const pluginSources = this.deps.pluginManager.listEnabledComicSources()
+      const source = await resolveComicSource({
+        url: normalizedUrl,
+        explicitSourceId,
+        pluginSources,
+        ctx
+      })
+
+      const fileHash = crypto
+        .createHash('sha256')
+        .update(`comic-site-v1:${source.id}:${normalizedUrl}`)
+        .digest('hex')
+
+      const existing = this.deps.db.findDocumentByHash(fileHash)
+      if (existing) {
+        this.deps.db.touchDocument(existing.id)
+        const doc = this.deps.db.getDocument(existing.id) ?? existing
+        let manifest: ComicManifest
+        try {
+          manifest = this.deps.comicCache.get(
+            doc.id,
+            doc.filePath,
+            this.deps.paths.rootDir,
+            this.deps.paths.filesDir
+          )
+        } catch {
+          const series = await source.fetchSeries(normalizedUrl, ctx)
+          manifest = buildRemoteComicManifest({
+            sourceUrl: normalizedUrl,
+            sourceId: source.id,
+            series
+          })
+          const assetsDir = path.join(this.deps.paths.filesDir, `${doc.id}-assets`)
+          writeManifestAtomic(assetsDir, manifest)
+          this.deps.comicCache.invalidate(doc.id)
+        }
+        return { doc, manifest, sourceName: source.name }
+      }
+
+      const series = await source.fetchSeries(normalizedUrl, ctx)
+      const manifest = buildRemoteComicManifest({
+        sourceUrl: normalizedUrl,
+        sourceId: source.id,
+        series
+      })
+
+      const coverBytes = await this.fetchRemoteCoverBestEffort(manifest.sourceMeta?.coverUrl, manifest)
+      const docId = crypto.randomUUID()
+      const assetsDir = path.join(this.deps.paths.filesDir, `${docId}-assets`)
+      const relPath = path.join('files', `${docId}-assets`, 'comic.json')
+
+      let inserted = false
+      try {
+        writeManifestAtomic(assetsDir, manifest)
+        const title = series.title.trim() || '未命名漫画'
+        this.deps.db.insertDocument({
+          id: docId,
+          title,
+          format: 'comic',
+          filePath: relPath,
+          fileHash
+        })
+        inserted = true
+        saveBestEffortCover(this.deps.db, docId, coverBytes)
+        this.deps.comicCache.invalidate(docId)
+        const doc = this.deps.db.getDocument(docId)
+        if (!doc) throw new Error('写入漫画记录失败')
+        this.deps.comicCache.get(
+          doc.id,
+          doc.filePath,
+          this.deps.paths.rootDir,
+          this.deps.paths.filesDir
+        )
+        return { doc, manifest, sourceName: source.name }
+      } catch (error) {
+        if (inserted) {
+          try {
+            this.deps.db.deleteDocument(docId)
+          } catch {
+            // ignore rollback cleanup errors
+          }
+        }
+        fs.rmSync(assetsDir, { recursive: true, force: true })
+        this.deps.comicCache.invalidate(docId)
+        throw error
+      }
+    })
+  }
+
+  async syncComicSource(docId: string): Promise<ComicSyncResult> {
+    const { doc, manifest } = this.loadRemoteComic(docId)
+    if (manifest.sourceKind !== 'site' || !manifest.sourceMeta?.sourceUrl) {
+      throw new ComicSourceError('ERR_NOT_SUPPORTED', '该漫画不是在线图源漫画，无法同步更新')
+    }
+    const sourceUrl = manifest.sourceMeta.sourceUrl
+    const sourcePluginId = manifest.sourceMeta.sourcePluginId
+
+    const series = await this.withSourceContext(sourceUrl, async (ctx) => {
+      const pluginSources = this.deps.pluginManager.listEnabledComicSources()
+      const source = await resolveComicSource({
+        url: sourceUrl,
+        explicitSourceId: sourcePluginId,
+        pluginSources,
+        ctx
+      })
+      return source.fetchSeries(sourceUrl, ctx)
+    })
+
+    const { merged, addedChapters } = await this.withManifestLock(docId, () => {
+      const latest = this.loadRemoteComic(docId).manifest
+      const res = mergeSyncedComicManifest(latest, series)
+      const assetsDir = path.join(this.deps.paths.filesDir, `${docId}-assets`)
+      writeManifestAtomic(assetsDir, res.manifest)
+      this.deps.comicCache.invalidate(docId)
+      return { merged: res.manifest, addedChapters: res.addedChapters }
+    })
+
+    const nextTitle = series.title.trim()
+    if (nextTitle && nextTitle !== doc.title) {
+      this.deps.db.renameDocument(docId, nextTitle)
+    }
+    this.deps.db.touchDocument(docId)
+
+    const freshDoc = this.deps.db.getDocument(docId)
+    if (freshDoc && !freshDoc.coverId && merged.sourceMeta?.coverUrl) {
+      const coverBytes = await this.fetchRemoteCoverBestEffort(merged.sourceMeta.coverUrl, merged)
+      saveBestEffortCover(this.deps.db, docId, coverBytes)
+    }
+
+    return {
+      docId,
+      manifest: merged,
+      addedChapters,
+      totalChapters: merged.chapters.length
+    }
+  }
+
+  ensureComicChapterPages(
+    docId: string,
+    chapterId: string,
+    signal?: AbortSignal
+  ): Promise<ComicChapterPagesResult> {
+    const key = `${docId}\0${chapterId}`
+    const existing = this.expandInflight.get(key)
+    if (existing) return existing
+
+    const work = this.trackInflight(
+      docId,
+      (async (): Promise<ComicChapterPagesResult> => {
+        const { manifest } = this.loadRemoteComic(docId)
+        if (manifest.sourceKind !== 'site' || !manifest.sourceMeta?.sourceUrl) {
+          throw new ComicSourceError('ERR_NOT_SUPPORTED', '该漫画不是在线图源漫画')
+        }
+        const chapter = manifest.chapters.find((ch) => ch.id === chapterId)
+        if (!chapter) {
+          throw new ComicSourceError('ERR_NOT_SUPPORTED', `未找到目标章节：${chapterId}`)
+        }
+        if (
+          chapter.pagesLoaded !== false &&
+          manifest.pages.some((p) => p.chapterId === chapterId)
+        ) {
+          return { manifest, chapter, pageRemap: {} }
+        }
+
+        const sourceUrl = manifest.sourceMeta.sourceUrl
+        const sourcePluginId = manifest.sourceMeta.sourcePluginId
+        const rawPages = await this.withSourceContext(
+          sourceUrl,
+          async (ctx) => {
+            const pluginSources = this.deps.pluginManager.listEnabledComicSources()
+            const source = await resolveComicSource({
+              url: sourceUrl,
+              explicitSourceId: sourcePluginId,
+              pluginSources,
+              ctx
+            })
+            return source.fetchChapterPages(chapter, sourceUrl, ctx)
+          },
+          signal
+        )
+
+        const applied = await this.withManifestLock(docId, () => {
+          const latest = this.loadRemoteComic(docId).manifest
+          const latestChapter = latest.chapters.find((ch) => ch.id === chapterId)
+          if (
+            latestChapter &&
+            latestChapter.pagesLoaded !== false &&
+            latest.pages.some((p) => p.chapterId === chapterId)
+          ) {
+            return { manifest: latest, chapter: latestChapter, pageRemap: {} as Record<number, number> }
+          }
+          const res = applyChapterPagesToManifest(latest, chapterId, rawPages)
+          const assetsDir = path.join(this.deps.paths.filesDir, `${docId}-assets`)
+          writeManifestAtomic(assetsDir, res.manifest)
+          this.deps.comicCache.invalidate(docId)
+          return res
+        })
+
+        const hasRemap = Object.keys(applied.pageRemap).length > 0
+        if (hasRemap) {
+          this.deps.db.remapComicNotePages(docId, applied.pageRemap)
+        }
+
+        const freshDoc = this.deps.db.getDocument(docId)
+        if (freshDoc) {
+          const totalPages = applied.manifest.pages.length
+          if (freshDoc.lastPdfPage > 0 && totalPages > 0) {
+            const remapped = applied.pageRemap[freshDoc.lastPdfPage]
+            if (remapped !== undefined) {
+              const nextPercent = Math.max(0, Math.min(100, Math.round((remapped / totalPages) * 100)))
+              this.deps.db.updateScrollPos(docId, freshDoc.lastScrollPos, remapped, nextPercent)
+            } else if (freshDoc.readingPercent !== null) {
+              const clampedPage = Math.min(freshDoc.lastPdfPage, totalPages)
+              const nextPercent = Math.max(0, Math.min(100, Math.round((clampedPage / totalPages) * 100)))
+              this.deps.db.updateScrollPos(docId, freshDoc.lastScrollPos, freshDoc.lastPdfPage, nextPercent)
+            }
+          }
+
+          if (!freshDoc.coverId && applied.manifest.pages.length > 0) {
+            const coverTarget =
+              applied.manifest.sourceMeta?.coverUrl ||
+              (applied.manifest.pages[0].locator.kind === 'remote'
+                ? applied.manifest.pages[0].locator.url
+                : undefined)
+            const coverBytes = await this.fetchRemoteCoverBestEffort(coverTarget, applied.manifest)
+            saveBestEffortCover(this.deps.db, docId, coverBytes)
+          }
+        }
+
+        return applied
+      })().finally(() => {
+        this.expandInflight.delete(key)
+      })
+    )
+
+    this.expandInflight.set(key, work)
+    return work
+  }
+
+  async serveRemotePage(
+    docId: string,
+    pageNumber: number,
+    signal?: AbortSignal
+  ): Promise<{ bytes: Uint8Array; mime: string }> {
+    if (!docId || !Number.isInteger(pageNumber) || pageNumber < 1) {
+      throw new Error('无效的漫画页码')
+    }
+
+    const { manifest } = this.loadRemoteComic(docId)
+    const page = manifest.pages.find((p) => p.index === pageNumber)
+    if (!page || page.locator.kind !== 'remote') {
+      throw new Error('远程漫画页面不存在')
+    }
+
+    const assetsDir = path.join(this.deps.paths.filesDir, `${docId}-assets`)
+    const remoteDir = path.join(assetsDir, 'remote')
+
+    if (page.locator.cachedFile) {
+      const absCached = path.resolve(assetsDir, page.locator.cachedFile)
+      if (isPathInsideDir(absCached, remoteDir)) {
+        try {
+          const cachedBytes = await fs.promises.readFile(absCached)
+          const mime =
+            page.locator.mime ||
+            page.mime ||
+            detectComicImage(cachedBytes)?.mime ||
+            'image/jpeg'
+          return { bytes: new Uint8Array(cachedBytes), mime }
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
+        }
+      }
+    }
+
+    const inflightKey = `${docId}\0${pageNumber}`
+    const existing = this.pageInflight.get(inflightKey)
+    if (existing) return existing
+
+    const remoteUrl = page.locator.url
+    const pageHeaders = page.locator.headers
+
+    const work = this.trackInflight(
+      docId,
+      (async (): Promise<{ bytes: Uint8Array; mime: string }> => {
+        signal?.throwIfAborted()
+
+        const currentStats = computeRemoteComicStats(manifest)
+        if (currentStats.cachedBytes >= MAX_COMIC_TOTAL_BYTES) {
+          throw new Error('漫画缓存总体积超出安全上限（2GB）')
+        }
+
+        const sourceOrigin = getOriginSafe(manifest.sourceMeta?.sourceUrl)
+        const headers = this.buildAssetHeaders(remoteUrl, manifest, pageHeaders)
+
+        const res = await fetchSafeHttpResponse({
+          url: remoteUrl,
+          method: 'GET',
+          headers,
+          maxBytes: MAX_COMIC_PAGE_BYTES,
+          signal,
+          resolveProxy: this.deps.resolveProxy,
+          explicitLanOrigin: sourceOrigin,
+          checkHostSafety: this.deps.checkHostSafety,
+          createConnection: this.deps.createConnection
+        })
+
+        if (res.status < 200 || res.status >= 300) {
+          throw new Error(`下载漫画页面失败（HTTP ${res.status}）`)
+        }
+        if (res.bytes.length === 0) {
+          throw new Error('远程漫画图片为空')
+        }
+        if (res.bytes.length > MAX_COMIC_PAGE_BYTES) {
+          throw new Error('单页图片体积超过限制（30MB）')
+        }
+
+        const detected = detectComicImage(res.bytes)
+        if (!detected) {
+          throw new Error('远程漫画页面不是受支持的图片格式')
+        }
+
+        signal?.throwIfAborted()
+        if (!this.deps.db.getDocument(docId)) {
+          throw new Error('漫画已删除')
+        }
+
+        const latestBeforeWrite = this.loadRemoteComic(docId).manifest
+        const latestBytes = computeRemoteComicStats(latestBeforeWrite).cachedBytes
+        if (latestBytes + res.bytes.length > MAX_COMIC_TOTAL_BYTES) {
+          throw new Error('漫画缓存总体积超出安全上限（2GB）')
+        }
+
+        const urlHash = crypto.createHash('sha256').update(remoteUrl).digest('hex')
+        const relCachedFile = `remote/${urlHash}${detected.ext}`
+        const absDest = path.join(assetsDir, relCachedFile)
+
+        await fs.promises.mkdir(remoteDir, { recursive: true })
+        const tmpPath = `${absDest}.${crypto.randomUUID()}.tmp`
+        let moved = false
+        try {
+          await fs.promises.writeFile(tmpPath, res.bytes)
+          signal?.throwIfAborted()
+          if (!this.deps.db.getDocument(docId)) {
+            throw new Error('漫画已删除')
+          }
+          await fs.promises.rename(tmpPath, absDest)
+          moved = true
+        } finally {
+          if (!moved) {
+            await fs.promises.rm(tmpPath, { force: true }).catch(() => {})
+          }
+        }
+
+        await this.withManifestLock(docId, () => {
+          if (!this.deps.db.getDocument(docId)) return
+          const latest = this.loadRemoteComic(docId).manifest
+          let changed = false
+          const nextPages: ComicPage[] = latest.pages.map((p) => {
+            if (p.locator.kind === 'remote' && p.locator.url === remoteUrl) {
+              changed = true
+              return {
+                ...p,
+                mime: detected.mime,
+                locator: {
+                  ...p.locator,
+                  cachedFile: relCachedFile,
+                  mime: detected.mime,
+                  byteSize: res.bytes.length
+                }
+              }
+            }
+            return p
+          })
+          if (!changed) return
+          const nextManifest = recomputeChapterCacheCounts({
+            ...latest,
+            pages: nextPages
+          })
+          writeManifestAtomic(assetsDir, nextManifest)
+          this.deps.comicCache.invalidate(docId)
+        })
+
+        const freshDoc = this.deps.db.getDocument(docId)
+        if (freshDoc && !freshDoc.coverId && pageNumber === 1) {
+          saveBestEffortCover(this.deps.db, docId, res.bytes)
+        }
+
+        return { bytes: new Uint8Array(res.bytes), mime: detected.mime }
+      })().finally(() => {
+        this.pageInflight.delete(inflightKey)
+      })
+    )
+
+    this.pageInflight.set(inflightKey, work)
+    return work
+  }
+
+  downloadChapters(docId: string, chapterIds?: string[]): Promise<ComicCacheResult> {
+    const active = this.activeDownloads.get(docId)
+    if (active) return active.promise
+
+    const controller = new AbortController()
+    const promise = (async (): Promise<ComicCacheResult> => {
+      const initial = this.loadRemoteComic(docId).manifest
+      if (initial.sourceKind !== 'site') {
+        return {
+          docId,
+          cached: 0,
+          failed: 0,
+          cancelled: false,
+          manifest: initial
+        }
+      }
+
+      const targetIdSet =
+        Array.isArray(chapterIds) && chapterIds.length > 0 ? new Set(chapterIds) : null
+      const targetChapters = targetIdSet
+        ? initial.chapters.filter((ch) => targetIdSet.has(ch.id))
+        : initial.chapters
+
+      let lastEmit = 0
+      const emit = (ev: ComicCacheProgressEvent, force = false) => {
+        const now = Date.now()
+        if (force || now - lastEmit >= PROGRESS_THROTTLE_MS) {
+          lastEmit = now
+          this.deps.onProgress?.(ev)
+        }
+      }
+
+      let completedPages = 0
+      let totalPages = 0
+      let failedPages = 0
+      let cached = 0
+
+      try {
+        for (const ch of targetChapters) {
+          if (controller.signal.aborted) break
+          if (ch.pagesLoaded === false) {
+            emit(
+              {
+                docId,
+                phase: 'expanding',
+                chapterId: ch.id,
+                completedPages,
+                totalPages,
+                failedPages
+              },
+              true
+            )
+            await this.ensureComicChapterPages(docId, ch.id, controller.signal)
+          }
+        }
+
+        const expandedManifest = this.loadRemoteComic(docId).manifest
+        const effectiveTargetIds = new Set(targetChapters.map((ch) => ch.id))
+        const assetsDir = path.join(this.deps.paths.filesDir, `${docId}-assets`)
+        const remoteDir = path.join(assetsDir, 'remote')
+
+        const allTargetPages = expandedManifest.pages.filter(
+          (p) => effectiveTargetIds.has(p.chapterId) && p.locator.kind === 'remote'
+        )
+        totalPages = allTargetPages.length
+
+        const pendingPages: ComicPage[] = []
+        for (const p of allTargetPages) {
+          if (p.locator.kind === 'remote' && p.locator.cachedFile) {
+            const absCached = path.resolve(assetsDir, p.locator.cachedFile)
+            if (isPathInsideDir(absCached, remoteDir) && fs.existsSync(absCached)) {
+              completedPages += 1
+              continue
+            }
+          }
+          pendingPages.push(p)
+        }
+
+        if (!controller.signal.aborted && pendingPages.length > 0) {
+          emit(
+            {
+              docId,
+              phase: 'downloading',
+              chapterId: pendingPages[0]?.chapterId,
+              completedPages,
+              totalPages,
+              failedPages
+            },
+            true
+          )
+
+          let cursor = 0
+          const workerCount = Math.min(DOWNLOAD_CONCURRENCY, pendingPages.length)
+          const workers = Array.from({ length: workerCount }, async () => {
+            while (!controller.signal.aborted) {
+              const idx = cursor++
+              if (idx >= pendingPages.length) break
+              const page = pendingPages[idx]
+              try {
+                await this.serveRemotePage(docId, page.index, controller.signal)
+                cached += 1
+                completedPages += 1
+                emit({
+                  docId,
+                  phase: 'downloading',
+                  chapterId: page.chapterId,
+                  completedPages,
+                  totalPages,
+                  failedPages
+                })
+              } catch {
+                if (controller.signal.aborted) break
+                failedPages += 1
+                emit({
+                  docId,
+                  phase: 'downloading',
+                  chapterId: page.chapterId,
+                  completedPages,
+                  totalPages,
+                  failedPages
+                })
+              }
+            }
+          })
+          await Promise.all(workers)
+        }
+
+        const cancelled = controller.signal.aborted
+        let latestManifest = expandedManifest
+        try {
+          latestManifest = this.loadRemoteComic(docId).manifest
+        } catch {
+          // doc might have been deleted during cancellation
+        }
+
+        emit(
+          {
+            docId,
+            phase: cancelled ? 'cancelled' : 'done',
+            completedPages,
+            totalPages,
+            failedPages
+          },
+          true
+        )
+
+        return {
+          docId,
+          cached,
+          failed: failedPages,
+          cancelled,
+          manifest: latestManifest
+        }
+      } catch (error) {
+        if (controller.signal.aborted) {
+          let latestManifest = initial
+          try {
+            latestManifest = this.loadRemoteComic(docId).manifest
+          } catch {
+            // ignore if doc deleted
+          }
+          emit(
+            {
+              docId,
+              phase: 'cancelled',
+              completedPages,
+              totalPages,
+              failedPages
+            },
+            true
+          )
+          return {
+            docId,
+            cached,
+            failed: failedPages,
+            cancelled: true,
+            manifest: latestManifest
+          }
+        }
+        emit(
+          {
+            docId,
+            phase: 'error',
+            completedPages,
+            totalPages,
+            failedPages,
+            error: error instanceof Error ? error.message : String(error)
+          },
+          true
+        )
+        throw error
+      }
+    })().finally(() => {
+      this.activeDownloads.delete(docId)
+    })
+
+    this.activeDownloads.set(docId, { controller, promise })
+    return promise
+  }
+
+  async cancelDownload(docId: string, maxDrainMs?: number): Promise<void> {
+    const active = this.activeDownloads.get(docId)
+    const waits: Promise<unknown>[] = []
+    if (active) {
+      active.controller.abort(new Error('已取消漫画下载'))
+      waits.push(active.promise.catch(() => {}))
+    }
+    const inflightSet = this.inflightByDoc.get(docId)
+    if (inflightSet?.size) {
+      waits.push(Promise.allSettled([...inflightSet]))
+    }
+    if (waits.length === 0) return
+    const drain = Promise.allSettled(waits)
+    if (typeof maxDrainMs === 'number' && maxDrainMs > 0) {
+      await Promise.race([
+        drain,
+        new Promise<void>((resolve) => setTimeout(resolve, maxDrainMs))
+      ])
+      return
+    }
+    await drain
+  }
+
+  cancelAll(): void {
+    for (const active of this.activeDownloads.values()) {
+      active.controller.abort(new Error('应用正在退出'))
+    }
+  }
+
+  async clearCache(docId: string): Promise<ComicCacheStats> {
+    await this.cancelDownload(docId)
+    return this.withManifestLock(docId, () => {
+      const { manifest } = this.loadRemoteComic(docId)
+      const assetsDir = path.join(this.deps.paths.filesDir, `${docId}-assets`)
+      const remoteDir = path.join(assetsDir, 'remote')
+      fs.rmSync(remoteDir, { recursive: true, force: true })
+
+      if (manifest.sourceKind !== 'site') {
+        return { docId, ...computeRemoteComicStats(manifest) }
+      }
+
+      const nextPages: ComicPage[] = manifest.pages.map((page) => {
+        if (page.locator.kind !== 'remote') return page
+        const { cachedFile: _cf, byteSize: _bs, ...restLocator } = page.locator
+        return {
+          ...page,
+          locator: restLocator
+        }
+      })
+
+      const nextManifest: ComicManifest = {
+        ...manifest,
+        chapters: manifest.chapters.map((ch) => ({
+          ...ch,
+          cached: false,
+          cachedCount: 0
+        })),
+        pages: nextPages
+      }
+
+      writeManifestAtomic(assetsDir, nextManifest)
+      this.deps.comicCache.invalidate(docId)
+      return { docId, ...computeRemoteComicStats(nextManifest) }
+    })
+  }
+
+  getCacheStats(docId: string): ComicCacheStats {
+    const { manifest } = this.loadRemoteComic(docId)
+    return {
+      docId,
+      ...computeRemoteComicStats(manifest)
+    }
+  }
+}

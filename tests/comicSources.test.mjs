@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import zlib from 'node:zlib'
 import ts from 'typescript'
 import { createServer } from 'vite'
 
@@ -1293,3 +1295,790 @@ test('sourceRegistry isolates broken plugins and pluginSource sanitizes URLs, he
     await server.close()
   }
 })
+
+function createDesktopModuleLoader(safeStorageAvailable = false) {
+  return createServer({
+    root: REPO_ROOT,
+    configFile: false,
+    plugins: [{
+      name: 'test-desktop-electron-stub',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id === 'electron') return '\0test-desktop-electron'
+        return null
+      },
+      load(id) {
+        if (id === '\0test-desktop-electron') {
+          return `
+            export const app = { getVersion: () => '1.0.9', getAppPath: () => process.cwd(), getPath: () => '' };
+            export const BrowserWindow = class {};
+            export const session = { defaultSession: { resolveProxy: async () => 'DIRECT' } };
+            export const dialog = {};
+            export const ipcMain = {
+              _handlers: new Map(),
+              handle(ch, fn) { this._handlers.set(ch, fn) }
+            };
+            export const safeStorage = {
+              isEncryptionAvailable: () => ${safeStorageAvailable ? 'true' : 'false'},
+              encryptString: (s) => Buffer.from('ENC:' + s, 'utf8'),
+              decryptString: (b) => {
+                const text = Buffer.from(b).toString('utf8');
+                if (!text.startsWith('ENC:')) throw new Error('decrypt failed');
+                return text.slice(4);
+              }
+            };
+            export const nativeImage = {};
+            export const shell = {};
+            export const net = null;
+          `
+        }
+        return null
+      }
+    }],
+    ssr: { noExternal: ['electron'] },
+    optimizeDeps: { noDiscovery: true },
+    server: { middlewareMode: true, hmr: false, watch: null }
+  })
+}
+
+async function startHttpServer(handler) {
+  const server = http.createServer(handler)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address()
+  return {
+    server,
+    origin: `http://127.0.0.1:${addr.port}`,
+    close: () => new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())))
+  }
+}
+
+const TINY_PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+  'hex'
+)
+const TINY_JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9])
+const TINY_WEBP = Buffer.concat([
+  Buffer.from('RIFF', 'ascii'),
+  Buffer.from([0x10, 0x00, 0x00, 0x00]),
+  Buffer.from('WEBP', 'ascii'),
+  Buffer.from('VP8 ', 'ascii'),
+  Buffer.from([0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+])
+
+test('fetchSafeHttpResponse enforces SSRF safety, explicitLanOrigin, whitelisted headers, and strips Authorization/Cookie on cross-origin redirect', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const seenA = []
+  const seenB = []
+  const srvB = await startHttpServer((req, res) => {
+    seenB.push({ url: req.url, headers: { ...req.headers } })
+    res.writeHead(200, { 'content-type': 'image/png' })
+    res.end(TINY_PNG)
+  })
+  const srvA = await startHttpServer((req, res) => {
+    seenA.push({ url: req.url, headers: { ...req.headers } })
+    if (req.url === '/same-redirect') {
+      res.writeHead(302, { location: '/final-same' })
+      res.end()
+      return
+    }
+    if (req.url === '/final-same') {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end('same-ok')
+      return
+    }
+    if (req.url === '/cross-redirect') {
+      res.writeHead(302, { location: `${srvB.origin}/img.png` })
+      res.end()
+      return
+    }
+    if (req.url === '/loop') {
+      res.writeHead(302, { location: '/loop' })
+      res.end()
+      return
+    }
+    if (req.url === '/ssrf-redirect') {
+      res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' })
+      res.end()
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  try {
+    const {
+      checkSiteHostSafety,
+      fetchSafeHttpResponse
+    } = await server.ssrLoadModule('/src/main/sites/siteConnection.ts')
+
+    // Production SSRF check still blocks 127.0.0.1 and 169.254.169.254, and honors explicitLanOrigin only for exact LAN origin
+    assert.equal(await checkSiteHostSafety(new URL(`${srvA.origin}/`)), false)
+    assert.equal(
+      await checkSiteHostSafety(new URL('http://192.168.1.50:25600/opds'), undefined, undefined, 'http://192.168.1.50:25600'),
+      true
+    )
+    assert.equal(
+      await checkSiteHostSafety(new URL('http://192.168.1.99:25600/opds'), undefined, undefined, 'http://192.168.1.50:25600'),
+      false
+    )
+    await assert.rejects(
+      () => fetchSafeHttpResponse({ url: `${srvA.origin}/final-same` }),
+      /公网|局域网/
+    )
+
+    const allowedOrigins = new Set([srvA.origin, srvB.origin])
+    const testHostSafety = async (url) => allowedOrigins.has(url.origin)
+    const testConn = (root) => async (url) => {
+      if (!allowedOrigins.has(url.origin) || url.origin !== root.origin) {
+        throw new Error('blocked')
+      }
+      return {}
+    }
+
+    // Same-origin redirect keeps Authorization/Cookie & whitelisted headers, drops non-whitelisted headers
+    const sameRes = await fetchSafeHttpResponse({
+      url: `${srvA.origin}/same-redirect`,
+      headers: {
+        Authorization: 'Bearer secret-token',
+        Cookie: 'session=abc',
+        Referer: `${srvA.origin}/`,
+        'User-Agent': 'MoonBeamTest/1.0',
+        Accept: 'text/plain',
+        'X-Evil-Header': 'should-not-pass'
+      },
+      checkHostSafety: testHostSafety,
+      createConnection: testConn
+    })
+    assert.equal(sameRes.status, 200)
+    assert.equal(sameRes.bytes.toString('utf8'), 'same-ok')
+    assert.equal(seenA[1].headers.authorization, 'Bearer secret-token')
+    assert.equal(seenA[1].headers.cookie, 'session=abc')
+    assert.equal(seenA[1].headers['x-evil-header'], undefined)
+
+    // Cross-origin redirect MUST strip Authorization and Cookie
+    const crossRes = await fetchSafeHttpResponse({
+      url: `${srvA.origin}/cross-redirect`,
+      headers: {
+        Authorization: 'Bearer secret-token',
+        Cookie: 'session=abc',
+        Referer: `${srvA.origin}/chapter/1`
+      },
+      checkHostSafety: testHostSafety,
+      createConnection: testConn
+    })
+    assert.equal(crossRes.status, 200)
+    assert.equal(seenB.length, 1)
+    assert.equal(seenB[0].headers.authorization, undefined)
+    assert.equal(seenB[0].headers.cookie, undefined)
+    assert.equal(seenB[0].headers.referer, `${srvA.origin}/chapter/1`)
+
+    // Redirect loop (> 5 hops) and SSRF redirect rejected
+    await assert.rejects(
+      () => fetchSafeHttpResponse({ url: `${srvA.origin}/loop`, checkHostSafety: testHostSafety, createConnection: testConn }),
+      /重定向/
+    )
+    await assert.rejects(
+      () => fetchSafeHttpResponse({ url: `${srvA.origin}/ssrf-redirect`, checkHostSafety: testHostSafety, createConnection: testConn })
+    )
+  } finally {
+    await srvA.close()
+    await srvB.close()
+    await server.close()
+  }
+})
+
+test('PluginManager validates comicSources assets and lists enabled comic sources respecting pluginSafeMode', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-plugin-comic-'))
+  try {
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    let safeMode = false
+    const settingsStore = { getPublicSettings: () => ({ pluginSafeMode: safeMode }) }
+    const pm = new PluginManager(path.join(root, 'plugins'), settingsStore, {})
+
+    // Missing adapter.js fails install
+    const badDir = path.join(root, 'bad-plugin')
+    fs.mkdirSync(path.join(badDir, 'sources'), { recursive: true })
+    fs.writeFileSync(path.join(badDir, 'main.js'), 'module.exports = {}')
+    fs.writeFileSync(
+      path.join(badDir, 'manifest.json'),
+      JSON.stringify({
+        id: 'comic.bad',
+        name: 'Bad Comic Plugin',
+        version: '1.0.0',
+        permissions: ['comics:source'],
+        comicSources: ['sources/site.json']
+      })
+    )
+    fs.writeFileSync(
+      path.join(badDir, 'sources/site.json'),
+      JSON.stringify({
+        id: 'comic.bad.src',
+        urlPatterns: ['^https://bad\\.example/'],
+        adapter: 'sources/missing.js'
+      })
+    )
+    assert.throws(() => pm.installFromLocalDir(badDir), /适配器脚本/)
+
+    // Valid plugin with comicSources succeeds
+    const goodDir = path.join(root, 'good-plugin')
+    fs.mkdirSync(path.join(goodDir, 'sources'), { recursive: true })
+    fs.writeFileSync(path.join(goodDir, 'main.js'), 'module.exports = {}')
+    fs.writeFileSync(
+      path.join(goodDir, 'manifest.json'),
+      JSON.stringify({
+        id: 'comic.good',
+        name: 'Good Comic Plugin',
+        version: '1.0.0',
+        permissions: ['comics:source'],
+        comicSources: ['sources/site.json']
+      })
+    )
+    fs.writeFileSync(
+      path.join(goodDir, 'sources/site.json'),
+      JSON.stringify({
+        id: 'comic.good.src',
+        name: 'Good Source',
+        urlPatterns: ['^https://good\\.example/'],
+        adapter: 'sources/adapter.js'
+      })
+    )
+    fs.writeFileSync(
+      path.join(goodDir, 'sources/adapter.js'),
+      'module.exports = { fetchSeries: async () => ({ title: "G", chapters: [] }), fetchChapterPages: async () => [] }'
+    )
+    pm.installFromLocalDir(goodDir)
+
+    const enabled = pm.listEnabledComicSources()
+    assert.equal(enabled.length, 1)
+    assert.equal(enabled[0].pluginId, 'comic.good')
+    assert.equal(enabled[0].profile.id, 'comic.good.src')
+    assert.ok(enabled[0].profile.adapterCode.includes('fetchSeries'))
+
+    // Safe mode disables plugin comic sources
+    safeMode = true
+    assert.deepEqual(pm.listEnabledComicSources(), [])
+    safeMode = false
+
+    // Disabling plugin disables comic sources
+    pm.setEnabled('comic.good', false)
+    assert.deepEqual(pm.listEnabledComicSources(), [])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('ComicAuthStore encrypts values with safeStorage/b64 fallback and never leaks plaintext via getAuthMeta', async () => {
+  for (const useSafeStorage of [true, false]) {
+    const server = await createDesktopModuleLoader(useSafeStorage)
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-auth-'))
+    try {
+      const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+      const store = new ComicAuthStore(root)
+
+      assert.deepEqual(store.getAuthMeta('builtin:opds-pse'), {
+        sourceId: 'builtin:opds-pse',
+        configuredKeys: []
+      })
+
+      const meta1 = store.saveAuth('builtin:opds-pse', {
+        username: 'komga-user',
+        password: 'super-secret-password'
+      })
+      assert.equal(meta1.sourceId, 'builtin:opds-pse')
+      assert.deepEqual(meta1.configuredKeys.sort(), ['password', 'username'])
+
+      const diskText = fs.readFileSync(path.join(root, 'comic-source-auth.json'), 'utf8')
+      assert.equal(diskText.includes('super-secret-password'), false)
+      assert.ok(diskText.includes(useSafeStorage ? 'safe:' : 'b64:'))
+
+      assert.deepEqual(store.getAuth('builtin:opds-pse'), {
+        username: 'komga-user',
+        password: 'super-secret-password'
+      })
+
+      // Partial update keeps omitted secret key; empty string deletes key
+      const meta2 = store.saveAuth('builtin:opds-pse', {
+        username: 'komga-user-2',
+        password: ''
+      })
+      assert.deepEqual(meta2.configuredKeys, ['username'])
+      assert.deepEqual(store.getAuth('builtin:opds-pse'), { username: 'komga-user-2' })
+
+      // Clearing last key removes source entry cleanly
+      const meta3 = store.saveAuth('builtin:opds-pse', { username: '' })
+      assert.deepEqual(meta3.configuredKeys, [])
+      assert.deepEqual(store.getAuth('builtin:opds-pse'), {})
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+      await server.close()
+    }
+  }
+})
+
+test('LibraryDatabase.remapComicNotePages transactionally updates comic notes without touching non-comic notes', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-remap-'))
+  try {
+    fs.mkdirSync(path.join(root, 'files'), { recursive: true })
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    try {
+      db.insertDocument({
+        id: 'comic-remap-1',
+        title: 'Remap Comic',
+        format: 'comic',
+        filePath: 'files/comic-remap-1-assets/comic.json',
+        fileHash: 'h-remap'
+      })
+      const n1 = db.createNote({
+        docId: 'comic-remap-1',
+        anchor: { kind: 'comic', pageNumber: 1, chapterId: 'ch-2', rects: [{ x: 0.1, y: 0.1, w: 0.2, h: 0.2 }] },
+        contentMd: 'Page 1 -> 5'
+      })
+      const n2 = db.createNote({
+        docId: 'comic-remap-1',
+        anchor: { kind: 'comic', pageNumber: 3, chapterId: 'ch-2', rects: [{ x: 0.2, y: 0.2, w: 0.1, h: 0.1 }] },
+        contentMd: 'Page 3 unchanged'
+      })
+      const nPdf = db.createNote({
+        docId: 'comic-remap-1',
+        anchor: { kind: 'pdf', pageNumber: 1, rects: [{ x: 0, y: 0, w: 1, h: 1 }] },
+        contentMd: 'Non-comic anchor'
+      })
+
+      const changed = db.remapComicNotePages('comic-remap-1', { 1: 5, 2: 6 })
+      assert.equal(changed, 1)
+
+      const notes = db.listNotes('comic-remap-1')
+      const updatedN1 = notes.find((n) => n.id === n1.id)
+      const unchangedN2 = notes.find((n) => n.id === n2.id)
+      const unchangedNPdf = notes.find((n) => n.id === nPdf.id)
+      assert.equal(updatedN1.anchor.pageNumber, 5)
+      assert.equal(updatedN1.anchor.chapterId, 'ch-2')
+      assert.equal(unchangedN2.anchor.pageNumber, 3)
+      assert.equal(unchangedNPdf.anchor.pageNumber, 1)
+    } finally {
+      db.close()
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('ComicRemoteService end-to-end: comic-feed, opds-pse, lazy expand + note remap, read-through cache, 30MB/non-image rejection, sync, batch download+cancel, clearCache, and IPC/preload', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-remote-'))
+  const filesDir = path.join(root, 'files')
+  const capturesDir = path.join(root, 'captures')
+  const exportsDir = path.join(root, 'exports')
+  const pluginsDir = path.join(root, 'plugins')
+  fs.mkdirSync(filesDir, { recursive: true })
+  fs.mkdirSync(capturesDir, { recursive: true })
+  fs.mkdirSync(exportsDir, { recursive: true })
+  fs.mkdirSync(pluginsDir, { recursive: true })
+
+  let feedVersion = 1
+  let imageHits = 0
+  let ch1ExpandedHits = 0
+  let rejectNextBig = false
+  let slowBatchDelayMs = 0
+
+  const cdnSrv = await startHttpServer((req, res) => {
+    if (req.url?.startsWith('/slow-abort.png')) {
+      const timer = setTimeout(() => {
+        if (!res.destroyed) {
+          res.writeHead(200, { 'content-type': 'image/png' })
+          res.end(TINY_PNG)
+        }
+      }, slowBatchDelayMs)
+      req.once('close', () => clearTimeout(timer))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'image/webp' })
+    res.end(TINY_WEBP)
+  })
+
+  const originSrv = await startHttpServer((req, res) => {
+    if (req.url === '/series.json') {
+      const chapters = [
+        {
+          remoteId: 'ch-1',
+          title: 'Chapter 1 Lazy',
+          pagesUrl: `${originSrv.origin}/chapters/1.json`,
+          pageCount: 2
+        },
+        {
+          remoteId: 'ch-2',
+          title: 'Chapter 2 Eager',
+          pages: [
+            { url: `${originSrv.origin}/img/c2-1.jpg` },
+            { url: `${originSrv.origin}/img/c2-2.png` }
+          ]
+        }
+      ]
+      if (feedVersion >= 2) {
+        chapters.push({
+          remoteId: 'ch-3',
+          title: 'Chapter 3 Synced',
+          pages: [{ url: `${cdnSrv.origin}/c3-1.webp` }]
+        })
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        moonbeamComicFeed: 1,
+        title: feedVersion >= 2 ? 'Remote Series v2' : 'Remote Series v1',
+        author: 'Tester',
+        coverUrl: `${originSrv.origin}/cover.png`,
+        chapters
+      }))
+      return
+    }
+    if (req.url === '/chapters/1.json') {
+      ch1ExpandedHits += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        pages: [
+          { url: `${originSrv.origin}/img/c1-1.jpg` },
+          { url: `${originSrv.origin}/img/c1-2.jpg` },
+          { url: `${originSrv.origin}/img/c1-3.jpg` },
+          { url: `${originSrv.origin}/img/c1-4.jpg` }
+        ]
+      }))
+      return
+    }
+    if (req.url === '/cover.png') {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(TINY_PNG)
+      return
+    }
+    if (req.url === '/img/c2-1.jpg') {
+      imageHits += 1
+      res.writeHead(200, { 'content-type': 'image/jpeg' })
+      res.end(TINY_JPG)
+      return
+    }
+    if (req.url === '/img/non-image') {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end('<html>not an image</html>')
+      return
+    }
+    if (req.url === '/img/vector.svg') {
+      res.writeHead(200, { 'content-type': 'image/svg+xml' })
+      res.end('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+      return
+    }
+    if (req.url === '/img/too-big.png') {
+      res.writeHead(200, {
+        'content-type': 'image/png',
+        'content-length': String(31 * 1024 * 1024)
+      })
+      res.end()
+      return
+    }
+    if (req.url?.startsWith('/img/')) {
+      if (rejectNextBig) {
+        res.writeHead(500)
+        res.end('err')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(TINY_PNG)
+      return
+    }
+    if (req.url === '/bad-feed.json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        moonbeamComicFeed: 1,
+        title: 'Bad Assets Feed',
+        chapters: [{
+          remoteId: 'bad-ch',
+          title: 'Bad Ch',
+          pages: [
+            { url: `${originSrv.origin}/img/non-image` },
+            { url: `${originSrv.origin}/img/too-big.png` },
+            { url: `${originSrv.origin}/img/vector.svg` }
+          ]
+        }]
+      }))
+      return
+    }
+    if (req.url === '/opds/series/1') {
+      const expectedAuth = `Basic ${Buffer.from('komga:pass123').toString('base64')}`
+      if (req.headers.authorization !== expectedAuth) {
+        res.writeHead(401, { 'www-authenticate': 'Basic realm="Komga"' })
+        res.end('Unauthorized')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/atom+xml' })
+      res.end(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+  <id>urn:komga:series:1</id>
+  <title>Komga Remote Series</title>
+  <entry>
+    <id>urn:komga:book:1</id>
+    <title>Vol 1</title>
+    <link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/1/pages/{pageNumber}" type="image/png" pse:count="2"/>
+  </entry>
+</feed>`)
+      return
+    }
+    if (req.url === '/opds/books/1/pages/1') {
+      const expectedAuth = `Basic ${Buffer.from('komga:pass123').toString('base64')}`
+      if (req.headers.authorization !== expectedAuth) {
+        res.writeHead(401, { 'www-authenticate': 'Basic realm="Komga"' })
+        res.end('Unauthorized')
+        return
+      }
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(TINY_PNG)
+      return
+    }
+    if (req.url === '/slow-series.json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        moonbeamComicFeed: 1,
+        title: 'Slow Cancel Comic',
+        chapters: [{
+          remoteId: 'slow-ch',
+          title: 'Slow Ch',
+          pages: [
+            { url: `${cdnSrv.origin}/slow-abort.png?p=1` },
+            { url: `${cdnSrv.origin}/slow-abort.png?p=2` },
+            { url: `${cdnSrv.origin}/slow-abort.png?p=3` },
+            { url: `${cdnSrv.origin}/slow-abort.png?p=4` }
+          ]
+        }]
+      }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await server.ssrLoadModule('/src/main/comicRemoteService.ts')
+    const { registerIpcHandlers } = await server.ssrLoadModule('/src/main/ipc.ts')
+    const { ipcMain } = await server.ssrLoadModule('electron')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const settingsStore = {
+      getPublicSettings: () => ({ pluginSafeMode: false, theme: 'light', paperBgPreset: 'default', closeBehavior: 'tray' })
+    }
+    const pluginManager = new PluginManager(pluginsDir, settingsStore, {})
+    const authStore = new ComicAuthStore(pluginsDir)
+    const comicCache = new ComicManifestCache(8)
+    const progressEvents = []
+    const allowedOrigins = new Set([originSrv.origin, cdnSrv.origin])
+
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore,
+      pluginManager,
+      comicCache,
+      onProgress: (ev) => progressEvents.push(ev),
+      checkHostSafety: async (url) => allowedOrigins.has(url.origin),
+      createConnection: (rootUrl) => async (url) => {
+        if (!allowedOrigins.has(url.origin) || url.origin !== rootUrl.origin) throw new Error('blocked')
+        return {}
+      }
+    })
+
+    // 1. Import comic-feed + deduplicate by deterministic fileHash
+    const imported = await service.importComicUrl(`${originSrv.origin}/series.json`)
+    assert.equal(imported.doc.format, 'comic')
+    assert.equal(imported.doc.title, 'Remote Series v1')
+    assert.ok(imported.doc.coverId, 'cover should be saved from coverUrl')
+    assert.equal(imported.manifest.chapters[0].pagesLoaded, false)
+    assert.equal(imported.manifest.chapters[1].pagesLoaded, true)
+    assert.equal(imported.manifest.pages.length, 2)
+
+    const deduped = await service.importComicUrl(`${originSrv.origin}/series.json`)
+    assert.equal(deduped.doc.id, imported.doc.id)
+
+    // 2. Create note on Chapter 2 page 1 + set reading pos, then lazy-expand Chapter 1 -> pageRemap shifts note 1 -> 5
+    const ch2Id = imported.manifest.chapters[1].id
+    const ch1Id = imported.manifest.chapters[0].id
+    const note = db.createNote({
+      docId: imported.doc.id,
+      anchor: { kind: 'comic', pageNumber: 1, chapterId: ch2Id, rects: [{ x: 0.1, y: 0.1, w: 0.3, h: 0.3 }] },
+      contentMd: 'Before expand'
+    })
+    db.updateScrollPos(imported.doc.id, 0, 1, 50)
+
+    const [expA, expB] = await Promise.all([
+      service.ensureComicChapterPages(imported.doc.id, ch1Id),
+      service.ensureComicChapterPages(imported.doc.id, ch1Id)
+    ])
+    assert.equal(ch1ExpandedHits, 1, 'concurrent ensureComicChapterPages should deduplicate')
+    assert.deepEqual(expA.pageRemap, { 1: 5, 2: 6 })
+    assert.equal(expB.manifest.pages.length, 6)
+    const remappedNote = db.listNotes(imported.doc.id).find((n) => n.id === note.id)
+    assert.equal(remappedNote.anchor.pageNumber, 5)
+    assert.equal(db.getDocument(imported.doc.id).lastPdfPage, 5)
+
+    // 3. Read-through cache: miss -> fetch -> disk file -> cache hit without second HTTP hit
+    const page5Before = imageHits
+    const servedMiss = await service.serveRemotePage(imported.doc.id, 5)
+    assert.equal(servedMiss.mime, 'image/jpeg')
+    assert.deepEqual(Buffer.from(servedMiss.bytes), TINY_JPG)
+    assert.equal(imageHits, page5Before + 1)
+
+    const manifestAfterCache = comicCache.get(imported.doc.id, imported.doc.filePath, root, filesDir)
+    const cachedPage5 = manifestAfterCache.pages.find((p) => p.index === 5)
+    assert.ok(cachedPage5.locator.cachedFile.startsWith('remote/'))
+    assert.ok(cachedPage5.locator.cachedFile.endsWith('.jpg'))
+    assert.equal(
+      fs.existsSync(path.join(filesDir, `${imported.doc.id}-assets`, cachedPage5.locator.cachedFile)),
+      true
+    )
+
+    const servedHit = await service.serveRemotePage(imported.doc.id, 5)
+    assert.deepEqual(Buffer.from(servedHit.bytes), TINY_JPG)
+    assert.equal(imageHits, page5Before + 1, 'cache hit must not hit HTTP server again')
+
+    // 4. Reject non-image, SVG, and >30MB remote pages
+    const badImported = await service.importComicUrl(`${originSrv.origin}/bad-feed.json`)
+    await assert.rejects(() => service.serveRemotePage(badImported.doc.id, 1), /图片/)
+    await assert.rejects(() => service.serveRemotePage(badImported.doc.id, 2), /30MB|体积|过大/)
+    await assert.rejects(() => service.serveRemotePage(badImported.doc.id, 3), /图片/)
+
+    // 5. Sync adds new chapter without mutating old chapter IDs or cachedFile locators, updates title
+    feedVersion = 2
+    const synced = await service.syncComicSource(imported.doc.id)
+    assert.equal(synced.addedChapters, 1)
+    assert.equal(synced.totalChapters, 3)
+    assert.equal(synced.manifest.chapters[0].id, ch1Id)
+    assert.equal(synced.manifest.chapters[1].id, ch2Id)
+    assert.equal(synced.manifest.pages.find((p) => p.index === 5).locator.cachedFile, cachedPage5.locator.cachedFile)
+    assert.equal(db.getDocument(imported.doc.id).title, 'Remote Series v2')
+
+    // 6. Batch download chapters & getCacheStats
+    const dlRes = await service.downloadChapters(imported.doc.id)
+    assert.equal(dlRes.cancelled, false)
+    assert.equal(dlRes.failed, 0)
+    assert.ok(progressEvents.some((e) => e.docId === imported.doc.id && e.phase === 'done'))
+    const stats = service.getCacheStats(imported.doc.id)
+    assert.equal(stats.totalPages, 7)
+    assert.equal(stats.cachedPages, 7)
+    assert.ok(stats.cachedBytes > 0)
+
+    // 7. clearCache removes remote dir and cachedFile fields while keeping chapters, pages, cover, and notes
+    const clearedStats = await service.clearCache(imported.doc.id)
+    assert.equal(clearedStats.cachedPages, 0)
+    assert.equal(clearedStats.cachedBytes, 0)
+    assert.equal(clearedStats.totalPages, 7)
+    assert.equal(fs.existsSync(path.join(filesDir, `${imported.doc.id}-assets`, 'remote')), false)
+    assert.equal(db.listNotes(imported.doc.id).length, 1)
+    assert.ok(db.getDocument(imported.doc.id).coverId)
+
+    // 8. Batch download cancel
+    slowBatchDelayMs = 200
+    const slowDoc = await service.importComicUrl(`${originSrv.origin}/slow-series.json`)
+    const slowPromise = service.downloadChapters(slowDoc.doc.id)
+    await new Promise((r) => setTimeout(r, 40))
+    await service.cancelDownload(slowDoc.doc.id)
+    const cancelRes = await slowPromise
+    assert.equal(cancelRes.cancelled, true)
+
+    // 9. OPDS-PSE Komga XML import with Basic auth stored via ComicAuthStore
+    authStore.saveAuth('builtin:opds-pse', { username: 'komga', password: 'pass123' })
+    const opdsImported = await service.importComicUrl(`${originSrv.origin}/opds/series/1`)
+    assert.equal(opdsImported.doc.title, 'Komga Remote Series')
+    assert.equal(opdsImported.manifest.sourceMeta.sourcePluginId, 'builtin:opds-pse')
+    assert.equal(opdsImported.manifest.pages.length, 2)
+    assert.equal(
+      opdsImported.manifest.pages[0].locator.url,
+      `${originSrv.origin}/opds/books/1/pages/1`
+    )
+    const opdsPage1 = await service.serveRemotePage(opdsImported.doc.id, 1)
+    assert.equal(opdsPage1.mime, 'image/png')
+    assert.deepEqual(Buffer.from(opdsPage1.bytes), TINY_PNG)
+
+    // 10. IPC channels + preload/index wiring checks
+    ipcMain._handlers.clear()
+    registerIpcHandlers({
+      db,
+      paths,
+      settingsStore,
+      llm: {},
+      assetCache: { cancelAll() {} },
+      comicCache,
+      pluginManager,
+      comicAuthStore: authStore,
+      comicRemoteService: service,
+      getMainWindow: () => null,
+      onRendererReady: () => {}
+    })
+    for (const ch of [
+      'comic:list-sources',
+      'comic:get-auth-meta',
+      'comic:save-auth',
+      'comic:import-url',
+      'comic:sync',
+      'comic:ensure-chapter-pages',
+      'comic:download-chapters',
+      'comic:cancel-download',
+      'comic:clear-cache',
+      'comic:cache-stats'
+    ]) {
+      assert.ok(ipcMain._handlers.has(ch), `IPC channel ${ch} must be registered`)
+    }
+    const ipcAuthMeta = await ipcMain._handlers.get('comic:get-auth-meta')({}, 'builtin:opds-pse')
+    assert.deepEqual(ipcAuthMeta.configuredKeys.sort(), ['password', 'username'])
+    assert.equal('password' in ipcAuthMeta, false)
+
+    // doc:delete must cancel any active download before deleting doc assets
+    const dlBeforeDelete = service.downloadChapters(slowDoc.doc.id)
+    await new Promise((r) => setTimeout(r, 30))
+    await ipcMain._handlers.get('doc:delete')({}, slowDoc.doc.id)
+    const dlAfterDelete = await dlBeforeDelete
+    assert.equal(dlAfterDelete.cancelled, true)
+    assert.equal(db.getDocument(slowDoc.doc.id), null)
+
+    const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/preload/index.ts'), 'utf8')
+    for (const fn of [
+      'listComicSources',
+      'getComicSourceAuthMeta',
+      'saveComicSourceAuth',
+      'importComicUrl',
+      'syncComicSource',
+      'ensureComicChapterPages',
+      'downloadComicChapters',
+      'cancelComicDownload',
+      'clearComicCache',
+      'getComicCacheStats',
+      'onComicCacheProgress'
+    ]) {
+      assert.ok(preloadSrc.includes(fn), `preload must expose ${fn}`)
+    }
+
+    const indexSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/main/index.ts'), 'utf8')
+    assert.ok(indexSrc.includes("page.locator.kind === 'remote'"))
+    assert.ok(indexSrc.includes('serveRemotePage'))
+
+    db.close()
+  } finally {
+    await originSrv.close()
+    await cdnSrv.close()
+    fs.rmSync(root, { recursive: true, force: true })
+    await server.close()
+  }
+})
+

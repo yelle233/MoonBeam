@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AppSettingsUpdate,
   BanduApi,
+  ComicCacheProgressEvent,
   CreateNoteInput,
   DocChunkInput,
   DocumentRecord,
@@ -70,6 +71,28 @@ const api: BanduApi = {
   importSampleDocument: () => ipcRenderer.invoke('doc:import-sample'),
   readDocumentBytes: (docId: string) => ipcRenderer.invoke('doc:read-file', docId),
   readComicManifest: (docId: string) => ipcRenderer.invoke('doc:read-comic-manifest', docId),
+  listComicSources: () => ipcRenderer.invoke('comic:list-sources'),
+  getComicSourceAuthMeta: (sourceId: string) => ipcRenderer.invoke('comic:get-auth-meta', sourceId),
+  saveComicSourceAuth: (sourceId: string, values: Record<string, string>) =>
+    ipcRenderer.invoke('comic:save-auth', sourceId, values),
+  importComicUrl: (url: string, sourceId?: string) => ipcRenderer.invoke('comic:import-url', url, sourceId),
+  syncComicSource: (docId: string) => ipcRenderer.invoke('comic:sync', docId),
+  ensureComicChapterPages: (docId: string, chapterId: string) =>
+    ipcRenderer.invoke('comic:ensure-chapter-pages', docId, chapterId),
+  downloadComicChapters: (docId: string, chapterIds?: string[]) =>
+    ipcRenderer.invoke('comic:download-chapters', docId, chapterIds),
+  cancelComicDownload: (docId: string) => ipcRenderer.invoke('comic:cancel-download', docId),
+  clearComicCache: (docId: string) => ipcRenderer.invoke('comic:clear-cache', docId),
+  getComicCacheStats: (docId: string) => ipcRenderer.invoke('comic:cache-stats', docId),
+  onComicCacheProgress: (callback: (event: ComicCacheProgressEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: ComicCacheProgressEvent): void => {
+      callback(payload)
+    }
+    ipcRenderer.on('comic:cache-progress', handler)
+    return () => {
+      ipcRenderer.removeListener('comic:cache-progress', handler)
+    }
+  },
   readDocumentCover: (docId, coverId, owner) => ipcRenderer.invoke('doc:read-cover', docId, coverId, owner),
   chooseDocumentCover: (docId, owner) => ipcRenderer.invoke('doc:choose-cover', docId, owner),
   resetDocumentCover: (docId, owner) => ipcRenderer.invoke('doc:reset-cover', docId, owner),

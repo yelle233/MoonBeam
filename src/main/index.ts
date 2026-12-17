@@ -9,10 +9,13 @@ import { SiteAssetCacheManager } from './sites/siteAssetCache'
 import { recoverSiteStages } from './sites/siteStage'
 import { importLocalFiles, registerIpcHandlers } from './ipc'
 import { ComicManifestCache, isAllowedComicArchivePath, readCbzPageBytes } from './comicArchive'
+import { ComicAuthStore } from './comicAuthStore'
+import { ComicRemoteService } from './comicRemoteService'
 import { LlmGateway } from './llm'
 import { isAllowedMoonbeamAssetPath } from './markdownAssets'
 import { getAppPaths } from './paths'
 import { setElectronNet } from './netFetch'
+import { PluginManager } from './pluginManager'
 import { SettingsStore } from './settings'
 
 protocol.registerSchemesAsPrivileged([
@@ -481,8 +484,10 @@ if (!gotLock) {
     })
 
     let assetCache: SiteAssetCacheManager | null = null
+    let comicRemoteService: ComicRemoteService | null = null
     app.on('before-quit', () => {
       assetCache?.cancelAll()
+      comicRemoteService?.cancelAll()
     })
 
     const comicCache = new ComicManifestCache(8)
@@ -542,6 +547,25 @@ if (!gotLock) {
               headers
             })
           }
+          if (page.locator.kind === 'remote') {
+            if (!comicRemoteService) {
+              return new Response('Service Unavailable', { status: 503, headers: { 'Cache-Control': 'no-store' } })
+            }
+            try {
+              const served = await comicRemoteService.serveRemotePage(docId, pageNum)
+              return new Response(new Uint8Array(served.bytes), {
+                status: 200,
+                headers: {
+                  'Content-Type': served.mime,
+                  'Cache-Control': 'public, max-age=31536000, immutable',
+                  'X-Content-Type-Options': 'nosniff',
+                  'Access-Control-Allow-Origin': '*'
+                }
+              })
+            } catch {
+              return new Response('Bad Gateway', { status: 502, headers: { 'Cache-Control': 'no-store' } })
+            }
+          }
           return new Response('Not Implemented', { status: 501 })
         }
         const abs = path.resolve(paths.rootDir, rel)
@@ -588,6 +612,21 @@ if (!gotLock) {
     )
     settingsInstance = new SettingsStore(paths.settingsPath)
     llmInstance = new LlmGateway(settingsInstance, paths.rootDir)
+    const pluginManager = new PluginManager(paths.pluginsDir, settingsInstance, llmInstance)
+    const comicAuthStore = new ComicAuthStore(paths.pluginsDir)
+    comicRemoteService = new ComicRemoteService({
+      db: dbInstance,
+      paths,
+      authStore: comicAuthStore,
+      pluginManager,
+      comicCache,
+      resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+      onProgress: (ev) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('comic:cache-progress', ev)
+        }
+      }
+    })
 
     registerIpcHandlers({
       db: dbInstance,
@@ -596,6 +635,9 @@ if (!gotLock) {
       llm: llmInstance,
       assetCache,
       comicCache,
+      pluginManager,
+      comicAuthStore,
+      comicRemoteService,
       getMainWindow: () => mainWindow,
       onRendererReady: () => {
         rendererReady = true
