@@ -554,3 +554,117 @@ test('comicArchive hardens ZIP bounds, archive asset paths, oversized folders, a
     await server.close()
   }
 })
+
+test('Comic vision prompt specialization, asset protocol wiring, and Android native parity', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { buildVisionTranslateMessages } = await server.ssrLoadModule('/src/renderer/src/engine/prompts.ts')
+    const {
+      MAX_COMIC_PAGE_BYTES,
+      MAX_COMIC_PAGES,
+      MAX_COMIC_TOTAL_BYTES
+    } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const {
+      COMIC_IMAGE_EXTS,
+      compareComicPaths,
+      isSafeComicEntryPath
+    } = await server.ssrLoadModule('/src/shared/comicSort.ts')
+    const {
+      detectWideSpread,
+      buildComicSpreads,
+      findSpreadIndexForPage,
+      stepComicSpread
+    } = await server.ssrLoadModule('/src/shared/comicLayout.ts')
+    const { COMIC_ARCHIVE_VERSION } = await server.ssrLoadModule('/src/shared/types.ts')
+
+    const comicMsgs = buildVisionTranslateMessages('海贼王 Vol.1', undefined, 'comic')
+    assert.ok(comicMsgs[0].content.includes('漫画') && !comicMsgs[0].content.includes('LaTeX'))
+    assert.ok(comicMsgs[1].content.includes('《海贼王 Vol.1》'))
+    const styledComicMsgs = buildVisionTranslateMessages('海贼王 Vol.1', { translate: '保留敬语' }, 'comic')
+    assert.ok(styledComicMsgs[0].content.includes('保留敬语'))
+
+    const docMsgs = buildVisionTranslateMessages('Paper.pdf', undefined, 'pdf')
+    assert.ok(docMsgs[0].content.includes('LaTeX'))
+
+    // Edge cases for comicSort and comicLayout
+    assert.equal(isSafeComicEntryPath('./Ch01\\Thumbs.db'), false)
+    assert.equal(isSafeComicEntryPath('./Ch01\\desktop.ini'), false)
+    assert.equal(isSafeComicEntryPath('./Ch01\\002.avif'), true)
+    assert.deepEqual(['10.png', '002.png', '1.png'].sort(compareComicPaths), ['1.png', '002.png', '10.png'])
+
+    assert.equal(detectWideSpread(Number.NaN, 1000), false)
+    assert.equal(detectWideSpread(1200, Number.POSITIVE_INFINITY), false)
+    assert.equal(findSpreadIndexForPage([], 1), -1)
+    assert.equal(stepComicSpread(3, 'next', [], 'rtl'), 1)
+    const singleSpread = buildComicSpreads(
+      [{ index: 1, chapterId: 'ch-1', name: '01.png', mime: 'image/png', locator: { kind: 'file', relPath: 'p1' } }],
+      { mode: 'single', direction: 'rtl', singleCover: true }
+    )
+    assert.equal(findSpreadIndexForPage(singleSpread, 99), 0)
+
+    const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+    const mainTs = read('src/main/index.ts')
+    const desktopComicMatch = mainTs.match(/const comicMatch = \/(.*)\/\.exec\(rel\)/)
+    assert.ok(mainTs.includes("'.cbz'") && mainTs.includes('^files\\/comic\\/([^/]+)\\/(\\d+)$'))
+    assert.ok(desktopComicMatch)
+
+    const ipcTs = read('src/main/ipc.ts')
+    assert.ok(ipcTs.includes("'doc:import-comic-folder'") && ipcTs.includes("'doc:read-comic-manifest'"))
+
+    const preloadTs = read('src/preload/index.ts')
+    assert.ok(preloadTs.includes('importComicFolder') && preloadTs.includes('readComicManifest'))
+
+    const desktopReaderTsx = read('src/renderer/src/components/ComicReader.tsx')
+    assert.ok(
+      desktopReaderTsx.includes('moonbeam-asset://files/comic/') &&
+      desktopReaderTsx.includes('buildComicSpreads') &&
+      desktopReaderTsx.includes('resolveComicPrefs')
+    )
+    const desktopPopoverTsx = read('src/renderer/src/components/SelectionPopover.tsx')
+    assert.ok(desktopPopoverTsx.includes('buildVisionTranslateMessages(docTitle, customPrompts, docFormat)'))
+
+    const mobileReaderTsx = read('src/mobile/components/MobileComicReader.tsx')
+    assert.ok(
+      mobileReaderTsx.includes('moonbeam-asset://files/comic/') &&
+      mobileReaderTsx.includes('buildComicSpreads') &&
+      mobileReaderTsx.includes('resolveComicPrefs')
+    )
+    const mobileBarTsx = read('src/mobile/components/MobileSelectionBar.tsx')
+    assert.ok(mobileBarTsx.includes('buildVisionTranslateMessages(docTitle, customPrompts, docFormat)'))
+
+    const comicArchiveKt = read('android/app/src/main/java/com/moonbeam/reader/ComicArchive.kt')
+    assert.ok(comicArchiveKt.includes('fun buildAndWriteCbzManifest(') && comicArchiveKt.includes('fun archiveSafFolder('))
+    assert.ok(comicArchiveKt.includes(`const val COMIC_ARCHIVE_VERSION = ${COMIC_ARCHIVE_VERSION}`))
+    assert.ok(comicArchiveKt.includes('const val MAX_COMIC_PAGE_BYTES = 30L * 1024L * 1024L') && MAX_COMIC_PAGE_BYTES === 30 * 1024 * 1024)
+    assert.ok(comicArchiveKt.includes('const val MAX_COMIC_PAGES = 5000') && MAX_COMIC_PAGES === 5000)
+    assert.ok(comicArchiveKt.includes('const val MAX_COMIC_TOTAL_BYTES = 2L * 1024L * 1024L * 1024L') && MAX_COMIC_TOTAL_BYTES === 2 * 1024 * 1024 * 1024)
+    for (const ext of COMIC_IMAGE_EXTS) {
+      assert.ok(comicArchiveKt.includes(`"${ext}"`), `ComicArchive.kt missing extension ${ext}`)
+    }
+    assert.ok(comicArchiveKt.includes('__MACOSX') && comicArchiveKt.includes('Thumbs.db') && comicArchiveKt.includes('desktop.ini'))
+
+    const mainActKt = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+    assert.ok(mainActKt.includes('files/comic/') && mainActKt.includes('"doc:import-comic-folder"') && mainActKt.includes('"doc:read-comic-manifest"') && mainActKt.includes('OpenDocumentTree'))
+    const androidReMatch = mainActKt.match(/private val COMIC_ASSET_PATH_RE = Regex\("([^"]+)"\)/)
+    assert.ok(androidReMatch)
+
+    const desktopComicRe = new RegExp(desktopComicMatch[1].replace(/\\\//g, '/'))
+    const androidComicRe = new RegExp(androidReMatch[1].replace(/\\\\/g, '\\'))
+    for (const [sample, expectedMatch] of [
+      ['files/comic/doc-123/1', true],
+      ['files/comic/doc_abc/42', true],
+      ['files/comic/doc-123/0', true],
+      ['files/comic/a/b/1', false],
+      ['files/comic/doc-123/page1', false],
+      ['files/doc-123.cbz', false]
+    ]) {
+      assert.equal(desktopComicRe.test(sample), expectedMatch, `Desktop regex mismatch for ${sample}`)
+      assert.equal(androidComicRe.test(sample), expectedMatch, `Android regex mismatch for ${sample}`)
+    }
+
+    const bridgeTs = read('src/mobile/nativeBridge.ts')
+    assert.ok(bridgeTs.includes("'doc:import-comic-folder'") && bridgeTs.includes("'doc:read-comic-manifest'"))
+  } finally {
+    await server.close()
+  }
+})
