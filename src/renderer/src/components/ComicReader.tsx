@@ -19,22 +19,7 @@ import {
 } from '../engine/comicPrefs'
 import { calculateReadingPercent, getScrollReadingPercent } from '../engine/readingPercent'
 import { useScrollSave } from '../engine/useScrollSave'
-
-export interface SelectionPayload {
-  kind: 'region-image'
-  quote: string
-  surroundingExplain: string
-  surroundingTranslate: string
-  imagePath: string
-  imageDataUrl?: string
-  captureAnchor?: {
-    element: HTMLElement
-    rect: { left: number; top: number; width: number; height: number }
-    normalized?: boolean
-  }
-  anchor: Extract<DocumentAnchor, { kind: 'comic' }>
-  rect: { left: number; top: number; right: number; bottom: number }
-}
+import type { PopoverSelectionPayload } from './SelectionPopover'
 
 export interface ComicReaderProps {
   docId: string
@@ -49,7 +34,7 @@ export interface ComicReaderProps {
   onPageChange: (page: number, totalPages: number) => void
   onSaveScroll: (payload: { scrollPos: number; pdfPage: number; readingPercent: number }) => void
   onCancelCapture: () => void
-  onCreateSelection: (sel: SelectionPayload) => void
+  onSelection: (payload: PopoverSelectionPayload) => void
   onHoverNote: (note: NoteRecord, rect: DOMRect) => void
   onLeaveNote: () => void
   jumpTarget: { noteId: string; anchor: Extract<DocumentAnchor, { kind: 'comic' }>; nonce: number } | null
@@ -147,7 +132,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   onPageChange,
   onSaveScroll,
   onCancelCapture,
-  onCreateSelection,
+  onSelection,
   onHoverNote,
   onLeaveNote,
   jumpTarget,
@@ -166,6 +151,14 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   const flashTimerRef = useRef<number | null>(null)
   const scrollRafRef = useRef<number | null>(null)
   const pendingRestoreRef = useRef<{ page: number; scrollPos: number } | null>(null)
+  const initialRestoreRef = useRef({ docId, page: initialPage, scrollPos: initialScrollPos })
+  if (initialRestoreRef.current.docId !== docId) {
+    initialRestoreRef.current = { docId, page: initialPage, scrollPos: initialScrollPos }
+  }
+  const handledJumpNonceRef = useRef<number | null>(null)
+  const handledPageJumpNonceRef = useRef<number | null>(null)
+  const stripResizeObserverRef = useRef<ResizeObserver | null>(null)
+  const observedFramesRef = useRef<Map<number, HTMLDivElement>>(new Map())
   const prevModeRef = useRef<ComicViewPrefs['mode'] | null>(null)
   const activeDragCleanupRef = useRef<(() => void) | null>(null)
 
@@ -197,16 +190,18 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     onPrefsInit,
     onManifestLoaded,
     onPageChange,
-    onCancelCapture
+    onCancelCapture,
+    onSelection
   })
   useLayoutEffect(() => {
     callbacksRef.current = {
       onPrefsInit,
       onManifestLoaded,
       onPageChange,
-      onCancelCapture
+      onCancelCapture,
+      onSelection
     }
-  }, [onPrefsInit, onManifestLoaded, onPageChange, onCancelCapture])
+  }, [onPrefsInit, onManifestLoaded, onPageChange, onCancelCapture, onSelection])
 
   // Persist prefs whenever updated by parent
   useEffect(() => {
@@ -221,6 +216,8 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     preloadedUrlsRef.current.clear()
     prevFrameHeightsRef.current.clear()
     prevModeRef.current = null
+    handledJumpNonceRef.current = null
+    handledPageJumpNonceRef.current = null
     setManifest(null)
     setLoadError(null)
     setDimensionsMap({})
@@ -247,10 +244,11 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
         setManifest(loaded)
 
         const total = loaded.pages.length
-        const startPage = total > 0 ? clamp(initialPage || 1, 1, total) : 1
+        const { page: savedPage, scrollPos: savedScrollPos } = initialRestoreRef.current
+        const startPage = total > 0 ? clamp(savedPage || 1, 1, total) : 1
         currentPageRef.current = startPage
         setCurrentPage(startPage)
-        pendingRestoreRef.current = { page: startPage, scrollPos: Math.max(0, initialScrollPos || 0) }
+        pendingRestoreRef.current = { page: startPage, scrollPos: Math.max(0, savedScrollPos || 0) }
 
         callbacksRef.current.onManifestLoaded(loaded)
         callbacksRef.current.onPageChange(startPage, total)
@@ -303,7 +301,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       }
       activeDragCleanupRef.current?.()
     }
-  }, [docId, initialPage, initialScrollPos])
+  }, [docId])
 
   // Track stage viewport dimensions
   const stageReady = Boolean(manifest && prefs && !loadError && manifest.pages.length > 0)
@@ -431,6 +429,11 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     [manifest, prefs, saveScroll, scrollStripToPage, spreads, totalPages]
   )
 
+  const goToPageRef = useRef(goToPage)
+  useLayoutEffect(() => {
+    goToPageRef.current = goToPage
+  }, [goToPage])
+
   const stepSpread = useCallback(
     (action: 'left' | 'right' | 'next' | 'prev') => {
       if (!prefs || spreads.length === 0) return
@@ -478,9 +481,9 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     prevModeRef.current = prefs.mode
   }, [manifest, prefs, scrollStripToPage])
 
-  // Strip mode: scrollHeight anchor compensation when a page above viewport grows after decode
+  // Strip mode: persistent ResizeObserver for scrollHeight anchor compensation on mounted frames only
   useEffect(() => {
-    if (!manifest || !prefs || prefs.mode !== 'strip') return
+    if (!stageReady || prefs?.mode !== 'strip') return
     const stage = stageRef.current
     if (!stage) return
 
@@ -515,13 +518,40 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       lastObservedStageWidthRef.current = currentWidth
     })
 
-    for (const [pageNum, el] of frameRefs.current.entries()) {
-      prevFrameHeightsRef.current.set(pageNum, el.offsetHeight)
-      ro.observe(el)
+    stripResizeObserverRef.current = ro
+    const observed = observedFramesRef.current
+    return () => {
+      ro.disconnect()
+      stripResizeObserverRef.current = null
+      observed.clear()
+    }
+  }, [prefs?.mode, stageReady])
+
+  // Observe only currently mounted strip page frames (±STRIP_VIRTUAL_WINDOW)
+  useEffect(() => {
+    const ro = stripResizeObserverRef.current
+    if (!ro || !stageReady || prefs?.mode !== 'strip') return
+
+    const observed = observedFramesRef.current
+    const minPage = Math.max(1, currentPage - STRIP_VIRTUAL_WINDOW)
+    const maxPage = Math.min(totalPages, currentPage + STRIP_VIRTUAL_WINDOW)
+
+    for (const [pageNum, prevEl] of observed.entries()) {
+      if (pageNum < minPage || pageNum > maxPage || frameRefs.current.get(pageNum) !== prevEl) {
+        ro.unobserve(prevEl)
+        observed.delete(pageNum)
+      }
     }
 
-    return () => ro.disconnect()
-  }, [currentPage, manifest, prefs])
+    for (let pageNum = minPage; pageNum <= maxPage; pageNum += 1) {
+      const el = frameRefs.current.get(pageNum)
+      if (el && observed.get(pageNum) !== el) {
+        prevFrameHeightsRef.current.set(pageNum, el.offsetHeight)
+        ro.observe(el)
+        observed.set(pageNum, el)
+      }
+    }
+  }, [currentPage, prefs?.mode, stageReady, totalPages])
 
   // Lookahead preloader for single/double mode (2-3 pages ahead)
   useEffect(() => {
@@ -541,9 +571,11 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
 
   // Handle jumpTarget (note highlight jump + flash)
   useEffect(() => {
-    if (!manifest || !prefs || !jumpTarget || jumpTarget.anchor.kind !== 'comic') return
+    if (!stageReady || !jumpTarget || jumpTarget.anchor.kind !== 'comic') return
+    if (handledJumpNonceRef.current === jumpTarget.nonce) return
+    handledJumpNonceRef.current = jumpTarget.nonce
     const { pageNumber, rects } = jumpTarget.anchor
-    goToPage(pageNumber, rects[0]?.y)
+    goToPageRef.current(pageNumber, rects[0]?.y)
     setFlashNoteId(jumpTarget.noteId)
     if (flashTimerRef.current !== null) {
       window.clearTimeout(flashTimerRef.current)
@@ -552,13 +584,15 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       flashTimerRef.current = null
       setFlashNoteId(null)
     }, 1500)
-  }, [goToPage, jumpTarget, manifest, prefs])
+  }, [jumpTarget, stageReady])
 
   // Handle external pageJumpRequest
   useEffect(() => {
-    if (!manifest || !prefs || !pageJumpRequest) return
-    goToPage(pageJumpRequest.page)
-  }, [goToPage, manifest, pageJumpRequest, prefs])
+    if (!stageReady || !pageJumpRequest) return
+    if (handledPageJumpNonceRef.current === pageJumpRequest.nonce) return
+    handledPageJumpNonceRef.current = pageJumpRequest.nonce
+    goToPageRef.current(pageJumpRequest.page)
+  }, [pageJumpRequest, stageReady])
 
   // Keyboard navigation & Escape cancel capture
   useEffect(() => {
@@ -614,6 +648,11 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     if (el) {
       frameRefs.current.set(pageNum, el)
     } else {
+      const observedEl = observedFramesRef.current.get(pageNum)
+      if (observedEl) {
+        stripResizeObserverRef.current?.unobserve(observedEl)
+        observedFramesRef.current.delete(pageNum)
+      }
       frameRefs.current.delete(pageNum)
       prevFrameHeightsRef.current.delete(pageNum)
     }
@@ -652,6 +691,9 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   }, [])
 
   const findCurrentStripPage = useCallback((stage: HTMLDivElement): number => {
+    if (totalPages > 0 && stage.scrollTop > 0 && stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 4) {
+      return totalPages
+    }
     const anchorY = stage.scrollTop + stage.clientHeight * 0.35
     let bestPage = currentPageRef.current
     let bestDist = Infinity
@@ -668,7 +710,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       }
     }
     return bestPage
-  }, [])
+  }, [totalPages])
 
   const handleStageScroll = useCallback(() => {
     const stage = stageRef.current
@@ -695,7 +737,6 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   const finalizeRegionCapture = useCallback(
     async (
       targetImg: HTMLImageElement,
-      frameEl: HTMLElement,
       box: MarqueeBox
     ): Promise<void> => {
       if (box.width < MIN_CAPTURE_PX || box.height < MIN_CAPTURE_PX) return
@@ -710,12 +751,14 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       const normH = clamp(box.height / imgRect.height, 0, 1 - normY)
       if (normW <= 0 || normH <= 0) return
 
-      const srcX = Math.round(normX * targetImg.naturalWidth)
-      const srcY = Math.round(normY * targetImg.naturalHeight)
-      const srcW = Math.max(1, Math.round(normW * targetImg.naturalWidth))
-      const srcH = Math.max(1, Math.round(normH * targetImg.naturalHeight))
+      const natW = targetImg.naturalWidth
+      const natH = targetImg.naturalHeight
+      const srcX = clamp(Math.round(normX * natW), 0, Math.max(0, natW - 1))
+      const srcY = clamp(Math.round(normY * natH), 0, Math.max(0, natH - 1))
+      const srcW = Math.min(natW - srcX, Math.max(1, Math.round(normW * natW)))
+      const srcH = Math.min(natH - srcY, Math.max(1, Math.round(normH * natH)))
 
-      const maxEdge = Math.min(CAPTURE_LONG_EDGE_MAX, Math.max(targetImg.naturalWidth, targetImg.naturalHeight))
+      const maxEdge = Math.min(CAPTURE_LONG_EDGE_MAX, Math.max(natW, natH))
       const srcLongEdge = Math.max(srcW, srcH)
       const scale = srcLongEdge > maxEdge ? maxEdge / srcLongEdge : 1
       const outW = Math.max(1, Math.round(srcW * scale))
@@ -739,15 +782,15 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
         h: Number(normH.toFixed(4))
       }
 
-      onCreateSelection({
-        kind: 'region-image',
+      callbacksRef.current.onSelection({
+        kind: 'capture',
         quote: '',
         surroundingExplain: '',
         surroundingTranslate: '',
         imagePath,
         imageDataUrl: dataUrl,
         captureAnchor: {
-          element: frameEl,
+          element: targetImg,
           rect: { left: normRect.x, top: normRect.y, width: normRect.w, height: normRect.h },
           normalized: true
         },
@@ -765,7 +808,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
         }
       })
     },
-    [onCreateSelection]
+    []
   )
 
   const handleStageMouseDown = (e: React.MouseEvent<HTMLDivElement>): void => {
@@ -826,7 +869,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
         window.setTimeout(() => {
           suppressClickRef.current = false
         }, 0)
-        void finalizeRegionCapture(imgEl, frameEl ?? imgEl.parentElement ?? stage, currentBox)
+        void finalizeRegionCapture(imgEl, currentBox)
       }
 
       activeDragCleanupRef.current?.()
@@ -978,7 +1021,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
 
   const getSpreadPageDimensions = (page: ComicPage, isDouble: boolean): { width?: number; height?: number; maxWidth: number; maxHeight?: number } => {
     const availW = Math.max(200, stageSize.width - 32)
-    const availH = Math.max(200, stageSize.height - 70)
+    const availH = Math.max(200, stageSize.height - 76)
     const perPageAvailW = isDouble ? Math.floor(availW / 2) : availW
     const dims = dimensionsMap[page.index]
 
@@ -1003,7 +1046,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
 
   if (loadError) {
     return (
-      <div className="comic-stage">
+      <div className="reader-stage comic-stage">
         <div className="comic-status-message">加载漫画失败：{loadError}</div>
       </div>
     )
@@ -1011,7 +1054,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
 
   if (!manifest || !prefs) {
     return (
-      <div className="comic-stage">
+      <div className="reader-stage comic-stage">
         <div className="comic-status-message">正在加载漫画…</div>
       </div>
     )
@@ -1019,7 +1062,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
 
   if (manifest.pages.length === 0) {
     return (
-      <div className="comic-stage">
+      <div className="reader-stage comic-stage">
         <div className="comic-status-message">该漫画中没有可显示的图像页面</div>
       </div>
     )
@@ -1028,6 +1071,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   const isStrip = prefs.mode === 'strip'
   const isCaptureActive = captureMode || altHeld
   const stageClassName = [
+    'reader-stage',
     'comic-stage',
     isStrip ? 'is-strip-mode' : '',
     isCaptureActive ? 'is-capture-mode' : '',
