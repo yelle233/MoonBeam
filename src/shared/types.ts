@@ -29,7 +29,7 @@ export type {
   PluginUpdateStatus
 }
 
-export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'epub' | 'html'
+export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'epub' | 'html' | 'comic'
 
 export type AppPlatform = 'darwin' | 'win32' | 'linux' | (string & {})
 
@@ -111,6 +111,80 @@ export type DocumentAnchor =
       quote?: string
       imagePath?: string
     }
+  | {
+      kind: 'comic'
+      pageNumber: number
+      rects: Array<{ x: number; y: number; w: number; h: number }>
+      quote?: string
+      imagePath?: string
+    }
+
+export const COMIC_ARCHIVE_VERSION = 1
+
+export type ComicSourceKind = 'cbz' | 'folder' | 'site'
+
+export type ComicPageLocator =
+  | {
+      kind: 'zip'
+      entryName: string
+      localOffset: number
+      compressedSize: number
+      uncompressedSize: number
+      method: 0 | 8
+    }
+  | {
+      kind: 'file'
+      relPath: string
+    }
+  | {
+      kind: 'remote'
+      url: string
+      cacheKey?: string
+    }
+
+export interface ComicChapter {
+  id: string
+  index: number
+  title: string
+  startPage: number
+  pageCount: number
+  remoteUrl?: string
+  cached?: boolean
+}
+
+export interface ComicPage {
+  index: number
+  chapterId: string
+  name: string
+  mime: string
+  width?: number
+  height?: number
+  locator: ComicPageLocator
+}
+
+export interface ComicManifest {
+  v: number
+  sourceKind: ComicSourceKind
+  chapters: ComicChapter[]
+  pages: ComicPage[]
+  sourceMeta?: {
+    sourceUrl: string
+    sourcePluginId: string
+    remoteId?: string
+    lastSyncedAt?: number
+  }
+}
+
+export type ComicLayoutMode = 'strip' | 'single' | 'double'
+export type ComicReadDirection = 'rtl' | 'ltr'
+export type ComicFitMode = 'contain' | 'width'
+
+export interface ComicViewPrefs {
+  mode: ComicLayoutMode
+  direction: ComicReadDirection
+  singleCover: boolean
+  fitMode: ComicFitMode
+}
 
 export type ShelfOwner = 'document' | 'site'
 export interface SiteTocSummary {
@@ -650,9 +724,11 @@ export interface BanduApi {
   getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>
   openFileDialog: () => Promise<ImportResult>
+  importComicFolder: () => Promise<ImportResult>
   importPaths: (paths: string[]) => Promise<ImportResult>
   importSampleDocument: () => Promise<DocumentRecord>
   readDocumentBytes: (docId: string) => Promise<Uint8Array>
+  readComicManifest: (docId: string) => Promise<ComicManifest>
   readDocumentCover: (docId: string, coverId: string, owner?: ShelfOwner) => Promise<string | null>
   chooseDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<string | null>
   resetDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<void>
