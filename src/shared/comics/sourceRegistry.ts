@@ -117,13 +117,22 @@ export function createComicSourceContext(options: {
   }
 }
 
-function compileEnabledPluginSources(pluginSources: PluginComicSourceEntry[]): ComicSourceAdapter[] {
-  const adapters: ComicSourceAdapter[] = []
-  for (const entry of pluginSources) {
-    if (!entry.enabled || !entry.profile.adapterCode) continue
-    adapters.push(compilePluginComicAdapter(entry.profile, entry.pluginId))
+function compileExplicitPluginEntry(entry: PluginComicSourceEntry, normalizedUrl: string): ComicSourceAdapter {
+  if (!entry.profile.adapterCode || !entry.profile.adapterCode.trim()) {
+    throw new ComicSourceError('ERR_NOT_SUPPORTED', `漫画图源「${entry.profile.id}」缺少适配器脚本（adapterCode）`, {
+      url: normalizedUrl
+    })
   }
-  return adapters
+  try {
+    return compilePluginComicAdapter(entry.profile, entry.pluginId)
+  } catch (error) {
+    if (error instanceof ComicSourceError) throw error
+    throw new ComicSourceError(
+      'ERR_NOT_SUPPORTED',
+      `漫画图源「${entry.profile.id}」编译失败：${error instanceof Error ? error.message : String(error)}`,
+      { url: normalizedUrl, cause: error }
+    )
+  }
 }
 
 function toSummary(source: {
@@ -155,31 +164,73 @@ export async function resolveComicSource(params: {
   ctx: ComicSourceContext
 }): Promise<ComicSourceAdapter> {
   const normalizedUrl = assertValidComicUrl(params.url)
-  const pluginAdapters = compileEnabledPluginSources(params.pluginSources)
   const explicitId = params.explicitSourceId?.trim()
 
   if (explicitId) {
-    const found =
-      pluginAdapters.find((adapter) => adapter.id === explicitId) ??
-      BUILTIN_COMIC_SOURCES.find((adapter) => adapter.id === explicitId)
-    if (!found) {
-      throw new ComicSourceError('ERR_NOT_SUPPORTED', `未找到指定的漫画图源：${explicitId}`, {
-        url: normalizedUrl
-      })
+    const explicitPlugin = params.pluginSources.find(
+      (entry) => entry.enabled && entry.profile.id === explicitId
+    )
+    if (explicitPlugin) {
+      return compileExplicitPluginEntry(explicitPlugin, normalizedUrl)
     }
-    return found
+    const explicitBuiltin = BUILTIN_COMIC_SOURCES.find((adapter) => adapter.id === explicitId)
+    if (explicitBuiltin) {
+      return explicitBuiltin
+    }
+    throw new ComicSourceError('ERR_NOT_SUPPORTED', `未找到指定的漫画图源：${explicitId}`, {
+      url: normalizedUrl
+    })
   }
 
-  for (const adapter of pluginAdapters) {
-    if (await adapter.match(normalizedUrl, params.ctx)) {
-      return adapter
+  let deferredError: ComicSourceError | null = null
+  const captureDeferredError = (error: unknown): boolean => {
+    if (
+      error instanceof ComicSourceError &&
+      (error.code === 'ERR_CHALLENGE_REQUIRED' || error.code === 'ERR_AUTH_REQUIRED')
+    ) {
+      if (
+        !deferredError ||
+        (error.code === 'ERR_CHALLENGE_REQUIRED' && deferredError.code !== 'ERR_CHALLENGE_REQUIRED')
+      ) {
+        deferredError = error
+      }
+      return true
+    }
+    return false
+  }
+
+  for (const entry of params.pluginSources) {
+    if (!entry.enabled || !entry.profile.adapterCode) continue
+    let adapter: ComicSourceAdapter
+    try {
+      adapter = compilePluginComicAdapter(entry.profile, entry.pluginId)
+    } catch (error) {
+      console.warn(`[comic-source] skipping broken plugin source "${entry.profile.id}":`, error)
+      continue
+    }
+    try {
+      if (await adapter.match(normalizedUrl, params.ctx)) {
+        return adapter
+      }
+    } catch (error) {
+      if (captureDeferredError(error)) continue
+      throw error
     }
   }
 
   for (const adapter of BUILTIN_COMIC_SOURCES) {
-    if (await adapter.match(normalizedUrl, params.ctx)) {
-      return adapter
+    try {
+      if (await adapter.match(normalizedUrl, params.ctx)) {
+        return adapter
+      }
+    } catch (error) {
+      if (captureDeferredError(error)) continue
+      throw error
     }
+  }
+
+  if (deferredError) {
+    throw deferredError
   }
 
   throw new ComicSourceError('ERR_NOT_SUPPORTED', '未找到匹配该链接的漫画图源', {

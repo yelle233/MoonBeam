@@ -176,7 +176,7 @@ function resolveRequiredUrl(baseUrl: string, ref: string, label: string): string
   return resolved
 }
 
-function normalizeHeaderRecord(raw: unknown): Record<string, string> | undefined {
+export function normalizeHeaderRecord(raw: unknown): Record<string, string> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
@@ -317,23 +317,34 @@ export const comicFeedSource: ComicSourceAdapter = {
   ],
   urlPatterns: ['\\.json(?:[?#].*)?$'],
   async match(url, ctx) {
+    let pathname = ''
+    let search = ''
     try {
       const parsed = new URL(url)
-      if (parsed.pathname.toLowerCase().endsWith('.json')) return true
+      pathname = parsed.pathname.toLowerCase()
+      search = parsed.search.toLowerCase()
+      if (pathname.endsWith('.json')) return true
     } catch {
       return false
     }
+    const headers = buildAuthHeaders(ctx.getAuth('builtin:comic-feed'))
+    const hasConfiguredCredentials = Object.keys(headers).length > 0
+    const looksLikeJson = pathname.includes('json') || search.includes('json')
     try {
-      const headers = buildAuthHeaders(ctx.getAuth('builtin:comic-feed'))
       const res = await ctx.fetchText(url, { headers })
       const data = JSON.parse(res.text) as Record<string, unknown>
       return Boolean(data && typeof data === 'object' && !Array.isArray(data) && data.moonbeamComicFeed === 1)
     } catch (error) {
-      if (
-        error instanceof ComicSourceError &&
-        (error.code === 'ERR_CHALLENGE_REQUIRED' || error.code === 'ERR_AUTH_REQUIRED')
-      ) {
-        throw error
+      if (error instanceof ComicSourceError) {
+        if (error.code === 'ERR_CHALLENGE_REQUIRED') {
+          throw error
+        }
+        if (error.code === 'ERR_AUTH_REQUIRED') {
+          if (hasConfiguredCredentials && looksLikeJson) {
+            throw error
+          }
+          return false
+        }
       }
       return false
     }
@@ -353,8 +364,14 @@ export const comicFeedSource: ComicSourceAdapter = {
       throw new ComicSourceError('ERR_NOT_SUPPORTED', `章节「${chapter.title}」缺少拉取地址`)
     }
     const chapterUrl = resolveRequiredUrl(seriesUrl, targetRef, chapter.title)
-    const headers = buildAuthHeaders(ctx.getAuth('builtin:comic-feed'))
-    const res = await ctx.fetchJson<unknown>(chapterUrl, { headers })
+    let isSameOrigin = false
+    try {
+      isSameOrigin = new URL(chapterUrl).origin === new URL(assertHttpComicUrl(seriesUrl)).origin
+    } catch {
+      isSameOrigin = false
+    }
+    const headers = isSameOrigin ? buildAuthHeaders(ctx.getAuth('builtin:comic-feed')) : undefined
+    const res = await ctx.fetchJson<unknown>(chapterUrl, headers ? { headers } : undefined)
     let rawPages: unknown
     if (Array.isArray(res.data)) {
       rawPages = res.data
@@ -397,6 +414,23 @@ function readPseCount(link: Element): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
+const SUPPORTED_COMIC_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/bmp'
+])
+
+function normalizeOpdsComicMime(mimeHint: string | undefined): string | undefined {
+  if (!mimeHint) return undefined
+  const base = mimeHint.split(';')[0]?.trim().toLowerCase()
+  if (!base || !SUPPORTED_COMIC_IMAGE_MIMES.has(base)) return undefined
+  return base === 'image/jpg' ? 'image/jpeg' : base
+}
+
 function expandOpdsPageTemplate(
   templateUrl: string,
   count: number,
@@ -407,7 +441,7 @@ function expandOpdsPageTemplate(
   }
   const pages: ComicRemotePageInput[] = []
   const tokenRe = /(?:\{pageNumber\}|%7BpageNumber%7D)/gi
-  const safeMime = mimeHint && mimeHint.startsWith('image/') ? mimeHint : undefined
+  const safeMime = normalizeOpdsComicMime(mimeHint)
 
   for (let pageNumber = 1; pageNumber <= count; pageNumber++) {
     const url = templateUrl.replace(tokenRe, String(pageNumber))
@@ -510,7 +544,7 @@ function parseOpdsDocument(doc: Document, baseUrl: string): ComicSeriesPayload {
     } else if (pseCount && pseLink) {
       pages = expandOpdsPageTemplate(resolvedHref, pseCount, linkType)
     } else if (linkType.startsWith('image/')) {
-      pages = [{ url: resolvedHref, mime: linkType }]
+      pages = [{ url: resolvedHref, mime: normalizeOpdsComicMime(linkType) ?? guessComicMime(resolvedHref) ?? 'image/jpeg' }]
     } else {
       throw new ComicSourceError(
         'ERR_NOT_SUPPORTED',

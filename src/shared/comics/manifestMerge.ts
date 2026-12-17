@@ -160,8 +160,8 @@ export function buildRemoteComicManifest(params: {
 
   series.chapters.forEach((chInput, idx) => {
     const id = makeDeterministicChapterId(sourceId, sourceUrl, chInput, usedIds)
-    const chapterSourceUrl = chInput.sourceUrl ?? chInput.pagesUrl
-    const chapterRemoteUrl = chInput.remoteUrl ?? chapterSourceUrl
+    const chapterSourceUrl = chInput.pagesUrl ?? chInput.sourceUrl
+    const chapterRemoteUrl = chInput.remoteUrl ?? chInput.sourceUrl ?? chInput.pagesUrl
 
     if (Array.isArray(chInput.pages)) {
       const startPage = nextPageIndex
@@ -395,8 +395,8 @@ export function mergeSyncedComicManifest(
 
   series.chapters.forEach((remoteCh, idx) => {
     const matched = matchExistingChapter(remoteCh, existing.chapters, consumedIds)
-    const chapterSourceUrl = remoteCh.sourceUrl ?? remoteCh.pagesUrl
-    const chapterRemoteUrl = remoteCh.remoteUrl ?? chapterSourceUrl
+    const chapterSourceUrl = remoteCh.pagesUrl ?? remoteCh.sourceUrl
+    const chapterRemoteUrl = remoteCh.remoteUrl ?? remoteCh.sourceUrl ?? remoteCh.pagesUrl
 
     if (matched) {
       consumedIds.add(matched.id)

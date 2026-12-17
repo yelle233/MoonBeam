@@ -2,7 +2,7 @@
 /// <reference lib="dom.iterable" />
 import type { ComicSourceProfile } from '../plugins'
 import type { SiteRenderFn, SiteRenderRequest } from '../sites/platform'
-import { assertHttpComicUrl, detectChallengeResponse } from './builtinSources'
+import { assertHttpComicUrl, detectChallengeResponse, normalizeHeaderRecord } from './builtinSources'
 import {
   ComicSourceError,
   MAX_COMIC_PAGES,
@@ -67,10 +67,11 @@ function buildControlledContext(
   profile: ComicSourceProfile,
   ctx: ComicSourceContext
 ): PluginControlledContext {
-  const defaultHeaders = profile.headers ? { ...profile.headers } : undefined
+  const defaultHeaders = normalizeHeaderRecord(profile.headers)
   const mergeHeaders = (override?: Record<string, string>): Record<string, string> | undefined => {
-    if (!defaultHeaders && !override) return undefined
-    return { ...(defaultHeaders ?? {}), ...(override ?? {}) }
+    const safeOverride = normalizeHeaderRecord(override)
+    if (!defaultHeaders && !safeOverride) return undefined
+    return { ...(defaultHeaders ?? {}), ...(safeOverride ?? {}) }
   }
 
   const controlled: PluginControlledContext = {
@@ -171,12 +172,12 @@ function normalizePluginSeries(raw: unknown, seriesUrl: string, profileHeaders?:
     }
   })
 
+  const safeProfileHeaders = normalizeHeaderRecord(profileHeaders)
+  const safeSeriesHeaders = normalizeHeaderRecord(rec.headers)
   const headers =
-    rec.headers && typeof rec.headers === 'object' && !Array.isArray(rec.headers)
-      ? { ...(profileHeaders ?? {}), ...(rec.headers as Record<string, string>) }
-      : profileHeaders
-        ? { ...profileHeaders }
-        : undefined
+    safeProfileHeaders || safeSeriesHeaders
+      ? { ...(safeProfileHeaders ?? {}), ...(safeSeriesHeaders ?? {}) }
+      : undefined
 
   return {
     ...(typeof rec.remoteId === 'string' && rec.remoteId.trim() ? { remoteId: rec.remoteId.trim() } : {}),
@@ -202,7 +203,16 @@ function normalizePluginPage(raw: unknown, baseUrl: string, index: number): Comi
   if (typeof rec.url !== 'string' || !rec.url.trim()) {
     throw new ComicSourceError('ERR_NOT_SUPPORTED', `插件返回第 ${index + 1} 页缺少 url`)
   }
-  const resolved = assertHttpComicUrl(new URL(rec.url.trim(), baseUrl).toString())
+  let resolved: string
+  try {
+    resolved = assertHttpComicUrl(new URL(rec.url.trim(), baseUrl).toString())
+  } catch (error) {
+    if (error instanceof ComicSourceError) throw error
+    throw new ComicSourceError('ERR_OUT_OF_SCOPE', `插件返回第 ${index + 1} 页 URL 无效`, {
+      url: rec.url.trim()
+    })
+  }
+  const headers = normalizeHeaderRecord(rec.headers)
   return {
     url: resolved,
     ...(typeof rec.name === 'string' && rec.name.trim() ? { name: rec.name.trim() } : {}),
@@ -213,9 +223,7 @@ function normalizePluginPage(raw: unknown, baseUrl: string, index: number): Comi
     ...(typeof rec.height === 'number' && Number.isFinite(rec.height) && rec.height > 0
       ? { height: rec.height }
       : {}),
-    ...(rec.headers && typeof rec.headers === 'object' && !Array.isArray(rec.headers)
-      ? { headers: { ...(rec.headers as Record<string, string>) } }
-      : {}),
+    ...(headers ? { headers } : {}),
     ...(typeof rec.cacheKey === 'string' && rec.cacheKey.trim() ? { cacheKey: rec.cacheKey.trim() } : {})
   }
 }
@@ -226,16 +234,34 @@ function compileAdapterModule(profile: ComicSourceProfile): RawPluginAdapterModu
   }
 
   const mod: { exports: Record<string, unknown> } = { exports: {} }
-  // Outer non-strict wrapper shadows host globals (including `eval`), while inner IIFE isolates `this` and supports `"use strict"`.
-  const loader = new Function(
-    'module',
-    'exports',
-    ...SHADOWED_GLOBALS,
-    `return (function(module, exports) {\n${profile.adapterCode}\n}).call(Object.create(null), module, exports);`
-  )
-  loader(mod, mod.exports)
+  let returned: unknown
+  try {
+    // Outer non-strict wrapper shadows host globals (including `eval`), while inner IIFE isolates `this` and supports `"use strict"`.
+    const loader = new Function(
+      'module',
+      'exports',
+      ...SHADOWED_GLOBALS,
+      `return (function(module, exports) {\n${profile.adapterCode}\n}).call(Object.create(null), module, exports);`
+    )
+    returned = loader(mod, mod.exports)
+  } catch (error) {
+    if (error instanceof ComicSourceError) throw error
+    throw new ComicSourceError(
+      'ERR_NOT_SUPPORTED',
+      `漫画图源适配器「${profile.id}」编译或执行失败：${error instanceof Error ? error.message : String(error)}`,
+      { cause: error }
+    )
+  }
 
-  const exported = ((mod.exports as { default?: unknown }).default ?? mod.exports) as RawPluginAdapterModule
+  const moduleExported = ((mod.exports as { default?: unknown }).default ?? mod.exports) as RawPluginAdapterModule
+  const hasModuleMethods =
+    typeof moduleExported?.fetchSeries === 'function' &&
+    typeof moduleExported?.fetchChapterPages === 'function'
+  const returnedExported =
+    returned && typeof returned === 'object'
+      ? (((returned as { default?: unknown }).default ?? returned) as RawPluginAdapterModule)
+      : undefined
+  const exported = hasModuleMethods ? moduleExported : (returnedExported ?? moduleExported)
   if (typeof exported?.fetchSeries !== 'function' || typeof exported?.fetchChapterPages !== 'function') {
     throw new ComicSourceError(
       'ERR_NOT_SUPPORTED',
@@ -251,7 +277,17 @@ export function compilePluginComicAdapter(
   pluginId?: string
 ): ComicSourceAdapter {
   const compiled = compileAdapterModule(profile)
-  const patterns = profile.urlPatterns.map((pattern) => new RegExp(pattern))
+  let patterns: RegExp[]
+  try {
+    patterns = profile.urlPatterns.map((pattern) => new RegExp(pattern))
+  } catch (error) {
+    throw new ComicSourceError(
+      'ERR_NOT_SUPPORTED',
+      `漫画图源「${profile.id}」的 urlPatterns 正则表达式无效`,
+      { cause: error }
+    )
+  }
+  const safeProfileHeaders = normalizeHeaderRecord(profile.headers)
 
   return {
     id: profile.id,
@@ -262,7 +298,7 @@ export function compilePluginComicAdapter(
     urlPatterns: [...profile.urlPatterns],
     ...(profile.defaultDirection ? { defaultDirection: profile.defaultDirection } : {}),
     ...(profile.rateLimitMs !== undefined ? { rateLimitMs: profile.rateLimitMs } : {}),
-    ...(profile.headers ? { headers: { ...profile.headers } } : {}),
+    ...(safeProfileHeaders ? { headers: safeProfileHeaders } : {}),
     async match(url, ctx) {
       if (!patterns.some((re) => re.test(url))) return false
       if (typeof compiled.match !== 'function') return true

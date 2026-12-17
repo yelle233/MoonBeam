@@ -930,3 +930,366 @@ test('mergeSyncedComicManifest keeps stable chapter IDs & cachedFile locators, a
     await server.close()
   }
 })
+
+test('resolveComicSource falls through 401 comicFeed probe to builtin:opds-pse and handles deferred auth/challenge errors', async () => {
+  const server = await createModuleLoader()
+  try {
+    const mods = await loadComicSourceModules(server)
+    const komgaXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+  <id>urn:komga:series:99</id>
+  <title>Auth OPDS Series</title>
+  <entry>
+    <id>urn:komga:book:1</id>
+    <title>Vol 1</title>
+    <link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/1/pages/{pageNumber}" type="image/png; charset=utf-8" pse:count="2"/>
+  </entry>
+  <entry>
+    <id>urn:komga:book:2</id>
+    <title>Vol 2</title>
+    <link rel="http://vaemendis.net/opds-pse/stream" href="/opds/books/2/pages/1.webp" type="image/svg+xml" pse:count="1"/>
+  </entry>
+</feed>`
+
+    const seenRequests = []
+    const expectedOpdsAuth = `Basic ${Buffer.from('opds-user:opds-pass').toString('base64')}`
+    const ctx = mods.createComicSourceContext({
+      platform: mods.platform,
+      http: {
+        async request(req) {
+          seenRequests.push(req)
+          if (req.url.includes('komga.example.com') && req.headers?.Authorization === expectedOpdsAuth) {
+            return {
+              status: 200,
+              url: req.url,
+              headers: { 'content-type': 'application/atom+xml' },
+              bodyText: komgaXml
+            }
+          }
+          return {
+            status: 401,
+            url: req.url,
+            headers: { 'www-authenticate': 'Basic realm="Komga"' },
+            bodyText: 'Unauthorized'
+          }
+        }
+      },
+      getAuth: (sourceId) =>
+        sourceId === 'builtin:opds-pse' ? { username: 'opds-user', password: 'opds-pass' } : {}
+    })
+
+    // Standalone comicFeedSource.match on non-JSON 401 without comic-feed creds returns false rather than throwing ERR_AUTH_REQUIRED
+    assert.equal(
+      await mods.comicFeedSource.match('https://komga.example.com/opds/v1.2/series/99', ctx),
+      false
+    )
+
+    // resolveComicSource should fall through comicFeedSource 401 probe and match builtin:opds-pse
+    const resolved = await mods.resolveComicSource({
+      url: 'https://komga.example.com/opds/v1.2/series/99',
+      pluginSources: [],
+      ctx
+    })
+    assert.equal(resolved.id, 'builtin:opds-pse')
+    assert.ok(seenRequests.some((r) => !r.headers?.Authorization))
+    assert.ok(seenRequests.some((r) => r.headers?.Authorization === expectedOpdsAuth))
+
+    // Also verify OPDS mime normalization (strip charset & restrict unsupported image/* MIMEs)
+    const series = await resolved.fetchSeries('https://komga.example.com/opds/v1.2/series/99', ctx)
+    assert.equal(series.chapters[0].pages[0].mime, 'image/png')
+    assert.equal(series.chapters[1].pages[0].mime, 'image/webp')
+
+    // Even if an earlier plugin throws ERR_AUTH_REQUIRED in match(), resolveComicSource continues to builtin:opds-pse
+    const authThrowingPlugin = {
+      pluginId: 'p-auth',
+      enabled: true,
+      profile: {
+        id: 'plugin.auth-throw',
+        name: 'Auth Throw',
+        urlPatterns: ['^https://komga\\.example\\.com/'],
+        adapter: 'a.js',
+        adapterCode: `module.exports = {
+          async match(url, ctx) {
+            await ctx.fetchText(url);
+            return true;
+          },
+          fetchSeries() {},
+          fetchChapterPages() {}
+        }`
+      }
+    }
+    const resolvedWithAuthPlugin = await mods.resolveComicSource({
+      url: 'https://komga.example.com/opds/v1.2/series/99',
+      pluginSources: [authThrowingPlugin],
+      ctx
+    })
+    assert.equal(resolvedWithAuthPlugin.id, 'builtin:opds-pse')
+
+    // When no candidate matches after deferred auth + challenge errors, prefer ERR_CHALLENGE_REQUIRED
+    const challengeThrowingPlugin = {
+      pluginId: 'p-challenge',
+      enabled: true,
+      profile: {
+        id: 'plugin.challenge-throw',
+        name: 'Challenge Throw',
+        urlPatterns: ['^https://locked\\.example\\.com/'],
+        adapter: 'b.js',
+        adapterCode: `module.exports = {
+          async match(url, ctx) {
+            const err = ctx.detectChallenge(403, { 'cf-mitigated': 'challenge' }, '');
+            throw err;
+          },
+          fetchSeries() {},
+          fetchChapterPages() {}
+        }`
+      }
+    }
+    const authOnlyPlugin = {
+      pluginId: 'p-auth-only',
+      enabled: true,
+      profile: {
+        id: 'plugin.auth-only',
+        name: 'Auth Only',
+        urlPatterns: ['^https://locked\\.example\\.com/'],
+        adapter: 'a.js',
+        adapterCode: `module.exports = {
+          async match(url, ctx) {
+            await ctx.fetchText(url);
+            return true;
+          },
+          fetchSeries() {},
+          fetchChapterPages() {}
+        }`
+      }
+    }
+    await assert.rejects(
+      () =>
+        mods.resolveComicSource({
+          url: 'https://locked.example.com/comic/1',
+          pluginSources: [authOnlyPlugin, challengeThrowingPlugin],
+          ctx
+        }),
+      (err) => err?.code === 'ERR_CHALLENGE_REQUIRED'
+    )
+    await assert.rejects(
+      () =>
+        mods.resolveComicSource({
+          url: 'https://locked.example.com/comic/1',
+          pluginSources: [authOnlyPlugin],
+          ctx
+        }),
+      (err) => err?.code === 'ERR_AUTH_REQUIRED'
+    )
+  } finally {
+    await server.close()
+  }
+})
+
+test('comicFeedSource.fetchChapterPages strips auth headers on cross-origin requests and manifestMerge prefers pagesUrl', async () => {
+  const server = await createModuleLoader()
+  try {
+    const mods = await loadComicSourceModules(server)
+    const captured = []
+    const ctx = mods.createComicSourceContext({
+      platform: mods.platform,
+      http: {
+        async request(req) {
+          captured.push(req)
+          return {
+            status: 200,
+            url: req.url,
+            headers: { 'content-type': 'application/json' },
+            bodyText: JSON.stringify({ pages: [{ url: 'https://cdn.other.example/p1.jpg' }] })
+          }
+        }
+      },
+      getAuth: () => ({ apiKey: 'top-secret-key', cookie: 'sid=xyz' })
+    })
+
+    // Cross-origin chapter pagesUrl must NOT receive builtin:comic-feed Authorization/Cookie
+    await mods.comicFeedSource.fetchChapterPages(
+      { id: 'c-cross', title: 'Cross', sourceUrl: 'https://cdn.other.example/chapters/1.json' },
+      'https://comics.example.com/series.json',
+      ctx
+    )
+    assert.equal(captured[0].headers?.Authorization, undefined)
+    assert.equal(captured[0].headers?.Cookie, undefined)
+
+    // Same-origin chapter sourceUrl DOES receive builtin:comic-feed auth headers
+    await mods.comicFeedSource.fetchChapterPages(
+      { id: 'c-same', title: 'Same', sourceUrl: 'https://comics.example.com/chapters/2.json' },
+      'https://comics.example.com/series.json',
+      ctx
+    )
+    assert.equal(captured[1].headers?.Authorization, 'Bearer top-secret-key')
+    assert.equal(captured[1].headers?.Cookie, 'sid=xyz')
+
+    // manifestMerge prefers pagesUrl ?? sourceUrl for chapterSourceUrl and remoteUrl ?? sourceUrl ?? pagesUrl for chapterRemoteUrl
+    const built = mods.buildRemoteComicManifest({
+      sourceUrl: 'https://comics.example.com/series.json',
+      sourceId: 'builtin:comic-feed',
+      series: {
+        title: 'Dual URLs',
+        chapters: [
+          {
+            remoteId: 'ch1',
+            title: 'Ch 1',
+            sourceUrl: 'https://comics.example.com/read/1',
+            pagesUrl: 'https://comics.example.com/api/1.json'
+          }
+        ]
+      }
+    })
+    assert.equal(built.chapters[0].sourceUrl, 'https://comics.example.com/api/1.json')
+    assert.equal(built.chapters[0].remoteUrl, 'https://comics.example.com/read/1')
+
+    const merged = mods.mergeSyncedComicManifest(built, {
+      title: 'Dual URLs',
+      chapters: [
+        {
+          remoteId: 'ch1',
+          title: 'Ch 1',
+          sourceUrl: 'https://comics.example.com/read/1-new',
+          pagesUrl: 'https://comics.example.com/api/1-new.json'
+        }
+      ]
+    })
+    assert.equal(merged.manifest.chapters[0].sourceUrl, 'https://comics.example.com/api/1-new.json')
+    assert.equal(merged.manifest.chapters[0].remoteUrl, 'https://comics.example.com/read/1-new')
+  } finally {
+    await server.close()
+  }
+})
+
+test('sourceRegistry isolates broken plugins and pluginSource sanitizes URLs, headers, and return-value exports', async () => {
+  const server = await createModuleLoader()
+  try {
+    const mods = await loadComicSourceModules(server)
+    const ctx = mods.createComicSourceContext({
+      platform: mods.platform,
+      http: {
+        async request(req) {
+          return { status: 404, url: req.url, headers: {}, bodyText: '' }
+        }
+      }
+    })
+
+    const brokenSyntaxPlugin = {
+      pluginId: 'p-broken-syntax',
+      enabled: true,
+      profile: {
+        id: 'broken.syntax',
+        name: 'Broken Syntax',
+        urlPatterns: ['^https://valid\\.example/'],
+        adapter: 'broken.js',
+        adapterCode: 'const x = {{{;'
+      }
+    }
+    const brokenRegexPlugin = {
+      pluginId: 'p-broken-regex',
+      enabled: true,
+      profile: {
+        id: 'broken.regex',
+        name: 'Broken Regex',
+        urlPatterns: ['[unclosed-group'],
+        adapter: 'regex.js',
+        adapterCode: 'module.exports = { fetchSeries(){}, fetchChapterPages(){} }'
+      }
+    }
+    const validReturnFallbackPlugin = {
+      pluginId: 'p-valid-return',
+      enabled: true,
+      profile: {
+        id: 'valid.return',
+        name: 'Valid Return Fallback',
+        urlPatterns: ['^https://valid\\.example/'],
+        adapter: 'valid.js',
+        headers: { Referer: 'https://valid.example/\r\nX-Evil: 1', 'Bad:Name': 'skip' },
+        adapterCode: `
+          return {
+            async fetchSeries(url) {
+              return {
+                title: 'Returned Series',
+                headers: { 'X-Custom': 'ok\\r\\nnewline', 'Inject\\r\\nKey': 'bad' },
+                chapters: [{ remoteId: 'c1', title: 'C1', sourceUrl: url + '/c1' }]
+              };
+            },
+            async fetchChapterPages() {
+              return [
+                {
+                  url: '/img/1.jpg',
+                  headers: { Referer: 'https://valid.example/c1\\nBad: 2', 'Evil:Hdr': 'nope' }
+                }
+              ];
+            }
+          };
+        `
+      }
+    }
+
+    // Broken plugins must NOT prevent resolving built-in comic-feed or valid plugins
+    const resolvedFeed = await mods.resolveComicSource({
+      url: 'https://comics.example.com/feed.json',
+      pluginSources: [brokenSyntaxPlugin, brokenRegexPlugin],
+      ctx
+    })
+    assert.equal(resolvedFeed.id, 'builtin:comic-feed')
+
+    const resolvedValid = await mods.resolveComicSource({
+      url: 'https://valid.example/comic/1',
+      pluginSources: [brokenSyntaxPlugin, brokenRegexPlugin, validReturnFallbackPlugin],
+      ctx
+    })
+    assert.equal(resolvedValid.id, 'valid.return')
+
+    // Selecting a broken plugin explicitly must surface a ComicSourceError
+    await assert.rejects(
+      () =>
+        mods.resolveComicSource({
+          url: 'https://valid.example/comic/1',
+          explicitSourceId: 'broken.syntax',
+          pluginSources: [brokenSyntaxPlugin],
+          ctx
+        }),
+      (err) => err?.name === 'ComicSourceError' && err?.code === 'ERR_NOT_SUPPORTED'
+    )
+
+    // Verify return-value fallback and header sanitization
+    const series = await resolvedValid.fetchSeries('https://valid.example/comic/1', ctx)
+    assert.deepEqual(series.headers, {
+      Referer: 'https://valid.example/ X-Evil: 1',
+      'X-Custom': 'ok newline'
+    })
+    const pages = await resolvedValid.fetchChapterPages(
+      { id: 'c1', title: 'C1', sourceUrl: 'https://valid.example/comic/1/c1' },
+      'https://valid.example/comic/1',
+      ctx
+    )
+    assert.equal(pages[0].url, 'https://valid.example/img/1.jpg')
+    assert.deepEqual(pages[0].headers, { Referer: 'https://valid.example/c1 Bad: 2' })
+
+    // Invalid/non-HTTP page URLs from a plugin must throw ComicSourceError('ERR_OUT_OF_SCOPE')
+    for (const badUrl of ['javascript:alert(1)', 'file:///etc/passwd', 'data:image/png;base64,AA==', 'http://[bad']) {
+      const badPagePlugin = mods.compilePluginComicAdapter({
+        id: 'bad.page-url',
+        urlPatterns: ['^https://bad\\.example/'],
+        adapter: 'bad.js',
+        adapterCode: `module.exports = {
+          fetchSeries: async () => ({ title: 'T', chapters: [] }),
+          fetchChapterPages: async () => ([{ url: ${JSON.stringify(badUrl)} }])
+        }`
+      })
+      await assert.rejects(
+        () =>
+          badPagePlugin.fetchChapterPages(
+            { id: 'c1', title: 'C1' },
+            'https://bad.example/comic/1',
+            ctx
+          ),
+        (err) => err?.name === 'ComicSourceError' && err?.code === 'ERR_OUT_OF_SCOPE'
+      )
+    }
+  } finally {
+    await server.close()
+  }
+})
