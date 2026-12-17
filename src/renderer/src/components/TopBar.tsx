@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Copy,
   Crop,
+  Download,
   FolderOpen,
   Heart,
   Maximize2,
@@ -15,6 +16,7 @@ import {
   MoveHorizontal,
   PanelLeft,
   PanelRight,
+  RefreshCw,
   Search,
   Settings,
   Square,
@@ -73,6 +75,10 @@ interface TopBarProps {
   comicPrefs?: ComicViewPrefs | null
   comicPage?: number
   comicTotalPages?: number
+  comicIsRemote?: boolean
+  comicSyncing?: boolean
+  onSyncComic?: () => void
+  onOpenComicCache?: () => void
   onChangeComicPrefs?: (patch: Partial<ComicViewPrefs>) => void
   onComicCaptureToggle?: () => void
   comicCaptureActive?: boolean
@@ -123,6 +129,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   comicPrefs,
   comicPage = 1,
   comicTotalPages = 0,
+  comicIsRemote = false,
+  comicSyncing = false,
+  onSyncComic,
+  onOpenComicCache,
   onChangeComicPrefs,
   onComicCaptureToggle,
   comicCaptureActive,
@@ -305,6 +315,37 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Crop size={13} />
             <span>框选识别</span>
           </button>
+
+          {comicIsRemote && (onSyncComic || onOpenComicCache) && (
+            <>
+              <div className="divider-v" />
+              {onSyncComic && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
+                  disabled={comicSyncing}
+                  onClick={onSyncComic}
+                  title="同步在线漫画目录"
+                >
+                  <RefreshCw size={13} className={comicSyncing ? 'comic-spin' : undefined} />
+                  <span>{comicSyncing ? '同步中' : '同步'}</span>
+                </button>
+              )}
+              {onOpenComicCache && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
+                  onClick={onOpenComicCache}
+                  title="管理离线缓存与章节同步"
+                >
+                  <Download size={13} />
+                  <span>缓存</span>
+                </button>
+              )}
+            </>
+          )}
         </div>
       ) : doc && (
         <div className="pdf-controls">

@@ -103,6 +103,7 @@ interface BookshelfControlsProps {
   onAppearanceChange: (patch: Partial<AppearanceSettings>) => void
   onImport: () => void
   onImportComicFolder?: () => void
+  onImportComicUrl?: () => void
   onImportUrl: (url: string) => Promise<boolean>
   onCancelImport: () => void
   siteImport: ShelfLinkImport | null
@@ -118,7 +119,7 @@ export function BookshelfControls({
   onQueryChange,
   onFiltersChange,
   onAppearanceChange,
-  onImport, onImportComicFolder, onImportUrl, onCancelImport, siteImport, onNotice, onOpenGroupManager, groupManagerOpen
+  onImport, onImportComicFolder, onImportComicUrl, onImportUrl, onCancelImport, siteImport, onNotice, onOpenGroupManager, groupManagerOpen
 }: BookshelfControlsProps) {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [searchOpen, setSearchOpen] = useState(false)
@@ -314,6 +315,9 @@ export function BookshelfControls({
             <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImport() }}><FileText /><span>选择文件…</span><kbd>{isMac ? '⌘O' : 'Ctrl+O'}</kbd></button>
             {onImportComicFolder && (
               <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportComicFolder() }}><FolderOpen /><span>导入漫画目录…</span></button>
+            )}
+            {onImportComicUrl && (
+              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportComicUrl() }}><Globe /><span>导入漫画网址…</span></button>
             )}
             <button type="button" className="shelf-add-choice" onClick={() => setEnteringLink(true)}><Link2 /><span>{siteImport ? '查看链接导入进度…' : '粘贴链接…'}</span></button>
           </>

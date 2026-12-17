@@ -19,6 +19,8 @@ interface ReaderOutlineProps {
   toc: TocItem[]
   chunks: DocChunk[]
   customPrompts: CustomPrompts
+  unloadedItemIds?: ReadonlySet<string>
+  loadingItemId?: string | null
   onJump: (item: TocItem) => void
   onOutlineSaved: (docId: string, outlineMd: string) => void
 }
@@ -68,7 +70,7 @@ function runLlmOnce(
   })
 }
 
-export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, onOutlineSaved }: ReaderOutlineProps): React.JSX.Element {
+export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, unloadedItemIds, loadingItemId, onJump, onOutlineSaved }: ReaderOutlineProps): React.JSX.Element {
   const [generating, setGenerating] = useState(false)
   const [progressLabel, setProgressLabel] = useState('')
   const [streamingOutline, setStreamingOutline] = useState('')
@@ -261,7 +263,13 @@ export function ReaderOutline({ activeDoc, toc, chunks, customPrompts, onJump, o
                 }}
               >
                 <span>{item.title}</span>
-                {item.pageNumber !== undefined && <small>P{item.pageNumber}</small>}
+                {loadingItemId === item.id ? (
+                  <small className="outline-status-badge">加载中…</small>
+                ) : item.pageNumber !== undefined ? (
+                  <small>P{item.pageNumber}</small>
+                ) : unloadedItemIds?.has(item.id) ? (
+                  <small className="outline-status-badge">未展开</small>
+                ) : null}
               </button>
             </div>
             {expanded && renderTree(children, true)}

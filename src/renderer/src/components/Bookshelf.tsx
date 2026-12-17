@@ -136,6 +136,10 @@ interface BookCardProps {
   onSync?: (site: DocSite) => void
   caching?: boolean
   onCacheAssets?: (site: DocSite) => void
+  isRemoteComic?: boolean
+  comicSyncing?: boolean
+  onSyncComic?: (doc: DocumentRecord) => void
+  onManageComicCache?: (doc: DocumentRecord) => void
   onNotice: (message: string) => void
   groups: ShelfGroup[]
   onCreateGroup: (name: string) => Promise<ShelfGroup>
@@ -146,8 +150,9 @@ interface BookCardProps {
   onBeginDrag?: (event: ReactPointerEvent<HTMLElement>, doc: ShelfItem) => void
 }
 
-function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDelete, onNotice, syncing, onSync, caching, onCacheAssets, groups, onCreateGroup, onSetItemGroups, folderContext, dragEnabled, dragging, onBeginDrag }: BookCardProps) {
+function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDelete, onNotice, syncing, onSync, caching, onCacheAssets, isRemoteComic, comicSyncing, onSyncComic, onManageComicCache, groups, onCreateGroup, onSetItemGroups, folderContext, dragEnabled, dragging, onBeginDrag }: BookCardProps) {
   const site = isSite(doc) ? doc : null, owner = site ? 'site' : 'document'
+  const remoteComicDoc = !site && doc.format === 'comic' && (isRemoteComic || doc.fileHash.startsWith('comic-site-v1:')) ? doc : null
   const [deleteSummary, setDeleteSummary] = useState<SiteDeleteSummary | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [assigning, setAssigning] = useState(false)
@@ -271,8 +276,9 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
           </span>
           <span className="book-card-format">
             {formatLabels[doc.format]}
+            {remoteComicDoc && <span className="book-card-online-badge"> · 在线</span>}
             {site && site.readyCount < site.pageCount && ` · ${site.readyCount}/${site.pageCount} 页可读`}
-            {syncing && ' · 正在同步…'}
+            {(syncing || comicSyncing) && ' · 正在同步…'}
             {caching && ` · 缓存图片中${site && site.pendingAssetCount > 0 ? ` (${site.pendingAssetCount})` : '…'}`}
           </span>
           <span className="book-card-progress">已阅读 <ReadingPercent percent={getShelfReadingPercent(doc)} /></span>
@@ -358,6 +364,19 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
                 </button>
               )}
             </>}
+            {remoteComicDoc && (onSyncComic || onManageComicCache) && <>
+              <div className="book-actions-divider" role="separator" />
+              {onSyncComic && (
+                <button type="button" disabled={comicSyncing} onClick={() => { closeMenu(); onSyncComic(remoteComicDoc) }}>
+                  <RefreshCw size={16} className={comicSyncing ? 'comic-spin' : undefined} aria-hidden="true" /> {comicSyncing ? '同步中…' : '同步更新'}
+                </button>
+              )}
+              {onManageComicCache && (
+                <button type="button" onClick={() => { closeMenu(); onManageComicCache(remoteComicDoc) }}>
+                  <Download size={16} aria-hidden="true" /> 离线缓存管理
+                </button>
+              )}
+            </>}
             <div className="book-actions-divider" role="separator" />
             <button
               type="button"
@@ -396,10 +415,12 @@ function BookCard({ doc, onOpen, onCoverChange, onFavoriteChange, onRename, onDe
   )
 }
 
-interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing' | 'caching' | 'folderContext' | 'dragEnabled' | 'dragging' | 'onBeginDrag'> {
+interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing' | 'caching' | 'isRemoteComic' | 'comicSyncing' | 'folderContext' | 'dragEnabled' | 'dragging' | 'onBeginDrag'> {
   onOpen: (doc: DocumentRecord) => void
   syncingSites: ReadonlySet<string>
   cachingSites?: ReadonlySet<string>
+  remoteComicIds?: ReadonlySet<string>
+  syncingComics?: ReadonlySet<string>
   sites: DocSite[]
   onImportUrl: (url: string) => Promise<boolean>
   onCancelImport: () => void
@@ -418,6 +439,7 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing
   onOpenSettings: () => void
   onImport: () => void
   onImportComicFolder?: () => void
+  onImportComicUrl?: () => void
   onOpenSample: () => void
   onRenameGroup: (groupId: string, name: string) => Promise<void>
   onDeleteGroup: (groupId: string) => Promise<void>
@@ -625,7 +647,7 @@ function GroupFolderCard({
 }
 
 export function Bookshelf({
-  sites = [], syncingSites, onSync, cachingSites, onCacheAssets, onImportUrl, onCancelImport, siteImport,
+  sites = [], syncingSites, onSync, cachingSites, onCacheAssets, remoteComicIds, syncingComics, onSyncComic, onManageComicCache, onImportUrl, onCancelImport, siteImport,
   docs,
   loading,
   view,
@@ -640,6 +662,7 @@ export function Bookshelf({
   onOpenSettings,
   onImport,
   onImportComicFolder,
+  onImportComicUrl,
   onOpenSample,
   onOpen,
   onCoverChange,
@@ -824,6 +847,7 @@ export function Bookshelf({
               onAppearanceChange={onAppearanceChange}
               onImport={onImport}
               onImportComicFolder={onImportComicFolder}
+              onImportComicUrl={onImportComicUrl}
               onImportUrl={onImportUrl}
               onCancelImport={onCancelImport}
               siteImport={siteImport}
@@ -915,6 +939,10 @@ export function Bookshelf({
                       onSync={onSync}
                       caching={Boolean(cachingSites?.has(doc.id))}
                       onCacheAssets={onCacheAssets}
+                      isRemoteComic={Boolean(remoteComicIds?.has(doc.id))}
+                      comicSyncing={Boolean(syncingComics?.has(doc.id))}
+                      onSyncComic={onSyncComic}
+                      onManageComicCache={onManageComicCache}
                       onCoverChange={onCoverChange}
                       onFavoriteChange={onFavoriteChange}
                       onRename={onRename}
