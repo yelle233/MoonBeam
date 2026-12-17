@@ -92,6 +92,7 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
   onNotice
 }) => {
   const urlInputRef = useRef<HTMLInputElement>(null)
+  const isMountedRef = useRef(true)
   const [url, setUrl] = useState('')
   const [sources, setSources] = useState<ComicSourceSummary[]>([])
   const [sourcesLoading, setSourcesLoading] = useState(false)
@@ -113,6 +114,15 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
   }, [matchedSource, selectedSourceId, sources])
 
   const effectiveSourceId = effectiveSource?.id ?? null
+  const effectiveSourceIdRef = useRef<string | null>(effectiveSourceId)
+  effectiveSourceIdRef.current = effectiveSourceId
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const sourceSelectGroups = useMemo<MobileSelectGroup[]>(() => {
     const groups: MobileSelectGroup[] = [
@@ -186,9 +196,11 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
   }, [open, effectiveSourceId])
 
   const handleSaveAuth = useCallback(async (): Promise<boolean> => {
-    if (!effectiveSource || savingAuth) return false
+    const targetSource = effectiveSource
+    if (!targetSource || savingAuth) return false
+    const targetSourceId = targetSource.id
     const payload: Record<string, string> = {}
-    for (const field of effectiveSource.authFields) {
+    for (const field of targetSource.authFields) {
       const val = authDrafts[field.key]
       if (typeof val === 'string' && val.trim().length > 0) {
         payload[field.key] = val.trim()
@@ -201,26 +213,32 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
     setSavingAuth(true)
     setAuthNotice(null)
     try {
-      const meta = await window.api.saveComicSourceAuth(effectiveSource.id, payload)
+      const meta = await window.api.saveComicSourceAuth(targetSourceId, payload)
+      if (!isMountedRef.current || effectiveSourceIdRef.current !== targetSourceId) return true
       setConfiguredKeys(meta.configuredKeys)
       setAuthDrafts({})
       setAuthNotice('凭据已加密保存（不显示明文）')
       return true
     } catch (err) {
-      setAuthNotice(`保存凭据失败：${stripComicIpcErrorPrefix(err)}`)
+      if (isMountedRef.current && effectiveSourceIdRef.current === targetSourceId) {
+        setAuthNotice(`保存凭据失败：${stripComicIpcErrorPrefix(err)}`)
+      }
       return false
     } finally {
-      setSavingAuth(false)
+      if (isMountedRef.current) setSavingAuth(false)
     }
   }, [authDrafts, effectiveSource, savingAuth])
 
   const handleClearAuthField = useCallback(
     async (fieldKey: string): Promise<void> => {
-      if (!effectiveSource || savingAuth) return
+      const targetSource = effectiveSource
+      if (!targetSource || savingAuth) return
+      const targetSourceId = targetSource.id
       setSavingAuth(true)
       setAuthNotice(null)
       try {
-        const meta = await window.api.saveComicSourceAuth(effectiveSource.id, { [fieldKey]: '' })
+        const meta = await window.api.saveComicSourceAuth(targetSourceId, { [fieldKey]: '' })
+        if (!isMountedRef.current || effectiveSourceIdRef.current !== targetSourceId) return
         setConfiguredKeys(meta.configuredKeys)
         setAuthDrafts((prev) => {
           const next = { ...prev }
@@ -229,9 +247,11 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
         })
         setAuthNotice('已清除该凭据字段')
       } catch (err) {
-        setAuthNotice(`清除失败：${stripComicIpcErrorPrefix(err)}`)
+        if (isMountedRef.current && effectiveSourceIdRef.current === targetSourceId) {
+          setAuthNotice(`清除失败：${stripComicIpcErrorPrefix(err)}`)
+        }
       } finally {
-        setSavingAuth(false)
+        if (isMountedRef.current) setSavingAuth(false)
       }
     },
     [effectiveSource, savingAuth]
@@ -261,9 +281,12 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
           }
         }
         if (Object.keys(pendingAuth).length > 0) {
-          const meta = await window.api.saveComicSourceAuth(effectiveSource.id, pendingAuth)
-          setConfiguredKeys(meta.configuredKeys)
-          setAuthDrafts({})
+          const targetSourceId = effectiveSource.id
+          const meta = await window.api.saveComicSourceAuth(targetSourceId, pendingAuth)
+          if (isMountedRef.current && effectiveSourceIdRef.current === targetSourceId) {
+            setConfiguredKeys(meta.configuredKeys)
+            setAuthDrafts({})
+          }
         }
       }
 
@@ -297,7 +320,7 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
       title="导入在线漫画网址"
       tall
       onClose={() => {
-        if (!importing) onClose()
+        if (!importing && !savingAuth) onClose()
       }}
     >
       <form className="m-comic-online-sheet" noValidate onSubmit={(e) => void handleSubmit(e)}>
@@ -343,8 +366,9 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
         <div className="m-field">
           <label className="m-label">漫画图源</label>
           <div
+            aria-disabled={importing || sourcesLoading || savingAuth}
             style={
-              importing || sourcesLoading
+              importing || sourcesLoading || savingAuth
                 ? { pointerEvents: 'none', opacity: 0.6 }
                 : undefined
             }
@@ -354,6 +378,7 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
               value={selectedSourceId}
               groups={sourceSelectGroups}
               onChange={(nextValue) => {
+                if (importing || sourcesLoading || savingAuth) return
                 setSelectedSourceId(nextValue)
                 if (errorInfo) setErrorInfo(null)
               }}
@@ -534,8 +559,10 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
             type="button"
             className="m-btn m-btn-secondary"
             style={{ flex: 1 }}
-            disabled={importing}
-            onClick={onClose}
+            disabled={importing || savingAuth}
+            onClick={() => {
+              if (!importing && !savingAuth) onClose()
+            }}
           >
             取消
           </button>
@@ -863,14 +890,16 @@ export const MobileComicCacheSyncSheet: React.FC<MobileComicCacheSyncSheetProps>
               <span className="m-comic-source-url" title={sourceUrl}>
                 {sourceUrl}
               </span>
-              <button
-                type="button"
-                className="m-comic-link-btn"
-                aria-label="在浏览器打开原链接"
-                onClick={() => void window.api.openExternal(sourceUrl).catch(() => undefined)}
-              >
-                <ExternalLink size={13} aria-hidden="true" />
-              </button>
+              {isValidHttpUrl(sourceUrl) && (
+                <button
+                  type="button"
+                  className="m-comic-link-btn"
+                  aria-label="在浏览器打开原链接"
+                  onClick={() => void window.api.openExternal(sourceUrl).catch(() => undefined)}
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                </button>
+              )}
             </div>
           )}
 

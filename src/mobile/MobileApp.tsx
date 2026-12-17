@@ -631,6 +631,7 @@ export const MobileApp: React.FC = () => {
     for (const d of unprobed) probedComicIdsRef.current.add(d.id)
 
     let cancelled = false
+    let settled = false
     void Promise.all(
       unprobed.map(async (d) => {
         try {
@@ -642,6 +643,7 @@ export const MobileApp: React.FC = () => {
       })
     ).then((ids) => {
       if (cancelled || !isMountedRef.current) return
+      settled = true
       const found = ids.filter((id): id is string => Boolean(id))
       if (found.length === 0) return
       setRemoteComicIds((prev) => {
@@ -659,6 +661,9 @@ export const MobileApp: React.FC = () => {
 
     return () => {
       cancelled = true
+      if (!settled) {
+        for (const d of unprobed) probedComicIdsRef.current.delete(d.id)
+      }
     }
   }, [docs])
 

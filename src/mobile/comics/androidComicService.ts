@@ -159,7 +159,9 @@ function createAndroidComicContext(params: {
       }
       effectiveSignal?.addEventListener('abort', onAbort, { once: true })
       try {
-        const effectiveSourceId = pinnedSourceId ?? lastQueriedSourceId ?? null
+        const queriedSourceId = lastQueriedSourceId
+        lastQueriedSourceId = undefined
+        const effectiveSourceId = pinnedSourceId ?? queriedSourceId ?? null
         const res = await invokeNative<NativeComicFetchResponse>('comic:fetch-http', [
           {
             url: req.url,
@@ -283,7 +285,7 @@ function createAndroidComicContext(params: {
     platform: webSitePlatform,
     http,
     getAuth: (sourceId?: string) => {
-      if (sourceId) lastQueriedSourceId = sourceId
+      lastQueriedSourceId = !pinnedSourceId && sourceId ? sourceId : undefined
       return {}
     },
     renderPage,
@@ -294,6 +296,7 @@ function createAndroidComicContext(params: {
     ctx,
     setPinnedSourceId: (id: string) => {
       pinnedSourceId = id
+      lastQueriedSourceId = undefined
     }
   }
 }
