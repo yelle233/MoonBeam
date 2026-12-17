@@ -190,3 +190,144 @@ test('comicLayout builds strip/single/double spreads, isolates wide spreads, and
     await server.close()
   }
 })
+
+test('comicArchive parses Stored+Deflate CBZ with GBK names, rejects fake RAR/encrypted/traversal, reads pages by offset, and archives folders', async () => {
+  const server = await createModuleLoader()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-arch-'))
+  try {
+    const {
+      buildAndWriteCbzManifest,
+      readCbzPageBytes,
+      archiveComicFolder,
+      isComicImageDirectory,
+      readOrRebuildComicManifest,
+      copyFileAndHashSha256,
+      ComicManifestCache
+    } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { buildNotesMarkdown } = await server.ssrLoadModule('/src/main/exporter.ts')
+
+    function makeZip(entries) {
+      const locals = []
+      const centrals = []
+      let offset = 0
+      for (const e of entries) {
+        const nameBuf = Buffer.isBuffer(e.name) ? e.name : Buffer.from(e.name, 'utf8')
+        const raw = e.data
+        const method = e.deflate ? 8 : 0
+        const comp = e.deflate ? zlib.deflateRawSync(raw) : raw
+        const flags = e.flags ?? (e.gbk ? 0 : 0x0800)
+        const lh = Buffer.alloc(30 + nameBuf.length)
+        lh.writeUInt32LE(0x04034b50, 0)
+        lh.writeUInt16LE(20, 4)
+        lh.writeUInt16LE(flags, 6)
+        lh.writeUInt16LE(method, 8)
+        lh.writeUInt32LE(comp.length, 18)
+        lh.writeUInt32LE(raw.length, 22)
+        lh.writeUInt16LE(nameBuf.length, 26)
+        nameBuf.copy(lh, 30)
+        locals.push(lh, comp)
+
+        const ch = Buffer.alloc(46 + nameBuf.length)
+        ch.writeUInt32LE(0x02014b50, 0)
+        ch.writeUInt16LE(20, 6)
+        ch.writeUInt16LE(flags, 8)
+        ch.writeUInt16LE(method, 10)
+        ch.writeUInt32LE(comp.length, 20)
+        ch.writeUInt32LE(raw.length, 24)
+        ch.writeUInt16LE(nameBuf.length, 28)
+        ch.writeUInt32LE(offset, 42)
+        nameBuf.copy(ch, 46)
+        centrals.push(ch)
+        offset += lh.length + comp.length
+      }
+      const cd = Buffer.concat(centrals)
+      const eocd = Buffer.alloc(22)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(entries.length, 8)
+      eocd.writeUInt16LE(entries.length, 10)
+      eocd.writeUInt32LE(cd.length, 12)
+      eocd.writeUInt32LE(offset, 16)
+      return Buffer.concat([...locals, cd, eocd])
+    }
+
+    const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+    const fakeWebp = Buffer.from('RIFF\x12\x00\x00\x00WEBPVP8 ', 'latin1')
+    // GBK bytes for "第2话/01.png"
+    const gbkName = Buffer.from([0xb5, 0xda, 0x32, 0xbb, 0xb0, 0x2f, 0x30, 0x31, 0x2e, 0x70, 0x6e, 0x67])
+    const cbzBuf = makeZip([
+      { name: '__MACOSX/._01.png', data: tinyPng },
+      { name: '../escape.png', data: tinyPng },
+      { name: 'Ch10/02.webp', data: fakeWebp, deflate: true },
+      { name: gbkName, data: tinyPng, gbk: true, deflate: false }
+    ])
+
+    const filesDir = path.join(root, 'files')
+    fs.mkdirSync(filesDir, { recursive: true })
+    const srcCbz = path.join(root, 'sample.cbz')
+    fs.writeFileSync(srcCbz, cbzBuf)
+    const archivedCbz = path.join(filesDir, 'comic-1.cbz')
+    const sha = await copyFileAndHashSha256(srcCbz, archivedCbz)
+    assert.equal(sha.length, 64)
+
+    const { manifest, coverBytes } = buildAndWriteCbzManifest(archivedCbz, 'comic-1', filesDir)
+    assert.equal(manifest.pages.length, 2)
+    assert.equal(manifest.chapters[0].title, '第2话')
+    assert.equal(manifest.chapters[1].title, 'Ch10')
+    assert.ok(coverBytes && coverBytes.equals(tinyPng))
+
+    assert.equal(readCbzPageBytes(archivedCbz, manifest.pages[0]).equals(tinyPng), true)
+    assert.equal(readCbzPageBytes(archivedCbz, manifest.pages[1]).equals(fakeWebp), true)
+
+    // Delete comic.json -> auto rebuild
+    fs.rmSync(path.join(filesDir, 'comic-1-assets', 'comic.json'))
+    const rebuilt = readOrRebuildComicManifest('comic-1', 'files/comic-1.cbz', root, filesDir)
+    assert.equal(rebuilt.pages.length, 2)
+
+    const cache = new ComicManifestCache(2)
+    const cached = cache.get('comic-1', 'files/comic-1.cbz', root, filesDir)
+    assert.equal(cached.pages.length, 2)
+    cache.invalidate('comic-1')
+
+    // Reject fake RAR and encrypted archive
+    const rarFile = path.join(filesDir, 'bad-rar.cbz')
+    fs.writeFileSync(rarFile, Buffer.from('Rar!\x1a\x07\x00'))
+    assert.throws(() => buildAndWriteCbzManifest(rarFile, 'bad-rar', filesDir), /RAR|ZIP/)
+
+    const encFile = path.join(filesDir, 'enc.cbz')
+    fs.writeFileSync(encFile, makeZip([{ name: '01.png', data: tinyPng, flags: 0x0001 }]))
+    assert.throws(() => buildAndWriteCbzManifest(encFile, 'enc', filesDir), /加密/)
+
+    // Folder comic detection & archiving + deletion cleanup
+    const imgFolder = path.join(root, 'MyManga')
+    fs.mkdirSync(path.join(imgFolder, 'Vol.1'), { recursive: true })
+    fs.writeFileSync(path.join(imgFolder, 'Vol.1', '01.png'), tinyPng)
+    fs.writeFileSync(path.join(imgFolder, 'Vol.1', '02.webp'), fakeWebp)
+    assert.equal(isComicImageDirectory(imgFolder), true)
+
+    const mixedFolder = path.join(root, 'Mixed')
+    fs.mkdirSync(mixedFolder, { recursive: true })
+    fs.writeFileSync(path.join(mixedFolder, '01.png'), tinyPng)
+    fs.writeFileSync(path.join(mixedFolder, 'readme.md'), '# doc')
+    assert.equal(isComicImageDirectory(mixedFolder), false)
+
+    const folderRes = archiveComicFolder(imgFolder, 'comic-2', filesDir)
+    assert.equal(folderRes.manifest.sourceKind, 'folder')
+    assert.equal(folderRes.manifest.pages.length, 2)
+    assert.equal(fs.existsSync(path.join(filesDir, 'comic-2-assets', folderRes.manifest.pages[0].locator.relPath)), true)
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({ id: 'comic-2', title: 'MyManga', format: 'comic', filePath: 'files/comic-2-assets/comic.json', fileHash: folderRes.fileHash })
+    const exported = buildNotesMarkdown(
+      { id: 'comic-2', title: 'MyManga', format: 'comic', filePath: 'files/comic-2-assets/comic.json', fileHash: folderRes.fileHash, outlineMd: null, lastScrollPos: 0, lastPdfPage: 1, readingPercent: 0, isFavorite: false, coverId: null, lastOpenedAt: null, createdAt: 1, updatedAt: 1 },
+      [{ id: 'n1', docId: 'comic-2', quoteText: '台词', imagePath: null, contentMd: '笔记', highlightColor: 'amber', markStyle: 'highlight', anchor: { kind: 'comic', pageNumber: 2, rects: [{ x: 0.1, y: 0.2, w: 0.3, h: 0.1 }] }, createdAt: 1, updatedAt: 1 }]
+    )
+    assert.ok(exported.includes('第 2 页 · 漫画批注'))
+    db.deleteDocument('comic-2')
+    assert.equal(fs.existsSync(path.join(filesDir, 'comic-2-assets')), false)
+    db.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+    await server.close()
+  }
+})

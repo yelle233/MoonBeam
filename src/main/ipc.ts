@@ -23,6 +23,14 @@ import type {
   UpdateNoteInput
 } from '../shared/types'
 import { decodeTextBytes } from '../shared/textEncoding'
+import {
+  archiveComicFolder,
+  buildAndWriteCbzManifest,
+  computeFolderComicHash,
+  copyFileAndHashSha256,
+  isComicImageDirectory,
+  readOrRebuildComicManifest
+} from './comicArchive'
 import type { LibraryDatabase } from './db'
 import { registerSiteIpc } from './sites/siteIpc'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
@@ -40,7 +48,7 @@ import { TutorChat } from './tutorChat'
 import { checkLatestRelease, fetchRepoContributors } from './updater'
 import { DesktopUpdateInstaller } from './updateInstaller'
 
-const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub'])
+const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub', '.cbz', '.zip'])
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
 const MAX_COVER_WIDTH = 540
 const MAX_COVER_HEIGHT = 800
@@ -90,12 +98,15 @@ function extToFormat(ext: string): DocFormat | null {
       return 'txt'
     case '.epub':
       return 'epub'
+    case '.cbz':
+    case '.zip':
+      return 'comic'
     default:
       return null
   }
 }
 
-function convertEpubCoverToPng(coverBytes: Buffer): Uint8Array | null {
+function convertImageCoverToPng(coverBytes: Buffer): Uint8Array | null {
   try {
     const image = (nativeImage as unknown as {
       createFromBuffer?: (buf: Buffer) => {
@@ -168,16 +179,122 @@ function collectFilesRecursively(inputPaths: string[]): string[] {
   return collected
 }
 
-export function importLocalFiles(
+function saveBestEffortCover(db: LibraryDatabase, docId: string, coverBytes: Buffer | null): void {
+  if (!coverBytes) return
+  const coverPng = convertImageCoverToPng(coverBytes)
+  if (!coverPng) return
+  try {
+    db.setDocumentCover(docId, coverPng)
+  } catch {
+    // cover extraction is best-effort
+  }
+}
+
+function importComicFolderPath(
+  folderPath: string,
+  db: LibraryDatabase,
+  paths: AppPaths
+): DocumentRecord {
+  const fileHash = computeFolderComicHash(folderPath)
+  const existing = db.findDocumentByHash(fileHash)
+  if (existing) {
+    db.touchDocument(existing.id)
+    return db.getDocument(existing.id) ?? existing
+  }
+
+  const docId = crypto.randomUUID()
+  const assetsDir = path.join(paths.filesDir, `${docId}-assets`)
+  try {
+    const { coverBytes } = archiveComicFolder(folderPath, docId, paths.filesDir)
+    const title = path.basename(path.resolve(folderPath)) || '未命名漫画'
+    const relPath = path.join('files', `${docId}-assets`, 'comic.json')
+    const record = db.insertDocument({
+      id: docId,
+      title,
+      format: 'comic',
+      filePath: relPath,
+      fileHash
+    })
+    saveBestEffortCover(db, docId, coverBytes)
+    return record
+  } catch (err) {
+    fs.rmSync(assetsDir, { recursive: true, force: true })
+    throw err
+  }
+}
+
+async function importComicArchiveFile(
+  filePath: string,
+  db: LibraryDatabase,
+  paths: AppPaths
+): Promise<DocumentRecord> {
+  const docId = crypto.randomUUID()
+  const ext = path.extname(filePath).toLowerCase() || '.cbz'
+  const relArchivePath = path.join('files', `${docId}${ext}`)
+  const absArchivePath = path.join(paths.rootDir, relArchivePath)
+  const assetsDir = path.join(paths.filesDir, `${docId}-assets`)
+
+  const fileHash = await copyFileAndHashSha256(filePath, absArchivePath)
+  const existing = db.findDocumentByHash(fileHash)
+  if (existing) {
+    fs.rmSync(absArchivePath, { force: true })
+    if (existing.filePath) {
+      try {
+        readOrRebuildComicManifest(existing.id, existing.filePath, paths.rootDir, paths.filesDir)
+      } catch {
+        // best-effort manifest rebuild on re-import
+      }
+    }
+    db.touchDocument(existing.id)
+    return db.getDocument(existing.id) ?? existing
+  }
+
+  try {
+    const { coverBytes } = buildAndWriteCbzManifest(absArchivePath, docId, paths.filesDir)
+    const title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
+    const record = db.insertDocument({
+      id: docId,
+      title,
+      format: 'comic',
+      filePath: relArchivePath,
+      fileHash
+    })
+    saveBestEffortCover(db, docId, coverBytes)
+    return record
+  } catch (err) {
+    fs.rmSync(absArchivePath, { force: true })
+    fs.rmSync(assetsDir, { recursive: true, force: true })
+    throw err
+  }
+}
+
+export async function importLocalFiles(
   pathsInput: string[],
   db: LibraryDatabase,
   paths: AppPaths
-): ImportResult {
-  const files = collectFilesRecursively(pathsInput)
+): Promise<ImportResult> {
   const imported: DocumentRecord[] = []
   const skipped: Array<{ filePath: string; reason: string }> = []
+  const nonComicDirTargets: string[] = []
 
-  if (files.length === 0 && pathsInput.length > 0) {
+  for (const target of pathsInput) {
+    if (fs.existsSync(target) && fs.statSync(target).isDirectory() && isComicImageDirectory(target)) {
+      try {
+        imported.push(importComicFolderPath(target, db, paths))
+      } catch (err) {
+        skipped.push({
+          filePath: target,
+          reason: err instanceof Error ? err.message : String(err)
+        })
+      }
+    } else {
+      nonComicDirTargets.push(target)
+    }
+  }
+
+  const files = collectFilesRecursively(nonComicDirTargets)
+
+  if (files.length === 0 && imported.length === 0 && skipped.length === 0 && pathsInput.length > 0) {
     skipped.push({
       filePath: pathsInput[0],
       reason: '未找到受支持的文档格式'
@@ -203,8 +320,8 @@ export function importLocalFiles(
 
     const ext = path.extname(filePath).toLowerCase()
     const format = extToFormat(ext)
-    if (!format) {
-      if (isPrimary) skipped.push({ filePath, reason: '不支持的文件格式' })
+    if (!format || format === 'comic') {
+      if (isPrimary && !format) skipped.push({ filePath, reason: '不支持的文件格式' })
       return null
     }
 
@@ -313,16 +430,7 @@ export function importLocalFiles(
         filePath: relArchivePath,
         fileHash
       })
-      if (epubCoverBytes) {
-        const coverPng = convertEpubCoverToPng(epubCoverBytes)
-        if (coverPng) {
-          try {
-            db.setDocumentCover(docId, coverPng)
-          } catch {
-            // cover extraction is best-effort
-          }
-        }
-      }
+      saveBestEffortCover(db, docId, epubCoverBytes)
     } catch (err) {
       fs.rmSync(absArchivePath, { force: true })
       fs.rmSync(path.join(paths.filesDir, `${docId}-assets`), { recursive: true, force: true })
@@ -333,7 +441,10 @@ export function importLocalFiles(
 
   for (const filePath of files) {
     try {
-      const record = importSingleFile(filePath, true)
+      const ext = path.extname(filePath).toLowerCase()
+      const record = extToFormat(ext) === 'comic'
+        ? await importComicArchiveFile(filePath, db, paths)
+        : importSingleFile(filePath, true)
       if (record) imported.push(record)
     } catch (err) {
       skipped.push({
@@ -420,11 +531,12 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
       title: '导入本地学习资料',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: '支持的学习文档', extensions: ['pdf', 'md', 'markdown', 'docx', 'txt', 'epub'] },
+        { name: '支持的学习文档', extensions: ['pdf', 'md', 'markdown', 'docx', 'txt', 'epub', 'cbz', 'zip'] },
         { name: 'PDF 文档', extensions: ['pdf'] },
         { name: 'Markdown / 纯文本', extensions: ['md', 'markdown', 'txt'] },
         { name: 'Word 文档', extensions: ['docx'] },
-        { name: 'EPUB 电子书', extensions: ['epub'] }
+        { name: 'EPUB 电子书', extensions: ['epub'] },
+        { name: '漫画压缩包 (CBZ)', extensions: ['cbz', 'zip'] }
       ]
     })
     if (result.canceled || result.filePaths.length === 0) {
@@ -433,8 +545,40 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return importLocalFiles(result.filePaths, db, paths)
   })
 
+  ipcMain.handle('doc:import-comic-folder', async () => {
+    const win = getMainWindow()
+    const result = await dialog.showOpenDialog(win ?? undefined!, {
+      title: '导入漫画图片文件夹',
+      properties: ['openDirectory', 'multiSelections']
+    })
+    if (result.canceled || result.filePaths.length === 0) {
+      return { imported: [], skipped: [] } satisfies ImportResult
+    }
+    const imported: DocumentRecord[] = []
+    const skipped: Array<{ filePath: string; reason: string }> = []
+    for (const folderPath of result.filePaths) {
+      try {
+        imported.push(importComicFolderPath(folderPath, db, paths))
+      } catch (err) {
+        skipped.push({
+          filePath: folderPath,
+          reason: err instanceof Error ? err.message : String(err)
+        })
+      }
+    }
+    return { imported, skipped } satisfies ImportResult
+  })
+
   ipcMain.handle('doc:import-paths', (_e, rawPaths: string[]) => {
     return importLocalFiles(rawPaths ?? [], db, paths)
+  })
+
+  ipcMain.handle('doc:read-comic-manifest', (_e, docId: string) => {
+    const doc = db.getDocument(docId)
+    if (!doc || doc.format !== 'comic') {
+      throw new Error('漫画不存在')
+    }
+    return readOrRebuildComicManifest(docId, doc.filePath, paths.rootDir, paths.filesDir)
   })
 
   ipcMain.handle('doc:import-sample', () => {

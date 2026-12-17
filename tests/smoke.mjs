@@ -2114,7 +2114,7 @@ test('Markdown-to-Markdown local links auto-import cleanly without cycles or bla
     fs.writeFileSync(noteB, '# B\n## 核心要点\nBack to [Note A](../a.md)', 'utf8')
 
     db = new LibraryDatabase(path.join(root, 'data', 'library.db'), path.join(root, 'data'))
-    const result = importLocalFiles([noteA], db, {
+    const result = await importLocalFiles([noteA], db, {
       rootDir: path.join(root, 'data'),
       filesDir,
       capturesDir,
@@ -3660,7 +3660,7 @@ test('EPUB import archives book, extracts cover/images/OPF metadata, builds hier
       dbPath: path.join(root, 'data', 'library.db'),
       settingsPath: path.join(root, 'data', 'settings.json')
     }
-    const result = importLocalFiles([epubPath], db, pathsObj)
+    const result = await importLocalFiles([epubPath], db, pathsObj)
     assert.equal(result.skipped.length, 0, `import should not skip: ${JSON.stringify(result.skipped)}`)
     assert.equal(result.imported.length, 1)
     const doc = db.getDocument(result.imported[0].id) ?? result.imported[0]
@@ -3713,7 +3713,7 @@ test('EPUB import archives book, extracts cover/images/OPF metadata, builds hier
     // EPUB2 NCX-only fallback
     const epub2Path = path.join(root, 'legacy.epub')
     fs.writeFileSync(epub2Path, makeSyntheticEpub({ withNav: false }))
-    const result2 = importLocalFiles([epub2Path], db, pathsObj)
+    const result2 = await importLocalFiles([epub2Path], db, pathsObj)
     assert.equal(result2.imported.length, 1)
     const doc2 = result2.imported[0]
     const book2 = JSON.parse(fs.readFileSync(path.join(filesDir, `${doc2.id}-assets`, 'book.json'), 'utf8'))
