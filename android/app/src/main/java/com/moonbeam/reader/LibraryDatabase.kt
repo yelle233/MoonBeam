@@ -816,7 +816,8 @@ class LibraryDatabase(
         ).use { c ->
             if (!c.moveToFirst()) return null
             val bytes = c.getBlob(0) ?: return null
-            return "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val mime = SiteHttpClient.detectImageMime(bytes) ?: "image/png"
+            return "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
         }
     }
 

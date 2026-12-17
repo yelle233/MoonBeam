@@ -11,6 +11,7 @@ import {
   Layers,
   Library,
   Link2,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -79,6 +80,7 @@ export function ComicDiscoverView({
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [importPhase, setImportPhase] = useState<ImportPhase>('idle')
+  const [importTarget, setImportTarget] = useState<'shelf' | 'download' | null>(null)
   const [importedResult, setImportedResult] = useState<ComicImportUrlResult | null>(null)
   const [cacheProgress, setCacheProgress] = useState<ComicCacheProgressEvent | null>(null)
 
@@ -90,6 +92,7 @@ export function ComicDiscoverView({
   const [managerBusy, setManagerBusy] = useState(false)
   const [managerError, setManagerError] = useState<string | null>(null)
 
+  const rootRef = useRef<HTMLDivElement>(null)
   const requestSeqRef = useRef(0)
 
   const discoverSources = useMemo(
@@ -196,6 +199,24 @@ export function ComicDiscoverView({
     }
   }, [allItems]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!previewItem || !previewData?.coverUrl) return
+    const key = `${previewItem.sourceId}\0${previewData.coverUrl}`
+    if (thumbs[key]) return
+    let cancelled = false
+    void window.api
+      .fetchComicSourceThumbnail(previewItem.sourceId, previewData.coverUrl)
+      .then((dataUrl) => {
+        if (!cancelled && dataUrl) {
+          setThumbs((prev) => ({ ...prev, [key]: dataUrl }))
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [previewData?.coverUrl, previewItem, thumbs])
+
   const openPreview = async (item: ComicDiscoveryItem) => {
     setPreviewItem(item)
     setPreviewData(null)
@@ -217,9 +238,17 @@ export function ComicDiscoverView({
   const handleImportSeries = async (download: boolean) => {
     if (!previewItem) return
     setImportPhase('importing')
+    setImportTarget(download ? 'download' : 'shelf')
     setPreviewError(null)
     try {
-      const result = await window.api.importComicUrl(previewItem.url, previewItem.sourceId)
+      const seriesCoverUrl = previewData?.coverUrl || previewItem.coverUrl
+      const seriesThumb =
+        (previewData?.coverUrl ? thumbs[`${previewItem.sourceId}\0${previewData.coverUrl}`] : undefined) ??
+        previewThumb
+      const result = await window.api.importComicUrl(previewItem.url, previewItem.sourceId, {
+        ...(seriesCoverUrl ? { coverUrl: seriesCoverUrl } : {}),
+        ...(seriesThumb ? { coverDataUrl: seriesThumb } : {})
+      })
       setImportedResult(result)
       await onImported(result)
       if (!download) {
@@ -239,6 +268,8 @@ export function ComicDiscoverView({
     } catch (err) {
       setImportPhase('error')
       setPreviewError(stripComicIpcErrorPrefix(err))
+    } finally {
+      setImportTarget(null)
     }
   }
 
@@ -318,8 +349,13 @@ export function ComicDiscoverView({
   const previewThumb = previewItem?.coverUrl ? thumbs[`${previewItem.sourceId}\0${previewItem.coverUrl}`] : undefined
   const previewAuthor = previewData?.author || previewItem?.author
 
+  const changePage = (nextPage: number) => {
+    setPage(Math.max(1, nextPage))
+    rootRef.current?.closest('.bookshelf-content')?.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
   return (
-    <div className="comic-discover-root">
+    <div className="comic-discover-root" ref={rootRef}>
       <div className="comic-discover-toolbar">
         <SelectMenu
           variant="form"
@@ -367,6 +403,7 @@ export function ComicDiscoverView({
             </button>
           )}
           <button type="submit" className="btn-primary btn-sm" disabled={loading}>
+            {loading && Boolean(activeQuery) && <Loader2 size={13} className="comic-spin" aria-hidden="true" />}
             搜索
           </button>
         </form>
@@ -490,6 +527,8 @@ export function ComicDiscoverView({
         </div>
       )}
 
+      {loading && <div className="comic-loading-bar" role="progressbar" aria-label="加载中" />}
+
       {loading && allItems.length === 0 ? (
         <div className="comic-discover-grid" aria-busy="true" aria-label="加载漫画">
           {Array.from({ length: SKELETON_CARD_COUNT }, (_, idx) => (
@@ -517,7 +556,7 @@ export function ComicDiscoverView({
           )}
         </div>
       ) : (
-        <div className="comic-discover-grid">
+        <div className={`comic-discover-grid${loading ? ' is-loading' : ''}`}>
           {allItems.map((item) => {
             const cover = item.coverUrl ? thumbs[`${item.sourceId}\0${item.coverUrl}`] : undefined
             return (
@@ -549,16 +588,19 @@ export function ComicDiscoverView({
             type="button"
             className="btn-secondary btn-sm"
             disabled={loading || page <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            onClick={() => changePage(page - 1)}
           >
             上一页
           </button>
-          <span className="comic-discover-page-num">{page}</span>
+          <span className="comic-discover-page-num">
+            {loading && <Loader2 size={13} className="comic-spin" aria-hidden="true" />}
+            {page}
+          </span>
           <button
             type="button"
             className="btn-secondary btn-sm"
             disabled={loading || !hasNextPage}
-            onClick={() => setPage((p) => p + 1)}
+            onClick={() => changePage(page + 1)}
           >
             下一页
           </button>
@@ -592,6 +634,9 @@ export function ComicDiscoverView({
               </button>
             </div>
             <div className="comic-discover-preview-body">
+              {(previewLoading || importPhase === 'importing' || (importPhase === 'downloading' && !cacheProgress)) && (
+                <div className="comic-loading-bar" role="progressbar" aria-label="加载中" />
+              )}
               <div className="comic-discover-preview-head">
                 <div className="comic-discover-preview-cover">
                   {previewThumb ? <img src={previewThumb} alt="" /> : <BookOpen size={24} />}
@@ -614,16 +659,34 @@ export function ComicDiscoverView({
                         <span>{previewAuthor}</span>
                       </span>
                     )}
+                    {previewLoading && !previewData && (
+                      <span className="comic-discover-desc-skeleton is-pill" aria-hidden="true" />
+                    )}
                   </div>
-                  {previewData?.description && (
+                  {previewLoading && !previewData ? (
+                    <>
+                      <span className="comic-discover-desc-skeleton is-wide" aria-hidden="true" />
+                      <span className="comic-discover-desc-skeleton is-short" aria-hidden="true" />
+                    </>
+                  ) : previewData?.description ? (
                     <p className="comic-discover-preview-desc">{previewData.description}</p>
-                  )}
+                  ) : null}
                 </div>
               </div>
 
               {previewError && (
                 <div className="comic-error-banner is-error" role="alert">
                   <p className="comic-error-banner-msg">{previewError}</p>
+                </div>
+              )}
+
+              {importPhase === 'importing' && (
+                <div className="comic-import-status-bar" role="status">
+                  <div className="comic-import-status-row">
+                    <Loader2 size={14} className="comic-spin" aria-hidden="true" />
+                    <span>{importTarget === 'download' ? '正在准备下载…' : '正在加入书架…'}</span>
+                  </div>
+                  <div className="comic-loading-bar" />
                 </div>
               )}
 
@@ -701,7 +764,12 @@ export function ComicDiscoverView({
                     disabled={previewLoading || importPhase === 'importing' || !previewData}
                     onClick={() => void handleImportSeries(false)}
                   >
-                    <Plus size={14} aria-hidden="true" /> 加入书架
+                    {importPhase === 'importing' && importTarget === 'shelf' ? (
+                      <Loader2 size={14} className="comic-spin" aria-hidden="true" />
+                    ) : (
+                      <Plus size={14} aria-hidden="true" />
+                    )}
+                    {importPhase === 'importing' && importTarget === 'shelf' ? '加入中…' : '加入书架'}
                   </button>
                   <button
                     type="button"
@@ -709,7 +777,12 @@ export function ComicDiscoverView({
                     disabled={previewLoading || importPhase === 'importing' || !previewData}
                     onClick={() => void handleImportSeries(true)}
                   >
-                    <Download size={14} aria-hidden="true" /> 离线下载
+                    {importPhase === 'importing' && importTarget === 'download' ? (
+                      <Loader2 size={14} className="comic-spin" aria-hidden="true" />
+                    ) : (
+                      <Download size={14} aria-hidden="true" />
+                    )}
+                    {importPhase === 'importing' && importTarget === 'download' ? '准备中…' : '离线下载'}
                   </button>
                 </>
               )}
@@ -757,6 +830,8 @@ export function ComicDiscoverView({
                   <Plus size={13} aria-hidden="true" /> 导入
                 </button>
               </div>
+
+              {managerBusy && <div className="comic-loading-bar" role="progressbar" aria-label="处理中" />}
 
               {managerError && (
                 <div className="comic-error-banner is-error" role="alert">
@@ -869,7 +944,12 @@ export function ComicDiscoverView({
                           disabled={managerBusy || !subUrlDraft.trim()}
                           onClick={() => void handleImportSubscription()}
                         >
-                          <Download size={13} aria-hidden="true" /> 导入
+                          {managerBusy ? (
+                            <Loader2 size={13} className="comic-spin" aria-hidden="true" />
+                          ) : (
+                            <Download size={13} aria-hidden="true" />
+                          )}{' '}
+                          {managerBusy ? '导入中…' : '导入'}
                         </button>
                       </div>
                       <div className="comic-caps">
@@ -906,7 +986,12 @@ export function ComicDiscoverView({
                           disabled={managerBusy || !ruleDraft.trim()}
                           onClick={() => void handleImportJsonRule()}
                         >
-                          <Plus size={13} aria-hidden="true" /> 保存
+                          {managerBusy ? (
+                            <Loader2 size={13} className="comic-spin" aria-hidden="true" />
+                          ) : (
+                            <Plus size={13} aria-hidden="true" />
+                          )}{' '}
+                          {managerBusy ? '保存中…' : '保存'}
                         </button>
                       </div>
                     </>

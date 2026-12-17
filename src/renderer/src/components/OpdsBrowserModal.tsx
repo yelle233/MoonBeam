@@ -236,7 +236,9 @@ export function OpdsBrowserModal({
     try {
       const result = await window.api.importComicUrl(feed.url, 'builtin:opds-pse', {
         authScopeId: getOpdsLibraryAuthScopeId(libraryId),
-        opdsLibraryId: libraryId
+        opdsLibraryId: libraryId,
+        ...(feed.coverUrl ? { coverUrl: feed.coverUrl } : {}),
+        ...(coverSrc ? { coverDataUrl: coverSrc } : {})
       })
       setImported(result)
       await onImported(result)
@@ -330,6 +332,10 @@ export function OpdsBrowserModal({
           </div>
         )}
 
+        {(loading || phase === 'importing' || (phase === 'downloading' && !progress)) && (
+          <div className="comic-loading-bar" role="progressbar" aria-label="加载中" />
+        )}
+
         {errorMsg && (
           <div className="comic-error-banner is-error opds-error-row" role="alert">
             <p className="comic-error-banner-msg">{errorMsg}</p>
@@ -366,6 +372,7 @@ export function OpdsBrowserModal({
                   <div className="opds-import-meta">
                     <strong>{feed.title}</strong>
                     <span>共 {feed.importableChapterCount} 话 · {feed.importablePageCount} 页</span>
+                    {phase === 'importing' && <span className="opds-import-status">正在加入书架…</span>}
                     {phase === 'downloading' && progress && <span className="opds-import-status">离线下载中 {progress.completedPages} / {progress.totalPages} 页…</span>}
                     {phase === 'done' && <span className="opds-import-status">{imported ? '已加入书架' : '已完成'}</span>}
                     {phase === 'error' && <span className="opds-import-status is-error">加入失败</span>}
@@ -394,7 +401,7 @@ export function OpdsBrowserModal({
               </>
             )}
 
-            <div className={`opds-body ${feed.canImportFeed ? 'is-list' : 'is-grid'}`}>
+            <div className={`opds-body ${feed.canImportFeed ? 'is-list' : 'is-grid'}${loading ? ' is-loading' : ''}`}>
               {feed.entries.length === 0 && <div className="opds-empty">此目录没有条目。</div>}
               {feed.entries.map((entry) =>
                 entry.kind === 'navigation' ? (

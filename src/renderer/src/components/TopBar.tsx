@@ -230,14 +230,14 @@ export const TopBar: React.FC<TopBarProps> = ({
                     className={`icon-btn ${comicPrefs.direction === 'rtl' ? 'active' : ''}`}
                     style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
                     aria-pressed={comicPrefs.direction === 'rtl'}
-                    title={comicPrefs.direction === 'rtl' ? '日漫右起左翻 (RTL)' : '左起右翻 (LTR)'}
+                    title={comicPrefs.direction === 'rtl' ? 'RTL' : 'LTR'}
                     onClick={() =>
                       onChangeComicPrefs({
                         direction: comicPrefs.direction === 'rtl' ? 'ltr' : 'rtl'
                       })
                     }
                   >
-                    <span>{comicPrefs.direction === 'rtl' ? '日漫 RTL' : 'LTR'}</span>
+                    <span>{comicPrefs.direction === 'rtl' ? 'RTL' : 'LTR'}</span>
                   </button>
                   <button
                     type="button"

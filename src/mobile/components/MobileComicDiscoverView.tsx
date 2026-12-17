@@ -11,6 +11,7 @@ import {
   Layers,
   Library,
   Link2,
+  Loader2,
   Plus,
   RefreshCw,
   Search,
@@ -84,6 +85,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   const [previewLoading, setPreviewLoading] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [importPhase, setImportPhase] = useState<ImportPhase>('idle')
+  const [importTarget, setImportTarget] = useState<'shelf' | 'download' | null>(null)
   const [importedResult, setImportedResult] = useState<ComicImportUrlResult | null>(null)
   const [cacheProgress, setCacheProgress] = useState<ComicCacheProgressEvent | null>(null)
 
@@ -95,6 +97,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   const [managerBusy, setManagerBusy] = useState(false)
   const [managerError, setManagerError] = useState<string | null>(null)
 
+  const rootRef = useRef<HTMLDivElement>(null)
   const requestSeqRef = useRef(0)
 
   const discoverSources = useMemo(
@@ -201,6 +204,24 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     }
   }, [allItems]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!previewItem || !previewData?.coverUrl) return
+    const key = `${previewItem.sourceId}\0${previewData.coverUrl}`
+    if (thumbs[key]) return
+    let cancelled = false
+    void window.api
+      .fetchComicSourceThumbnail(previewItem.sourceId, previewData.coverUrl)
+      .then((dataUrl) => {
+        if (!cancelled && dataUrl) {
+          setThumbs((prev) => ({ ...prev, [key]: dataUrl }))
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [previewData?.coverUrl, previewItem, thumbs])
+
   const backRef = useRef({
     hasPreview: Boolean(previewItem),
     hasManager: managerOpen,
@@ -250,9 +271,17 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   const handleImportSeries = async (download: boolean) => {
     if (!previewItem) return
     setImportPhase('importing')
+    setImportTarget(download ? 'download' : 'shelf')
     setPreviewError(null)
     try {
-      const result = await window.api.importComicUrl(previewItem.url, previewItem.sourceId)
+      const seriesCoverUrl = previewData?.coverUrl || previewItem.coverUrl
+      const seriesThumb =
+        (previewData?.coverUrl ? thumbs[`${previewItem.sourceId}\0${previewData.coverUrl}`] : undefined) ??
+        previewThumb
+      const result = await window.api.importComicUrl(previewItem.url, previewItem.sourceId, {
+        ...(seriesCoverUrl ? { coverUrl: seriesCoverUrl } : {}),
+        ...(seriesThumb ? { coverDataUrl: seriesThumb } : {})
+      })
       setImportedResult(result)
       await onImported(result)
       if (!download) {
@@ -272,6 +301,8 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     } catch (err) {
       setImportPhase('error')
       setPreviewError(errText(err))
+    } finally {
+      setImportTarget(null)
     }
   }
 
@@ -332,8 +363,13 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   const previewThumb = previewItem?.coverUrl ? thumbs[`${previewItem.sourceId}\0${previewItem.coverUrl}`] : undefined
   const previewAuthor = previewData?.author || previewItem?.author
 
+  const changePage = (nextPage: number) => {
+    setPage(Math.max(1, nextPage))
+    rootRef.current?.closest('.m-home-content')?.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
   return (
-    <div className="m-discover-root">
+    <div className="m-discover-root" ref={rootRef}>
       <header className="m-shelf-header">
         <div className="m-shelf-title-row">
           <div className="m-brand">
@@ -469,6 +505,8 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
         )}
       </header>
 
+      {loading && <div className="m-comic-loading-bar" role="progressbar" aria-label="加载中" />}
+
       {errorMsg && (
         <div className="m-comic-error m-opds-error-row" role="alert" style={{ margin: '10px 14px 0' }}>
           <span>{errorMsg}</span>
@@ -524,7 +562,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
           )}
         </div>
       ) : (
-        <div className="m-discover-grid">
+        <div className={`m-discover-grid${loading ? ' is-loading' : ''}`}>
           {allItems.map((item) => {
             const cover = item.coverUrl ? thumbs[`${item.sourceId}\0${item.coverUrl}`] : undefined
             return (
@@ -550,11 +588,14 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
 
       {(page > 1 || hasNextPage) && (
         <div className="m-opds-pager" style={{ padding: '8px 14px 18px' }}>
-          <button type="button" className="m-btn m-btn-secondary" disabled={loading || page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+          <button type="button" className="m-btn m-btn-secondary" disabled={loading || page <= 1} onClick={() => changePage(page - 1)}>
             上一页
           </button>
-          <span className="m-discover-page-num">{page}</span>
-          <button type="button" className="m-btn m-btn-secondary" disabled={loading || !hasNextPage} onClick={() => setPage((p) => p + 1)}>
+          <span className="m-discover-page-num">
+            {loading && <Loader2 size={13} className="m-comic-spin" aria-hidden="true" />}
+            {page}
+          </span>
+          <button type="button" className="m-btn m-btn-secondary" disabled={loading || !hasNextPage} onClick={() => changePage(page + 1)}>
             下一页
           </button>
         </div>
@@ -570,6 +611,9 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
       >
         {previewItem && (
           <div className="m-opds-sheet">
+            {(previewLoading || importPhase === 'importing' || (importPhase === 'downloading' && !cacheProgress)) && (
+              <div className="m-comic-loading-bar" role="progressbar" aria-label="加载中" />
+            )}
             <div className="m-opds-import">
               <div className="m-opds-import-cover">{previewThumb ? <img src={previewThumb} alt="" /> : <BookOpen size={18} />}</div>
               <div className="m-opds-import-meta">
@@ -590,6 +634,9 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
                       <User size={11} aria-hidden="true" />
                       <span>{previewAuthor}</span>
                     </span>
+                  )}
+                  {previewLoading && !previewData && (
+                    <span className="m-discover-desc-skeleton is-pill" aria-hidden="true" />
                   )}
                 </div>
                 {importPhase === 'downloading' && cacheProgress && (
@@ -644,7 +691,12 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
                       disabled={previewLoading || importPhase === 'importing' || !previewData}
                       onClick={() => void handleImportSeries(false)}
                     >
-                      <Plus size={14} aria-hidden="true" /> 加入书架
+                      {importPhase === 'importing' && importTarget === 'shelf' ? (
+                        <Loader2 size={14} className="m-comic-spin" aria-hidden="true" />
+                      ) : (
+                        <Plus size={14} aria-hidden="true" />
+                      )}
+                      {importPhase === 'importing' && importTarget === 'shelf' ? '加入中…' : '加入书架'}
                     </button>
                     <button
                       type="button"
@@ -652,15 +704,37 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
                       disabled={previewLoading || importPhase === 'importing' || !previewData}
                       onClick={() => void handleImportSeries(true)}
                     >
-                      <Download size={14} aria-hidden="true" /> 离线下载
+                      {importPhase === 'importing' && importTarget === 'download' ? (
+                        <Loader2 size={14} className="m-comic-spin" aria-hidden="true" />
+                      ) : (
+                        <Download size={14} aria-hidden="true" />
+                      )}
+                      {importPhase === 'importing' && importTarget === 'download' ? '准备中…' : '离线下载'}
                     </button>
                   </>
                 )}
               </div>
             </div>
 
+            {importPhase === 'importing' && (
+              <div className="m-comic-import-status" role="status">
+                <div className="m-comic-import-status-row">
+                  <Loader2 size={14} className="m-comic-spin" aria-hidden="true" />
+                  <span>{importTarget === 'download' ? '正在准备下载…' : '正在加入书架…'}</span>
+                </div>
+                <div className="m-comic-loading-bar" />
+              </div>
+            )}
+
             {previewError && <div className="m-comic-error">{previewError}</div>}
-            {previewData?.description && <p className="m-discover-preview-desc">{previewData.description}</p>}
+            {previewLoading && !previewData ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }} aria-hidden="true">
+                <span className="m-discover-desc-skeleton is-wide" />
+                <span className="m-discover-desc-skeleton is-short" />
+              </div>
+            ) : previewData?.description ? (
+              <p className="m-discover-preview-desc">{previewData.description}</p>
+            ) : null}
 
             {previewLoading ? (
               <div className="m-discover-chapter-list" aria-busy="true">
@@ -708,6 +782,8 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
               导入
             </button>
           </div>
+
+          {managerBusy && <div className="m-comic-loading-bar" role="progressbar" aria-label="处理中" />}
 
           {managerError && <div className="m-comic-error">{managerError}</div>}
 
@@ -815,7 +891,12 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
                     disabled={managerBusy || !subUrlDraft.trim()}
                     onClick={() => void handleImportSubscription()}
                   >
-                    <Download size={14} aria-hidden="true" /> 导入
+                    {managerBusy ? (
+                      <Loader2 size={14} className="m-comic-spin" aria-hidden="true" />
+                    ) : (
+                      <Download size={14} aria-hidden="true" />
+                    )}{' '}
+                    {managerBusy ? '导入中…' : '导入'}
                   </button>
                 </>
               ) : (
@@ -846,7 +927,12 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
                     disabled={managerBusy || !ruleDraft.trim()}
                     onClick={() => void handleImportJsonRule()}
                   >
-                    <Plus size={14} aria-hidden="true" /> 保存
+                    {managerBusy ? (
+                      <Loader2 size={14} className="m-comic-spin" aria-hidden="true" />
+                    ) : (
+                      <Plus size={14} aria-hidden="true" />
+                    )}{' '}
+                    {managerBusy ? '保存中…' : '保存'}
                   </button>
                 </>
               )}

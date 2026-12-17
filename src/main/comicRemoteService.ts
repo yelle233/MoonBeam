@@ -175,16 +175,23 @@ function convertImageCoverToPng(coverBytes: Buffer): Uint8Array | null {
   } catch {
     // fall through to raw PNG pass-through
   }
-  if (
-    coverBytes.length > 8 &&
-    coverBytes[0] === 0x89 &&
-    coverBytes[1] === 0x50 &&
-    coverBytes[2] === 0x4e &&
-    coverBytes[3] === 0x47
-  ) {
+  if (detectComicImage(coverBytes)) {
     return new Uint8Array(coverBytes)
   }
   return null
+}
+
+function decodeCoverDataUrl(raw?: string): Buffer | null {
+  if (typeof raw !== 'string') return null
+  const match = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw.trim())
+  if (!match) return null
+  try {
+    const buf = Buffer.from(match[1].replace(/\s+/g, ''), 'base64')
+    if (buf.length === 0 || buf.length > MAX_COVER_DOWNLOAD_BYTES) return null
+    return detectComicImage(buf) ? buf : null
+  } catch {
+    return null
+  }
 }
 
 function saveBestEffortCover(db: LibraryDatabase, docId: string, coverBytes: Buffer | null): void {
@@ -841,12 +848,16 @@ export class ComicRemoteService {
 
   private async fetchRemoteCoverBestEffort(
     coverUrl: string | undefined,
-    manifest: ComicManifest
+    manifest: ComicManifest,
+    fallbackReferer?: string
   ): Promise<Buffer | null> {
     if (!coverUrl) return null
     try {
       const sourceOrigin = getOriginSafe(manifest.sourceMeta?.sourceUrl)
       const headers = this.buildAssetHeaders(coverUrl, manifest)
+      if (!headers.Referer && !headers.referer && fallbackReferer) {
+        headers.Referer = fallbackReferer
+      }
       const res = await fetchSafeHttpResponse({
         url: coverUrl,
         method: 'GET',
@@ -863,6 +874,29 @@ export class ComicRemoteService {
     } catch {
       return null
     }
+  }
+
+  private async resolveImportCoverBytes(
+    manifest: ComicManifest,
+    sourceHomepage: string | undefined,
+    options?: ComicImportUrlOptions
+  ): Promise<Buffer | null> {
+    const candidates: string[] = []
+    for (const raw of [manifest.sourceMeta?.coverUrl, options?.coverUrl]) {
+      if (typeof raw !== 'string') continue
+      const trimmed = raw.trim()
+      if (!trimmed || candidates.includes(trimmed)) continue
+      try {
+        candidates.push(assertValidComicUrl(trimmed))
+      } catch {
+        // ignore invalid candidate URL
+      }
+    }
+    for (const url of candidates) {
+      const bytes = await this.fetchRemoteCoverBestEffort(url, manifest, sourceHomepage)
+      if (bytes) return bytes
+    }
+    return decodeCoverDataUrl(options?.coverDataUrl)
   }
 
   async importComicUrl(
@@ -893,7 +927,7 @@ export class ComicRemoteService {
       const limitedCtx = wrapContextWithRateLimit(ctx, source.rateLimitMs)
       if (existing) {
         this.deps.db.touchDocument(existing.id)
-        const doc = this.deps.db.getDocument(existing.id) ?? existing
+        let doc = this.deps.db.getDocument(existing.id) ?? existing
         let manifest: ComicManifest
         try {
           manifest = this.deps.comicCache.get(
@@ -929,10 +963,27 @@ export class ComicRemoteService {
           writeManifestAtomic(assetsDir, manifest)
           this.deps.comicCache.invalidate(doc.id)
         }
+        if (!doc.coverId) {
+          const coverBytes = await this.resolveImportCoverBytes(manifest, source.homepage, options)
+          saveBestEffortCover(this.deps.db, doc.id, coverBytes)
+          doc = this.deps.db.getDocument(existing.id) ?? doc
+        }
         return { doc, manifest, sourceName: source.name }
       }
 
-      const series = await source.fetchSeries(normalizedUrl, limitedCtx)
+      const fetchedSeries = await source.fetchSeries(normalizedUrl, limitedCtx)
+      let fallbackCoverUrl: string | undefined
+      if (!fetchedSeries.coverUrl && options?.coverUrl) {
+        try {
+          fallbackCoverUrl = assertValidComicUrl(options.coverUrl)
+        } catch {
+          fallbackCoverUrl = undefined
+        }
+      }
+      const series =
+        !fetchedSeries.coverUrl && fallbackCoverUrl
+          ? { ...fetchedSeries, coverUrl: fallbackCoverUrl }
+          : fetchedSeries
       const manifest = buildRemoteComicManifest({
         sourceUrl: normalizedUrl,
         sourceId: source.id,
@@ -943,7 +994,7 @@ export class ComicRemoteService {
         opdsLibraryId
       })
 
-      const coverBytes = await this.fetchRemoteCoverBestEffort(manifest.sourceMeta?.coverUrl, manifest)
+      const coverBytes = await this.resolveImportCoverBytes(manifest, source.homepage, options)
       const docId = crypto.randomUUID()
       const assetsDir = path.join(this.deps.paths.filesDir, `${docId}-assets`)
       const relPath = path.join('files', `${docId}-assets`, 'comic.json')

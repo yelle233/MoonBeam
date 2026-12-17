@@ -4400,8 +4400,28 @@ test('Native MangaDex source, JSON/JS custom rule compilers, store & service dis
       'reverseChapters reverses chapter order cleanly'
     )
 
-    const importedComic = await service.importComicUrl(`${siteSrv.origin}/comic/one`, 'custom:demo-json')
+    const importedComic = await service.importComicUrl(`${siteSrv.origin}/comic/one`, 'custom:demo-json', {
+      coverUrl: `${siteSrv.origin}/cover.png`
+    })
     assert.equal(importedComic.doc.title, '第一部测试漫画')
+    assert.ok(importedComic.doc.coverId, 'imported comic persists shelf coverId')
+
+    // Cover fallback via options.coverDataUrl (WebP) and dedup backfill when previous doc lacked a cover
+    const jsImportedNoCover = await service.importComicUrl(`${siteSrv.origin}/js/1`, 'custom:demo-js')
+    assert.equal(jsImportedNoCover.doc.coverId, null, 'sanity: JS mock returned no cover initially')
+    const sampleWebp = Buffer.concat([
+      Buffer.from('RIFF'),
+      Buffer.from([0x18, 0x00, 0x00, 0x00]),
+      Buffer.from('WEBPVP8 '),
+      Buffer.alloc(16, 0x2a)
+    ])
+    const sampleWebpDataUrl = `data:image/webp;base64,${sampleWebp.toString('base64')}`
+    const jsBackfilled = await service.importComicUrl(`${siteSrv.origin}/js/1`, 'custom:demo-js', {
+      coverDataUrl: sampleWebpDataUrl
+    })
+    assert.ok(jsBackfilled.doc.coverId, 're-importing existing comic backfills missing shelf cover from coverDataUrl')
+    const storedBytes = db.readDocumentCover(jsBackfilled.doc.id, jsBackfilled.doc.coverId)
+    assert.ok(storedBytes && Buffer.from(storedBytes).slice(8, 12).toString('ascii') === 'WEBP', 'WebP fallback cover bytes persist cleanly')
 
     const toggled = service.toggleCustomComicSource('custom:demo-json', false)
     assert.equal(toggled.enabled, false)
@@ -4437,6 +4457,18 @@ test('Native MangaDex source, JSON/JS custom rule compilers, store & service dis
   assert.ok(!mobileView.includes('<select') && mobileView.includes('MobileSelect') && mobileView.includes('registerMobileBackHandler'), 'MobileComicDiscoverView uses MobileSelect and hardware back handler')
   assert.ok(mobileView.includes('m-segmented') && mobileView.includes('m-switch') && mobileView.includes('onImportComicFolder'), 'MobileComicDiscoverView uses mobile segmented controls, switch, and unified quick actions')
   assert.ok(!mobileView.includes('（聚合搜索）') && !mobileView.includes('（内置）'), 'MobileComicDiscoverView avoids verbose parenthetical labels')
+
+  const topBar = readRel('src/renderer/src/components/TopBar.tsx')
+  const mobileReader = readRel('src/mobile/components/MobileReader.tsx')
+  const opdsModal = readRel('src/renderer/src/components/OpdsBrowserModal.tsx')
+  const mobileOpdsSheet = readRel('src/mobile/components/MobileOpdsBrowserSheet.tsx')
+  assert.ok(!topBar.includes('日漫 RTL') && !topBar.includes('日漫右起左翻') && !topBar.includes('左起右翻'), 'Desktop TopBar uses concise RTL/LTR labels')
+  assert.ok(!mobileReader.includes('日漫 RTL') && !mobileReader.includes('从左往右 LTR') && />\s*RTL\s*</.test(mobileReader) && />\s*LTR\s*</.test(mobileReader), 'MobileReader uses concise RTL/LTR labels')
+  assert.match(mobileCss, /\.m-discover-source-row\s*\{[^}]*margin-bottom:\s*10px/, 'Mobile discover source picker separates from search input')
+  assert.ok(desktopView.includes('comic-loading-bar') && desktopView.includes('coverDataUrl'), 'Desktop discover shows loading bar and passes coverDataUrl')
+  assert.ok(mobileView.includes('m-comic-loading-bar') && mobileView.includes('coverDataUrl'), 'Mobile discover shows loading bar and passes coverDataUrl')
+  assert.ok(opdsModal.includes('comic-loading-bar') && opdsModal.includes('coverDataUrl'), 'Desktop OPDS shows loading bar and passes coverDataUrl')
+  assert.ok(mobileOpdsSheet.includes('m-comic-loading-bar') && mobileOpdsSheet.includes('coverDataUrl'), 'Mobile OPDS shows loading bar and passes coverDataUrl')
 
   for (const ch of [
     'comic:list-custom-sources',

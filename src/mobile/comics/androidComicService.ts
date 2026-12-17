@@ -34,6 +34,7 @@ import type {
   ComicChapterPagesResult,
   ComicDiscoveryPage,
   ComicDiscoverySearchResult,
+  ComicImportUrlOptions,
   ComicImportUrlResult,
   ComicManifest,
   ComicPage,
@@ -607,7 +608,7 @@ export async function importAndroidComicUrl(
   rawUrl: string,
   explicitSourceId: string | undefined,
   invokeNative: NativeInvoke,
-  options?: { authScopeId?: string; opdsLibraryId?: string }
+  options?: ComicImportUrlOptions
 ): Promise<ComicImportUrlResult> {
   const normalizedUrl = assertValidComicUrl(rawUrl)
   const authScopeId = options?.authScopeId?.trim() || undefined
@@ -630,7 +631,19 @@ export async function importAndroidComicUrl(
   setPinnedSourceId(source.id)
 
   const fileHash = webSitePlatform.sha256Hex(`comic-site-v1:${source.id}:${normalizedUrl}`)
-  const series = await source.fetchSeries(normalizedUrl, wrapContextWithRateLimit(ctx, source.rateLimitMs))
+  const fetchedSeries = await source.fetchSeries(normalizedUrl, wrapContextWithRateLimit(ctx, source.rateLimitMs))
+  let fallbackCoverUrl: string | undefined
+  if (options?.coverUrl) {
+    try {
+      fallbackCoverUrl = assertValidComicUrl(options.coverUrl)
+    } catch {
+      fallbackCoverUrl = undefined
+    }
+  }
+  const series =
+    !fetchedSeries.coverUrl && fallbackCoverUrl
+      ? { ...fetchedSeries, coverUrl: fallbackCoverUrl }
+      : fetchedSeries
   const manifest = buildRemoteComicManifest({
     sourceUrl: normalizedUrl,
     sourceId: source.id,
@@ -641,13 +654,23 @@ export async function importAndroidComicUrl(
     opdsLibraryId
   })
 
+  let coverBase64: string | null = null
+  if (typeof options?.coverDataUrl === 'string') {
+    const match = /^data:image\/[a-z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i.exec(options.coverDataUrl.trim())
+    if (match) {
+      coverBase64 = match[1].replace(/\s+/g, '')
+    }
+  }
+
   const title = series.title.trim() || '未命名漫画'
   const saved = await invokeNative<NativeSaveRemoteComicResponse>('comic:save-remote-comic', [
     {
       title,
       fileHash,
       manifest,
-      coverUrl: manifest.sourceMeta?.coverUrl ?? null
+      coverUrl: manifest.sourceMeta?.coverUrl ?? fallbackCoverUrl ?? null,
+      fallbackCoverUrl: fallbackCoverUrl ?? null,
+      coverBase64
     }
   ])
 

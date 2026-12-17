@@ -240,7 +240,9 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({
     try {
       const result = await window.api.importComicUrl(feed.url, 'builtin:opds-pse', {
         authScopeId: getOpdsLibraryAuthScopeId(libraryId),
-        opdsLibraryId: libraryId
+        opdsLibraryId: libraryId,
+        ...(feed.coverUrl ? { coverUrl: feed.coverUrl } : {}),
+        ...(thumbs[feed.coverUrl ?? ''] ? { coverDataUrl: thumbs[feed.coverUrl ?? ''] } : {})
       })
       setImported(result)
       await onImported(result)
@@ -332,6 +334,10 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({
           </div>
         )}
 
+        {(loading || phase === 'importing' || (phase === 'downloading' && !progress)) && (
+          <div className="m-comic-loading-bar" role="progressbar" aria-label="加载中" />
+        )}
+
         {errorMsg && (
           <div className="m-comic-error m-opds-error-row" role="alert">
             <span>{errorMsg}</span>
@@ -369,6 +375,7 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({
                   <div className="m-opds-import-meta">
                     <strong>{feed.title}</strong>
                     <span>共 {feed.importableChapterCount} 话 · {feed.importablePageCount} 页</span>
+                    {phase === 'importing' && <span className="m-opds-status">正在加入书架…</span>}
                     {phase === 'downloading' && progress && <span className="m-opds-status">离线下载中 {progress.completedPages} / {progress.totalPages} 页…</span>}
                     {phase === 'done' && <span className="m-opds-status">{imported ? '已加入书架' : '已完成'}</span>}
                   </div>
@@ -396,7 +403,7 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({
               </>
             )}
 
-            <div className={`m-opds-body ${feed.canImportFeed ? 'is-list' : 'is-grid'}`}>
+            <div className={`m-opds-body ${feed.canImportFeed ? 'is-list' : 'is-grid'}${loading ? ' is-loading' : ''}`}>
               {feed.entries.length === 0 && <p className="m-comic-sheet-note">此目录没有条目。</p>}
               {feed.entries.map((entry) =>
                 entry.kind === 'navigation' ? (

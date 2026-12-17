@@ -2526,7 +2526,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                       style={{ flex: 1 }}
                       onClick={() => handleChangeComicPrefs({ direction: 'rtl' })}
                     >
-                      日漫 RTL
+                      RTL
                     </button>
                     <button
                       type="button"
@@ -2534,7 +2534,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                       style={{ flex: 1 }}
                       onClick={() => handleChangeComicPrefs({ direction: 'ltr' })}
                     >
-                      从左往右 LTR
+                      LTR
                     </button>
                   </div>
                 </div>

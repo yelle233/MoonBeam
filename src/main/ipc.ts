@@ -23,6 +23,7 @@ import type {
   UpdateNoteInput
 } from '../shared/types'
 import { decodeTextBytes } from '../shared/textEncoding'
+import { detectImageMime } from './sites/siteImage'
 import {
   archiveComicFolder,
   buildAndWriteCbzManifest,
@@ -716,7 +717,12 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
 
   ipcMain.handle('doc:read-cover', (_e, docId: string, coverId: string, owner?: ShelfOwner) => {
     const png = db.readDocumentCover(docId, coverId, owner)
-    return png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null
+    if (!png) return null
+    let mime = detectImageMime(png)
+    if (!mime && png.length >= 12 && png[4] === 0x66 && png[5] === 0x74 && png[6] === 0x79 && png[7] === 0x70) {
+      mime = 'image/avif'
+    }
+    return `data:${mime ?? 'image/png'};base64,${Buffer.from(png).toString('base64')}`
   })
 
   ipcMain.handle('doc:choose-cover', async (_e, docId: string, owner?: ShelfOwner) => {

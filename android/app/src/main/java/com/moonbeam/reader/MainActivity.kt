@@ -1167,10 +1167,43 @@ class MainActivity : AppCompatActivity() {
             )
             if (res.status !in 200..299 || res.bytes.isEmpty()) return null
             if (ComicArchive.detectComicImage(res.bytes) == null) return null
-            ComicArchive.convertCoverToPng(res.bytes)
+            ComicArchive.convertCoverToPng(res.bytes) ?: res.bytes
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun decodeCoverBase64BestEffort(rawBase64: String?): ByteArray? {
+        if (rawBase64.isNullOrBlank()) return null
+        return try {
+            val bytes = Base64.decode(rawBase64, Base64.DEFAULT)
+            if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) return null
+            if (ComicArchive.detectComicImage(bytes) == null) return null
+            ComicArchive.convertCoverToPng(bytes) ?: bytes
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveRemoteComicCover(payload: JSONObject, manifest: JSONObject): ByteArray? {
+        val explicitCoverUrl = SiteHttpClient.optNonBlankString(payload, "coverUrl")
+        val metaCoverUrl = manifest.optJSONObject("sourceMeta")?.let { SiteHttpClient.optNonBlankString(it, "coverUrl") }
+        val fallbackCoverUrl = SiteHttpClient.optNonBlankString(payload, "fallbackCoverUrl")
+        val firstPageUrl = manifest.optJSONArray("pages")
+            ?.optJSONObject(0)
+            ?.optJSONObject("locator")
+            ?.takeIf { it.optString("kind", "") == "remote" }
+            ?.let { SiteHttpClient.optNonBlankString(it, "url") }
+
+        val candidates = linkedSetOf<String>()
+        for (url in listOf(explicitCoverUrl, metaCoverUrl, fallbackCoverUrl, firstPageUrl)) {
+            if (!url.isNullOrBlank()) candidates.add(url)
+        }
+        for (url in candidates) {
+            val bytes = fetchRemoteComicCoverBestEffort(url, manifest)
+            if (bytes != null) return bytes
+        }
+        return decodeCoverBase64BestEffort(SiteHttpClient.optNonBlankString(payload, "coverBase64"))
     }
 
     private fun handleSaveRemoteComic(payload: JSONObject): JSONObject {
@@ -1191,7 +1224,7 @@ class MainActivity : AppCompatActivity() {
         if (existing != null) {
             val existingId = existing.getString("id")
             db.touchDocument(existingId)
-            val freshDoc = db.getDocument(existingId) ?: existing
+            var freshDoc = db.getDocument(existingId) ?: existing
             val effectiveManifest = try {
                 val loaded = ComicArchive.readOrRebuildManifest(
                     existingId,
@@ -1223,6 +1256,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 manifest
             }
+            if (freshDoc.isNull("coverId") || freshDoc.optString("coverId", "").isBlank()) {
+                val coverPng = resolveRemoteComicCover(payload, effectiveManifest)
+                if (coverPng != null) {
+                    runCatching { db.setDocumentCover(existingId, coverPng) }
+                    freshDoc = db.getDocument(existingId) ?: freshDoc
+                }
+            }
             return JSONObject().apply {
                 put("doc", freshDoc)
                 put("manifest", effectiveManifest)
@@ -1230,14 +1270,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val explicitCoverUrl = SiteHttpClient.optNonBlankString(payload, "coverUrl")
-        val metaCoverUrl = manifest.optJSONObject("sourceMeta")?.let { SiteHttpClient.optNonBlankString(it, "coverUrl") }
-        val firstPageUrl = manifest.optJSONArray("pages")
-            ?.optJSONObject(0)
-            ?.optJSONObject("locator")
-            ?.takeIf { it.optString("kind", "") == "remote" }
-            ?.let { SiteHttpClient.optNonBlankString(it, "url") }
-        val coverPng = fetchRemoteComicCoverBestEffort(explicitCoverUrl ?: metaCoverUrl ?: firstPageUrl, manifest)
+        val coverPng = resolveRemoteComicCover(payload, manifest)
 
         val docId = UUID.randomUUID().toString()
         val relPath = "files/$docId-assets/comic.json"

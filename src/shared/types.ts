@@ -251,6 +251,8 @@ export interface OpdsCatalogFeed {
 export interface ComicImportUrlOptions {
   authScopeId?: string
   opdsLibraryId?: string
+  coverUrl?: string
+  coverDataUrl?: string
 }
 
 export interface ComicDiscoveryTab {
