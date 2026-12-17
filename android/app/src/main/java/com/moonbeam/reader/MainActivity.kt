@@ -1767,9 +1767,13 @@ class MainActivity : AppCompatActivity() {
                                 if (cbzFile != null) {
                                     ComicArchive.invalidateZipPool(cbzFile)
                                 }
-                                val assetsDir = File(db.filesDir, "$docId-assets")
-                                if (assetsDir.exists()) {
-                                    assetsDir.deleteRecursively()
+                                if (doc != null && docId.isNotBlank() && !docId.contains("..") && !docId.contains('/') && !docId.contains('\\')) {
+                                    val assetsDir = File(db.filesDir, "$docId-assets")
+                                    val canonicalFiles = db.filesDir.canonicalFile.toPath()
+                                    val canonicalAssets = assetsDir.canonicalFile.toPath()
+                                    if (canonicalAssets.startsWith(canonicalFiles) && canonicalAssets != canonicalFiles && assetsDir.exists()) {
+                                        assetsDir.deleteRecursively()
+                                    }
                                 }
                                 ComicArchive.invalidateManifest(docId)
                             }

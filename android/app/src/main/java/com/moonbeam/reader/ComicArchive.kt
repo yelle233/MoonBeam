@@ -1378,6 +1378,9 @@ object ComicArchive {
                 )
             } finally {
                 taskSet.remove(effectiveTaskId)
+                if (taskId == null) {
+                    httpClient.clearTask(effectiveTaskId)
+                }
             }
             if (res.status !in 200..299) {
                 throw IllegalStateException("下载漫画页面失败（HTTP ${res.status}）")
