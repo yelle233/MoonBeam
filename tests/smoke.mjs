@@ -12,12 +12,23 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import { createServer } from 'vite'
 
-async function importTypeScript(relativePath) {
-  const source = fs.readFileSync(new URL(relativePath, import.meta.url), 'utf8')
+function transpileToDataUrl(fileUrl, cache = new Map()) {
+  if (cache.has(fileUrl.href)) return cache.get(fileUrl.href)
+  const source = fs.readFileSync(fileUrl, 'utf8')
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 }
   })
-  return import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+  const rewritten = outputText.replace(/(from\s+['"])(\.\.?\/[^'"]+)(['"])/g, (_, pre, spec, post) => {
+    const target = new URL(spec.endsWith('.ts') ? spec : `${spec}.ts`, fileUrl)
+    return `${pre}${transpileToDataUrl(target, cache)}${post}`
+  })
+  const url = `data:text/javascript;base64,${Buffer.from(rewritten).toString('base64')}`
+  cache.set(fileUrl.href, url)
+  return url
+}
+
+async function importTypeScript(relativePath) {
+  return import(transpileToDataUrl(new URL(relativePath, import.meta.url)))
 }
 
 function createSettingsTestServer() {
@@ -3938,6 +3949,569 @@ test('Markdown math protection leaves dollar signs inside nested and indented co
   }
 })
 
+test('KaTeX extensible SVG and matrix delimiters keep their SVG geometry and are not restyled by prose (#83, #84)', async () => {
+  const server = await createSettingsTestServer()
+  try {
+    const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
+    const formulas = [
+      String.raw`\sqrt{x^2 + 1}`,
+      String.raw`\widehat{abc}`,
+      String.raw`\overrightarrow{AB}`,
+      String.raw`\overbrace{a+b}`,
+      String.raw`\begin{pmatrix} 1 & 2 \\ 3 & 4 \\ 5 & 6 \end{pmatrix}`,
+      String.raw`\begin{bmatrix} a & b \\ c & d \\ e & f \end{bmatrix}`,
+      String.raw`\begin{cases} x & x > 0 \\ -x & x \le 0 \end{cases}`
+    ]
+    let svgTotal = 0
+    for (const tex of formulas) {
+      const html = renderMarkdownWithMath(`$$\n${tex}\n$$\n`)
+      const raw = katex.renderToString(tex, { displayMode: true })
+      for (const pattern of [/<svg\b/g, /<path\b/g, /viewBox="/g]) {
+        assert.equal(count(html, pattern), count(raw, pattern), `${tex} keeps ${pattern.source} after sanitization`)
+      }
+      svgTotal += count(html, /<svg\b/g)
+      assert.ok(html.includes('height:') && html.includes('top:'), `${tex} keeps KaTeX vertical layout styles`)
+    }
+    assert.ok(svgTotal > 0, 'extensible KaTeX formulas render SVG')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Prose SVG rules exclude KaTeX SVG and KaTeX SVG geometry is restored in every stylesheet (#83, #84)', () => {
+  const globalCss = fs.readFileSync(path.resolve('src/renderer/src/styles/global.css'), 'utf8')
+  const paperCss = fs.readFileSync(path.resolve('src/renderer/src/styles/paper.css'), 'utf8')
+  const mobileCss = fs.readFileSync(path.resolve('src/mobile/styles/mobile.css'), 'utf8')
+
+  assert.ok(globalCss.includes('.prose-paper svg:not(.katex svg)'), '#83 global prose svg rule excludes KaTeX svg')
+  assert.ok(!/\.prose-paper svg\s*\{/.test(globalCss), '#83 global prose svg rule must not match KaTeX svg')
+  const mobileProseSvgIndex = mobileCss.indexOf('.m-flow-stage .prose-paper svg {')
+  const mobileKatexSvgIndex = mobileCss.indexOf('.m-flow-stage .prose-paper .katex svg {')
+  assert.ok(mobileProseSvgIndex !== -1, '#84 mobile prose svg rule exists (CSS2 selector for Android 8.0 WebView)')
+  assert.ok(mobileKatexSvgIndex > mobileProseSvgIndex, '#84 mobile .katex svg restoration follows the prose svg rule')
+
+  const ruleBodies = (css, selector) => [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+    .filter(([, sel]) => sel.includes(selector))
+    .map(([, , body]) => body)
+    .join('\n')
+  const paperSvg = ruleBodies(paperCss, '.katex svg')
+  for (const declaration of ['max-width: none', 'height: inherit', 'margin: 0']) {
+    assert.ok(paperSvg.includes(declaration), `#83 paper.css restores ${declaration} on .katex svg`)
+  }
+  assert.ok(ruleBodies(paperCss, '.katex *').includes('box-sizing: content-box'), '#83 paper.css restores content-box on .katex *')
+  const mobileSvg = ruleBodies(mobileCss, '.m-flow-stage .prose-paper .katex svg')
+  for (const declaration of ['max-width: none', 'height: inherit', 'margin: 0']) {
+    assert.ok(mobileSvg.includes(declaration), `#84 mobile.css restores ${declaration} on .katex svg`)
+  }
+})
+
+function seedMoonBeamDataDir(root, LibraryDatabase, label) {
+  fs.mkdirSync(path.join(root, 'files'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'captures'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'exports'), { recursive: true })
+  fs.mkdirSync(path.join(root, 'plugins', 'sample-plugin'), { recursive: true })
+  fs.writeFileSync(path.join(root, 'files', 'paper.pdf'), `%PDF-1.4 ${label}`)
+  fs.writeFileSync(path.join(root, 'captures', 'cap.png'), Buffer.from([137, 80, 78, 71, label.length]))
+  fs.writeFileSync(path.join(root, 'exports', 'notes.md'), `# ${label}`)
+  fs.writeFileSync(path.join(root, 'plugins', 'sample-plugin', 'manifest.json'), JSON.stringify({ id: 'sample-plugin' }))
+  fs.writeFileSync(path.join(root, 'settings.json'), JSON.stringify({ theme: 'dark', label }))
+  const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+  db.insertDocument({ id: `doc-${label}`, title: `Doc ${label}`, format: 'pdf', filePath: 'files/paper.pdf', fileHash: `hash-${label}` })
+  db.createNote({ docId: `doc-${label}`, quoteText: 'quoted', contentMd: `note ${label}`, imagePath: 'captures/cap.png' })
+  return db
+}
+
+test('Data directory pointer resolves default, custom, and env override precedence and resets cleanly (#81)', async () => {
+  const server = await createSettingsTestServer()
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-pointer-'))
+  const saved = { moon: process.env.MOONBEAM_DATA_DIR, bandu: process.env.BANDU_DATA_DIR }
+  delete process.env.MOONBEAM_DATA_DIR
+  delete process.env.BANDU_DATA_DIR
+  try {
+    const paths = await server.ssrLoadModule('/src/main/paths.ts')
+    const defaultDir = path.join(base, 'MoonBeam')
+    const customDir = path.join(base, 'external', 'MoonBeamData')
+    const pointer = paths.getBootstrapConfigPath(defaultDir)
+    assert.equal(path.basename(pointer), 'data-dir.json')
+    assert.equal(paths.readConfiguredDataDir(defaultDir), null)
+    assert.deepEqual(paths.resolveDataDir(defaultDir), { rootDir: defaultDir, defaultDir, isCustom: false, isEnvOverride: false })
+
+    paths.writeConfiguredDataDir(customDir, defaultDir)
+    assert.equal(paths.readConfiguredDataDir(defaultDir), path.resolve(customDir))
+    assert.deepEqual(paths.resolveDataDir(defaultDir), {
+      rootDir: path.resolve(customDir), defaultDir, isCustom: true, isEnvOverride: false
+    })
+
+    process.env.MOONBEAM_DATA_DIR = path.join(base, 'env-dir')
+    assert.deepEqual(paths.resolveDataDir(defaultDir), {
+      rootDir: path.join(base, 'env-dir'), defaultDir, isCustom: true, isEnvOverride: true, envVarName: 'MOONBEAM_DATA_DIR'
+    })
+    delete process.env.MOONBEAM_DATA_DIR
+    process.env.BANDU_DATA_DIR = path.join(base, 'bandu-dir')
+    assert.equal(paths.resolveDataDir(defaultDir).envVarName, 'BANDU_DATA_DIR')
+    delete process.env.BANDU_DATA_DIR
+
+    paths.writeConfiguredDataDir(null, defaultDir)
+    assert.equal(fs.existsSync(pointer), false)
+    assert.equal(paths.resolveDataDir(defaultDir).rootDir, defaultDir)
+
+    fs.mkdirSync(defaultDir, { recursive: true })
+    fs.writeFileSync(pointer, '{ corrupt')
+    assert.equal(paths.readConfiguredDataDir(defaultDir), null)
+    fs.writeFileSync(pointer, JSON.stringify({ dataDir: 'relative/dir' }))
+    assert.equal(paths.readConfiguredDataDir(defaultDir), null)
+    paths.writeConfiguredDataDir(defaultDir, defaultDir)
+    assert.equal(fs.existsSync(pointer), false)
+  } finally {
+    if (saved.moon === undefined) delete process.env.MOONBEAM_DATA_DIR
+    else process.env.MOONBEAM_DATA_DIR = saved.moon
+    if (saved.bandu === undefined) delete process.env.BANDU_DATA_DIR
+    else process.env.BANDU_DATA_DIR = saved.bandu
+    await server.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Data directory target inspection rejects unsafe or non-empty targets and accepts clean folders (#81)', async () => {
+  const { inspectDataDirTarget } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-inspect-'))
+  try {
+    const currentDir = path.join(base, 'current')
+    fs.mkdirSync(currentDir)
+    fs.writeFileSync(path.join(currentDir, 'library.db'), 'x'.repeat(64))
+    const defaultDir = path.join(base, 'default')
+    const reject = (overrides, pattern) => {
+      const result = inspectDataDirTarget({ currentDir, defaultDir, targetDir: '', ...overrides })
+      assert.equal(result.ok, false)
+      assert.match(result.error, pattern)
+    }
+    reject({ targetDir: path.join(base, 'x'), isEnvOverride: true, envVarName: 'MOONBEAM_DATA_DIR' }, /MOONBEAM_DATA_DIR/)
+    reject({ targetDir: 'relative/path' }, /绝对路径/)
+    reject({ targetDir: currentDir }, /相同/)
+    reject({ targetDir: path.join(currentDir, 'nested') }, /子目录或父目录/)
+    reject({ targetDir: base }, /子目录或父目录/)
+    const notDir = path.join(base, 'file.txt')
+    fs.writeFileSync(notDir, 'x')
+    reject({ targetDir: notDir }, /不是文件夹/)
+    const busy = path.join(base, 'busy')
+    fs.mkdirSync(busy)
+    fs.writeFileSync(path.join(busy, 'random.txt'), 'user data')
+    reject({ targetDir: busy }, /非空/)
+
+    const empty = path.join(base, 'empty')
+    fs.mkdirSync(empty)
+    fs.writeFileSync(path.join(empty, '.DS_Store'), '')
+    const emptyResult = inspectDataDirTarget({ currentDir, defaultDir, targetDir: empty })
+    assert.equal(emptyResult.ok, true)
+    assert.equal(emptyResult.isEmpty, true)
+    assert.equal(emptyResult.hasExistingLibrary, false)
+    assert.equal(emptyResult.targetDir, path.resolve(empty))
+    assert.ok(emptyResult.estimatedBytes >= 64)
+
+    fs.mkdirSync(defaultDir)
+    fs.writeFileSync(path.join(defaultDir, 'data-dir.json'), '{}')
+    const defaultResult = inspectDataDirTarget({ currentDir, defaultDir, targetDir: defaultDir })
+    assert.equal(defaultResult.ok, true)
+    assert.equal(defaultResult.isEmpty, true)
+
+    const libraryTarget = path.join(base, 'library-target')
+    fs.mkdirSync(libraryTarget)
+    fs.writeFileSync(path.join(libraryTarget, 'library.db'), 'existing')
+    const libraryResult = inspectDataDirTarget({ currentDir, defaultDir, targetDir: libraryTarget })
+    assert.equal(libraryResult.ok, true)
+    assert.equal(libraryResult.hasExistingLibrary, true)
+    assert.equal(libraryResult.isEmpty, false)
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Data directory migration copies and verifies the full library, then repoints to the new folder (#81)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { migrateOrSwitchDataDir } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const { readConfiguredDataDirAt } = await importTypeScript('../src/main/dataDirConfig.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-migrate-'))
+  let db = null
+  try {
+    const defaultDir = path.join(base, 'MoonBeam')
+    const targetDir = path.join(base, 'external', 'MoonBeamData')
+    db = seedMoonBeamDataDir(defaultDir, LibraryDatabase, 'source')
+    const sourceDocIds = db.listDocuments().map((doc) => doc.id)
+    const sourceNotes = db.listNotes('doc-source').map((note) => note.contentMd)
+    const sourceCount = db.getDocumentCount()
+    const settingsBefore = fs.readFileSync(path.join(defaultDir, 'settings.json'), 'utf8')
+    let reopened = 0
+
+    const result = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'migrate',
+      cleanupOldData: false,
+      closeDb: () => db.checkpointAndClose(),
+      reopenDb: () => {
+        reopened += 1
+        db.reopen()
+      },
+      sourceDocCount: sourceCount
+    })
+    assert.equal(result.ok, true, result.error)
+    assert.equal(result.newDir, path.resolve(targetDir))
+    assert.equal(result.migratedFiles, 6)
+    assert.equal(reopened, 0)
+    assert.equal(readConfiguredDataDirAt(defaultDir), path.resolve(targetDir))
+
+    for (const rel of ['library.db', 'settings.json', 'files/paper.pdf', 'captures/cap.png', 'exports/notes.md', 'plugins/sample-plugin/manifest.json']) {
+      assert.deepEqual(fs.readFileSync(path.join(targetDir, rel)), fs.readFileSync(path.join(defaultDir, rel)), `${rel} copied byte-for-byte`)
+    }
+    assert.equal(fs.readFileSync(path.join(targetDir, 'settings.json'), 'utf8'), settingsBefore)
+
+    const migrated = new LibraryDatabase(path.join(targetDir, 'library.db'), targetDir)
+    try {
+      assert.deepEqual(migrated.listDocuments().map((doc) => doc.id), sourceDocIds)
+      assert.deepEqual(migrated.listNotes('doc-source').map((note) => note.contentMd), sourceNotes)
+      assert.equal(migrated.getDocumentCount(), sourceCount)
+    } finally {
+      migrated.close()
+    }
+    assert.ok(fs.existsSync(path.join(defaultDir, 'library.db')), 'old library is preserved when cleanup is off')
+    assert.ok(fs.existsSync(path.join(defaultDir, 'files', 'paper.pdf')))
+  } finally {
+    db?.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Migration cleanup removes only MoonBeam artifacts from the old folder and keeps the bootstrap pointer (#81)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { migrateOrSwitchDataDir } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const { readConfiguredDataDirAt } = await importTypeScript('../src/main/dataDirConfig.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-cleanup-'))
+  let db = null
+  try {
+    const defaultDir = path.join(base, 'MoonBeam')
+    const targetDir = path.join(base, 'external', 'MoonBeamData')
+    db = seedMoonBeamDataDir(defaultDir, LibraryDatabase, 'source')
+    fs.writeFileSync(path.join(defaultDir, 'user-notes.txt'), 'keep me')
+
+    const result = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'migrate',
+      cleanupOldData: true,
+      closeDb: () => db.checkpointAndClose(),
+      reopenDb: () => db.reopen(),
+      sourceDocCount: db.getDocumentCount()
+    })
+    assert.equal(result.ok, true, result.error)
+    for (const name of ['library.db', 'settings.json', 'files', 'captures', 'exports', 'plugins']) {
+      assert.equal(fs.existsSync(path.join(defaultDir, name)), false, `${name} removed from old folder`)
+    }
+    assert.equal(fs.existsSync(path.join(defaultDir, 'data-dir.json')), true, 'bootstrap pointer is never deleted by cleanup')
+    assert.equal(readConfiguredDataDirAt(defaultDir), path.resolve(targetDir))
+    assert.equal(fs.readFileSync(path.join(defaultDir, 'user-notes.txt'), 'utf8'), 'keep me')
+    assert.ok(fs.existsSync(path.join(targetDir, 'library.db')))
+  } finally {
+    db?.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Switch repoints without overwriting an existing library, and migrate with backup keeps the target library (#81)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { migrateOrSwitchDataDir } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const { readConfiguredDataDirAt, writeConfiguredDataDirAt } = await importTypeScript('../src/main/dataDirConfig.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-switch-'))
+  let source = null
+  try {
+    const defaultDir = path.join(base, 'MoonBeam')
+    const targetDir = path.join(base, 'external', 'existing')
+    source = seedMoonBeamDataDir(defaultDir, LibraryDatabase, 'source')
+    const targetDb = seedMoonBeamDataDir(targetDir, LibraryDatabase, 'target')
+    targetDb.checkpointAndClose()
+    const targetLibraryBefore = fs.readFileSync(path.join(targetDir, 'library.db'))
+
+    const switched = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'switch',
+      closeDb: () => source.checkpointAndClose(),
+      reopenDb: () => source.reopen()
+    })
+    assert.equal(switched.ok, true, switched.error)
+    assert.equal(readConfiguredDataDirAt(defaultDir), path.resolve(targetDir))
+    assert.deepEqual(fs.readFileSync(path.join(targetDir, 'library.db')), targetLibraryBefore)
+    const switchedDb = new LibraryDatabase(path.join(targetDir, 'library.db'), targetDir)
+    try {
+      assert.deepEqual(switchedDb.listDocuments().map((doc) => doc.id), ['doc-target'])
+    } finally {
+      switchedDb.close()
+    }
+
+    writeConfiguredDataDirAt(null, defaultDir)
+    source.reopen()
+    const migrated = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'migrate',
+      backupExisting: true,
+      closeDb: () => source.checkpointAndClose(),
+      reopenDb: () => source.reopen(),
+      sourceDocCount: source.getDocumentCount()
+    })
+    assert.equal(migrated.ok, true, migrated.error)
+    const backups = fs.readdirSync(targetDir).filter((name) => name.startsWith('backup-'))
+    assert.equal(backups.length, 1)
+    assert.deepEqual(fs.readFileSync(path.join(targetDir, backups[0], 'library.db')), targetLibraryBefore)
+    const movedDb = new LibraryDatabase(path.join(targetDir, 'library.db'), targetDir)
+    try {
+      assert.deepEqual(movedDb.listDocuments().map((doc) => doc.id), ['doc-source'])
+    } finally {
+      movedDb.close()
+    }
+    assert.equal(readConfiguredDataDirAt(defaultDir), path.resolve(targetDir))
+  } finally {
+    source?.close()
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('A failed migration rolls back copies, leaves the pointer unchanged, and reopens the original database (#81)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const { migrateOrSwitchDataDir } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const { readConfiguredDataDirAt } = await importTypeScript('../src/main/dataDirConfig.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-rollback-'))
+  const db = seedMoonBeamDataDir(path.join(base, 'MoonBeam'), LibraryDatabase, 'source')
+  try {
+    const defaultDir = path.join(base, 'MoonBeam')
+    const targetDir = path.join(base, 'external', 'fresh')
+    let reopened = 0
+
+    const result = await migrateOrSwitchDataDir({
+      currentDir: defaultDir,
+      defaultDir,
+      targetDir,
+      mode: 'migrate',
+      closeDb: () => db.checkpointAndClose(),
+      reopenDb: () => {
+        reopened += 1
+        db.reopen()
+      },
+      sourceDocCount: db.getDocumentCount() + 3
+    })
+    assert.equal(result.ok, false)
+    assert.match(result.error, /文档数量校验不一致/)
+    assert.equal(reopened, 1)
+    assert.equal(readConfiguredDataDirAt(defaultDir), null)
+    assert.equal(fs.existsSync(targetDir), false, 'rollback removes the target folder it created')
+    assert.ok(fs.existsSync(path.join(defaultDir, 'files', 'paper.pdf')))
+    assert.deepEqual(db.listDocuments().map((doc) => doc.id), ['doc-source'])
+    db.close()
+    db.close()
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('Data directory size estimate counts each MoonBeam file once, including settings.json (#81 review)', async () => {
+  const { inspectDataDirTarget } = await importTypeScript('../src/main/dataDirMigration.ts')
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-datadir-estimate-'))
+  try {
+    const currentDir = path.join(base, 'current')
+    fs.mkdirSync(path.join(currentDir, 'files'), { recursive: true })
+    fs.writeFileSync(path.join(currentDir, 'library.db'), Buffer.alloc(100))
+    fs.writeFileSync(path.join(currentDir, 'library.db-wal'), Buffer.alloc(20))
+    fs.writeFileSync(path.join(currentDir, 'settings.json'), Buffer.alloc(50))
+    fs.writeFileSync(path.join(currentDir, 'files', 'paper.pdf'), Buffer.alloc(30))
+    const empty = path.join(base, 'empty')
+    fs.mkdirSync(empty)
+    const result = inspectDataDirTarget({ currentDir, defaultDir: path.join(base, 'default'), targetDir: empty })
+    assert.equal(result.ok, true)
+    assert.equal(result.estimatedBytes, 200)
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true })
+  }
+})
+
+function shelfUserVersion(dbPath) {
+  const raw = new DatabaseSync(dbPath, { readOnly: true })
+  try {
+    return Number(raw.prepare('PRAGMA user_version').get().user_version)
+  } finally {
+    raw.close()
+  }
+}
+
+test('Shelf groups schema is v2 on fresh libraries and upgrades a v1 library in place without losing data (#82)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-shelf-migrate-'))
+  const dbPath = path.join(root, 'library.db')
+  try {
+    let db = new LibraryDatabase(dbPath, root)
+    try {
+      db.insertDocument({ id: 'doc-v1', title: 'Legacy', format: 'pdf', filePath: 'files/legacy.pdf', fileHash: 'h1' })
+      db.createNote({ docId: 'doc-v1', quoteText: 'q', contentMd: 'kept note' })
+    } finally {
+      db.checkpointAndClose()
+    }
+    assert.equal(shelfUserVersion(dbPath), 2)
+
+    const raw = new DatabaseSync(dbPath)
+    raw.exec('DROP TABLE shelf_group_items; DROP TABLE shelf_groups; PRAGMA user_version = 1;')
+    raw.close()
+    assert.equal(shelfUserVersion(dbPath), 1)
+
+    db = new LibraryDatabase(dbPath, root)
+    try {
+      assert.equal(shelfUserVersion(dbPath), 2)
+      assert.deepEqual(db.listShelfGroups(), [])
+      assert.equal(db.getDocument('doc-v1').title, 'Legacy')
+      assert.equal(db.listNotes('doc-v1')[0].contentMd, 'kept note')
+      assert.equal(db.createShelfGroup('Migrated').name, 'Migrated')
+    } finally {
+      db.close()
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Shelf group CRUD validates names, keeps order across reopen, and never touches documents or notes (#82)', async () => {
+  const { LibraryDatabase, normalizeShelfGroupName } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-shelf-crud-'))
+  const dbPath = path.join(root, 'library.db')
+  let db = new LibraryDatabase(dbPath, root)
+  try {
+    assert.throws(() => normalizeShelfGroupName('   '), /分组名称不能为空/)
+    assert.throws(() => normalizeShelfGroupName('a'.repeat(41)), /分组名称不能超过 40 个字符/)
+    assert.equal(normalizeShelfGroupName(` ${'a'.repeat(40)} `), 'a'.repeat(40))
+
+    db.insertDocument({ id: 'doc-a', title: 'Attention', format: 'pdf', filePath: 'files/a.pdf', fileHash: 'ha' })
+    db.insertDocument({ id: 'doc-b', title: 'Bayes', format: 'md', filePath: 'files/b.md', fileHash: 'hb' })
+    db.createNote({ docId: 'doc-a', quoteText: 'q', contentMd: 'note a' })
+
+    const ml = db.createShelfGroup('Machine Learning')
+    const cv = db.createShelfGroup('Vision')
+    assert.throws(() => db.createShelfGroup('machine learning'), /已存在同名分组/)
+    assert.throws(() => db.createShelfGroup('   '), /分组名称不能为空/)
+    assert.deepEqual(db.listShelfGroups().map((group) => group.name), ['Machine Learning', 'Vision'])
+
+    assert.equal(db.renameShelfGroup(cv.id, 'Computer Vision').name, 'Computer Vision')
+    assert.throws(() => db.renameShelfGroup(cv.id, 'MACHINE LEARNING'), /已存在同名分组/)
+    assert.throws(() => db.renameShelfGroup('missing', 'X'), /分组不存在/)
+
+    let groups = db.setItemShelfGroups('doc-a', [ml.id, cv.id, 'unknown-group', ml.id], 'document')
+    assert.deepEqual(groups.find((group) => group.id === ml.id).items, [{ id: 'doc-a', owner: 'document' }])
+    assert.deepEqual(groups.find((group) => group.id === cv.id).items, [{ id: 'doc-a', owner: 'document' }])
+    groups = db.setItemShelfGroups('doc-a', [cv.id], 'document')
+    assert.deepEqual(groups.find((group) => group.id === ml.id).items, [])
+    assert.throws(() => db.setItemShelfGroups('missing-doc', [ml.id]), /目标项目不存在/)
+
+    db.setItemShelfGroups('doc-b', [ml.id], 'document')
+    db.reorderShelfGroups([cv.id, ml.id])
+    db.checkpointAndClose()
+    db = new LibraryDatabase(dbPath, root)
+    assert.deepEqual(db.listShelfGroups().map((group) => group.name), ['Computer Vision', 'Machine Learning'])
+    assert.deepEqual(db.listShelfGroups().map((group) => group.sortOrder), [0, 1])
+
+    db.deleteShelfGroup(cv.id)
+    assert.deepEqual(db.listShelfGroups().map((group) => group.name), ['Machine Learning'])
+    assert.equal(db.listDocuments().length, 2)
+    assert.equal(db.listNotes('doc-a').length, 1)
+    assert.equal(db.getDocument('doc-a').title, 'Attention')
+
+    const raw = new DatabaseSync(dbPath)
+    raw.prepare('INSERT INTO shelf_group_items (group_id, item_id, item_owner, added_at) VALUES (?, ?, ?, ?)').run(ml.id, 'ghost-doc', 'document', 1)
+    raw.close()
+    assert.equal(db.listShelfGroups()[0].items.some((member) => member.id === 'ghost-doc'), false, 'orphan memberships are never returned')
+
+    db.deleteDocument('doc-b')
+    assert.deepEqual(db.listShelfGroups()[0].items, [])
+    const countRaw = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      assert.equal(countRaw.prepare("SELECT COUNT(*) AS c FROM shelf_group_items WHERE item_id = 'doc-b'").get().c, 0)
+    } finally {
+      countRaw.close()
+    }
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Shelf groups hold DocSite memberships and drop them when the site is deleted (#82)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-shelf-site-'))
+  const dbPath = path.join(root, 'library.db')
+  const db = new LibraryDatabase(dbPath, root)
+  try {
+    const raw = new DatabaseSync(dbPath)
+    raw.prepare('INSERT INTO doc_sites (id, title, profile_id, source_root) VALUES (?, ?, ?, ?)')
+      .run('site-1', 'Sphinx Docs', 'sphinx', 'https://example.com/docs/')
+    raw.close()
+    const group = db.createShelfGroup('Docs')
+    const groups = db.setItemShelfGroups('site-1', [group.id], 'site')
+    assert.deepEqual(groups[0].items, [{ id: 'site-1', owner: 'site' }])
+    assert.throws(() => db.setItemShelfGroups('no-such-site', [group.id], 'site'), /目标项目不存在/)
+
+    db.deleteSiteRecords('site-1')
+    assert.deepEqual(db.listShelfGroups()[0].items, [])
+    const countRaw = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      assert.equal(countRaw.prepare("SELECT COUNT(*) AS c FROM shelf_group_items WHERE item_id = 'site-1'").get().c, 0)
+    } finally {
+      countRaw.close()
+    }
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Android shelf groups mirror the desktop schema and wire all six shelf-group bridge channels (#82)', () => {
+  const kotlinDb = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt'), 'utf8')
+  const mainActivity = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt'), 'utf8')
+  const nativeBridgeSrc = fs.readFileSync(path.resolve('src/mobile/nativeBridge.ts'), 'utf8')
+  const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
+  const preloadSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
+
+  assert.ok(kotlinDb.includes('null, 6)'), 'Android SQLiteOpenHelper version is bumped to 6')
+  const onCreateStart = kotlinDb.indexOf('override fun onCreate(')
+  const onUpgradeStart = kotlinDb.indexOf('override fun onUpgrade(')
+  const helperStart = kotlinDb.indexOf('private fun createShelfTables(')
+  assert.ok(onCreateStart !== -1 && helperStart > onCreateStart && onUpgradeStart > helperStart, 'Android schema helper sits between onCreate and onUpgrade')
+  assert.ok(kotlinDb.slice(onCreateStart, helperStart).includes('createShelfTables(db)'), 'onCreate creates shelf tables')
+  const upgradeBody = kotlinDb.slice(onUpgradeStart, kotlinDb.indexOf('private fun isPathInsideDir'))
+  assert.ok(upgradeBody.includes('if (oldVersion < 5)') && upgradeBody.includes('createShelfTables(db)'), 'onUpgrade creates shelf tables for v3 installs')
+  const helperBody = kotlinDb.slice(helperStart, kotlinDb.indexOf('override fun onUpgrade('))
+  for (const fragment of [
+    'CREATE TABLE IF NOT EXISTS shelf_groups',
+    'CREATE TABLE IF NOT EXISTS shelf_group_items',
+    "CHECK (item_owner IN ('document', 'site'))",
+    'PRIMARY KEY (group_id, item_id, item_owner)',
+    'idx_shelf_groups_order',
+    'idx_shelf_group_items_item'
+  ]) {
+    assert.ok(helperBody.includes(fragment), `Android shelf schema includes ${fragment}`)
+  }
+  const deleteBody = kotlinDb.slice(kotlinDb.indexOf('fun deleteDocument('), kotlinDb.indexOf('private fun removeUnreferencedCaptures'))
+  assert.ok(deleteBody.includes('shelf_group_items'), 'Android deleteDocument removes shelf memberships')
+  for (const method of ['listShelfGroups', 'createShelfGroup', 'renameShelfGroup', 'deleteShelfGroup', 'reorderShelfGroups', 'setItemShelfGroups']) {
+    assert.ok(kotlinDb.includes(`fun ${method}(`), `Android LibraryDatabase exposes ${method}`)
+  }
+
+  const channels = ['shelf-group:list', 'shelf-group:create', 'shelf-group:rename', 'shelf-group:delete', 'shelf-group:reorder', 'shelf-group:set-item-groups']
+  for (const channel of channels) {
+    assert.ok(mainActivity.includes(`"${channel}" ->`), `MainActivity handles ${channel}`)
+    assert.ok(nativeBridgeSrc.includes(`'${channel}'`), `nativeBridge invokes ${channel}`)
+    assert.ok(ipcSrc.includes(`'${channel}'`), `desktop IPC handles ${channel}`)
+    assert.ok(preloadSrc.includes(`'${channel}'`), `preload forwards ${channel}`)
+  }
+})
+
 test('Exported note screenshots stay linked when the export file name contains spaces or brackets', async () => {
   const server = await createSettingsTestServer()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-export-link-'))
@@ -4775,7 +5349,7 @@ test('P1 cache optimizations: popover stable system prefix, LRU translation cach
   assert.ok(mobileBar.includes('alreadyDescribedImage'), 'mobile selection bar skips resending image after first answer')
 
   const dbKt = read('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt')
-  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 3)') && dbKt.includes('tutor_replays'))
+  assert.ok(dbKt.includes('SQLiteOpenHelper(context, File(rootDir, "library.db").absolutePath, null, 6)') && dbKt.includes('tutor_replays'))
   assert.ok(dbKt.includes('fun getTutorReplay(') && dbKt.includes('fun saveTutorReplay(') && dbKt.includes('fun deleteTutorReplay('))
 
   const llmKt = read('android/app/src/main/java/com/moonbeam/reader/LlmClient.kt')
@@ -5533,4 +6107,640 @@ test('Android IME inset resizing (#76), native selection handle dismissal (#77),
 
   const appearance = read('src/renderer/src/components/AppearanceControls.tsx')
   assert.ok(appearance.includes('flowLayoutMode') && appearance.includes("'翻页'"))
+})
+
+test('Shelf group covers persist as PNG, reset cleanly, cascade on group delete, and reject unknown groups (#82)', async () => {
+  const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-shelf-cover-'))
+  const dbPath = path.join(root, 'library.db')
+  const db = new LibraryDatabase(dbPath, root)
+  try {
+    db.insertDocument({ id: 'doc-cover', title: 'Cover doc', format: 'pdf', filePath: 'files/c.pdf', fileHash: 'hc' })
+    const group = db.createShelfGroup('Covered')
+    db.setItemShelfGroups('doc-cover', [group.id], 'document')
+    assert.equal(group.coverId, null)
+
+    const png = Uint8Array.of(137, 80, 78, 71, 1, 2, 3)
+    const coverId = db.setShelfGroupCover(group.id, png)
+    assert.equal(db.listShelfGroups()[0].coverId, coverId)
+    assert.deepEqual(Buffer.from(db.readShelfGroupCover(group.id, coverId)), Buffer.from(png))
+    assert.equal(db.readShelfGroupCover(group.id, 'wrong-cover-id'), null)
+
+    const replacedId = db.setShelfGroupCover(group.id, Uint8Array.of(9, 9))
+    assert.notEqual(replacedId, coverId)
+    assert.equal(db.listShelfGroups()[0].coverId, replacedId)
+    assert.equal(db.readShelfGroupCover(group.id, coverId), null, 'replaced cover is no longer readable')
+
+    db.resetShelfGroupCover(group.id)
+    assert.equal(db.listShelfGroups()[0].coverId, null)
+    assert.equal(db.readShelfGroupCover(group.id, replacedId), null)
+
+    db.setShelfGroupCover(group.id, png)
+    db.deleteShelfGroup(group.id)
+    const raw = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      assert.equal(raw.prepare('SELECT COUNT(*) AS c FROM shelf_group_covers').get().c, 0, 'cover row cascades with its group')
+    } finally {
+      raw.close()
+    }
+    assert.equal(db.getDocument('doc-cover').title, 'Cover doc')
+    assert.equal(db.listDocuments().length, 1)
+    assert.throws(() => db.setShelfGroupCover('missing-group', png), /分组不存在/)
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Android and bridge wiring covers shelf group covers: schema v5, cover channels, and picker routing (#82)', () => {
+  const kotlinDb = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt'), 'utf8')
+  const mainActivity = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt'), 'utf8')
+  const nativeBridgeSrc = fs.readFileSync(path.resolve('src/mobile/nativeBridge.ts'), 'utf8')
+  const ipcSrc = fs.readFileSync(path.resolve('src/main/ipc.ts'), 'utf8')
+  const preloadSrc = fs.readFileSync(path.resolve('src/preload/index.ts'), 'utf8')
+
+  assert.ok(kotlinDb.includes('null, 6)'), 'Android SQLiteOpenHelper version is 6')
+  assert.ok(kotlinDb.includes('if (oldVersion < 5)'), 'onUpgrade creates cover table for older installs')
+  assert.ok(kotlinDb.includes('CREATE TABLE IF NOT EXISTS shelf_group_covers'), 'Android cover table DDL')
+  assert.ok(kotlinDb.includes('LEFT JOIN shelf_group_covers') && kotlinDb.includes('"coverId"'), 'listShelfGroups returns coverId')
+  for (const method of ['readShelfGroupCover', 'setShelfGroupCover', 'resetShelfGroupCover']) {
+    assert.ok(kotlinDb.includes(`fun ${method}(`), `Android LibraryDatabase exposes ${method}`)
+  }
+  assert.ok(mainActivity.includes('Triple<String, String, String>'), 'pending cover call tracks its target kind')
+  assert.ok(mainActivity.includes('"group" -> db.setShelfGroupCover(') && mainActivity.includes('"site" -> db.setSiteCover('), 'picker stores group and site covers')
+  assert.ok(mainActivity.includes('"shelf-group:choose-cover"') && mainActivity.includes('Triple(callId, groupId, "group")'), 'choose-cover routes to the group picker')
+  for (const channel of ['shelf-group:read-cover', 'shelf-group:choose-cover', 'shelf-group:reset-cover']) {
+    assert.ok(nativeBridgeSrc.includes(`'${channel}'`), `nativeBridge invokes ${channel}`)
+    assert.ok(ipcSrc.includes(`'${channel}'`), `desktop IPC handles ${channel}`)
+    assert.ok(preloadSrc.includes(`'${channel}'`), `preload forwards ${channel}`)
+  }
+  assert.ok(mainActivity.includes('"shelf-group:read-cover" ->') && mainActivity.includes('"shelf-group:reset-cover" ->'), 'MainActivity handles read and reset cover')
+})
+
+test('Bookshelf sidebar keeps only the library views and no shelf group markup (#82 refinement)', () => {
+  const bookshelfSrc = fs.readFileSync(path.resolve('src/renderer/src/components/Bookshelf.tsx'), 'utf8')
+  const sidebar = bookshelfSrc.slice(bookshelfSrc.indexOf('<aside className="shelf-sidebar"'), bookshelfSrc.indexOf('</aside>'))
+  assert.ok(sidebar.includes('shelf-nav'), 'sidebar still renders the library views')
+  assert.equal(sidebar.includes('shelf-groups-nav'), false, 'sidebar has no group section')
+  assert.equal(bookshelfSrc.includes('shelf-groups-nav'), false, 'group section markup is gone everywhere in Bookshelf')
+  const css = fs.readFileSync(path.resolve('src/renderer/src/styles/bookshelf.css'), 'utf8')
+  assert.equal(css.includes('.shelf-groups-nav'), false, 'sidebar group styles are removed')
+})
+
+test('Shelf folders: root hides grouped items, folder views, drag move and move-out, search, and format filters (#82 unified grid)', async () => {
+  const { buildGroupMembership, filterShelfFoldersAndItems, computeAddItemToGroup, computeRemoveItemFromGroup, getItemGroupIds } =
+    await importTypeScript('../src/renderer/src/engine/shelfFolders.ts')
+  const items = [
+    { id: 'a', title: 'Attention Is All You Need', format: 'pdf', owner: 'document' },
+    { id: 'b', title: 'Bayes Notes', format: 'md', owner: 'document' },
+    { id: 'c', title: 'Calculus Handbook', format: 'epub', owner: 'document' },
+    { id: 's1', title: 'Sphinx Docs', format: 'html', owner: 'site' }
+  ]
+  const makeGroup = (id, name, members) => ({
+    id, name, sortOrder: 0, createdAt: 0, updatedAt: 0, coverId: null,
+    items: members.map(([memberId, owner]) => ({ id: memberId, owner }))
+  })
+  const groups = [makeGroup('g-ml', 'Machine Learning', [['a', 'document']]), makeGroup('g-empty', 'Empty Folder', [])]
+  const membership = buildGroupMembership(groups)
+  const view = (overrides, current = { groups, membership }) => filterShelfFoldersAndItems({
+    items, groups: current.groups, membership: current.membership, inAllView: true, activeGroupId: null, format: 'all', query: '', ...overrides
+  })
+
+  const root = view({})
+  assert.deepEqual(root.visibleFolders.map((group) => group.id), ['g-ml', 'g-empty'], 'root shows every folder, including empty ones')
+  assert.deepEqual(root.visibleItems.map((item) => item.id), ['b', 'c', 's1'], 'root hides grouped items')
+
+  const folder = view({ activeGroupId: 'g-ml' })
+  assert.deepEqual(folder.visibleFolders, [])
+  assert.deepEqual(folder.visibleItems.map((item) => item.id), ['a'], 'opening a folder shows only its members')
+
+  const moved = computeAddItemToGroup(getItemGroupIds(membership, 'b', 'document'), 'g-ml')
+  assert.equal(moved.changed, true)
+  const groupsAfterDrop = [makeGroup('g-ml', 'Machine Learning', [['a', 'document'], ['b', 'document']]), makeGroup('g-empty', 'Empty Folder', [])]
+  const membershipAfterDrop = buildGroupMembership(groupsAfterDrop)
+  const afterDrop = { groups: groupsAfterDrop, membership: membershipAfterDrop }
+  assert.deepEqual(view({}, afterDrop).visibleItems.map((item) => item.id), ['c', 's1'], 'moved item leaves the root')
+  assert.deepEqual(view({ activeGroupId: 'g-ml' }, afterDrop).visibleItems.map((item) => item.id), ['a', 'b'], 'moved item appears in its folder')
+  assert.equal(computeAddItemToGroup(getItemGroupIds(membershipAfterDrop, 'b', 'document'), 'g-ml').changed, false, 'dropping on the same folder is a no-op')
+
+  const removed = computeRemoveItemFromGroup(['g-ml'], 'g-ml')
+  assert.deepEqual(removed, { nextGroupIds: [], changed: true })
+  assert.equal(computeRemoveItemFromGroup(['g-ml'], 'other').changed, false)
+  const restored = view({}, { groups: [makeGroup('g-ml', 'Machine Learning', [])], membership: buildGroupMembership([makeGroup('g-ml', 'Machine Learning', [])]) })
+  assert.ok(restored.visibleItems.some((item) => item.id === 'a'), 'moving an item out restores it to the root')
+
+  assert.deepEqual(view({ query: 'machine' }).visibleFolders.map((group) => group.id), ['g-ml'], 'search matches folder names at root')
+  const searchItems = view({ query: 'attention' })
+  assert.deepEqual(searchItems.visibleItems.map((item) => item.id), ['a'], 'search finds grouped items at root')
+  assert.deepEqual(searchItems.visibleFolders, [])
+
+  assert.deepEqual(view({ format: 'epub' }).visibleFolders, [], 'format filter hides folders without matching members')
+  assert.deepEqual(view({ format: 'epub' }).visibleItems.map((item) => item.id), ['c'])
+  assert.deepEqual(view({ format: 'pdf' }).visibleFolders.map((group) => group.id), ['g-ml'], 'format filter keeps folders with matching members')
+  assert.deepEqual(view({ format: 'pdf' }).visibleItems, [], 'grouped pdf stays inside its folder at root')
+
+  const recent = filterShelfFoldersAndItems({ items, groups, membership, inAllView: false, activeGroupId: null, format: 'all', query: '' })
+  assert.deepEqual(recent.visibleFolders, [], 'non-all views hide folder cards')
+  assert.deepEqual(recent.visibleItems.map((item) => item.id), ['a', 'b', 'c', 's1'], 'non-all views still show grouped items')
+})
+
+test('Bookshelf structure: unified grid, toolbar group manager, visual add-link popover, and pointer drag wiring (#82 refinement)', () => {
+  const controls = fs.readFileSync(path.resolve('src/renderer/src/components/BookshelfControls.tsx'), 'utf8')
+  assert.ok(controls.includes('FolderPlus') && controls.includes('新建或管理分组'), 'group manager lives in the toolbar')
+  assert.ok(controls.includes('shelf-add-caps') && controls.includes('shelf-add-header'), 'DocSite link popover uses visual capability badges')
+  assert.equal(controls.includes('原生支持 Sphinx，其余文档站可通过插件扩展'), false, 'verbose link sentence is removed')
+
+  const bookshelf = fs.readFileSync(path.resolve('src/renderer/src/components/Bookshelf.tsx'), 'utf8')
+  assert.equal(bookshelf.includes('shelf-folder-grid'), false, 'separate folder grid is gone')
+  assert.ok(bookshelf.includes('className="book-grid"') && bookshelf.includes('<GroupFolderCard'), 'folders render inside the book grid')
+  assert.ok(bookshelf.includes('data-drop-folder-id={group.id}') && bookshelf.includes('data-drop-root="true"'), 'drop targets are marked')
+  assert.ok(bookshelf.includes('useShelfPointerDrag') && bookshelf.includes('draggable={false}'), 'pointer drag is wired without native image drag')
+
+  const mobile = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+  assert.ok(mobile.includes('className="m-shelf-grid"') && mobile.includes('MobileFolderCard'), 'mobile folders render inside the book grid')
+  assert.equal(mobile.includes('m-folder-strip'), false, 'mobile folder strip is removed')
+  assert.ok(mobile.includes('useShelfPointerDrag') && mobile.includes('data-drop-root="true"'), 'mobile drag and drop targets are wired')
+})
+
+test('Android long-press drag suppresses native text selection and callouts, and drives touch drags via touch events (#82 touch fix)', () => {
+  const mobileCss = fs.readFileSync(path.resolve('src/mobile/styles/mobile.css'), 'utf8')
+  assert.match(mobileCss, /\.m-book-card[^{]*\{[^}]*-webkit-touch-callout: none/, 'book cards suppress touch callouts')
+  assert.match(mobileCss, /\.m-book-card[^{]*\{[^}]*-webkit-user-select: none/, 'book cards suppress webkit text selection')
+  assert.match(mobileCss, /\.m-book-card[^{]*\{[^}]*user-select: none/, 'book cards suppress text selection')
+  assert.match(mobileCss, /\.m-shelf-root\.is-dragging-item[^{]*\{[^}]*touch-action: none/, 'dragging shelf disables panning')
+
+  const hook = fs.readFileSync(path.resolve('src/renderer/src/components/useShelfPointerDrag.ts'), 'utf8')
+  assert.ok(hook.includes("'contextmenu', blockEvent") && hook.includes("'selectstart', blockEvent"), 'hook blocks contextmenu and selectstart')
+  assert.ok(hook.includes("'touchmove', onTouchMove, { passive: false, capture: true }"), 'touch drag uses non-passive touchmove')
+  assert.ok(hook.includes("'touchend', onTouchEnd") && hook.includes("'touchcancel', onCancel"), 'touch drag finishes on touchend and touchcancel')
+
+  const mobile = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+  assert.ok(mobile.includes('dismissNativeTextSelection') && mobile.includes("from '../nativeBridge'"), 'drag start dismisses native selection')
+  assert.ok(mobile.includes('onDragStart:') && mobile.includes('m-shelf-root'), 'drag start hook and shelf root class are wired')
+  assert.ok(mobile.includes('onContextMenu={(event) => event.preventDefault()}'), 'mobile cards block the native context menu')
+})
+
+test('Android SQLite v6 DocSite schema, FTS4 full-site search, and PluginStore sites:profile wiring', () => {
+  const dbKt = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/LibraryDatabase.kt'), 'utf8')
+  const pluginKt = fs.readFileSync(path.resolve('android/app/src/main/java/com/moonbeam/reader/PluginStore.kt'), 'utf8')
+  const fnBody = (src, signature) => {
+    const start = src.indexOf(signature)
+    assert.ok(start >= 0, `missing ${signature}`)
+    const next = src.indexOf('\n    fun ', start + signature.length)
+    const nextPrivate = src.indexOf('\n    private fun ', start + signature.length)
+    const ends = [next, nextPrivate].filter(i => i > start)
+    return src.slice(start, ends.length ? Math.min(...ends) : src.length)
+  }
+
+  assert.ok(dbKt.includes('null, 6)'), 'Android SQLiteOpenHelper is schema v6')
+  const onCreate = fnBody(dbKt, 'override fun onCreate(')
+  const upgrade = fnBody(dbKt, 'override fun onUpgrade(')
+  assert.ok(onCreate.includes('CREATE TABLE IF NOT EXISTS doc_sites'), 'onCreate creates doc_sites')
+  assert.ok(onCreate.includes('createSiteTables(db)') && onCreate.includes('createChunkFts(db)'), 'onCreate creates site tables and FTS4')
+  assert.ok(upgrade.includes('if (oldVersion < 6)') && upgrade.includes('upgradeToSiteSchema(db)'), 'onUpgrade migrates older installs to v6')
+  const siteSchema = fnBody(dbKt, 'private fun upgradeToSiteSchema(')
+  for (const step of ['addColumnIfMissing(db, "documents", "site_id"', 'createSiteTables(db)', 'rebuildChatTablesForSites(db)', 'createChunkFts(db)', 'backfillChunkFts(db)']) {
+    assert.ok(siteSchema.includes(step), `upgrade step ${step}`)
+  }
+  assert.ok(dbKt.includes('tutor_replays_v6') && dbKt.includes('ALTER TABLE chat_sessions_v6 RENAME TO chat_sessions'), 'chat_sessions rebuild preserves tutor replays')
+  const sitesTables = fnBody(dbKt, 'private fun createSiteTables(')
+  for (const table of ['site_nav_nodes', 'site_covers', 'site_assets']) assert.ok(sitesTables.includes(`CREATE TABLE IF NOT EXISTS ${table}`), `site table ${table}`)
+  for (const index of ['idx_site_nav_children', 'idx_site_nav_target', 'idx_site_assets_pending', 'idx_site_path', 'idx_site_order']) {
+    assert.ok(dbKt.includes(index), `site index ${index}`)
+  }
+  assert.ok(dbKt.includes('CHECK ((doc_id IS NOT NULL) != (site_id IS NOT NULL))'), 'chat_sessions enforces exactly one owner')
+  assert.ok(dbKt.includes('site_id TEXT REFERENCES doc_sites(id) ON DELETE CASCADE') && dbKt.includes('source_removed INTEGER NOT NULL DEFAULT 0'), 'documents carries site columns')
+  assert.ok(dbKt.includes('USING fts4(') && dbKt.includes('cjk_bigrams') && dbKt.includes('tokenize=unicode61'), 'FTS4 table with CJK bigram column')
+  assert.ok(dbKt.includes('INSERT INTO doc_chunks_fts(docid, heading_path, content, cjk_bigrams)'), 'FTS rows keyed by explicit docid')
+  assert.ok(dbKt.includes('private fun buildCjkBigrams(') && dbKt.includes('private fun tokenizeSiteQuery('), 'CJK bigram tokenizer matches siteDb.ts')
+
+  const deleteBody = fnBody(dbKt, 'fun deleteDocument(')
+  assert.ok(deleteBody.includes('purgeChunkFts("doc_id = ?", docId)'), 'deleteDocument purges FTS before cascade')
+  assert.ok(fnBody(dbKt, 'fun replaceChunks(').includes('replaceChunksIn(docId, chunks)'), 'replaceChunks syncs FTS through replaceChunksIn')
+
+  for (const method of ['listDocSites', 'getDocSite', 'listSitePages', 'siteNavChildren', 'siteNavTrail', 'getSiteBreadcrumb', 'siteNavEntries', 'siteNeighbors', 'siteSnapshot', 'beginSite', 'publishInitialPage', 'discardPendingSitePage', 'setInitialNavigation', 'isSiteLazyAssets', 'registerSiteAssets', 'getSiteAsset', 'listPendingSiteAssets', 'markSiteAssetCached', 'markSiteAssetUnavailable', 'pruneSiteAssets', 'hasSiteAssetFile', 'writeDirectSiteAsset', 'siteAssetRefs', 'startSiteStage', 'stageWriteAsset', 'stageWritePage', 'commitSiteStage', 'abortSiteStage', 'recoverSiteStages', 'getSiteDeleteSummary', 'deleteSiteRecords', 'cleanupSiteFiles', 'searchSiteChunks', 'getSiteTocSummary', 'getNeighborChunksWithTitles', 'readSiteCover', 'setSiteCover', 'resetSiteCover']) {
+    assert.ok(dbKt.includes(`fun ${method}(`), `LibraryDatabase exposes ${method}`)
+  }
+  const search = fnBody(dbKt, 'fun searchSiteChunks(')
+  assert.ok(search.includes('coerceIn(1, 20)') && search.includes('ftsSiteCandidates(') && search.includes('likeSiteCandidates('), 'search clamps limit and falls back to LIKE')
+  assert.ok(search.includes('CASE WHEN instr(lower(d.title), ?) > 0') && search.includes('bm25') === false, 'title pass ranks by instr score')
+  assert.ok(dbKt.includes('WITH RECURSIVE target AS'), 'nav trail uses the same recursive CTE as siteDb.ts')
+  const commit = fnBody(dbKt, 'fun commitSiteStage(')
+  assert.ok(commit.includes('journal.json') && commit.includes('finishSiteStage(dir)'), 'commit journals moves and always cleans up')
+  assert.ok(commit.includes('站点版本已变化，请重新同步') && commit.includes('source_removed'), 'commit checks revision and retains referenced pages')
+  assert.ok(dbKt.includes('.site-stage-'), 'stage directories use the .site-stage- prefix')
+  const deleteRecords = fnBody(dbKt, 'fun deleteSiteRecords(')
+  assert.ok(deleteRecords.includes("arrayOf(\"site\", siteId)") || deleteRecords.includes('"site", siteId'), 'delete removes owner=site shelf items')
+
+  assert.ok(dbKt.includes("item_owner = 'site'") && dbKt.includes('FROM doc_sites WHERE doc_sites.id = shelf_group_items.item_id'), 'listShelfGroups includes site items')
+  assert.ok(dbKt.includes('owner == "site"') && dbKt.includes('SELECT 1 FROM doc_sites WHERE id = ?'), 'owner-aware shelf/favorite/rename paths')
+  assert.ok(dbKt.includes('WHERE documents.site_id IS NULL') && dbKt.includes('documents.site_id IS NULL OR documents.file_path IS NOT NULL'), 'standalone vs site document visibility')
+  assert.ok(dbKt.includes('session_site_id') && dbKt.includes('d.title AS doc_title'), 'chat messages join site session and document titles')
+
+  assert.ok(pluginKt.includes('"reader:control", "sites:profile"'), 'PluginStore allows sites:profile')
+  assert.ok(pluginKt.includes('siteProfiles') && pluginKt.includes('必须在 permissions 中包含 sites:profile'), 'manifest validates siteProfiles against permissions')
+  assert.ok(pluginKt.includes('private fun validateSiteProfileJson(') && pluginKt.includes('站点画像必须声明安全的相对 .js 适配器路径'), 'profile JSON validation mirrors shared/plugins.ts')
+  assert.ok(pluginKt.includes('private fun validateProfileAssets(') && pluginKt.includes('val profileAssets = validateProfileAssets('), 'install validates and copies profiles and adapters')
+  assert.ok(pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$profileRel"') && pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$adapterRel"'), 'GitHub installs fetch profiles and adapters')
+  assert.ok(pluginKt.includes('fun listEnabledSiteProfiles(): JSONArray') && pluginKt.includes('prof.put("adapterCode"') && pluginKt.includes('pluginSafeMode'), 'listEnabledSiteProfiles loads adapter code and honors safe mode')
+})
+
+test('Android native DocSite host: SSRF HTTP, on-demand/batch image cache, sandboxed WebView renderer, cross-page AI tutor, and MainActivity channels', () => {
+  const dir = 'android/app/src/main/java/com/moonbeam/reader/'
+  const readLf = (f) => fs.readFileSync(path.resolve(f), 'utf8').replace(/\r\n/g, '\n')
+  const http = readLf(dir + 'SiteHttpClient.kt')
+  const cache = readLf(dir + 'SiteAssetCache.kt')
+  const render = readLf(dir + 'SiteRenderHost.kt')
+  const llm = readLf(dir + 'LlmClient.kt')
+  const main = readLf(dir + 'MainActivity.kt')
+  const db = readLf(dir + 'LibraryDatabase.kt')
+
+  // SiteHttpClient: SSRF blocklist, scheme and credential checks, manual redirects, caps, cancellation.
+  for (const range of ['0.0.0.0', '10.0.0.0', '100.64.0.0', '127.0.0.0', '169.254.0.0', '172.16.0.0', '192.0.0.0', '192.0.2.0', '192.88.99.0', '192.168.0.0', '198.18.0.0', '198.51.100.0', '203.0.113.0', '224.0.0.0', '240.0.0.0']) {
+    assert.ok(http.includes(`"${range}"`), `IPv4 blocklist includes ${range}`)
+  }
+  for (const range of ['fc00::', 'fe80::', 'ff00::', '2001:db8::']) assert.ok(http.includes(`"${range}"`), `IPv6 blocklist includes ${range}`)
+  assert.ok(http.includes('url.userInfo != null') && http.includes('url.protocol != "http" && url.protocol != "https"'), 'SSRF rejects credentials and non-http schemes')
+  assert.ok(http.includes('InetAddress.getAllByName') && http.includes('explicit && isLanAddress(it)'), 'every resolved address is checked, LAN only for the declared origin')
+  assert.ok(http.includes('conn.instanceFollowRedirects = false') && http.includes('for (hop in 0..MAX_REDIRECTS)') && http.includes('checkHostSafety(current, explicitLanOrigin, taskId)'), 'redirects are followed manually and revalidated per hop')
+  assert.ok(http.includes('"Accept-Encoding", "gzip"') && http.includes('GZIPInputStream') && http.includes('MoonBeam-Android/${BuildConfig.VERSION_NAME}'), 'gzip decoding and app User-Agent')
+  assert.ok(http.includes('If-None-Match') && http.includes('If-Modified-Since') && http.includes('code == 304'), 'conditional GET from stamps')
+  assert.ok(http.includes('"errorCode", "ENOENT"') && http.includes('code == 404 || code == 410'), '404/410 come back as structured results')
+  assert.ok(http.includes('fun cancelTask(taskId: String)') && http.includes('it.disconnect()') && http.includes('checkCancelled(taskId)'), 'cancelTask disconnects in-flight sockets and reads check cancellation')
+  assert.ok(http.includes('ConcurrentHashMap<String, CopyOnWriteArrayList<HttpURLConnection>>') || http.includes('CopyOnWriteArrayList<HttpURLConnection>'), 'active connections tracked per task')
+  assert.ok(http.includes('fun detectImageMime(bytes: ByteArray)') && http.includes('fun imageExtension(mime: String, bytes: ByteArray)'), 'magic-byte helpers are exposed')
+  for (const sig of ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/bmp', 'image/svg+xml']) assert.ok(http.includes(`"${sig}"`), `magic-byte MIME ${sig}`)
+
+  // SiteAssetCache: dedupe, magic validation, permanent failures, atomic write, bounded batch with progress/cancel.
+  assert.ok(cache.includes('ConcurrentHashMap<String, CompletableFuture<CachedAsset?>>') && cache.includes('fun fetchAssetOnDemand(siteId: String, stored: String): CachedAsset?'), 'on-demand fetch deduplicates per asset')
+  assert.ok(cache.includes('db.getSiteAsset(siteId, stored)') && cache.includes('row.optInt("cached") == 2') && cache.includes('markSiteAssetUnavailable'), 'unavailable assets are remembered')
+  assert.ok(cache.includes('explicitLanOrigin') && cache.includes('kind != "external"'), 'site and origin assets may use the declared LAN origin, external ones may not')
+  assert.ok(cache.includes('detectImageMime(bytes)') && cache.includes('File(dest.parentFile, "$stored.${UUID.randomUUID()}.tmp")') && cache.includes('temp.renameTo(dest)'), 'atomic write after magic-byte validation')
+  assert.ok(cache.includes('fun cacheSiteAssets(siteId: String, onProgress: (JSONObject) -> Unit): JSONObject') && cache.includes('CACHE_CONCURRENCY = 6') && cache.includes('"cancelled"') && cache.includes('250'), 'batch cache is bounded, throttles progress, and reports cancellation')
+  assert.ok(cache.includes('fun cancelSiteCache(siteId: String)') && cache.includes('http.cancelTask(active.taskId)') && cache.includes('http.clearTask(active.taskId)') && cache.includes('ActiveCache(AtomicBoolean(false), "cache:$siteId:'), 'cancelSiteCache interrupts the unique batch task and each run clears its own task')
+
+  // SiteRenderHost: serialized renders, SSRF-checking intercept, JS completion bridge, recycle policy.
+  assert.ok(render.includes('Executors.newSingleThreadExecutor()') && render.includes('coordinator.submit'), 'renders are serialized on one coordinator thread')
+  assert.ok(render.includes('javaScriptEnabled = true') && render.includes('domStorageEnabled = false') && render.includes('allowFileAccess = false') && render.includes('allowContentAccess = false') && render.includes('mediaPlaybackRequiresUserGesture = true'), 'WebView sandbox settings')
+  assert.ok(render.includes('setAcceptThirdPartyCookies(view, false)') && render.includes('layout(0, 0, RENDER_WIDTH, RENDER_HEIGHT)'), 'third-party cookies off and offscreen layout')
+  assert.ok(render.includes('override fun shouldInterceptRequest(') && render.includes('SiteHttpClient.isHostSafe(url, req.explicitLanOrigin)') && render.includes('forbidden()'), 'every sub-resource passes the SSRF check')
+  assert.ok(render.includes('request.isForMainFrame') && render.includes('originKey(url) != req.scopeOrigin') && render.includes('url.path.startsWith(prefix)'), 'main-frame requests must stay in the scope origin and prefix')
+  assert.ok(render.includes('override fun shouldOverrideUrlLoading(') && render.includes('onReceivedHttpError') && render.includes('404 || code == 410'), 'navigation and HTTP error handling')
+  assert.ok(render.includes('window.__MB_RENDER_DONE__') && render.includes('window.__MB_RENDER_ERR__') && render.includes('@JavascriptInterface'), 'async JS result returns through the bridge callbacks')
+  assert.ok(render.includes('const deadline = Date.now() + 4500') && render.includes('if (++clicks > 40) break') && render.includes('Math.min(3000') || render.includes('coerceIn(50, 3000)'), 'ready/settle/expand loop matches siteBrowser.ts')
+  assert.ok(render.includes('RECYCLE_AFTER_RENDERS = 25') && render.includes('IDLE_CLOSE_MS = 20_000L') && render.includes('RENDER_TIMEOUT_MS = 15_000L'), 'recycle and timeout policy')
+  assert.ok(render.includes('fun dispose()') && render.includes('fun cancelTask(taskId: String)') && render.includes('webView?.destroy') || render.includes('it.destroy()'), 'dispose and cancel clean up the WebView')
+  assert.ok(render.includes('finalUrl') && render.includes('浏览器渲染跳转到允许来源之外'), 'final URL stays inside the scope origin')
+
+  // LlmClient: site-scoped tutor branch with cross-page context and [原文 N] evidence.
+  assert.ok(llm.includes('val siteId = session.opt("siteId") as? String') && llm.includes('startSiteTutorChat('), 'site-scoped sessions branch before document validation')
+  assert.ok(llm.includes('当前文档站：《') && llm.includes('当前页：《') && llm.includes('引用原文时统一使用对应的 [原文 N]（按本轮编号从 1 开始）'), 'site prefix and policy text match siteTutor.ts')
+  assert.ok(llm.includes('db.searchSiteChunks(siteId, retrievalQuery, 8)') && llm.includes('db.getNeighborChunksWithTitles(docId, indices.toList())') && llm.includes('db.getSiteBreadcrumb(siteId, activeDocId)') && llm.includes('db.siteNeighbors(activeDocId)'), 'cross-page retrieval and neighbors')
+  assert.ok(llm.includes('put("siteRevision", site.optInt("revision", 0))') && llm.includes('put("docTitle", docTitle)') && llm.includes('"$docTitle · $headingPath"') || llm.includes('"$docTitle · $headingPath"') || llm.includes('" · $headingPath"'), 'evidence carries docTitle, headingPath, and siteRevision')
+  assert.ok(llm.includes('private fun headingOf(chunk: JSONObject)') && llm.includes('val heading = headingOf(chunk)'), 'headingPath null is not read as the string "null"')
+  assert.ok(llm.includes('db.addChatMessage(sessionId, activeDocId, "user"') && llm.includes('db.addChatMessage(sessionId, activeDocId, "assistant"'), 'messages record the active page within the site session')
+
+  // MainActivity: dedicated executor, startup recovery, dispose, on-demand image proxy, owner-aware and site channels.
+  assert.ok(main.includes('siteNetExecutor = Executors.newFixedThreadPool(12)') && main.includes('siteNetMethods = setOf("site-http:fetch", "site:cache-assets", "site-render:page")'), 'site network calls use a dedicated pool')
+  assert.ok(main.includes('ioExecutor.execute { db.recoverSiteStages() }') && main.includes('siteRenderHost.dispose()'), 'stage recovery on startup and renderer disposal on destroy')
+  assert.ok(main.includes('siteAssetCache.fetchAssetOnDemand(siteAsset.groupValues[1], stored)') && main.includes('Regex("^files/site-([^/'), 'serveUserAsset proxies missing site assets on demand')
+  assert.ok(main.includes('"site" -> db.setSiteCover(targetId, out.toByteArray())'), 'cover picker writes site covers')
+  assert.ok(main.includes('val owner = args.optString(1, "document")') && main.includes('if (owner == "site") "site" else "doc"'), 'doc:choose-cover accepts an owner')
+  for (const channel of ['site:list', 'site:get', 'site:pages', 'site:nav-trail', 'site:nav-children', 'site:neighbors', 'site:search', 'site:toc-summary', 'site:delete-summary', 'site:delete', 'site:cache-assets', 'site:cancel-cache', 'plugin:list-site-profiles', 'site-http:fetch', 'site-http:cancel', 'site-render:page', 'site-render:cancel', 'site-store:begin', 'site-store:snapshot', 'site-store:nav-entries', 'site-store:is-lazy', 'site-store:has-asset', 'site-store:write-asset', 'site-store:publish-initial', 'site-store:discard-pending', 'site-store:set-initial-nav', 'site-store:register-assets', 'site-store:prune-assets', 'site-store:asset-refs', 'site-store:stage-start', 'site-store:stage-write-asset', 'site-store:stage-write-page', 'site-store:stage-commit', 'site-store:stage-abort', 'doc:get']) {
+    assert.ok(main.includes(`"${channel}" ->`), `MainActivity dispatches ${channel}`)
+  }
+  assert.ok(main.includes('args.optString(2, "document") == "site"') && main.includes('db.readSiteCover(') && main.includes('db.resetSiteCover('), 'owner-aware cover channels')
+  assert.ok(main.includes('args.optString(2, "document"))') && main.includes('args.optString(1, "document"))') && main.includes('args.optString(2, "document")\n'), 'owner-aware favorite, rename, and chat channels')
+  assert.ok(main.includes('sendNativeEvent("site:progress"'), 'batch cache progress is forwarded as site:progress events')
+
+  // LibraryDatabase: CJK bigrams cover heading path and content (Desktop db.ts parity).
+  assert.ok(db.includes('buildCjkBigrams("${headingPath.orEmpty()} $content")'), 'indexChunkFts bigrams include the heading path')
+  assert.ok(db.includes('buildCjkBigrams("$heading ${c.getString(2) ?: ""}")'), 'FTS backfill bigrams include the heading path')
+})
+
+test('Android site task lifecycle: batch cache runs get unique task ids, renders count on the main thread, and cancelled task sets stay bounded', () => {
+  const dir = 'android/app/src/main/java/com/moonbeam/reader/'
+  const http = fs.readFileSync(path.resolve(dir + 'SiteHttpClient.kt'), 'utf8')
+  const cache = fs.readFileSync(path.resolve(dir + 'SiteAssetCache.kt'), 'utf8')
+  const render = fs.readFileSync(path.resolve(dir + 'SiteRenderHost.kt'), 'utf8')
+
+  assert.ok(http.includes('fun clearTask(taskId: String)') && http.includes('MAX_TRACKED_TASKS = 128') && http.includes('Collections.synchronizedSet'), 'cancelled-task set is bounded and clearable')
+  assert.ok(!http.includes('if (taskId != null) cancelledTasks.remove(taskId)'), 'fetch does not drop a task cancellation between queued requests')
+  assert.ok(cache.includes('private data class ActiveCache(val cancelled: AtomicBoolean, val taskId: String)'), 'batch runs carry their own cancel flag and task id')
+  assert.ok(!cache.includes('fetchDeduplicated(siteId, stored, "cache:$siteId")'), 'batch fetches no longer share one task id per site')
+  assert.ok(render.includes('SiteHttpClient.newBoundedTaskSet()') && !render.includes('cancelledTasks.remove(taskId)'), 'render cancellation persists across queued pages in a bounded set')
+  assert.ok(render.includes('main.post {') && render.includes('renderCount++'), 'render counter is updated on the main thread')
+})
+
+test('Mobile DocSite bridge, shared-engine Android adapters, and bookshelf alignment', () => {
+  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8')
+  const platformSrc = mobile('sites/webSitePlatform.ts')
+  const sourceSrc = mobile('sites/androidSiteSource.ts')
+  const storeSrc = mobile('sites/androidSiteStore.ts')
+  const tasksSrc = mobile('sites/androidSiteTasks.ts')
+  const bridgeSrc = mobile('nativeBridge.ts')
+  const appSrc = mobile('MobileApp.tsx')
+  const bookshelfSrc = mobile('components/MobileBookshelf.tsx')
+  const cssSrc = mobile('styles/mobile.css')
+  const sha256Src = fs.readFileSync(path.resolve('src/shared/sites/sha256.ts'), 'utf8')
+
+  // Shared pure-JS SHA-256: one implementation, no Node built-ins, reused by the web platform and the tests.
+  assert.ok(!/node:|Buffer/.test(sha256Src), 'sha256.ts has no Node dependencies')
+  assert.ok(sha256Src.includes('export function sha256Hex('), 'sha256.ts exports sha256Hex')
+  assert.ok(fs.readFileSync(path.resolve('src/shared/sites/platform.ts'), 'utf8').includes("export { sha256Hex } from './sha256'"), 'platform.ts re-exports the shared sha256')
+  assert.ok(fs.readFileSync(path.resolve('tests/docsite.test.mjs'), 'utf8').includes("ssrLoadModule('/src/shared/sites/sha256.ts')"), 'docsite tests use the shared sha256')
+  assert.ok(platformSrc.includes("from '../../shared/sites/sha256'") && platformSrc.includes('new DOMParser().parseFromString(html, \'text/html\')') && platformSrc.includes("parseFromString(xml, 'text/xml')"), 'web platform uses DOMParser html and xml')
+  assert.ok(platformSrc.includes('randomUUID') && platformSrc.includes('getRandomValues') && platformSrc.includes('BASE64_CHUNK') && platformSrc.includes('export function encodeBase64('), 'web platform uuid fallback and chunked base64')
+
+  // Android source: native fetch, scope rules, 404/410 as ENOENT, image magic bytes.
+  assert.ok(sourceSrc.includes("'site-http:fetch'") && sourceSrc.includes('limitActive(downloadSlots)'), 'source fetches through native site-http with bounded concurrency')
+  assert.ok(sourceSrc.includes("withCode(new Error(`无法读取 ${label}（HTTP ${res.status}）`), 'ENOENT')"), 'missing resources carry the ENOENT code')
+  assert.ok(sourceSrc.includes("'ERR_OUT_OF_SCOPE'") && sourceSrc.includes('请求超出文档站来源或路径范围'), 'out-of-scope requests fail like Desktop')
+  assert.ok(sourceSrc.includes('detectImageMime(bytes)') && sourceSrc.includes('imageExtension(probed, bytes)'), 'images validated by magic bytes')
+  assert.ok(sourceSrc.includes('explicitLanOrigin: kind === \'external-image\' ? null : origin') && sourceSrc.includes('sameOriginOnly: sameOriginKind'), 'LAN origin and same-origin rules per request kind')
+  assert.ok(sourceSrc.includes("'site-render:page'") && sourceSrc.includes('scopeOrigin: req.scopeOrigin'), 'renderer goes through the native sandbox')
+  assert.ok(sourceSrc.includes('export async function openAndroidSiteSource(') && sourceSrc.includes('export function createAndroidSiteSourceForRoot('), 'import and resync open sources')
+
+  // Store: every native channel the shared engine needs, with beginSite scoping and the single stage commit.
+  for (const channel of ['site-store:begin', 'site:get', 'site:list', 'site:pages', 'site-store:snapshot', 'site-store:nav-entries', 'site-store:is-lazy', 'site-store:has-asset', 'site-store:write-asset', 'site-store:publish-initial', 'site-store:discard-pending', 'site-store:set-initial-nav', 'site-store:register-assets', 'site-store:prune-assets', 'site:delete', 'site-store:stage-start', 'site-store:stage-write-asset', 'site-store:stage-write-page', 'site-store:stage-commit', 'site-store:stage-abort', 'site-store:asset-refs']) {
+    assert.ok(storeSrc.includes(`'${channel}'`), `store calls ${channel}`)
+  }
+  assert.ok(storeSrc.includes('scoped: typeof pageId === \'function\''), 'beginSite scopes ids only for scoped profiles')
+  assert.ok(storeSrc.includes('stageId, siteId') || (storeSrc.includes('stageId: this.stageId') && storeSrc.includes('changesJson') && storeSrc.includes('lazyRegistrationsJson') && storeSrc.includes('pruneLazy')), 'commit sends the full native payload')
+  assert.ok(storeSrc.includes('finally {\n      this.onDone()') || storeSrc.includes('this.onDone()'), 'stage slot is released after commit or abort')
+
+  // Tasks: profile loading, cancellation wiring, bounded delete wait, and engine entry points.
+  assert.ok(tasksSrc.includes("'plugin:list-site-profiles'") && tasksSrc.includes('importDocSiteCore(') && tasksSrc.includes('resyncDocSiteCore('), 'tasks load profiles and run the shared engine')
+  assert.ok(tasksSrc.includes("taskId: `import:${requestId}`") && tasksSrc.includes("taskId: `sync:${siteId}:${Date.now()}`"), 'import and sync task ids')
+  assert.ok(tasksSrc.includes("'site-http:cancel'") && tasksSrc.includes("'site-render:cancel'") && tasksSrc.includes('WRITER_SETTLE_MS'), 'abort cancels native work and deletion waits for writers')
+  assert.ok(tasksSrc.includes("invokeNative('site:delete'") && tasksSrc.includes("'site:get'"), 'delete and reload use native channels')
+
+  // Bridge: real DocSite methods, progress routing, and owner forwarding on every owner-aware method.
+  assert.ok(bridgeSrc.includes("channel === 'site:progress'") && bridgeSrc.includes('siteProgressListeners') && bridgeSrc.includes('function emitSiteProgress('), 'site progress events reach listeners')
+  for (const method of ['onSiteProgress', 'listDocSites', 'listSitePages', 'resyncSite', 'cancelSiteSync', 'getSiteDeleteSummary', 'deleteSite', 'listSiteNavTrail', 'listSiteNavChildren', 'getSiteNeighbors', 'searchSiteChunks', 'getSiteTocSummary', 'importSiteUrl', 'cancelSiteImport', 'cacheSiteAssets', 'cancelSiteAssetCache', 'getDocument']) {
+    assert.ok(bridgeSrc.includes(`    ${method}:`), `window.api implements ${method}`)
+  }
+  assert.ok(bridgeSrc.includes("'doc:set-favorite', [docId, isFavorite, owner]") && bridgeSrc.includes("'doc:rename', [docId, title, owner]") && bridgeSrc.includes("'doc:choose-cover', [docId, owner]") && bridgeSrc.includes("'doc:read-cover', [docId, coverId, owner]") && bridgeSrc.includes("'doc:reset-cover', [docId, owner]"), 'document owner forwarding')
+  assert.ok(bridgeSrc.includes("'shelf-group:set-item-groups', [itemId, groupIds, owner]") && bridgeSrc.includes("'chat:sessions', [docId, owner]") && bridgeSrc.includes("'chat:create', [docId, null, owner]"), 'shelf and chat owner forwarding')
+  assert.ok(bridgeSrc.includes("'site:cache-assets'") && bridgeSrc.includes("'site:cancel-cache'") && bridgeSrc.includes("'site:search'") && bridgeSrc.includes("'site:toc-summary'"), 'DocSite bridge channels')
+
+  // MobileApp: uses the shared renderer hook, keeps refs synced, and routes owner-aware actions.
+  assert.ok(appSrc.includes("import { useDocSite } from '../renderer/src/hooks/useDocSite'") && appSrc.includes('} = useDocSite({'), 'mobile app uses the shared DocSite hook')
+  assert.ok(appSrc.includes('activeDocIdRef.current = activeDoc?.id') && appSrc.includes('openDocRef.current = openDoc'), 'refs stay in sync with the active document')
+  assert.ok(appSrc.includes('const handleOpenSite = useCallback(') && appSrc.includes('const handleDeleteSite = useCallback(') && appSrc.includes('const handleDeleteSite = useCallback('), 'site open and delete flows')
+  assert.ok(appSrc.includes("owner: ShelfOwner = 'document'") && appSrc.includes("updateSiteCover(docId, coverId)") && appSrc.includes("updateSiteTitle(docId, saved)"), 'owner-aware cover and rename update sites')
+  assert.ok(appSrc.includes('sites={sites}') && appSrc.includes('onImportUrl={importSiteUrl}') && appSrc.includes('onDeleteSite={(siteId) => void handleDeleteSite(siteId)}'), 'bookshelf receives DocSite props')
+
+  // Bookshelf: html format, unified entries, import chooser and paste sheet, site actions, delete confirmation.
+  assert.ok(bookshelfSrc.includes("{ value: 'html', label: '文档站' }"), 'format filter includes DocSite')
+  assert.ok(bookshelfSrc.includes('type ShelfEntry =') && bookshelfSrc.includes('function entryInScope(') && bookshelfSrc.includes('filterShelfFoldersAndItems({'), 'unified documents and sites share filters and folders')
+  assert.ok(bookshelfSrc.includes('const MobileSiteCard') && bookshelfSrc.includes('useItemCoverSrc({ id: site.id, coverId: site.coverId, owner: \'site\' })'), 'site card with custom cover support')
+  assert.ok(bookshelfSrc.includes('导入内容') && bookshelfSrc.includes('粘贴文档站链接') && bookshelfSrc.includes('取消导入') && bookshelfSrc.includes('m-site-import-banner'), 'import chooser, paste sheet, cancel, and active-import banner')
+  assert.ok(bookshelfSrc.includes('缓存离线图片（待缓存') && bookshelfSrc.includes('管理分组') && bookshelfSrc.includes("owner: 'site' as ShelfOwner"), 'site action sheet routes owner-aware actions')
+  assert.ok(bookshelfSrc.includes('将删除 ${siteDeleteSummary.pages} 个页面') && bookshelfSrc.includes('getSiteDeleteSummary(site.id)'), 'delete confirmation shows the summary')
+  assert.ok(bookshelfSrc.includes('dragging?.payload.owner === \'site\'') && bookshelfSrc.includes('const beginSiteDrag'), 'long-press drag supports sites')
+  assert.ok(!bookshelfSrc.includes('payload.doc'), 'drag payload no longer assumes a document')
+
+  // Styling for the new surfaces.
+  for (const selector of ['.m-site-cover', '.m-site-art', '.m-site-import-banner', '.m-import-option', '.m-link-cap.is-native', '.m-site-delete-summary']) {
+    assert.ok(cssSrc.includes(selector), `mobile.css styles ${selector}`)
+  }
+})
+
+test('Mobile DocSite source keeps Desktop origin and entry rules, and folders show site covers', () => {
+  const sourceSrc = fs.readFileSync(path.resolve('src/mobile/sites/androidSiteSource.ts'), 'utf8').replace(/\r\n/g, '\n')
+  const bookshelfSrc = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8').replace(/\r\n/g, '\n')
+
+  assert.ok(sourceSrc.includes('const originImageAllowed = (url: URL) =>\n    url.origin === root.origin && !url.username && !url.password && safePath(url)'), 'origin images stay on the scope origin with safe paths')
+  assert.ok(sourceSrc.includes("const sameOriginKind = kind !== 'external-image'"), 'origin images are same-origin only on the native fetch')
+  assert.ok(sourceSrc.includes('const customEntry = Boolean(rawEntry)') && sourceSrc.includes('[rawEntry!, new URL(\'index.html\', root), root]'), 'a pasted page entry is tried before index.html')
+  assert.ok(sourceSrc.includes('const rawEntry = new URL(rawUrl)') && sourceSrc.includes('createAndroidSiteSource(root, { taskId, invokeNative, signal }, rawEntry)'), 'openAndroidSiteSource passes the cleaned entry URL')
+
+  assert.ok(bookshelfSrc.includes('function MobileFolderMiniTile({ entry }: { entry: ShelfEntry })'), 'folder tiles accept any shelf entry')
+  assert.ok(bookshelfSrc.includes('owner: \'site\'') && bookshelfSrc.includes('<Globe size={10} strokeWidth={1.5} />'), 'site folder tiles show the custom cover or a globe')
+  assert.ok(bookshelfSrc.includes('members: ShelfEntry[]') && bookshelfSrc.includes('.filter((entry): entry is ShelfEntry => entry !== null)'), 'folders resolve members by declared owner')
+  assert.ok(bookshelfSrc.includes("dragging.payload.format === 'html' ? <Globe size={14} strokeWidth={1.5} />"), 'drag ghost shows the globe for sites')
+})
+
+test('Mobile DocSite reader: site nav drawer, full-site search, internal links, site-scoped AI continuity, cross-page evidence jump, and plugin sites:profile UI', () => {
+  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8').replace(/\r\n/g, '\n')
+  const app = mobile('MobileApp.tsx')
+  const reader = mobile('components/MobileReader.tsx')
+  const flow = mobile('components/MobileFlowReader.tsx')
+  const plugins = mobile('components/MobilePluginsSheet.tsx')
+  const css = mobile('styles/mobile.css')
+  const shared = fs.readFileSync(path.resolve('src/shared/plugins.ts'), 'utf8')
+
+  // MobileApp: site-keyed reader, same-site continuity, owner-aware chat calls, fragment routing.
+  assert.ok(app.includes('key={activeDoc.siteId ? `site:${activeDoc.siteId}` : activeDoc.id}'), 'reader keeps one mount per site')
+  assert.ok(app.includes('const sameSite = Boolean(prevSiteId && doc.siteId && prevSiteId === doc.siteId)'), 'same-site page switches are detected')
+  assert.ok(app.includes('if (!sameSite) {') && app.includes('setChatSessions([])') && app.includes('setChatMessages([])'), 'chat state is cleared only when the site changes')
+  assert.ok(app.includes('// The site conversation and any live stream carry over, but notes belong to the page.'), 'same-site switch keeps the conversation and live stream')
+  assert.ok(app.includes('function chatTarget(doc: DocumentRecord): [string, ShelfOwner]') && app.includes("doc.siteId ? [doc.siteId, 'site'] : [doc.id, 'document']"), 'site pages use the site as the chat owner')
+  assert.ok(app.includes('window.api.listChatSessions(target, owner)') && app.includes('window.api.createChatSession(target, owner)') && app.includes('refreshChatSessions(...chatTarget(activeDoc))'), 'chat calls pass the owner')
+  assert.ok(app.includes('abortPendingEvidenceJump(doc.id)') && app.includes('markSitePageOpened(doc, openedAt)') && app.includes('flushPendingEvidenceJump(doc.id)'), 'evidence jumps and page-open tracking run in openDoc')
+  assert.ok(app.includes('const handleOpenSitePage = useCallback(') && app.includes('if (docId === activeDocRef.current?.id && fragment)'), 'same-page fragments re-scroll without reloading')
+  assert.ok(app.includes("showToast('该页面尚未同步到本地')") && app.includes('window.api.openExternal(siteUrl)'), 'unsynced links fall back to the site URL in the browser')
+  assert.ok(app.includes('onJumpToEvidence={handleJumpToEvidence}') && app.includes('onEvidenceJumpResult={handleEvidenceJumpResult}') && app.includes('evidenceJumpTarget={evidenceJumpTarget}'), 'evidence jump is wired into the reader')
+  assert.ok(app.includes('onCurrentChunkChange={setActiveChunkIndex}') && app.includes('activeChunkIndex={activeChunkIndex}'), 'visible chunk is tracked for the tutor')
+
+  // MobileFlowReader: site links, fragment candidates, external links, evidence jump, chunk report, removed notice, neighbors.
+  assert.ok(flow.includes("link.getAttribute('data-linked-doc-id')") && flow.includes("link.getAttribute('data-linked-heading')") && flow.includes('onOpenSitePage(linkedDocId, fragment, siteUrl)'), 'internal site links use the engine attributes')
+  assert.ok(!flow.includes('data-site-doc'), 'reader does not invent a data-site-doc attribute')
+  assert.ok(flow.includes("const SITE_ANCHOR_PREFIX = 'site-anchor-'") && flow.includes('headingId.startsWith(SITE_ANCHOR_PREFIX)') && flow.includes('[data-heading-id="'), 'fragment jumps try the bare and site-anchor forms')
+  assert.ok(flow.includes("if (fragment) jumpToHeadingId(decodeURIComponent(fragment))") && flow.includes('void window.api.openExternal(rawHref)'), 'in-page and external links are handled')
+  assert.ok(flow.includes("import { computeViewportChunkIndex, locateEvidenceInSections } from '../../renderer/src/engine/evidenceLocator'"), 'evidence locator is shared with desktop')
+  assert.ok(flow.includes("kind: 'evidence'; blockIndex: number") && flow.includes("setFlashBlock(hit.blockIndex)") && flow.includes("classList.add('m-evidence-flash')"), 'evidence jump flashes the located block')
+  assert.ok(flow.includes('reportResult(true)') && flow.includes("reportResult(false)") && flow.includes('onEvidenceJumpResultRef.current?.(pending.nonce, { ok: true })'), 'evidence jump reports its outcome')
+  assert.ok(flow.includes('const reportCurrentChunk = useCallback(') && flow.includes('onCurrentChunkChangeRef.current') && flow.includes('reportCurrentChunk()'), 'visible chunk is reported on scroll')
+  assert.ok(flow.includes('className="m-site-removed-banner"') && flow.includes('该页面已从原文档站移除，因包含笔记或对话而保留离线副本。'), 'removed-source notice')
+  assert.ok(flow.includes('className="m-site-neighbors"') && flow.includes('← 上一页') && flow.includes('下一页') && flow.includes('→'), 'prev/next footer')
+
+  // MobileReader: site navigation drawer, page-switch reset that keeps the AI stream, tutor args, citations.
+  assert.ok(reader.includes("import { SiteNavigation } from '../../renderer/src/components/SiteNavigation'") && reader.includes('<SiteNavigation'), 'site drawer uses the desktop navigation component')
+  assert.ok(reader.includes("['site', 'toc', 'ai'] as const") && reader.includes("'站点目录' : tab === 'toc' ? '本页标题' : 'AI 导读'"), 'three site tabs')
+  assert.ok(reader.includes("useState<'site' | 'toc' | 'ai'>(doc.siteId ? 'site' : 'toc')"), 'site tab is the default for DocSite pages')
+  assert.ok(reader.includes('// Same-site page switches keep this component mounted, so reset only page-local state here.') && reader.includes('}, [doc.id])'), 'page-local state resets on doc change')
+  const resetStart = reader.indexOf('// Same-site page switches keep')
+  const resetEnd = reader.indexOf('  useEffect(() => {\n    if (!pendingSiteFragment')
+  assert.ok(resetStart >= 0 && resetEnd > resetStart, 'page reset block is located')
+  const resetBlock = reader.slice(resetStart, resetEnd)
+  for (const aiField of ['setIsStreaming', 'setStreamingText', 'setStreamingSources', 'setStreamingStatus', 'setChatError', 'setChatInput', 'activeReqRef']) {
+    assert.ok(!resetBlock.includes(aiField), `page reset leaves ${aiField} alone`)
+  }
+  assert.ok(reader.includes("setTocJumpTarget({ headingId: pendingSiteFragment.fragment, nonce: pendingSiteFragment.nonce })"), 'pending fragment scrolls the new page')
+  assert.ok(reader.includes('activeDocId: doc.id') && reader.includes('currentChunkIndex: activeChunkIndex'), 'tutor request carries the active page and visible chunk')
+  assert.ok(reader.includes('citationLabels={Object.fromEntries(') && reader.includes('onCitationClick={(index) =>'), 'inline [原文 N] citations are clickable')
+  assert.ok(reader.includes('await onJumpToEvidence(ev)'), 'evidence click jumps through the shared handler')
+  assert.ok(reader.includes("res.reason === 'removed' ? '引用所在页面已在最近同步中移除' : '原文内容已变化，无法定位该引用'"), 'friendly removed and changed toasts')
+  assert.ok(reader.includes('className="m-evidence-strip"') && reader.includes('className="m-evidence-chip"'), 'collapsible evidence strip with chips')
+  assert.ok(reader.includes('来自：《{msg.docTitle}》') && reader.includes('className="m-msg-page-badge"'), 'cross-page source badge')
+
+  // Plugins: updated sites:profile description and adapter badge.
+  assert.ok(shared.includes("'挂载额外文档站框架画像，在桌面端与 Android 端导入时运行适配器 .js 脚本以识别、枚举与提取正文'"), 'sites:profile is no longer desktop-only')
+  assert.ok(!shared.includes('仅桌面端生效'), 'desktop-only wording removed')
+  assert.ok(plugins.includes("includes('sites:profile')") && plugins.includes('文档站适配器') && plugins.includes('m-plugin-badge is-site-adapter'), 'adapter badge in installed and marketplace lists')
+
+  // Styling for the reader surfaces.
+  for (const selector of ['.site-navigation', '.site-tree-row', '.site-search-input', '.site-search-hit', '.site-neighbors', '.m-site-neighbors', '.m-site-removed-banner', '.m-evidence-flash', '.tutor-inline-cite', '.m-evidence-strip', '.m-evidence-chip', '.m-msg-page-badge']) {
+    assert.ok(css.includes(selector), `mobile.css styles ${selector}`)
+  }
+  assert.ok(css.includes('@keyframes m-evidence-flash'), 'evidence flash has an animation')
+})
+
+test('Mobile DocSite reader 5B fixes: site session read-only, per-page notes, site-scoped session refresh, fragment readiness, navigation CSS, and single evidence strip', () => {
+  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8').replace(/\r\n/g, '\n')
+  const app = mobile('MobileApp.tsx')
+  const reader = mobile('components/MobileReader.tsx')
+  const flow = mobile('components/MobileFlowReader.tsx')
+  const css = mobile('styles/mobile.css')
+
+  // Site sessions are not locked by the document hash.
+  assert.ok(reader.includes('(!doc.siteId && activeSession.documentVersion && activeSession.documentVersion !== doc.fileHash)'), 'site sessions skip the document-version lock')
+  assert.ok(reader.includes('activeSession.archivedAt !== null'), 'read-only check uses strict archive state')
+
+  // Same-site switches reload this page's notes and keep the conversation.
+  const sameSiteStart = app.indexOf('      if (sameSite) {')
+  const sameSiteEnd = app.indexOf('        flushPendingEvidenceJump(doc.id)\n        return\n      }', sameSiteStart)
+  assert.ok(sameSiteStart >= 0 && sameSiteEnd > sameSiteStart, 'same-site branch is located')
+  const sameSiteBlock = app.slice(sameSiteStart, sameSiteEnd)
+  assert.ok(sameSiteBlock.includes('setNotes([])') && sameSiteBlock.includes('window.api.listNotes(doc.id)') && sameSiteBlock.includes('if (epoch === navEpochRef.current) setNotes(noteList)'), 'same-site switch reloads per-page notes behind the epoch guard')
+  for (const sessionState of ['setChatSessions', 'setChatMessages', 'setActiveSessionIdSynced', 'sessionEpochRef']) {
+    assert.ok(!sameSiteBlock.includes(sessionState), `same-site switch leaves ${sessionState} alone`)
+  }
+  assert.ok(app.slice(sameSiteStart, sameSiteEnd + 60).includes('flushPendingEvidenceJump(doc.id)'), 'same-site switch still flushes the evidence jump')
+
+  // Site session refresh uses the site owner after archive and delete.
+  const archiveStart = app.indexOf('const handleArchiveSession')
+  const deleteStart = app.indexOf('const handleDeleteSession')
+  assert.ok(archiveStart >= 0 && deleteStart >= 0, 'archive and delete handlers exist')
+  assert.ok(!app.includes('await refreshChatSessions(activeDoc.id)') && !app.includes('refreshChatSessions(activeDoc.id)\n'), 'no document-only session refresh remains')
+  assert.ok(app.includes('await refreshChatSessions(...chatTarget(activeDoc))'), 'archive refreshes the site-scoped list')
+  assert.ok(app.includes('const list = await refreshChatSessions(...chatTarget(activeDoc))'), 'delete refreshes the site-scoped list')
+
+  // Unsynced internal links forward the site URL to the browser fallback.
+  assert.ok(app.includes('async (docId: string, fragment?: string, siteUrl?: string) =>'), 'handleOpenSitePage accepts siteUrl')
+  assert.ok(app.includes('onOpenSitePage={(docId, fragment, siteUrl) => void handleOpenSitePage(docId, fragment, siteUrl)}'), 'MobileReader receives siteUrl end-to-end')
+  assert.ok(app.includes('handleSiteLinkMissing(siteUrl ?? null)'), 'missing target uses the forwarded site URL')
+  assert.ok(flow.includes('onOpenSitePage?: (docId: string, fragment?: string, siteUrl?: string) => void'), 'reader callback type carries siteUrl')
+  assert.ok(flow.includes("const siteUrl = link.getAttribute('data-site-url') ?? undefined") && flow.includes('onOpenSitePage(linkedDocId, fragment, siteUrl)'), 'reader forwards data-site-url')
+
+  // Cross-page #fragment waits until the new page has parsed.
+  assert.ok(flow.includes('if (!tocJumpTarget || loading) return') && flow.includes('if (handledTocNonceRef.current === tocJumpTarget.nonce) return'), 'TOC jump waits for parse and runs once per nonce')
+  assert.ok(flow.includes('}, [tocJumpTarget, loading, jumpToHeadingId])'), 'TOC jump re-runs when loading finishes')
+  assert.ok(flow.includes('const handledTocNonceRef = useRef<number | null>(null)'), 'TOC nonce ref is declared')
+
+  // Evidence expansion is per message and renders once.
+  assert.ok(reader.includes('const handleEvidenceClick = async (messageId: string, ev: DocumentEvidence)'), 'evidence click carries the message id')
+  assert.ok(reader.includes('setEvidenceStripOpen((cur) => ({ ...cur, [messageId]: true }))'), 'failed jump expands only that message')
+  assert.ok(!reader.includes('evidenceFocus'), 'global evidence focus state is gone')
+  assert.ok(reader.includes('{evidenceStripOpen[msg.id] && msg.evidence.map((ev) => ('), 'excerpts render only for expanded messages')
+  assert.ok(!reader.includes('className="m-tutor-evidence"'), 'duplicate evidence block is removed')
+  assert.equal(reader.split('className="m-evidence-strip"').length - 1, 1, 'exactly one evidence strip renders')
+
+  // Navigation drawer receives the current fragment and reuses the real AI and TOC branches.
+  assert.ok(reader.includes("fragment={pendingSiteFragment?.docId === doc.id ? pendingSiteFragment.fragment : ''}"), 'drawer receives the pending fragment')
+  assert.ok(!reader.includes('m-site-ai-hint'), 'static AI stub is gone')
+  assert.ok(reader.includes("outlineTab === 'plugins' && !(doc.siteId && site)") && reader.includes("outlineTab === 'library' && !(doc.siteId && site)"), 'site pages fall through to the TOC and generator branch')
+  assert.ok(reader.includes("{!(doc.siteId && site && siteTab === 'toc') && (") && reader.includes('AI 全文架构导读'), '本页标题 hides the AI outline card')
+  assert.ok(reader.includes("{!(doc.siteId && site && siteTab === 'ai') && (") && reader.includes('文档目录 ('), 'AI 导读 hides the heading tree')
+  assert.ok(reader.includes('生成导读') && reader.includes('handleGenerateOutline'), 'AI 导读 keeps its generator on site pages')
+
+  // Hook order: the reset and fragment effects come after their state declarations.
+  const evidenceStripDecl = reader.indexOf('const [evidenceStripOpen')
+  const resetEffect = reader.indexOf('// Same-site page switches keep this component mounted')
+  const fragmentEffect = reader.indexOf('if (!pendingSiteFragment || pendingSiteFragment.docId !== doc.id) return')
+  assert.ok(evidenceStripDecl >= 0 && resetEffect > evidenceStripDecl, 'reset effect follows its state declarations')
+  assert.ok(fragmentEffect > evidenceStripDecl, 'fragment effect follows its state declarations')
+
+  // CSS uses the classes SiteNavigation actually renders, and the phantom selectors are gone.
+  for (const selector of ['.site-navigation', '.site-search-box', '.site-search-icon', '.site-search-input', '.site-search-clear', '.site-search-results', '.site-search-status', '.site-search-list', '.site-search-hit', '.site-search-hit-title', '.site-search-hit-heading', '.site-search-hit-snippet', '.site-tree-scroll', '.site-tree-row', '.site-tree-group', '.site-tree-marker', '.site-tree-label', '.site-neighbors']) {
+    assert.ok(css.includes(selector), `mobile.css styles ${selector}`)
+  }
+  for (const phantom of ['.site-nav {', '.site-nav-search', '.site-nav-tree', '.site-nav-row', '.site-nav-hit', '.site-nav-footer']) {
+    assert.ok(!css.includes(phantom), `phantom selector ${phantom} is removed`)
+  }
+  assert.ok(css.includes('.site-tree-row[data-current]') && css.includes('.site-tree-label[aria-current]') && css.includes('.site-tree-label:disabled'), 'active and dimmed states use the component attributes')
+})
+
+test('Mobile DocSite import: no silent failure, error surfacing, native Fake-IP VPN verification, noDowngrade, and JSON-null-safe parsing', () => {
+  const read = (p) => fs.readFileSync(path.resolve(p), 'utf8').replace(/\r\n/g, '\n')
+  const app = read('src/mobile/MobileApp.tsx')
+  const sheet = read('src/mobile/components/MobileBookshelf.tsx')
+  const hook = read('src/renderer/src/hooks/useDocSite.ts')
+  const http = read('android/app/src/main/java/com/moonbeam/reader/SiteHttpClient.kt')
+  const render = read('android/app/src/main/java/com/moonbeam/reader/SiteRenderHost.kt')
+  const cache = read('android/app/src/main/java/com/moonbeam/reader/SiteAssetCache.kt')
+  const source = read('src/mobile/sites/androidSiteSource.ts')
+
+  // Import path: the callback is passed directly, so a rejected import reaches the sheet.
+  assert.ok(app.includes('onImportUrl={importSiteUrl}'), 'MobileApp passes the import callback without swallowing rejections')
+  assert.ok(!app.includes('onImportUrl={(url) => void importSiteUrl(url)}') && !app.includes('onImportUrl={(url) => void docSite.importSiteUrl(url)}'), 'the silent void wrapper is gone')
+  assert.ok(hook.includes('const id = safeRandomUuid()') && hook.includes('function safeRandomUuid(): string'), 'import id uses the safe UUID helper')
+  assert.ok(!hook.includes('crypto.randomUUID()'), 'no bare crypto.randomUUID call remains in the hook')
+  assert.ok(hook.includes("showToast(err instanceof Error ? err.message : String(err))"), 'toast shows the clean error message')
+
+  // Sheet: awaits the import, keeps itself open until success, and surfaces failures.
+  assert.ok(sheet.includes('onImportUrl: (url: string) => Promise<boolean>'), 'import callback is typed as async')
+  assert.ok(sheet.includes('const pasteOpenRef = useRef(false)') && sheet.includes('pasteOpenRef.current = pasteOpen'), 'open state is mirrored for async failures')
+  assert.ok(sheet.includes('const ok = await onImportUrl(url)') && sheet.includes('setPasteOpen(false)'), 'sheet closes only after a successful import')
+  const submit = sheet.slice(sheet.indexOf('const submitPasteUrl'), sheet.indexOf('const shelfRootRef'))
+  assert.ok(submit.indexOf('setPasteOpen(false)') > submit.indexOf('await onImportUrl(url)') && submit.indexOf('setPasteOpen(false)') > 0, 'sheet closes only after the import resolves')
+  assert.ok(submit.includes('catch (err)') && submit.includes('setPasteError(message)') && submit.includes('if (!pasteOpenRef.current) onNotice?.(message)'), 'failures are shown in the sheet, or as a notice when it is dismissed')
+  assert.ok(submit.includes("/^https?:\\/\\//i.test(url)") && submit.includes('parsed.username') && submit.includes("setPasteError('请输入 HTTP(S) 文档站地址')"), 'URL is validated for scheme and credentials')
+  assert.ok(sheet.includes('onKeyDown={(event) => {') && sheet.includes("event.key === 'Enter'") && sheet.includes('disabled={Boolean(siteImport)}'), 'Enter submits and the input locks during import')
+  assert.ok(sheet.includes('可关闭弹窗在后台继续导入'), 'user is told the import continues in the background')
+
+  // Native: Fake-IP verification via DoH, descriptive transient errors, noDowngrade, and null-safe parsing.
+  assert.ok(http.includes('fun optNonBlankString(obj: JSONObject, key: String): String?'), 'shared null-safe string helper exists')
+  assert.ok(http.includes('val noDowngrade = req.optBoolean("noDowngrade", false)') && http.includes('文档站禁止从 HTTPS 降级重定向到 HTTP'), 'redirect hops refuse HTTPS downgrades')
+  assert.ok(http.includes('FAKE_V4_NETS = listOf(InetAddress.getByName("198.18.0.0").address to 15)') && http.includes('FAKE_V6_NETS = listOf(InetAddress.getByName("fc00::").address to 18)'), 'Fake-IP ranges match the proxy defaults')
+  assert.ok(http.includes('fun verifyPublicHostViaDoH(host: String, taskId: String?, isCancelled: (String?) -> Boolean): Boolean?'), 'DoH verification returns true, false, or indeterminate')
+  for (const endpoint of ['https://1.1.1.1/dns-query', 'https://8.8.8.8/resolve', 'https://223.5.5.5/resolve']) {
+    assert.ok(http.includes(`"${endpoint}"`), `DoH resolver ${endpoint} is configured`)
+  }
+  assert.ok(http.includes('val fakeIpSafeCache') && http.includes('FAKE_IP_CACHE_TTL_MS = 5 * 60 * 1000L') && http.includes('FAKE_IP_CACHE_CAP = 256'), 'Fake-IP verdicts are cached with a TTL and cap')
+  assert.ok(http.includes('"ERR_DNS", "无法解析域名') && http.includes('"ERR_DNS", "代理/VPN 模式下无法校验'), 'resolution and indeterminate failures are transient ERR_DNS')
+  assert.ok(http.includes('fun isIpLiteral(host: String): Boolean'), 'IP literals are never treated as Fake-IP domains')
+  assert.ok(http.includes('fun checkHostSafety(') && http.includes('checkHostSafety(current, explicitLanOrigin, taskId)'), 'fetch uses the descriptive safety check')
+  assert.ok(!http.includes('if (!isHostSafe(current, explicitLanOrigin))'), 'fetch no longer uses the boolean check')
+  assert.ok(!/optString\("(taskId|explicitLanOrigin|allowedOrigin|referer|stamp)", ""\)\.ifBlank/.test(http), 'nullable request fields no longer use optString().ifBlank')
+  assert.ok(render.includes('SiteHttpClient.optNonBlankString(req, "scopePrefix")') && render.includes('SiteHttpClient.optNonBlankString(req, "readySelector")') && render.includes('SiteHttpClient.optNonBlankString(req, "expandSelector")'), 'render host uses the null-safe reads')
+  assert.ok(!/optString\("(scopePrefix|explicitLanOrigin|readySelector|expandSelector)"/.test(render), 'render host has no optString for nullable fields')
+  assert.ok(cache.includes('SiteHttpClient.optNonBlankString(res, "contentType")') && cache.includes('contentType == "application/octet-stream"') && cache.includes('SiteHttpClient.optNonBlankString(row, "kind") ?: "external"'), 'asset cache reads contentType and kind null-safely')
+  assert.ok(!cache.includes('res.optString("contentType"') && !cache.includes('row.optString("kind"'), 'asset cache has no JSON-null-unsafe optString for those fields')
+
+  // Entry parity: cross-origin entry redirects, noSlash, rebase, and the final-URL scope check.
+  assert.ok(source.includes('const entryRedirectAllowed = (url: URL) =>') && source.includes("!(root.protocol === 'https:' && url.protocol !== 'https:')"), 'entry redirects allow other origins but never HTTPS-to-HTTP')
+  assert.ok(source.includes("const sameOriginKind = kind !== 'external-image' && kind !== 'entry'") && source.includes("noDowngrade: kind === 'entry' && target.protocol === 'https:'"), 'entry requests skip the same-origin pin and ask for no downgrade')
+  assert.ok(source.includes("if (!allowed(finalUrl)) throw withCode(") , 'the final redirect target is scope-checked')
+  assert.ok(source.includes('const noSlash = root.pathname.length > 1'), 'trailing-slash fallback is tried')
+  assert.ok(source.includes('rebase(pathname: string)'), 'rebase mirrors Desktop')
+})
+
+test('Android cold start shows imported DocSites: boot and refresh both load sites, and the shelf counts them', () => {
+  const app = fs.readFileSync(path.resolve('src/mobile/MobileApp.tsx'), 'utf8')
+  const bookshelf = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+
+  // refreshLibrary: sites load in the same batch as documents and groups.
+  const refreshStart = app.indexOf('const refreshLibrary = useCallback(async () => {')
+  assert.ok(refreshStart >= 0, 'refreshLibrary is declared')
+  const refreshBody = app.slice(refreshStart, app.indexOf('}, [setSites])', refreshStart))
+  assert.ok(refreshBody.includes('window.api.listDocSites()'), 'refreshLibrary loads the DocSite list')
+  assert.ok(refreshBody.includes('setSites(siteList)'), 'refreshLibrary stores the DocSite list')
+
+  // Boot effect: sites load before the first shelf render, not after an unrelated refresh.
+  const bootStart = app.indexOf('const [loadedSettings, list, siteList, groups] = await Promise.all([')
+  assert.ok(bootStart >= 0, 'boot effect loads the DocSite list in its batch')
+  const bootBody = app.slice(bootStart, app.indexOf('setShelfGroups(groups)', bootStart))
+  assert.ok(bootBody.includes('window.api.listDocSites()'), 'boot effect requests the DocSite list')
+  assert.ok(bootBody.includes('setSites(siteList)'), 'boot effect stores the DocSite list before the shelf renders')
+  assert.ok(app.includes('}, [openDoc, refreshLibrary, setSites, showToast])'), 'boot effect depends on setSites')
+
+  // Shelf: a site-only library is not reported as empty, and the all-count includes sites.
+  assert.ok(bookshelf.includes('const totalShelfCount = docs.length + sites.length'), 'shelf totals documents and sites')
+  assert.ok(bookshelf.includes('全部 ({totalShelfCount})'), 'the 全部 pill counts sites too')
+  assert.ok(bookshelf.includes("{totalShelfCount === 0 ? '书架还是空的' : '没有匹配的文档'}"), 'empty-shelf title uses the combined count')
+  assert.ok(bookshelf.includes('{totalShelfCount === 0 && ('), 'empty-shelf actions use the combined count')
+  assert.ok(!bookshelf.includes('全部 ({docs.length})'), 'the document-only all-count is gone')
 })

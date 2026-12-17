@@ -5,6 +5,8 @@ import type {
   CreateNoteInput,
   DocChunkInput,
   DocumentRecord,
+  DocSite,
+  SiteImportActivity,
   LlmStreamEvent,
   LlmStreamRequest,
   MarketplacePluginEntry,
@@ -13,23 +15,64 @@ import type {
   PluginAiStreamEvent,
   PluginHttpFetchInit,
   ReleaseAssetInfo,
+  ShelfOwner,
   TutorRequest,
   UpdateDownloadState,
-  UpdateNoteInput
+  UpdateNoteInput,
+  DataDirChangeMode,
+  DataDirChangeOptions
 } from '../shared/types'
 
 const api: BanduApi = {
+  onSiteProgress: (callback) => {
+    const handler = (_event: Electron.IpcRendererEvent, site: DocSite) => callback(site)
+    ipcRenderer.on('site:progress', handler)
+    return () => { ipcRenderer.removeListener('site:progress', handler) }
+  },
+  listDocSites: () => ipcRenderer.invoke('site:list'),
+  listSitePages: (id) => ipcRenderer.invoke('site:pages', id),
+  resyncSite: (id) => ipcRenderer.invoke('site:resync', id),
+  getSiteDeleteSummary: (id) => ipcRenderer.invoke('site:delete-summary', id),
+  deleteSite: (id) => ipcRenderer.invoke('site:delete', id),
+  cancelSiteSync: (id) => ipcRenderer.invoke('site:cancel', id),
+  listSiteNavTrail: (id, docId, fragment) => ipcRenderer.invoke('site:nav-trail', id, docId, fragment),
+  listSiteNavChildren: (id, parent) => ipcRenderer.invoke('site:nav-children', id, parent),
+  getSiteNeighbors: id => ipcRenderer.invoke('site:neighbors', id),
+  searchSiteChunks: (siteId, query, limit) => ipcRenderer.invoke('site:search', siteId, query, limit),
+  getSiteTocSummary: (siteId, query) => ipcRenderer.invoke('site:toc-summary', siteId, query),
+  cancelSiteImport: id => ipcRenderer.invoke('site:cancel-import', id),
+  cacheSiteAssets: id => ipcRenderer.invoke('site:cache-assets', id),
+  cancelSiteAssetCache: id => ipcRenderer.invoke('site:cancel-cache', id),
+  importSiteUrl: async (url, id, onActivity) => {
+    const handler = (_event: Electron.IpcRendererEvent, requestId: string, activity: SiteImportActivity) => {
+      if (requestId === id) onActivity(activity)
+    }
+    ipcRenderer.on('site:import-activity', handler)
+    try { return await ipcRenderer.invoke('site:import-url', url, id) }
+    finally { ipcRenderer.removeListener('site:import-activity', handler) }
+  },
+  getDocument: (id) => ipcRenderer.invoke('doc:get', id),
   // Documents
   listDocuments: () => ipcRenderer.invoke('doc:list'),
+  listShelfGroups: () => ipcRenderer.invoke('shelf-group:list'),
+  createShelfGroup: (name: string) => ipcRenderer.invoke('shelf-group:create', name),
+  renameShelfGroup: (groupId: string, name: string) => ipcRenderer.invoke('shelf-group:rename', groupId, name),
+  deleteShelfGroup: (groupId: string) => ipcRenderer.invoke('shelf-group:delete', groupId),
+  reorderShelfGroups: (groupIds: string[]) => ipcRenderer.invoke('shelf-group:reorder', groupIds),
+  setItemShelfGroups: (itemId: string, groupIds: string[], owner?: ShelfOwner) =>
+    ipcRenderer.invoke('shelf-group:set-item-groups', itemId, groupIds, owner),
+  readShelfGroupCover: (groupId: string, coverId: string) => ipcRenderer.invoke('shelf-group:read-cover', groupId, coverId),
+  chooseShelfGroupCover: (groupId: string) => ipcRenderer.invoke('shelf-group:choose-cover', groupId),
+  resetShelfGroupCover: (groupId: string) => ipcRenderer.invoke('shelf-group:reset-cover', groupId),
   openFileDialog: () => ipcRenderer.invoke('doc:open-dialog'),
   importPaths: (paths: string[]) => ipcRenderer.invoke('doc:import-paths', paths),
   importSampleDocument: () => ipcRenderer.invoke('doc:import-sample'),
   readDocumentBytes: (docId: string) => ipcRenderer.invoke('doc:read-file', docId),
-  readDocumentCover: (docId, coverId) => ipcRenderer.invoke('doc:read-cover', docId, coverId),
-  chooseDocumentCover: (docId) => ipcRenderer.invoke('doc:choose-cover', docId),
-  resetDocumentCover: (docId) => ipcRenderer.invoke('doc:reset-cover', docId),
-  setDocumentFavorite: (docId, isFavorite) => ipcRenderer.invoke('doc:set-favorite', docId, isFavorite),
-  renameDocument: (docId, title) => ipcRenderer.invoke('doc:rename', docId, title),
+  readDocumentCover: (docId, coverId, owner) => ipcRenderer.invoke('doc:read-cover', docId, coverId, owner),
+  chooseDocumentCover: (docId, owner) => ipcRenderer.invoke('doc:choose-cover', docId, owner),
+  resetDocumentCover: (docId, owner) => ipcRenderer.invoke('doc:reset-cover', docId, owner),
+  setDocumentFavorite: (docId, isFavorite, owner) => ipcRenderer.invoke('doc:set-favorite', docId, isFavorite, owner),
+  renameDocument: (docId, title, owner) => ipcRenderer.invoke('doc:rename', docId, title, owner),
   markDocumentOpened: (docId) => ipcRenderer.invoke('doc:mark-opened', docId),
   recordReadingInterval: (docId, start, end) =>
     ipcRenderer.invoke('reading:record-interval', docId, start, end),
@@ -61,8 +104,8 @@ const api: BanduApi = {
   exportNotes: (docId: string) => ipcRenderer.invoke('note:export', docId),
 
   // Chat
-  listChatSessions: (docId: string) => ipcRenderer.invoke('chat:sessions', docId),
-  createChatSession: (docId: string) => ipcRenderer.invoke('chat:create', docId),
+  listChatSessions: (id, owner) => ipcRenderer.invoke('chat:sessions', id, owner),
+  createChatSession: (id, owner) => ipcRenderer.invoke('chat:create', id, owner),
   setChatSessionArchived: (sessionId, archived) => ipcRenderer.invoke('chat:archive', sessionId, archived),
   deleteChatSession: (sessionId) => ipcRenderer.invoke('chat:delete', sessionId),
   listChatMessages: (sessionId) => ipcRenderer.invoke('chat:list', sessionId),
@@ -78,6 +121,12 @@ const api: BanduApi = {
     ipcRenderer.invoke('settings:fetch-llm-models', override),
   getDataDir: () => ipcRenderer.invoke('settings:get-data-dir'),
   openDataDir: () => ipcRenderer.invoke('settings:open-data-dir'),
+  getDataDirInfo: () => ipcRenderer.invoke('settings:get-data-dir-info'),
+  chooseDataDir: () => ipcRenderer.invoke('settings:choose-data-dir'),
+  inspectDataDirTarget: (targetDir: string) => ipcRenderer.invoke('settings:inspect-data-dir', targetDir),
+  changeDataDir: (options: DataDirChangeOptions) => ipcRenderer.invoke('settings:change-data-dir', options),
+  resetDataDir: (options?: { mode?: DataDirChangeMode; cleanupOldData?: boolean; backupExisting?: boolean }) =>
+    ipcRenderer.invoke('settings:reset-data-dir', options),
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
   checkForUpdates: (force?: boolean) => ipcRenderer.invoke('app:check-updates', force),
   getUpdateDownloadState: () => ipcRenderer.invoke('app:get-update-state'),

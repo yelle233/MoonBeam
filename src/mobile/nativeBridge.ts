@@ -4,11 +4,27 @@ import { BUILTIN_MODEL_PROVIDERS } from '../shared/modelProviders'
 import type {
   AppSettings,
   BanduApi,
+  DocChunk,
+  DocSite,
   DocumentRecord,
   LlmStreamEvent,
   PluginAiStreamEvent,
+  ShelfGroup,
+  SiteCacheResult,
+  SiteDeleteSummary,
+  SiteNavNode,
+  SiteNeighbors,
+  SitePage,
+  SiteTocSummary,
   UpdateDownloadState
 } from '../shared/types'
+import {
+  cancelAndroidSiteImport,
+  cancelAndroidSiteSync,
+  deleteAndroidSite,
+  importAndroidSiteUrl,
+  resyncAndroidSite
+} from './sites/androidSiteTasks'
 
 interface AndroidNativeBridge {
   invoke: (callId: string, method: string, argsJson: string) => void
@@ -45,6 +61,11 @@ const llmListeners = new Set<(ev: LlmStreamEvent) => void>()
 const openDocListeners = new Set<(doc: DocumentRecord) => void>()
 const updateStateListeners = new Set<(state: UpdateDownloadState) => void>()
 const pluginAiStreamListeners = new Set<(ev: PluginAiStreamEvent) => void>()
+const siteProgressListeners = new Set<(site: DocSite) => void>()
+
+function emitSiteProgress(site: DocSite): void {
+  for (const fn of siteProgressListeners) fn(site)
+}
 
 interface MobileBackEntry {
   handler: () => boolean
@@ -266,6 +287,8 @@ export function installMobileApi(): void {
         for (const fn of openDocListeners) fn(payload as DocumentRecord)
       } else if (channel === 'app:update-state' && payload) {
         for (const fn of updateStateListeners) fn(payload as UpdateDownloadState)
+      } else if (channel === 'site:progress' && payload) {
+        emitSiteProgress(payload as DocSite)
       } else if (channel === 'plugin:ai-stream-event' && payload) {
         for (const fn of pluginAiStreamListeners) fn(payload as PluginAiStreamEvent)
       }
@@ -310,7 +333,62 @@ export function installMobileApi(): void {
 
   const nativeAvailable = isAndroidNativeEnv()
 
+  const unsupportedDocSite = <T>(): Promise<T> =>
+    Promise.reject(new Error('移动端暂不支持文档站功能'))
+
   const api: BanduApi = {
+    onSiteProgress: (callback) => {
+      siteProgressListeners.add(callback)
+      return () => {
+        siteProgressListeners.delete(callback)
+      }
+    },
+    listDocSites: () =>
+      nativeAvailable ? invokeNative<DocSite[]>('site:list') : Promise.resolve([]),
+    listSitePages: (siteId) =>
+      nativeAvailable ? invokeNative<SitePage[]>('site:pages', [siteId]) : Promise.resolve([]),
+    resyncSite: (id) =>
+      nativeAvailable ? resyncAndroidSite(id, invokeNative, emitSiteProgress) : unsupportedDocSite(),
+    getSiteDeleteSummary: (id) =>
+      nativeAvailable
+        ? invokeNative<SiteDeleteSummary>('site:delete-summary', [id])
+        : Promise.resolve({ pages: 0, notes: 0, sessions: 0 }),
+    deleteSite: (id) =>
+      nativeAvailable ? deleteAndroidSite(id, invokeNative) : unsupportedDocSite(),
+    cancelSiteSync: (id) => {
+      cancelAndroidSiteSync(id)
+      return Promise.resolve()
+    },
+    listSiteNavTrail: (siteId, docId, fragment) =>
+      nativeAvailable ? invokeNative<number[]>('site:nav-trail', [siteId, docId, fragment]) : Promise.resolve([]),
+    listSiteNavChildren: (siteId, parent) =>
+      nativeAvailable ? invokeNative<SiteNavNode[]>('site:nav-children', [siteId, parent]) : Promise.resolve([]),
+    getSiteNeighbors: (id) =>
+      nativeAvailable
+        ? invokeNative<SiteNeighbors>('site:neighbors', [id])
+        : Promise.resolve({ previous: null, next: null }),
+    searchSiteChunks: (siteId, query, limit) =>
+      nativeAvailable
+        ? invokeNative<Array<DocChunk & { docTitle: string }>>('site:search', [siteId, query, limit ?? 6])
+        : Promise.resolve([]),
+    getSiteTocSummary: (siteId, query) =>
+      nativeAvailable
+        ? invokeNative<SiteTocSummary>('site:toc-summary', [siteId, query ?? null])
+        : Promise.resolve({ topLevel: [], matchedPages: [] }),
+    importSiteUrl: (url, requestId, onActivity) =>
+      nativeAvailable
+        ? importAndroidSiteUrl(url, requestId, onActivity, invokeNative, emitSiteProgress)
+        : unsupportedDocSite(),
+    cancelSiteImport: (requestId) => {
+      cancelAndroidSiteImport(requestId)
+      return Promise.resolve()
+    },
+    cacheSiteAssets: (siteId) =>
+      nativeAvailable ? invokeNative<SiteCacheResult>('site:cache-assets', [siteId]) : unsupportedDocSite(),
+    cancelSiteAssetCache: (siteId) =>
+      nativeAvailable ? invokeNative<void>('site:cancel-cache', [siteId]) : Promise.resolve(),
+    getDocument: (docId) =>
+      nativeAvailable ? invokeNative<DocumentRecord | null>('doc:get', [docId]) : Promise.resolve(null),
     listDocuments: () =>
       nativeAvailable ? invokeNative('doc:list') : Promise.resolve([]),
     openFileDialog: () =>
@@ -333,22 +411,22 @@ export function installMobileApi(): void {
       }
       return new Uint8Array(await resp.arrayBuffer())
     },
-    readDocumentCover: (docId, coverId) =>
+    readDocumentCover: (docId, coverId, owner = 'document') =>
       nativeAvailable
-        ? invokeNative('doc:read-cover', [docId, coverId])
+        ? invokeNative('doc:read-cover', [docId, coverId, owner])
         : Promise.resolve(null),
-    chooseDocumentCover: (docId) =>
+    chooseDocumentCover: (docId, owner = 'document') =>
       nativeAvailable
-        ? invokeNative('doc:choose-cover', [docId])
+        ? invokeNative('doc:choose-cover', [docId, owner])
         : Promise.resolve(null),
-    resetDocumentCover: (docId) =>
-      nativeAvailable ? invokeNative('doc:reset-cover', [docId]) : Promise.resolve(),
-    setDocumentFavorite: (docId, isFavorite) =>
+    resetDocumentCover: (docId, owner = 'document') =>
+      nativeAvailable ? invokeNative('doc:reset-cover', [docId, owner]) : Promise.resolve(),
+    setDocumentFavorite: (docId, isFavorite, owner = 'document') =>
       nativeAvailable
-        ? invokeNative('doc:set-favorite', [docId, isFavorite])
+        ? invokeNative('doc:set-favorite', [docId, isFavorite, owner])
         : Promise.resolve(),
-    renameDocument: (docId, title) =>
-      nativeAvailable ? invokeNative('doc:rename', [docId, title]) : Promise.resolve(title),
+    renameDocument: (docId, title, owner = 'document') =>
+      nativeAvailable ? invokeNative('doc:rename', [docId, title, owner]) : Promise.resolve(title),
     markDocumentOpened: (docId) =>
       nativeAvailable
         ? invokeNative('doc:mark-opened', [docId])
@@ -393,6 +471,18 @@ export function installMobileApi(): void {
         : Promise.resolve(),
     deleteDocument: (docId) =>
       nativeAvailable ? invokeNative('doc:delete', [docId]) : Promise.resolve(),
+    listShelfGroups: () =>
+      nativeAvailable ? invokeNative<ShelfGroup[]>('shelf-group:list') : Promise.resolve([]),
+    createShelfGroup: (name) => invokeNative<ShelfGroup>('shelf-group:create', [name]),
+    renameShelfGroup: (groupId, name) => invokeNative<ShelfGroup>('shelf-group:rename', [groupId, name]),
+    deleteShelfGroup: (groupId) => invokeNative<void>('shelf-group:delete', [groupId]),
+    reorderShelfGroups: (groupIds) => invokeNative<ShelfGroup[]>('shelf-group:reorder', [groupIds]),
+    setItemShelfGroups: (itemId, groupIds, owner = 'document') =>
+      invokeNative<ShelfGroup[]>('shelf-group:set-item-groups', [itemId, groupIds, owner]),
+    readShelfGroupCover: (groupId, coverId) =>
+      nativeAvailable ? invokeNative<string | null>('shelf-group:read-cover', [groupId, coverId]) : Promise.resolve(null),
+    chooseShelfGroupCover: (groupId) => invokeNative<string | null>('shelf-group:choose-cover', [groupId]),
+    resetShelfGroupCover: (groupId) => invokeNative<void>('shelf-group:reset-cover', [groupId]),
 
     saveCapture: (dataUrl) => invokeNative('capture:save', [dataUrl]),
     capturePageRegion: (rect) => invokeNative('capture:page-region', [rect]),
@@ -404,9 +494,10 @@ export function installMobileApi(): void {
     deleteNote: (noteId) => invokeNative('note:delete', [noteId]),
     exportNotes: (docId) => invokeNative('note:export', [docId]),
 
-    listChatSessions: (docId) =>
-      nativeAvailable ? invokeNative('chat:sessions', [docId]) : Promise.resolve([]),
-    createChatSession: (docId) => invokeNative('chat:create', [docId]),
+    listChatSessions: (docId, owner = 'document') =>
+      nativeAvailable ? invokeNative('chat:sessions', [docId, owner]) : Promise.resolve([]),
+    // The shared BanduApi has no title parameter; the native side accepts null for the title.
+    createChatSession: (docId, owner = 'document') => invokeNative('chat:create', [docId, null, owner]),
     setChatSessionArchived: (sessionId, archived) =>
       invokeNative('chat:archive', [sessionId, archived]),
     deleteChatSession: (sessionId) => invokeNative('chat:delete', [sessionId]),
@@ -425,12 +516,19 @@ export function installMobileApi(): void {
     getDataDir: () =>
       nativeAvailable ? invokeNative('settings:get-data-dir') : Promise.resolve(''),
     openDataDir: () => Promise.resolve(),
+    getDataDirInfo: () =>
+      (nativeAvailable ? invokeNative<string>('settings:get-data-dir') : Promise.resolve(''))
+        .then((dir) => ({ currentDir: dir, defaultDir: dir, isCustom: false, isEnvOverride: false })),
+    chooseDataDir: () => Promise.resolve(null),
+    inspectDataDirTarget: () => Promise.resolve({ ok: false, error: '移动端暂不支持自定义数据目录' }),
+    changeDataDir: () => Promise.resolve({ ok: false, error: '移动端暂不支持自定义数据目录' }),
+    resetDataDir: () => Promise.resolve({ ok: false, error: '移动端暂不支持自定义数据目录' }),
     getAppVersion: () =>
-      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.8'),
+      nativeAvailable ? invokeNative('app:get-version') : Promise.resolve('1.0.9'),
     checkForUpdates: (force?: boolean) =>
       nativeAvailable
         ? invokeNative('app:check-updates', [Boolean(force)])
-        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.8', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
+        : Promise.resolve({ status: 'error' as const, currentVersion: '1.0.9', checkedAt: Date.now(), error: '当前环境不支持检查更新' }),
     getUpdateDownloadState: () =>
       nativeAvailable
         ? invokeNative<UpdateDownloadState>('app:get-update-state')

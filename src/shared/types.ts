@@ -29,7 +29,7 @@ export type {
   PluginUpdateStatus
 }
 
-export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'epub'
+export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'epub' | 'html'
 
 export type AppPlatform = 'darwin' | 'win32' | 'linux' | (string & {})
 
@@ -112,7 +112,63 @@ export type DocumentAnchor =
       imagePath?: string
     }
 
+export type ShelfOwner = 'document' | 'site'
+export interface SiteTocSummary {
+  topLevel: string[]
+  matchedPages: Array<{ docId: string; title: string; breadcrumb: string }>
+}
+
+export interface SiteDeleteSummary { pages: number; notes: number; sessions: number }
+export interface DocSite {
+  format: 'html'
+  coverId: string | null
+  isFavorite: boolean
+  createdAt: number
+  lastOpenedAt: number | null
+  openPageId: string | null
+  openPageTitle?: string | null
+  readPages: number
+  revision: number
+  id: string
+  title: string
+  pageCount: number
+  readyCount: number
+  pendingAssetCount: number
+}
+
+export interface SiteCacheResult {
+  cached: number
+  failed: number
+  cancelled: boolean
+  site: DocSite
+}
+
+export type SiteImportActivity =
+  | { phase: 'queued' | 'home' | 'index' }
+  | { phase: 'paths'; resource: string; checked: number; total: number }
+  | { phase: 'page' | 'asset'; resource: string; ready: number; total: number }
+  | { phase: 'navigation'; ready: number; total: number }
+
+export interface SitePage {
+  id: string
+  path: string
+  title: string
+  ready: boolean
+}
+
+export interface SiteNavNode {
+  key: number
+  title: string
+  docId: string | null
+  fragment: string
+  ready: boolean
+  children: boolean
+}
+export interface SiteNeighbors { previous: Pick<SitePage, 'id' | 'title'> | null; next: Pick<SitePage, 'id' | 'title'> | null }
+
 export interface DocumentRecord {
+  sourceRemoved?: boolean
+  siteId?: string
   id: string
   title: string
   format: DocFormat
@@ -208,7 +264,8 @@ export interface ChatCheckpoint {
 
 export interface ChatSession {
   id: string
-  docId: string
+  docId: string | null
+  siteId: string | null
   documentVersion: string
   title: string
   updatedAt: number
@@ -222,6 +279,10 @@ export interface DocumentEvidence {
   pageNumber: number | null
   label: string
   excerpt: string
+  docId?: string
+  docTitle?: string
+  headingPath?: string | null
+  siteRevision?: number
 }
 
 export interface LlmUsage {
@@ -235,6 +296,8 @@ export interface TutorRequest {
   requestId: string
   sessionId: string
   question: string
+  activeDocId?: string
+  currentChunkIndex?: number
   quoteText?: string | null
   priorExplanation?: string
   imagePath?: string | null
@@ -246,7 +309,8 @@ export interface TutorRequest {
 export interface ChatMessage {
   sessionId: string
   id: string
-  docId: string
+  docId: string | null
+  docTitle?: string | null
   role: 'user' | 'assistant'
   content: string
   quoteText: string | null
@@ -259,6 +323,7 @@ export interface ChatMessage {
 
 export interface AddChatMessageInput {
   sessionId: string
+  docId?: string | null
   role: 'user' | 'assistant'
   content: string
   quoteText?: string | null
@@ -513,18 +578,86 @@ export interface ExportNotesResult {
   filePath?: string
 }
 
+export interface DataDirInfo {
+  currentDir: string
+  defaultDir: string
+  isCustom: boolean
+  isEnvOverride: boolean
+  envVarName?: string
+}
+
+export interface DataDirInspectResult {
+  ok: boolean
+  error?: string
+  targetDir?: string
+  isEmpty?: boolean
+  hasExistingLibrary?: boolean
+  estimatedBytes?: number
+  availableBytes?: number
+}
+
+export type DataDirChangeMode = 'migrate' | 'switch'
+
+export interface DataDirChangeOptions {
+  targetDir: string
+  mode: DataDirChangeMode
+  cleanupOldData?: boolean
+  backupExisting?: boolean
+}
+
+export interface DataDirChangeResult {
+  ok: boolean
+  restarted?: boolean
+  newDir?: string
+  error?: string
+  migratedFiles?: number
+  migratedBytes?: number
+}
+
+export interface ShelfGroupMember {
+  id: string
+  owner: ShelfOwner
+}
+
+export interface ShelfGroup {
+  id: string
+  name: string
+  sortOrder: number
+  createdAt: number
+  updatedAt: number
+  coverId: string | null
+  items: ShelfGroupMember[]
+}
+
 export interface BanduApi {
   // Documents
+  onSiteProgress: (callback: (site: DocSite) => void) => () => void
+  listDocSites: () => Promise<DocSite[]>
+  listSitePages: (siteId: string) => Promise<SitePage[]>
+  resyncSite: (id: string) => Promise<DocSite>
+  getSiteDeleteSummary: (id: string) => Promise<SiteDeleteSummary>
+  deleteSite: (id: string) => Promise<void>
+  cancelSiteSync: (id: string) => Promise<void>
+  listSiteNavTrail: (siteId: string, docId: string, fragment: string) => Promise<number[]>
+  listSiteNavChildren: (siteId: string, parent: number | null) => Promise<SiteNavNode[]>
+  getSiteNeighbors: (id: string) => Promise<SiteNeighbors>
+  searchSiteChunks: (siteId: string, query: string, limit?: number) => Promise<Array<DocChunk & { docTitle: string }>>
+  getSiteTocSummary: (siteId: string, query?: string) => Promise<SiteTocSummary>
+  importSiteUrl: (url: string, requestId: string, onActivity: (activity: SiteImportActivity) => void) => Promise<DocSite | null>
+  cancelSiteImport: (requestId: string) => Promise<void>
+  cacheSiteAssets: (siteId: string) => Promise<SiteCacheResult>
+  cancelSiteAssetCache: (siteId: string) => Promise<void>
+  getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>
   openFileDialog: () => Promise<ImportResult>
   importPaths: (paths: string[]) => Promise<ImportResult>
   importSampleDocument: () => Promise<DocumentRecord>
   readDocumentBytes: (docId: string) => Promise<Uint8Array>
-  readDocumentCover: (docId: string, coverId: string) => Promise<string | null>
-  chooseDocumentCover: (docId: string) => Promise<string | null>
-  resetDocumentCover: (docId: string) => Promise<void>
-  setDocumentFavorite: (docId: string, isFavorite: boolean) => Promise<void>
-  renameDocument: (docId: string, title: string) => Promise<string>
+  readDocumentCover: (docId: string, coverId: string, owner?: ShelfOwner) => Promise<string | null>
+  chooseDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<string | null>
+  resetDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<void>
+  setDocumentFavorite: (docId: string, isFavorite: boolean, owner?: ShelfOwner) => Promise<void>
+  renameDocument: (docId: string, title: string, owner?: ShelfOwner) => Promise<string>
   markDocumentOpened: (docId: string) => Promise<number>
   recordReadingInterval: (docId: string, start: number, end: number) => Promise<void>
   listReadingDays: (month: string) => Promise<ReadingDay[]>
@@ -550,8 +683,8 @@ export interface BanduApi {
   exportNotes: (docId: string) => Promise<ExportNotesResult>
 
   // Chat
-  listChatSessions: (docId: string) => Promise<ChatSession[]>
-  createChatSession: (docId: string) => Promise<ChatSession>
+  listChatSessions: (id: string, owner?: ShelfOwner) => Promise<ChatSession[]>
+  createChatSession: (id: string, owner?: ShelfOwner) => Promise<ChatSession>
   setChatSessionArchived: (sessionId: string, archived: boolean) => Promise<void>
   deleteChatSession: (sessionId: string) => Promise<void>
   listChatMessages: (sessionId: string) => Promise<ChatMessage[]>
@@ -565,6 +698,21 @@ export interface BanduApi {
   fetchLlmModels: (override?: AppSettingsUpdate) => Promise<FetchModelsResult>
   getDataDir: () => Promise<string>
   openDataDir: () => Promise<void>
+  getDataDirInfo: () => Promise<DataDirInfo>
+  chooseDataDir: () => Promise<string | null>
+  inspectDataDirTarget: (targetDir: string) => Promise<DataDirInspectResult>
+  changeDataDir: (options: DataDirChangeOptions) => Promise<DataDirChangeResult>
+  resetDataDir: (options?: { mode?: DataDirChangeMode; cleanupOldData?: boolean; backupExisting?: boolean }) => Promise<DataDirChangeResult>
+  // Shelf Groups
+  listShelfGroups: () => Promise<ShelfGroup[]>
+  createShelfGroup: (name: string) => Promise<ShelfGroup>
+  renameShelfGroup: (groupId: string, name: string) => Promise<ShelfGroup>
+  deleteShelfGroup: (groupId: string) => Promise<void>
+  reorderShelfGroups: (groupIds: string[]) => Promise<ShelfGroup[]>
+  setItemShelfGroups: (itemId: string, groupIds: string[], owner?: ShelfOwner) => Promise<ShelfGroup[]>
+  readShelfGroupCover: (groupId: string, coverId: string) => Promise<string | null>
+  chooseShelfGroupCover: (groupId: string) => Promise<string | null>
+  resetShelfGroupCover: (groupId: string) => Promise<void>
   getAppVersion: () => Promise<string>
   checkForUpdates: (force?: boolean) => Promise<UpdateCheckResult>
   getUpdateDownloadState: () => Promise<UpdateDownloadState>

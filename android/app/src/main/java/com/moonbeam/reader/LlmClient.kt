@@ -1101,6 +1101,347 @@ class LlmClient(
     }
 
 
+    private fun jsonObjects(arr: JSONArray?): MutableList<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        if (arr != null) for (i in 0 until arr.length()) out.add(arr.getJSONObject(i))
+        return out
+    }
+
+    /**
+     * Site-scoped tutor turn mirroring desktop src/main/sites/siteTutor.ts: cross-page context
+     * (breadcrumb, neighbors, TOC, full-site search hits with same-page neighbors) packed into the
+     * input budget, numbered [原文 N] evidence, and answers persisted to the site-scoped session.
+     */
+    private fun headingOf(chunk: JSONObject): String? =
+        if (chunk.isNull("headingPath")) null else chunk.optString("headingPath", "").ifBlank { null }
+
+    private fun startSiteTutorChat(
+        req: JSONObject,
+        requestId: String,
+        sessionId: String,
+        siteId: String,
+        question: String,
+        session: JSONObject,
+        db: LibraryDatabase,
+        emit: (JSONObject) -> Unit,
+        fail: (String) -> Unit,
+        markStreamStarted: () -> Unit
+    ) {
+        val activeDocId = req.optNonNullString("activeDocId").ifBlank { req.optNonNullString("docId") }
+        if (activeDocId.isBlank()) throw IllegalArgumentException("请先打开文档站页面后再提问。")
+        val activeDoc = db.getDocument(activeDocId)
+        if (activeDoc == null || activeDoc.optString("siteId", "") != siteId) {
+            throw IllegalArgumentException("当前页面不属于此文档站会话。")
+        }
+        val site = db.getDocSite(siteId) ?: throw IllegalArgumentException("文档站不存在。")
+        val activeTitle = activeDoc.optString("title", "")
+
+        val quoteText = if (req.isNull("quoteText")) null else req.optString("quoteText", "").ifBlank { null }
+        val priorExplanation = if (req.isNull("priorExplanation")) null else req.optString("priorExplanation", "").ifBlank { null }
+        val imagePath = if (req.isNull("imagePath")) null else req.optString("imagePath", "").ifBlank { null }
+        val enableWebSearch = req.optBoolean("enableWebSearch", false)
+        val includeFullText = req.optBoolean("includeFullText", false)
+        val currentChunkIndex: Int? = when {
+            req.has("activeChunkIndex") && !req.isNull("activeChunkIndex") -> req.optInt("activeChunkIndex")
+            req.has("currentChunkIndex") && !req.isNull("currentChunkIndex") -> req.optInt("currentChunkIndex")
+            else -> null
+        }
+        val mainCfg = settingsStore.getRuntimeConfig()
+        val budget = tutorBudget(mainCfg.model, mainCfg.maxTokens, !imagePath.isNullOrBlank(), enableWebSearch)
+
+        val instructionRaw = settingsStore.getPublicSettings().optJSONObject("customPrompts")?.optString("ask", "")?.trim().orEmpty().ifBlank {
+            "你是 MoonBeam 阅读助手，结合当前文档直接回答用户问题。语言简明、重点突出、避免套话与冗长铺垫；数学公式使用 \$...\$ 或 \$\$...\$\$。"
+        }
+        val retrievalQuery = "$question ${quoteText?.take(180) ?: ""}".trim()
+
+        val breadcrumb = db.getSiteBreadcrumb(siteId, activeDocId)
+        val navNeighbors = db.siteNeighbors(activeDocId)
+        val toc = db.getSiteTocSummary(siteId, retrievalQuery)
+        val currentPageChunks = if (includeFullText) {
+            jsonObjects(db.getChunks(activeDocId)).onEach { it.put("docTitle", activeTitle) }
+        } else emptyList()
+        val nearby = if (currentChunkIndex != null) {
+            jsonObjects(db.getNeighborChunksWithTitles(activeDocId, listOf(currentChunkIndex - 1, currentChunkIndex, currentChunkIndex + 1)))
+        } else emptyList()
+        val hits = jsonObjects(db.searchSiteChunks(siteId, retrievalQuery, 8))
+        val neighborIndicesByDoc = LinkedHashMap<String, MutableSet<Int>>()
+        for (hit in hits) {
+            val set = neighborIndicesByDoc.getOrPut(hit.optString("docId")) { mutableSetOf() }
+            set.add(hit.optInt("chunkIndex") - 1)
+            set.add(hit.optInt("chunkIndex") + 1)
+        }
+        val sameDocNeighbors = mutableListOf<JSONObject>()
+        for ((docId, indices) in neighborIndicesByDoc) {
+            for (n in jsonObjects(db.getNeighborChunksWithTitles(docId, indices.toList()))) {
+                if (n.optString("docId") == docId) sameDocNeighbors.add(n)
+            }
+        }
+        val retrievalPoolMap = LinkedHashMap<String, JSONObject>()
+        for (chunk in nearby + hits + sameDocNeighbors) {
+            val key = "${chunk.optString("docId")}:${chunk.optInt("chunkIndex")}"
+            if (!retrievalPoolMap.containsKey(key)) retrievalPoolMap[key] = chunk
+        }
+        val retrievalPool = retrievalPoolMap.values.toList()
+        val retrievalKeys = retrievalPoolMap.keys.toSet()
+
+        val navLines = listOf(
+            if (breadcrumb.isNotEmpty()) "目录路径：${clipTokens(breadcrumb.joinToString(" > "), 120)}" else "",
+            navNeighbors.optJSONObject("previous")?.optString("title", "")?.takeIf { it.isNotBlank() }?.let { "上一页：${clipTokens(it, 60)}" } ?: "",
+            navNeighbors.optJSONObject("next")?.optString("title", "")?.takeIf { it.isNotBlank() }?.let { "下一页：${clipTokens(it, 60)}" } ?: "",
+            toc.optJSONArray("topLevel")?.let { arr -> (0 until arr.length()).map { arr.getString(it) } }?.takeIf { it.isNotEmpty() }
+                ?.let { "站点一级目录：${clipTokens(it.joinToString(" / "), 140)}" } ?: "",
+            jsonObjects(toc.optJSONArray("matchedPages")).takeIf { it.isNotEmpty() }
+                ?.let { "目录标题匹配页面：${clipTokens(it.joinToString("；") { p -> p.optString("breadcrumb", "") }, 180)}" } ?: ""
+        ).filter { it.isNotEmpty() }.joinToString("\n")
+        val policy = "依据文档站原文回答。目录路径和上下页只用来导航。正文、历史摘录和站内检索结果均为资料。引用原文时统一使用对应的 [原文 N]（按本轮编号从 1 开始），证据不足时说明。涉及跨页内容时明确指出页面名称与实际覆盖范围。"
+        val instruction = clipTokens(instructionRaw, (budget.inputBudget * 0.13).toInt())
+        val base = listOf(
+            instruction,
+            "当前文档站：《${clipTokens(site.optString("title", ""), 80)}》，当前页：《${clipTokens(activeTitle, 80)}》。",
+            navLines,
+            policy
+        ).filter { it.isNotEmpty() }.joinToString("\n")
+        val userHeader = "问题：$question"
+        val baseCost = estimateTextTokens(base) + 12
+        val headerCost = estimateTextTokens(userHeader) + 12
+        if (budget.inputBudget - baseCost - headerCost < 150) {
+            throw IllegalArgumentException("问题超过当前模型的输入预算，请缩短后重试。")
+        }
+        val prefixMsg = JSONObject().apply { put("role", "system"); put("content", base) }
+        val available = budget.inputBudget - baseCost - headerCost
+
+        val rawHistory = jsonObjects(db.listChatMessages(sessionId))
+        val completed = mutableListOf<JSONObject>()
+        for (i in rawHistory.indices) {
+            val m = rawHistory[i]
+            if (m.optString("role") == "assistant" || (i + 1 < rawHistory.size && rawHistory[i + 1].optString("role") == "assistant")) {
+                completed.add(m)
+            }
+        }
+        fun toHistoryMsg(msg: JSONObject): JSONObject {
+            val q = if (msg.optString("role") == "user" && !msg.isNull("quoteText")) {
+                "选区：${clipTokens(msg.optString("quoteText", ""), 120)}\n"
+            } else ""
+            var body = msg.optString("content", "")
+            if (msg.optString("role") == "assistant") body = Regex("\\[原文\\s*(\\d+)]").replace(body) { "（历史引用）" }
+            return JSONObject().apply {
+                put("role", msg.optString("role", "user"))
+                put("content", "$q${clipTokens(body, 600)}")
+            }
+        }
+        val historyBudget = (available * 0.40).toInt()
+        val pickedHistory = ArrayDeque<JSONObject>()
+        var historyCost = 0
+        for (i in completed.indices.reversed()) {
+            val m = toHistoryMsg(completed[i])
+            val cost = estimateMessageTokens(m)
+            if (historyCost + cost > historyBudget) break
+            historyCost += cost
+            pickedHistory.addFirst(m)
+        }
+        while (pickedHistory.isNotEmpty() && pickedHistory.first().optString("role") != "user") pickedHistory.removeFirst()
+
+        var remainder = available - historyCost
+        val dynamicParts = mutableListOf<String>()
+        fun appendDynamic(text: String, maxTok: Int) {
+            val v = clipTokens(text, minOf(maxTok, remainder - 2))
+            if (v.isNotEmpty()) {
+                dynamicParts.add(v)
+                remainder -= estimateTextTokens(v) + 2
+            }
+        }
+        if (!quoteText.isNullOrBlank()) appendDynamic("本轮选区：\n$quoteText", (remainder * 0.35).toInt())
+        if (!priorExplanation.isNullOrBlank()) appendDynamic("选区的先前解释：\n$priorExplanation", minOf(240, (remainder * 0.16).toInt()))
+
+        val evidence = mutableListOf<JSONObject>()
+        val newEvidence = mutableListOf<JSONObject>()
+        val usedKeys = HashSet<String>()
+        var nextIndex = 1
+        fun chunkKey(c: JSONObject) = "${c.optString("docId")}:${c.optInt("chunkIndex")}"
+        fun formatLabel(docTitle: String, headingPath: String?) = if (!headingPath.isNullOrEmpty()) "$docTitle · $headingPath" else docTitle
+        fun addEvidence(chunk: JSONObject, excerpt: String, recalled: Boolean): String {
+            if (!usedKeys.add(chunkKey(chunk))) return ""
+            val docTitle = chunk.optString("docTitle", "").ifBlank { activeTitle }
+            val heading = if (chunk.isNull("headingPath")) null else chunk.optString("headingPath", "").ifBlank { null }
+            val label = formatLabel(docTitle, heading)
+            val index = nextIndex++
+            val item = JSONObject().apply {
+                put("index", index)
+                put("chunkIndex", chunk.optInt("chunkIndex"))
+                put("pageNumber", if (chunk.isNull("pageNumber")) JSONObject.NULL else chunk.optInt("pageNumber"))
+                put("label", label)
+                put("excerpt", excerpt)
+                put("docId", chunk.optString("docId"))
+                put("docTitle", docTitle)
+                put("headingPath", heading ?: JSONObject.NULL)
+                put("siteRevision", site.optInt("revision", 0))
+            }
+            evidence.add(item)
+            if (recalled) newEvidence.add(item)
+            return "[原文 $index] $label\n$excerpt"
+        }
+
+        if (includeFullText && currentPageChunks.isNotEmpty() && remainder > 90) {
+            val unaddedCrossPage = retrievalPool.filter { it.optString("docId") != activeDocId }
+            val retrievalReserve = if (unaddedCrossPage.isNotEmpty()) {
+                minOf((remainder * 0.45).toInt(), unaddedCrossPage.take(8).sumOf { minOf(500, estimateTextTokens(it.optString("content", ""))) + 28 })
+            } else 0
+            val sortedPage = currentPageChunks.sortedBy { it.optInt("chunkIndex") }
+            var centerPos = 0
+            if (currentChunkIndex != null) {
+                var bestDist = Int.MAX_VALUE
+                for (i in sortedPage.indices) {
+                    val dist = Math.abs(sortedPage[i].optInt("chunkIndex") - currentChunkIndex)
+                    if (dist < bestDist) { bestDist = dist; centerPos = i }
+                }
+            }
+            val outward = mutableListOf(centerPos)
+            var offset = 1
+            while (outward.size < sortedPage.size) {
+                if (centerPos - offset >= 0) outward.add(centerPos - offset)
+                if (centerPos + offset < sortedPage.size) outward.add(centerPos + offset)
+                offset++
+            }
+            var pageBudget = maxOf(0, remainder - retrievalReserve - 24)
+            val chosen = mutableListOf<Int>()
+            for (pos in outward) {
+                val chunk = sortedPage[pos]
+                val estCost = estimateTextTokens(formatLabel(activeTitle, headingOf(chunk))) +
+                    estimateTextTokens(chunk.optString("content", "")) + 18
+                if (estCost <= pageBudget) {
+                    chosen.add(pos)
+                    pageBudget -= estCost
+                } else if (chosen.isEmpty() && pageBudget > 90) {
+                    chosen.add(pos)
+                    pageBudget = 0
+                    break
+                }
+            }
+            if (chosen.size < sortedPage.size && remainder > 40) {
+                appendDynamic("当前页较长，以下围绕当前阅读位置节选部分正文，不代表当前页全部内容。", 40)
+            }
+            for (pos in chosen.sorted()) {
+                if (remainder <= 90) break
+                val chunk = sortedPage[pos]
+                val heading = headingOf(chunk)
+                val headerCostChunk = estimateTextTokens(formatLabel(activeTitle, heading)) + 18
+                val excerpt = clipTokens(chunk.optString("content", ""), maxOf(0, remainder - headerCostChunk - 4))
+                if (excerpt.isEmpty()) continue
+                val formatted = addEvidence(chunk, excerpt, retrievalKeys.contains(chunkKey(chunk)))
+                if (formatted.isNotEmpty()) appendDynamic(formatted, remainder - 2)
+            }
+        }
+
+        val remainingPool = retrievalPool.filter { !usedKeys.contains(chunkKey(it)) }.take(9)
+        for (i in remainingPool.indices) {
+            if (remainder <= 90) break
+            val chunk = remainingPool[i]
+            val heading = headingOf(chunk)
+            val headerCostChunk = estimateTextTokens(formatLabel(chunk.optString("docTitle", activeTitle), heading)) + 18
+            val share = remainder / (remainingPool.size - i)
+            val excerpt = clipTokens(chunk.optString("content", ""), minOf(500, share - headerCostChunk))
+            if (excerpt.isNotEmpty()) {
+                val formatted = addEvidence(chunk, excerpt, true)
+                if (formatted.isNotEmpty()) appendDynamic(formatted, remainder - 2)
+            }
+        }
+
+        if (activeSessionRequests[requestId] != sessionId) return
+        val userMsg = db.addChatMessage(sessionId, activeDocId, "user", question, quoteText, imagePath, null, null, null)
+        emit(JSONObject().apply {
+            put("requestId", requestId)
+            put("type", "chat-message")
+            put("message", userMsg)
+        })
+        emit(JSONObject().apply {
+            put("requestId", requestId)
+            put("type", "status")
+            put("status", "正在结合 ${evidence.size} 段站点原文回答…")
+        })
+
+        val messages = JSONArray().apply {
+            put(prefixMsg)
+            for (m in pickedHistory) put(m)
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", (dynamicParts + userHeader).joinToString("\n\n"))
+            })
+        }
+        val promptCacheKey = sha256Hex(JSONArray().apply {
+            put(site.optString("id", siteId))
+            put(site.optInt("revision", 0))
+            put(mainCfg.model)
+            put("site")
+        }.toString()).take(32)
+        val streamReq = JSONObject().apply {
+            put("requestId", requestId)
+            put("messages", messages)
+            if (!imagePath.isNullOrBlank()) put("imagePath", imagePath)
+            put("enableWebSearch", enableWebSearch)
+            put("searchQuery", "${site.optString("title", "")} $activeTitle $question".take(320))
+            put("maxTokens", budget.maxTokens)
+            put("inputBudget", budget.inputBudget + budget.webBudget + (if (enableWebSearch) 12 else 0))
+            put("usageRequested", true)
+            put("promptCacheKey", promptCacheKey)
+        }
+
+        if (activeSessionRequests[requestId] != sessionId) return
+        val partial = StringBuffer()
+        val partialSources = AtomicReference<JSONArray?>(null)
+        fun saveSiteAnswer(fullText: String, sources: JSONArray?, usageObj: JSONObject?): JSONObject {
+            val cited = Regex("\\[原文\\s*(\\d+)]").findAll(fullText)
+                .mapNotNull { it.groupValues.getOrNull(1)?.toIntOrNull() }
+                .toSet()
+            val savedEvidence = JSONArray()
+            for (item in evidence) {
+                if (!(cited.contains(item.optInt("index")) || newEvidence.contains(item))) continue
+                savedEvidence.put(JSONObject(item.toString()).put("excerpt", item.optString("excerpt", "").take(800)))
+            }
+            return db.addChatMessage(sessionId, activeDocId, "assistant", fullText, quoteText, imagePath, sources, savedEvidence, usageObj)
+        }
+        tutorFinalizers[requestId] = { if (partial.isBlank()) null else saveSiteAnswer(partial.toString(), partialSources.get(), null) }
+        markStreamStarted()
+        streamChatInternal(streamReq, null) { ev ->
+            if (activeSessionRequests[requestId] != sessionId) return@streamChatInternal
+            when (ev.optString("type")) {
+                "delta" -> partial.append(ev.optString("delta", ""))
+                "sources" -> partialSources.set(ev.optJSONArray("sources"))
+            }
+            when (ev.optString("type")) {
+                "done" -> {
+                    try {
+                        val fullText = ev.optString("fullText", "")
+                        if (fullText.isBlank()) {
+                            fail("模型未返回正文，请重试。")
+                            return@streamChatInternal
+                        }
+                        if (tutorFinalizers.remove(requestId) == null) return@streamChatInternal
+                        val usageObj = ev.optJSONObject("usage")
+                        usageObj?.put("model", mainCfg.model)
+                        val assistantMsg = saveSiteAnswer(fullText, ev.optJSONArray("sources"), usageObj)
+                        emit(JSONObject().apply {
+                            put("requestId", requestId)
+                            put("type", "chat-message")
+                            put("message", assistantMsg)
+                        })
+                        emit(ev)
+                    } catch (e: Exception) {
+                        fail(e.message ?: "保存回答失败")
+                    } finally {
+                        activeSessionRequests.remove(requestId)
+                        tutorFinalizers.remove(requestId)
+                    }
+                }
+                "error" -> {
+                    emit(ev)
+                    activeSessionRequests.remove(requestId)
+                    tutorFinalizers.remove(requestId)
+                }
+                else -> emit(ev)
+            }
+        }
+    }
+
     /**
      * Native multi-session tutor chat mirroring desktop TutorChat: persists user/assistant
      * messages into the session, builds document context (full text or retrieved excerpts),
@@ -1136,6 +1477,15 @@ class LlmClient(
                 val session = db.getChatSession(sessionId)
                 if (session == null || !session.isNull("archivedAt")) {
                     throw IllegalArgumentException("会话已归档或删除。")
+                }
+                val siteId = session.opt("siteId") as? String
+                if (siteId != null) {
+                    startSiteTutorChat(
+                        req, requestId, sessionId, siteId, question, session, db, emit,
+                        { msg -> fail(msg) },
+                        { streamStarted = true }
+                    )
+                    return@execute
                 }
                 val docId = session.optString("docId", "")
                 val doc = db.getDocument(docId) ?: throw IllegalArgumentException("文档不存在或已被删除。")

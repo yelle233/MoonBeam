@@ -49,8 +49,11 @@ class PluginStore(
         private val ALLOWED_PERMISSIONS = setOf(
             "ui:popover", "ui:panel", "ui:styles", "ui:commands",
             "markdown:transform", "notes:export", "network:fetch", "ai:chat",
-            "ai:vision", "library:read", "notes:write", "reader:control"
+            "ai:vision", "library:read", "notes:write", "reader:control", "sites:profile"
         )
+        private val SAFE_PROFILE_ID = Regex("^[a-z0-9][a-z0-9._-]{1,62}$")
+        private val RESERVED_SITE_PROFILE_IDS = setOf("sphinx")
+        private val VALID_BROWSER_MODES = setOf("static", "structure", "auto", "render")
     }
 
     // ---------- helpers ----------
@@ -108,6 +111,25 @@ class PluginStore(
                 perms.put(perm)
             }
         }
+        val siteProfiles = JSONArray()
+        val rawSiteProfiles = raw.opt("siteProfiles")
+        if (rawSiteProfiles != null && rawSiteProfiles !== JSONObject.NULL) {
+            val arr = rawSiteProfiles as? JSONArray ?: throw IllegalArgumentException("manifest.siteProfiles 必须是相对路径数组")
+            if (arr.length() > 16) throw IllegalArgumentException("manifest.siteProfiles 最多包含 16 个画像文件")
+            val seenProfiles = mutableSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.opt(i) as? String
+                    ?: throw IllegalArgumentException("manifest.siteProfiles 只能包含安全的相对 .json 文件路径")
+                if (!isSafeRelativeAsset(item) || !item.trim().lowercase(Locale.ROOT).endsWith(".json")) {
+                    throw IllegalArgumentException("manifest.siteProfiles 只能包含安全的相对 .json 文件路径")
+                }
+                val norm = item.trim().replace('\\', '/')
+                if (seenProfiles.add(norm)) siteProfiles.put(norm)
+            }
+        }
+        if (siteProfiles.length() > 0 && !seen.contains("sites:profile")) {
+            throw IllegalArgumentException("声明 siteProfiles 时必须在 permissions 中包含 sites:profile")
+        }
         val homepage = raw.optStr("homepage", "").trim()
         return JSONObject().apply {
             put("id", id)
@@ -120,6 +142,7 @@ class PluginStore(
             put("main", main)
             if (styles.isNotEmpty()) put("styles", styles)
             if (cover.isNotEmpty()) put("cover", cover)
+            if (siteProfiles.length() > 0) put("siteProfiles", siteProfiles)
             val categories = raw.optJSONArray("categories")
             if (categories != null && categories.length() > 0) put("categories", categories)
             val platforms = raw.optJSONArray("platforms")
@@ -127,6 +150,104 @@ class PluginStore(
             put("permissions", perms)
             if (Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(homepage)) put("homepage", homepage)
         }
+    }
+
+    private fun cleanSiteSelector(raw: JSONObject, key: String, label: String, required: Boolean = false): String? {
+        if (!raw.has(key)) {
+            if (required) throw IllegalArgumentException("站点画像缺少必填选择器：$label")
+            return null
+        }
+        val value = raw.opt(key) as? String ?: throw IllegalArgumentException("站点画像选择器格式无效：$label")
+        val trimmed = value.trim()
+        if (required && trimmed.isEmpty()) throw IllegalArgumentException("站点画像选择器不能为空：$label")
+        if (trimmed.length > 512) throw IllegalArgumentException("站点画像选择器过长：$label")
+        return trimmed.ifEmpty { null }
+    }
+
+    // Mirrors validateSiteProfile in src/shared/plugins.ts. Returns the normalized profile JSON.
+    private fun validateSiteProfileJson(raw: JSONObject): JSONObject {
+        val id = raw.optStr("id", "").trim()
+        if (!SAFE_PROFILE_ID.matches(id)) {
+            throw IllegalArgumentException("站点画像 id 必须由 2-63 位小写字母、数字或 ._- 组成")
+        }
+        if (id in RESERVED_SITE_PROFILE_IDS) throw IllegalArgumentException("第三方插件不能使用内置保留画像 id：$id")
+        val marker = cleanSiteSelector(raw, "marker", "marker", required = true)!!
+        val body = cleanSiteSelector(raw, "body", "body", required = true)!!
+        val remove = cleanSiteSelector(raw, "remove", "remove")
+        val tree = cleanSiteSelector(raw, "tree", "tree")
+        val sidebar = cleanSiteSelector(raw, "sidebar", "sidebar")
+        val next = cleanSiteSelector(raw, "next", "next")
+        val title = cleanSiteSelector(raw, "title", "title")
+        val callouts = cleanSiteSelector(raw, "callouts", "callouts")
+        val name = raw.optStr("name", "").trim().take(80)
+        val adapterRaw = raw.opt("adapter") as? String
+        if (adapterRaw == null || !isSafeRelativeAsset(adapterRaw) || !adapterRaw.trim().lowercase(Locale.ROOT).endsWith(".js")) {
+            throw IllegalArgumentException("站点画像必须声明安全的相对 .js 适配器路径（adapter）")
+        }
+        val adapter = adapterRaw.trim().replace('\\', '/')
+
+        var browser: JSONObject? = null
+        if (raw.has("browser")) {
+            val b = raw.opt("browser") as? JSONObject ?: throw IllegalArgumentException("站点画像 browser 必须是对象")
+            val mode = b.optStr("mode", "").trim()
+            if (mode !in VALID_BROWSER_MODES) throw IllegalArgumentException("不支持的 browser.mode：$mode")
+            val readySelector = cleanSiteSelector(b, "readySelector", "browser.readySelector")
+            val expandSelector = cleanSiteSelector(b, "expandSelector", "browser.expandSelector")
+            val rawSettle = if (b.has("settleMs") && !b.isNull("settleMs")) b.optDouble("settleMs", Double.NaN) else null
+            val settleMs = if (rawSettle != null && rawSettle.isFinite()) {
+                Math.round(rawSettle).coerceIn(0L, 5000L).toInt()
+            } else null
+            browser = JSONObject().apply {
+                put("mode", mode)
+                if (readySelector != null) put("readySelector", readySelector)
+                if (expandSelector != null) put("expandSelector", expandSelector)
+                if (settleMs != null) put("settleMs", settleMs)
+            }
+        }
+
+        return JSONObject().apply {
+            put("id", id)
+            if (name.isNotEmpty()) put("name", name)
+            put("marker", marker)
+            put("body", body)
+            if (remove != null) put("remove", remove)
+            if (callouts != null) put("callouts", callouts)
+            if (tree != null) put("tree", tree)
+            if (sidebar != null) put("sidebar", sidebar)
+            if (next != null) put("next", next)
+            if (title != null) put("title", title)
+            if (browser != null) put("browser", browser)
+            put("adapter", adapter)
+        }
+    }
+
+    // Validates every declared profile and its adapter, returning normalized profile bytes plus adapter bytes.
+    private fun validateProfileAssets(siteProfiles: JSONArray?, files: Map<String, ByteArray>): List<Pair<String, ByteArray>> {
+        val result = mutableListOf<Pair<String, ByteArray>>()
+        if (siteProfiles == null) return result
+        for (i in 0 until siteProfiles.length()) {
+            val rel = siteProfiles.getString(i)
+            val buf = files[rel] ?: throw IllegalArgumentException("插件缺少文档站画像文件 $rel")
+            if (buf.size > MAX_PLUGIN_ASSET_BYTES) throw IllegalArgumentException("文档站画像文件 $rel 超过 512KB 限制")
+            val parsed = try {
+                JSONObject(String(buf, Charsets.UTF_8).removePrefix("\uFEFF"))
+            } catch (_: Exception) {
+                throw IllegalArgumentException("文档站画像 $rel 不是合法 JSON")
+            }
+            val normalized = try {
+                validateSiteProfileJson(parsed)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("文档站画像 $rel 校验失败：${e.message}")
+            }
+            if (result.none { it.first == rel }) {
+                result.add(rel to normalized.toString(2).toByteArray(Charsets.UTF_8))
+            }
+            val adapter = normalized.getString("adapter")
+            val adapterBuf = files[adapter] ?: throw IllegalArgumentException("插件缺少文档站适配器脚本 $adapter")
+            if (adapterBuf.size > MAX_PLUGIN_ASSET_BYTES) throw IllegalArgumentException("文档站适配器脚本 $adapter 超过 512KB 限制")
+            if (result.none { it.first == adapter }) result.add(adapter to adapterBuf)
+        }
+        return result
     }
 
     private fun compareSemver(a: String, b: String): Int {
@@ -301,10 +422,44 @@ class PluginStore(
         }
     }
 
+    fun listEnabledSiteProfiles(): JSONArray {
+        val out = JSONArray()
+        if (settingsStore.getPublicSettings().optBoolean("pluginSafeMode", false)) return out
+        val seenIds = HashSet<String>()
+        val installed = listInstalled()
+        for (i in 0 until installed.length()) {
+            val rec = installed.getJSONObject(i)
+            val manifest = rec.getJSONObject("manifest")
+            val profiles = manifest.optJSONArray("siteProfiles") ?: continue
+            if (!rec.optBoolean("enabled", true) || profiles.length() == 0 ||
+                !manifestPermissionsList(manifest).contains("sites:profile")) continue
+            val pluginRoot = File(pluginsDir, rec.optStr("dirName"))
+            for (j in 0 until profiles.length()) {
+                try {
+                    val file = File(pluginRoot, profiles.getString(j)).canonicalFile
+                    if (!isInsideDir(file, pluginRoot) || !file.isFile || file.length() > MAX_PLUGIN_ASSET_BYTES) continue
+                    val prof = validateSiteProfileJson(JSONObject(file.readText(Charsets.UTF_8).removePrefix("\uFEFF")))
+                    val id = prof.getString("id")
+                    if (id in seenIds) continue
+                    val adapterFile = File(pluginRoot, prof.getString("adapter")).canonicalFile
+                    if (!isInsideDir(adapterFile, pluginRoot) || !adapterFile.isFile || adapterFile.length() > MAX_PLUGIN_ASSET_BYTES) continue
+                    prof.put("adapterCode", adapterFile.readText(Charsets.UTF_8))
+                    prof.put("pluginId", manifest.optStr("id"))
+                    seenIds.add(id)
+                    out.put(prof)
+                } catch (_: Exception) {
+                    // Broken profile files are skipped, matching the desktop listEnabledSiteProfiles.
+                }
+            }
+        }
+        return out
+    }
+
     private fun writePluginFiles(manifest: JSONObject, files: Map<String, ByteArray>, installSource: String, repo: String?, homepage: String?, coverUrl: String? = null): JSONObject {
         if (manifest.optBoolean("isDesktopOnly", false)) {
             throw IllegalArgumentException("该插件仅支持桌面端（isDesktopOnly: true），暂不支持在手机端安装")
         }
+        val profileAssets = validateProfileAssets(manifest.optJSONArray("siteProfiles"), files)
         val id = manifest.getString("id")
         val targetDir = File(pluginsDir, id)
         if (!isInsideDir(targetDir, pluginsDir)) throw IllegalArgumentException("非法的插件安装目录")
@@ -338,6 +493,13 @@ class PluginStore(
                 destCover.parentFile?.mkdirs()
                 destCover.writeBytes(coverBytes)
             }
+        }
+
+        for ((rel, bytes) in profileAssets) {
+            val dest = File(targetDir, rel).canonicalFile
+            if (!isInsideDir(dest, targetDir)) throw IllegalArgumentException("非法的文档站画像路径 $rel")
+            dest.parentFile?.mkdirs()
+            dest.writeBytes(bytes)
         }
 
         val metaMap = readMetaMap()
@@ -806,6 +968,25 @@ class PluginStore(
                 if (cc in 200..299 && cb.size <= MAX_PLUGIN_ASSET_BYTES) files[coverRel] = cb
             } catch (_: Exception) {
                 // cover is best-effort
+            }
+        }
+        val siteProfiles = manifest.optJSONArray("siteProfiles")
+        if (siteProfiles != null) {
+            for (i in 0 until siteProfiles.length()) {
+                val profileRel = siteProfiles.getString(i)
+                val (pc, pb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$profileRel", 10000)
+                if (pc !in 200..299) throw IllegalArgumentException("下载文档站画像失败 ($pc)")
+                files[profileRel] = pb
+                val adapterRel = try {
+                    JSONObject(String(pb, Charsets.UTF_8).removePrefix("\uFEFF")).optStr("adapter", "").trim().replace('\\', '/')
+                } catch (_: Exception) {
+                    ""
+                }
+                if (adapterRel.isNotEmpty() && isSafeRelativeAsset(adapterRel) && !files.containsKey(adapterRel)) {
+                    val (ac, ab) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$adapterRel", 10000)
+                    if (ac !in 200..299) throw IllegalArgumentException("下载文档站适配器失败 ($ac)")
+                    files[adapterRel] = ab
+                }
             }
         }
         return writePluginFiles(manifest, files, "github", repo, homepage, coverUrl)

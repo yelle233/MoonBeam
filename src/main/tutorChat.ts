@@ -5,6 +5,7 @@ import type { LibraryDatabase } from './db'
 import type { LlmGateway } from './llm'
 import type { SettingsStore } from './settings'
 import { buildTutorContext, clipText, clipTokens, tutorBudget } from './tutorContext'
+import { runSiteTutorTurn } from './sites/siteTutor'
 
 export class TutorChat {
   private readonly active = new Map<string, string>()
@@ -53,10 +54,6 @@ export class TutorChat {
       if (!question) throw new Error('请输入问题。')
       const session = this.db.getChatSession(req.sessionId)
       if (!session || session.archivedAt != null) throw new Error('会话已归档或删除。')
-      const doc = this.db.getDocument(session.docId)
-      if (!doc || doc.fileHash !== session.documentVersion) {
-        throw new Error('文档版本已变化，请开启新会话。')
-      }
       const config = this.settings.getRuntimeConfig()
       const hasImage = Boolean(req.imagePath)
       const visionCfg =
@@ -78,6 +75,31 @@ export class TutorChat {
         if (previous) query = `${query} ${clipText(previous.content, 140)}`
       }
       const instruction = this.settings.getPublicSettings().customPrompts.ask.trim() || DEFAULT_PROMPTS.ask
+
+      if (session.siteId != null) {
+        await runSiteTutorTurn({
+          db: this.db,
+          llm: this.llm,
+          session,
+          req,
+          question,
+          query,
+          instruction,
+          history,
+          activeRuntimeModel,
+          budget,
+          isActive: () => this.active.get(req.requestId) === session.id,
+          emit,
+          fail
+        })
+        return
+      }
+
+      if (!session.docId) throw new Error('会话缺少文档归属。')
+      const doc = this.db.getDocument(session.docId)
+      if (!doc || doc.fileHash !== session.documentVersion) {
+        throw new Error('文档版本已变化，请开启新会话。')
+      }
       const document = this.db.getTutorChunks(doc.id, req.includeFullText, Math.floor(mainBudget.inputBudget * 0.55) * 4)
       const replayKey = createHash('sha256').update(JSON.stringify([
         doc.fileHash, config.baseUrl, config.model, instruction,

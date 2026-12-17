@@ -18,19 +18,24 @@ import type {
   PluginAiRequestOptions,
   PluginHttpFetchInit,
   ReleaseAssetInfo,
+  ShelfOwner,
   TutorRequest,
   UpdateNoteInput
 } from '../shared/types'
 import { decodeTextBytes } from '../shared/textEncoding'
 import type { LibraryDatabase } from './db'
+import { registerSiteIpc } from './sites/siteIpc'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
 import type { LlmGateway } from './llm'
 import { extractAndArchiveEpub, isEpubArchiveCurrent } from './epubArchive'
 import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markdownAssets'
-import type { AppPaths } from './paths'
+import { getDataDirInfo, getDefaultDataDir, type AppPaths } from './paths'
+import { inspectDataDirTarget, migrateOrSwitchDataDir } from './dataDirMigration'
 import { PluginManager } from './pluginManager'
+import type { DataDirChangeMode, DataDirChangeOptions, DataDirChangeResult } from '../shared/types'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
+import type { SiteAssetCacheManager } from './sites/siteAssetCache'
 import { TutorChat } from './tutorChat'
 import { checkLatestRelease, fetchRepoContributors } from './updater'
 import { DesktopUpdateInstaller } from './updateInstaller'
@@ -39,6 +44,38 @@ const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
 const MAX_COVER_WIDTH = 540
 const MAX_COVER_HEIGHT = 800
+
+async function pickAndResizeCoverPng(win: BrowserWindow | null): Promise<Buffer | null> {
+  const options: OpenDialogOptions = {
+    title: '选择封面图片',
+    properties: ['openFile'],
+    filters: [{ name: '封面图片（PNG、JPEG、WebP）', extensions: ['png', 'jpg', 'jpeg', 'webp'] }]
+  }
+  const { canceled, filePaths } = win
+    ? await dialog.showOpenDialog(win, options)
+    : await dialog.showOpenDialog(options)
+  if (canceled || !filePaths[0]) return null
+
+  const file = await fs.promises.open(filePaths[0], 'r')
+  try {
+    const { size } = await file.stat()
+    if (size > MAX_COVER_FILE_BYTES) throw new Error('封面图片不能超过 20 MB')
+    const bytes = Buffer.alloc(size)
+    const { bytesRead } = await file.read(bytes, 0, size, 0)
+    const image = nativeImage.createFromBuffer(bytes.subarray(0, bytesRead))
+    if (image.isEmpty()) throw new Error('无法读取图片，请选择有效的 PNG、JPEG 或 WebP 文件')
+    const { width, height } = image.getSize()
+    const scale = Math.min(1, MAX_COVER_WIDTH / width, MAX_COVER_HEIGHT / height)
+    const cover = scale === 1 ? image : image.resize({
+      width: Math.max(1, Math.round(width * scale)),
+      height: Math.max(1, Math.round(height * scale)),
+      quality: 'best'
+    })
+    return cover.toPNG()
+  } finally {
+    await file.close()
+  }
+}
 
 function extToFormat(ext: string): DocFormat | null {
   switch (ext.toLowerCase()) {
@@ -314,11 +351,13 @@ export interface RegisterIpcDeps {
   paths: AppPaths
   settingsStore: SettingsStore
   llm: LlmGateway
+  assetCache: SiteAssetCacheManager
   getMainWindow: () => BrowserWindow | null
   onRendererReady: () => void
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
   onCloseBehaviorChanged?: (closeBehavior: CloseBehavior) => void
   onPrepareForUpdateQuit?: () => void
+  onRelaunchApp?: () => void
 }
 
 export function registerIpcHandlers(deps: RegisterIpcDeps): void {
@@ -327,12 +366,19 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     paths,
     settingsStore,
     llm,
+    assetCache,
     getMainWindow,
     onRendererReady,
     onThemeChanged,
     onCloseBehaviorChanged,
-    onPrepareForUpdateQuit
+    onPrepareForUpdateQuit,
+    onRelaunchApp
   } = deps
+  let dataDirMigrating = false
+
+  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
+  registerSiteIpc({ db, paths, assetCache, pluginManager, getMainWindow })
+  ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
 
   const updateInstaller = new DesktopUpdateInstaller({
     openPath: (filePath) => shell.openPath(filePath),
@@ -349,6 +395,24 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   ipcMain.handle('doc:list', () => db.listDocuments())
+  ipcMain.handle('shelf-group:list', () => db.listShelfGroups())
+  ipcMain.handle('shelf-group:create', (_e, name: string) => db.createShelfGroup(name))
+  ipcMain.handle('shelf-group:rename', (_e, groupId: string, name: string) => db.renameShelfGroup(groupId, name))
+  ipcMain.handle('shelf-group:delete', (_e, groupId: string) => db.deleteShelfGroup(groupId))
+  ipcMain.handle('shelf-group:reorder', (_e, groupIds: string[]) => db.reorderShelfGroups(groupIds))
+  ipcMain.handle('shelf-group:set-item-groups', (_e, itemId: string, groupIds: string[], owner: ShelfOwner = 'document') =>
+    db.setItemShelfGroups(itemId, groupIds, owner)
+  )
+  ipcMain.handle('shelf-group:read-cover', (_e, groupId: string, coverId: string) => {
+    const png = db.readShelfGroupCover(groupId, coverId)
+    return png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null
+  })
+  ipcMain.handle('shelf-group:choose-cover', async (_e, groupId: string) => {
+    if (!db.listShelfGroups().some((group) => group.id === groupId)) throw new Error('分组不存在')
+    const png = await pickAndResizeCoverPng(getMainWindow())
+    return png ? db.setShelfGroupCover(groupId, png) : null
+  })
+  ipcMain.handle('shelf-group:reset-cover', (_e, groupId: string) => db.resetShelfGroupCover(groupId))
 
   ipcMain.handle('doc:open-dialog', async () => {
     const win = getMainWindow()
@@ -415,52 +479,24 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return new Uint8Array(fs.readFileSync(absPath))
   })
 
-  ipcMain.handle('doc:read-cover', (_e, docId: string, coverId: string) => {
-    const png = db.readDocumentCover(docId, coverId)
+  ipcMain.handle('doc:read-cover', (_e, docId: string, coverId: string, owner?: ShelfOwner) => {
+    const png = db.readDocumentCover(docId, coverId, owner)
     return png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null
   })
 
-  ipcMain.handle('doc:choose-cover', async (_e, docId: string) => {
-    if (!db.getDocument(docId)) throw new Error('未找到文档')
-    const options: OpenDialogOptions = {
-      title: '选择封面图片',
-      properties: ['openFile'],
-      filters: [{ name: '封面图片（PNG、JPEG）', extensions: ['png', 'jpg', 'jpeg'] }]
-    }
-    const win = getMainWindow()
-    const { canceled, filePaths } = win
-      ? await dialog.showOpenDialog(win, options)
-      : await dialog.showOpenDialog(options)
-    if (canceled || !filePaths[0]) return null
-
-    const file = await fs.promises.open(filePaths[0], 'r')
-    try {
-      const { size } = await file.stat()
-      if (size > MAX_COVER_FILE_BYTES) throw new Error('封面图片不能超过 20 MB')
-      const bytes = Buffer.alloc(size)
-      const { bytesRead } = await file.read(bytes, 0, size, 0)
-      const image = nativeImage.createFromBuffer(bytes.subarray(0, bytesRead))
-      if (image.isEmpty()) throw new Error('无法读取图片，请选择有效的 PNG 或 JPEG 文件')
-      const { width, height } = image.getSize()
-      const scale = Math.min(1, MAX_COVER_WIDTH / width, MAX_COVER_HEIGHT / height)
-      const cover = scale === 1 ? image : image.resize({
-        width: Math.max(1, Math.round(width * scale)),
-        height: Math.max(1, Math.round(height * scale)),
-        quality: 'best'
-      })
-      return db.setDocumentCover(docId, cover.toPNG())
-    } finally {
-      await file.close()
-    }
+  ipcMain.handle('doc:choose-cover', async (_e, docId: string, owner?: ShelfOwner) => {
+    if (!(owner === 'site' ? db.listDocSites(docId)[0] : db.getDocument(docId))) throw new Error('未找到文档')
+    const png = await pickAndResizeCoverPng(getMainWindow())
+    return png ? db.setDocumentCover(docId, png, owner) : null
   })
 
-  ipcMain.handle('doc:reset-cover', (_e, docId: string) => db.resetDocumentCover(docId))
+  ipcMain.handle('doc:reset-cover', (_e, docId: string, owner?: ShelfOwner) => db.resetDocumentCover(docId, owner))
 
-  ipcMain.handle('doc:set-favorite', (_e, docId: string, isFavorite: boolean) => {
-    db.setDocumentFavorite(docId, isFavorite)
+  ipcMain.handle('doc:set-favorite', (_e, docId: string, isFavorite: boolean, owner?: ShelfOwner) => {
+    db.setDocumentFavorite(docId, isFavorite, owner)
   })
 
-  ipcMain.handle('doc:rename', (_e, docId: string, title: string) => db.renameDocument(docId, title))
+  ipcMain.handle('doc:rename', (_e, docId: string, title: string, owner?: ShelfOwner) => db.renameDocument(docId, title, owner))
 
   ipcMain.handle('doc:mark-opened', (_e, docId: string) => {
     return db.markDocumentOpened(docId)
@@ -566,8 +602,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   const tutor = new TutorChat(db, llm, settingsStore)
-  ipcMain.handle('chat:sessions', (_e, docId: string) => db.listChatSessions(docId))
-  ipcMain.handle('chat:create', (_e, docId: string) => db.createChatSession(docId))
+  ipcMain.handle('chat:sessions', (_e, id: string, owner?: ShelfOwner) => db.listChatSessions(id, owner))
+  ipcMain.handle('chat:create', (_e, id: string, owner?: ShelfOwner) => db.createChatSession(id, owner))
   ipcMain.handle('chat:archive', (_e, sessionId: string, archived: boolean) => {
     tutor.abortSession(sessionId)
     db.setChatSessionArchived(sessionId, archived)
@@ -607,6 +643,72 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     await shell.openPath(paths.rootDir)
   })
   ipcMain.handle('settings:get-data-dir', () => paths.rootDir)
+
+  const runDataDirChange = async (options: DataDirChangeOptions): Promise<DataDirChangeResult> => {
+    if (dataDirMigrating) return { ok: false, error: '数据目录正在迁移，请稍候。' }
+    dataDirMigrating = true
+    let relaunching = false
+    try {
+      const info = getDataDirInfo()
+      const result = await migrateOrSwitchDataDir({
+        currentDir: paths.rootDir,
+        defaultDir: info.defaultDir,
+        targetDir: options.targetDir,
+        mode: options.mode,
+        cleanupOldData: options.cleanupOldData,
+        backupExisting: options.backupExisting,
+        isEnvOverride: info.isEnvOverride,
+        envVarName: info.envVarName,
+        sourceDocCount: db.getDocumentCount(),
+        beforeCloseDb: async () => {
+          assetCache.cancelAll()
+          const { waitForSiteWriters } = await import('./sites/siteTasks')
+          await waitForSiteWriters()
+        },
+        closeDb: () => db.checkpointAndClose(),
+        reopenDb: () => db.reopen()
+      })
+      if (result.ok && onRelaunchApp) {
+        relaunching = true
+        setTimeout(() => onRelaunchApp(), 250)
+      }
+      return { ...result, restarted: result.ok && Boolean(onRelaunchApp) }
+    } finally {
+      if (!relaunching) dataDirMigrating = false
+    }
+  }
+
+  ipcMain.handle('settings:get-data-dir-info', () => getDataDirInfo())
+  ipcMain.handle('settings:choose-data-dir', async () => {
+    const win = getMainWindow()
+    const options: OpenDialogOptions = {
+      title: '选择数据存放目录',
+      properties: ['openDirectory', 'createDirectory']
+    }
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+  ipcMain.handle('settings:inspect-data-dir', (_e, targetDir: string) => {
+    const info = getDataDirInfo()
+    return inspectDataDirTarget({
+      currentDir: paths.rootDir,
+      defaultDir: info.defaultDir,
+      targetDir,
+      isEnvOverride: info.isEnvOverride,
+      envVarName: info.envVarName
+    })
+  })
+  ipcMain.handle('settings:change-data-dir', (_e, options: DataDirChangeOptions) => runDataDirChange(options))
+  ipcMain.handle(
+    'settings:reset-data-dir',
+    (_e, options?: { mode?: DataDirChangeMode; cleanupOldData?: boolean; backupExisting?: boolean }) =>
+      runDataDirChange({
+        targetDir: getDefaultDataDir(),
+        mode: options?.mode ?? 'migrate',
+        cleanupOldData: options?.cleanupOldData,
+        backupExisting: options?.backupExisting
+      })
+  )
   ipcMain.handle('app:get-version', () => app.getVersion())
 
   ipcMain.handle('app:check-updates', async (_e, force = false) => {
@@ -665,7 +767,6 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return fetched.list
   })
 
-  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
   ipcMain.handle('plugin:list', () => pluginManager.listInstalled())
   ipcMain.handle('plugin:read-bundle', (_e, pluginId: string) =>
     pluginManager.readBundle(pluginId)
