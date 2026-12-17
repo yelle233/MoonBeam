@@ -1,0 +1,179 @@
+.comic-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg-app);
+  user-select: none;
+  outline: none;
+}
+
+.comic-stage.is-strip-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.comic-stage.is-capture-mode {
+  cursor: crosshair;
+}
+
+.comic-stage.is-pannable {
+  cursor: grab;
+}
+
+.comic-stage.is-panning {
+  cursor: grabbing;
+}
+
+.comic-strip-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  gap: 0;
+  padding: 0;
+}
+
+.comic-page-frame {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  line-height: 0;
+  flex-shrink: 0;
+}
+
+.comic-page-frame img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.comic-stage.is-strip-mode .comic-page-frame img {
+  width: 100%;
+  max-width: none;
+}
+
+.comic-spread-stage {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px 16px 58px;
+  box-sizing: border-box;
+}
+
+.comic-spread-pair {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  box-shadow: var(--shadow-paper);
+}
+
+.comic-page-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: var(--ui-text-13);
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--bg-elevated) 60%, transparent);
+}
+
+.comic-page-error {
+  padding: 24px 16px;
+  min-width: 240px;
+  min-height: 180px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+}
+
+.comic-retry-btn {
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: var(--ui-text-12);
+  cursor: pointer;
+}
+
+.comic-retry-btn:hover {
+  background: var(--bg-hover);
+}
+
+.comic-note-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.comic-note-box {
+  position: absolute;
+  border-radius: 4px;
+  pointer-events: auto;
+  cursor: pointer;
+  border: 2px solid var(--note-color, #d97706);
+  background: color-mix(in srgb, var(--note-color, #d97706) 18%, transparent);
+}
+
+.comic-note-box.is-flashing {
+  animation: comic-note-flash 1.4s ease;
+}
+
+@keyframes comic-note-flash {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  30% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--note-color, #d97706) 45%, transparent); }
+}
+
+.comic-capture-marquee {
+  position: fixed;
+  border: 2px dashed var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  pointer-events: none;
+  z-index: 40;
+}
+
+.comic-bottom-scrubber {
+  position: sticky;
+  bottom: 12px;
+  margin: 0 auto 12px;
+  width: min(460px, calc(100% - 32px));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-float);
+  backdrop-filter: blur(8px);
+  z-index: 15;
+}
+
+.comic-bottom-scrubber input[type='range'] {
+  flex: 1;
+}
+
+.comic-scrubber-label {
+  font-size: var(--ui-text-12);
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.comic-status-message {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: 24px;
+  color: var(--text-muted);
+  font-size: var(--ui-text-13);
+}
