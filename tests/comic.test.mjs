@@ -18,7 +18,19 @@ function createModuleLoader() {
       },
       load(id) {
         if (id === '\0test-electron') {
-          return 'export const safeStorage = { isEncryptionAvailable: () => false }; export const nativeImage = {}; export const net = null;'
+          return `
+            export const app = { getVersion: () => '1.0.0', getPath: () => '' };
+            export const BrowserWindow = class {};
+            export const dialog = {};
+            export const ipcMain = {
+              _handlers: new Map(),
+              handle(ch, fn) { this._handlers.set(ch, fn) }
+            };
+            export const safeStorage = { isEncryptionAvailable: () => false };
+            export const nativeImage = {};
+            export const shell = {};
+            export const net = null;
+          `
         }
         return null
       }
@@ -325,6 +337,217 @@ test('comicArchive parses Stored+Deflate CBZ with GBK names, rejects fake RAR/en
     assert.ok(exported.includes('第 2 页 · 漫画批注'))
     db.deleteDocument('comic-2')
     assert.equal(fs.existsSync(path.join(filesDir, 'comic-2-assets')), false)
+    db.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('comicArchive hardens ZIP bounds, archive asset paths, oversized folders, and IPC cache invalidation', async () => {
+  const server = await createModuleLoader()
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-hardening-'))
+  try {
+    const {
+      MAX_COMIC_PAGE_BYTES,
+      parseCbzEntries,
+      buildAndWriteCbzManifest,
+      readCbzPageBytes,
+      archiveComicFolder,
+      isAllowedComicArchivePath,
+      ComicManifestCache
+    } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { isAllowedMoonbeamAssetPath } = await server.ssrLoadModule('/src/main/markdownAssets.ts')
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { registerIpcHandlers } = await server.ssrLoadModule('/src/main/ipc.ts')
+    const { ipcMain } = await server.ssrLoadModule('electron')
+
+    const filesDir = path.join(root, 'files')
+    const capturesDir = path.join(root, 'captures')
+    const exportsDir = path.join(root, 'exports')
+    const pluginsDir = path.join(root, 'plugins')
+    fs.mkdirSync(filesDir, { recursive: true })
+    fs.mkdirSync(capturesDir, { recursive: true })
+    fs.mkdirSync(exportsDir, { recursive: true })
+    fs.mkdirSync(pluginsDir, { recursive: true })
+
+    // 1. Archive path safety helper allows files/<id>.cbz|.zip while isAllowedMoonbeamAssetPath rejects top-level files
+    assert.equal(isAllowedComicArchivePath(path.join(filesDir, 'doc-1.cbz'), filesDir), true)
+    assert.equal(isAllowedComicArchivePath(path.join(filesDir, 'doc-1.ZIP'), filesDir), true)
+    assert.equal(isAllowedComicArchivePath(path.join(filesDir, 'doc-1.md'), filesDir), false)
+    assert.equal(isAllowedComicArchivePath(path.join(filesDir, 'sub', 'doc-1.cbz'), filesDir), false)
+    assert.equal(isAllowedComicArchivePath(path.join(filesDir, 'doc-1-assets', 'inner.zip'), filesDir), false)
+    assert.equal(isAllowedComicArchivePath(path.join(root, 'escape.cbz'), filesDir), false)
+    assert.equal(isAllowedMoonbeamAssetPath(path.join(filesDir, 'doc-1.cbz'), capturesDir, filesDir), false)
+    assert.equal(isAllowedMoonbeamAssetPath(path.join(filesDir, 'doc-md-1.md'), capturesDir, filesDir), false)
+
+    const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+
+    function buildCraftedZip({ name = '01.png', method = 0, cdCompressedSize, cdUncompressedSize, comment = Buffer.alloc(0), truncateCdBy = 0 }) {
+      const nameBuf = Buffer.from(name, 'utf8')
+      const comp = tinyPng
+      const lh = Buffer.alloc(30 + nameBuf.length)
+      lh.writeUInt32LE(0x04034b50, 0)
+      lh.writeUInt16LE(20, 4)
+      lh.writeUInt16LE(0x0800, 6)
+      lh.writeUInt16LE(method, 8)
+      lh.writeUInt32LE(comp.length, 18)
+      lh.writeUInt32LE(tinyPng.length, 22)
+      lh.writeUInt16LE(nameBuf.length, 26)
+      nameBuf.copy(lh, 30)
+
+      const ch = Buffer.alloc(46 + nameBuf.length)
+      ch.writeUInt32LE(0x02014b50, 0)
+      ch.writeUInt16LE(20, 6)
+      ch.writeUInt16LE(0x0800, 8)
+      ch.writeUInt16LE(method, 10)
+      ch.writeUInt32LE(cdCompressedSize ?? comp.length, 20)
+      ch.writeUInt32LE(cdUncompressedSize ?? tinyPng.length, 24)
+      ch.writeUInt16LE(nameBuf.length, 28)
+      ch.writeUInt32LE(0, 42)
+      nameBuf.copy(ch, 46)
+
+      const cdOffset = lh.length + comp.length
+      const reportedCdLength = Math.max(0, ch.length - truncateCdBy)
+      const eocd = Buffer.alloc(22 + comment.length)
+      eocd.writeUInt32LE(0x06054b50, 0)
+      eocd.writeUInt16LE(1, 8)
+      eocd.writeUInt16LE(1, 10)
+      eocd.writeUInt32LE(reportedCdLength, 12)
+      eocd.writeUInt32LE(cdOffset, 16)
+      eocd.writeUInt16LE(comment.length, 20)
+      comment.copy(eocd, 22)
+      return Buffer.concat([lh, comp, ch, eocd])
+    }
+
+    // 2. Stored (method === 0) compressedSize > MAX_COMIC_PAGE_BYTES rejected even if uncompressedSize lies
+    const lyingStoredPath = path.join(filesDir, 'lying-stored.cbz')
+    fs.writeFileSync(lyingStoredPath, buildCraftedZip({
+      method: 0,
+      cdCompressedSize: MAX_COMIC_PAGE_BYTES + 1,
+      cdUncompressedSize: tinyPng.length
+    }))
+    assert.throws(() => parseCbzEntries(lyingStoredPath), /30MB|超过限制|安全上限/)
+
+    const validSmallPath = path.join(filesDir, 'valid-small.cbz')
+    fs.writeFileSync(validSmallPath, buildCraftedZip({ method: 0 }))
+    assert.throws(() => readCbzPageBytes(validSmallPath, {
+      index: 1,
+      chapterId: 'ch-1',
+      name: '01.png',
+      mime: 'image/png',
+      locator: {
+        kind: 'zip',
+        entryName: '01.png',
+        localOffset: 0,
+        compressedSize: MAX_COMIC_PAGE_BYTES + 1,
+        uncompressedSize: tinyPng.length,
+        method: 0
+      }
+    }), /30MB|超过限制|安全上限/)
+
+    // Declared > 30MB uncompressedSize and non-PKZIP rejected
+    const oversizedDeclaredPath = path.join(filesDir, 'oversized-declared.cbz')
+    fs.writeFileSync(oversizedDeclaredPath, buildCraftedZip({
+      method: 8,
+      cdUncompressedSize: MAX_COMIC_PAGE_BYTES + 1
+    }))
+    assert.throws(() => parseCbzEntries(oversizedDeclaredPath), /30MB|超过限制/)
+
+    const nonZipPath = path.join(filesDir, 'not-a-zip.cbz')
+    fs.writeFileSync(nonZipPath, Buffer.from('NOT_A_ZIP_HEADER_1234567890'))
+    assert.throws(() => parseCbzEntries(nonZipPath), /标准 ZIP/)
+
+    // 3. EOCD search skips PK\x05\x06 inside ZIP comment, and truncated CD throws cleanly
+    const commentWithSig = Buffer.concat([
+      Buffer.from('comment-prefix-'),
+      Buffer.from([0x50, 0x4b, 0x05, 0x06]),
+      Buffer.alloc(24, 0xaa)
+    ])
+    const commentZipPath = path.join(filesDir, 'comment-sig.cbz')
+    fs.writeFileSync(commentZipPath, buildCraftedZip({ comment: commentWithSig }))
+    const commentEntries = parseCbzEntries(commentZipPath)
+    assert.equal(commentEntries.length, 1)
+    assert.equal(commentEntries[0].relPath, '01.png')
+
+    const truncatedCdPath = path.join(filesDir, 'truncated-cd.cbz')
+    fs.writeFileSync(truncatedCdPath, buildCraftedZip({ truncateCdBy: 2 }))
+    assert.throws(() => parseCbzEntries(truncatedCdPath), /中央目录/)
+
+    // 4. archiveComicFolder rejects oversized image (> MAX_COMIC_PAGE_BYTES) instead of skipping
+    const oversizedFolder = path.join(root, 'OversizedFolder')
+    fs.mkdirSync(oversizedFolder, { recursive: true })
+    const bigImgPath = path.join(oversizedFolder, '01.png')
+    fs.writeFileSync(bigImgPath, tinyPng)
+    fs.truncateSync(bigImgPath, MAX_COMIC_PAGE_BYTES + 1)
+    assert.throws(() => archiveComicFolder(oversizedFolder, 'comic-big', filesDir), /30MB|超过限制/)
+
+    // 5. ComicManifestCache.invalidate reloads updated/rebuilt manifest & IPC wires cache + doc:read-file guard
+    const validForIpcPath = path.join(filesDir, 'comic-ipc.cbz')
+    fs.writeFileSync(validForIpcPath, buildCraftedZip({ method: 0 }))
+    buildAndWriteCbzManifest(validForIpcPath, 'comic-ipc', filesDir)
+
+    const manifestJsonPath = path.join(filesDir, 'comic-ipc-assets', 'comic.json')
+    const cache = new ComicManifestCache(4)
+    const firstRead = cache.get('comic-ipc', 'files/comic-ipc.cbz', root, filesDir)
+    assert.equal(firstRead.pages.length, 1)
+
+    const mutated = { ...firstRead, pages: [] }
+    fs.writeFileSync(manifestJsonPath, JSON.stringify(mutated), 'utf8')
+    assert.equal(cache.get('comic-ipc', 'files/comic-ipc.cbz', root, filesDir).pages.length, 1)
+    cache.invalidate('comic-ipc')
+    assert.equal(cache.get('comic-ipc', 'files/comic-ipc.cbz', root, filesDir).pages.length, 0)
+    // Restore valid comic.json via invalidate + rebuild
+    fs.rmSync(manifestJsonPath)
+    cache.invalidate('comic-ipc')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    db.insertDocument({
+      id: 'comic-ipc',
+      title: 'IPC Comic',
+      format: 'comic',
+      filePath: 'files/comic-ipc.cbz',
+      fileHash: 'h-comic-ipc'
+    })
+    ipcMain._handlers.clear()
+    registerIpcHandlers({
+      db,
+      paths: {
+        rootDir: root,
+        dbPath: path.join(root, 'library.db'),
+        filesDir,
+        capturesDir,
+        exportsDir,
+        pluginsDir,
+        settingsPath: path.join(root, 'settings.json')
+      },
+      settingsStore: { getPublicSettings: () => ({ theme: 'light', paperBgPreset: 'default', closeBehavior: 'tray' }) },
+      llm: {},
+      assetCache: { cancelAll() {} },
+      comicCache: cache,
+      getMainWindow: () => null,
+      onRendererReady: () => {}
+    })
+
+    const readManifestHandler = ipcMain._handlers.get('doc:read-comic-manifest')
+    const deleteHandler = ipcMain._handlers.get('doc:delete')
+    const readFileHandler = ipcMain._handlers.get('doc:read-file')
+    assert.ok(readManifestHandler && deleteHandler && readFileHandler)
+
+    const viaIpc = await readManifestHandler({}, 'comic-ipc')
+    assert.equal(viaIpc.pages.length, 1)
+    // Mutate on-disk manifest while cached -> IPC serves cached version
+    fs.writeFileSync(manifestJsonPath, JSON.stringify({ ...viaIpc, pages: [] }), 'utf8')
+    assert.equal((await readManifestHandler({}, 'comic-ipc')).pages.length, 1)
+
+    // doc:read-file rejects comic format instead of reading whole CBZ into memory
+    assert.throws(() => readFileHandler({}, 'comic-ipc'), /漫画/)
+
+    // doc:delete invalidates comicCache and removes document
+    await deleteHandler({}, 'comic-ipc')
+    assert.equal(db.getDocument('comic-ipc'), null)
+    assert.throws(() => cache.get('comic-ipc', 'files/comic-ipc.cbz', root, filesDir))
+
     db.close()
   } finally {
     fs.rmSync(root, { recursive: true, force: true })

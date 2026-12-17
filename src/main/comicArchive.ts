@@ -6,6 +6,7 @@ import { buildComicStructure, compareComicPaths, guessComicMime, isSafeComicEntr
 import { decodeTextBytes } from '../shared/textEncoding'
 import { COMIC_ARCHIVE_VERSION } from '../shared/types'
 import type { ComicManifest, ComicPage } from '../shared/types'
+import { isPathInsideDir } from './markdownAssets'
 
 export const MAX_COMIC_PAGE_BYTES = 30 * 1024 * 1024
 export const MAX_COMIC_PAGES = 5000
@@ -53,7 +54,8 @@ function readZipLocalPayload(fd: number, localOffset: number, compressedSize: nu
   const nameLen = lh.readUInt16LE(26)
   const extraLen = lh.readUInt16LE(28)
   const dataOffset = localOffset + 30 + nameLen + extraLen
-  if (compressedSize > MAX_COMIC_PAGE_BYTES * 2) {
+  const maxCompressed = method === 0 ? MAX_COMIC_PAGE_BYTES : MAX_COMIC_PAGE_BYTES * 2
+  if (!Number.isInteger(compressedSize) || compressedSize < 0 || compressedSize > maxCompressed) {
     throw new Error('单页压缩数据体积超过安全上限')
   }
   const compressed = Buffer.alloc(compressedSize)
@@ -118,7 +120,7 @@ export function parseCbzEntries(cbzAbsPath: string): ZipCdEntry[] {
 
     let eocdPos = -1
     for (let i = tailSize - 22; i >= 0; i--) {
-      if (tail.readUInt32LE(i) === 0x06054b50) {
+      if (tail.readUInt32LE(i) === 0x06054b50 && i + 22 + tail.readUInt16LE(i + 20) === tailSize) {
         eocdPos = i
         break
       }
@@ -149,8 +151,12 @@ export function parseCbzEntries(cbzAbsPath: string): ZipCdEntry[] {
       const extraLen = cdBuf.readUInt16LE(pos + 30)
       const commentLen = cdBuf.readUInt16LE(pos + 32)
       const localOffset = cdBuf.readUInt32LE(pos + 42)
+      const entryEnd = pos + 46 + nameLen + extraLen + commentLen
+      if (entryEnd > cdBuf.length) {
+        throw new Error('漫画压缩包中央目录已损坏或截断。')
+      }
       const nameBuf = cdBuf.subarray(pos + 46, pos + 46 + nameLen)
-      pos += 46 + nameLen + extraLen + commentLen
+      pos = entryEnd
 
       if ((flags & 0x0001) !== 0) {
         throw new Error('暂不支持加密的漫画压缩包，请解密后导入。')
@@ -160,10 +166,16 @@ export function parseCbzEntries(cbzAbsPath: string): ZipCdEntry[] {
       const mime = guessComicMime(rawName)
       if (!mime) continue
       if (method !== 0 && method !== 8) continue
+      if (method === 0 && compressedSize > MAX_COMIC_PAGE_BYTES) {
+        throw new Error(`单页图片体积超过限制（30MB）：${rawName}`)
+      }
       if (uncompressedSize > MAX_COMIC_PAGE_BYTES) {
         throw new Error(`单页图片体积超过限制（30MB）：${rawName}`)
       }
-      totalBytes += uncompressedSize
+      if (compressedSize > MAX_COMIC_PAGE_BYTES * 2) {
+        throw new Error(`单页压缩数据体积超过安全上限：${rawName}`)
+      }
+      totalBytes += method === 0 ? Math.max(uncompressedSize, compressedSize) : uncompressedSize
       if (totalBytes > MAX_COMIC_TOTAL_BYTES) {
         throw new Error('漫画压缩包总解压体积超出安全上限（2GB）。')
       }
@@ -242,14 +254,28 @@ export function readCbzPageBytes(cbzAbsPath: string, page: ComicPage): Buffer {
   }
 }
 
+/** Return true when `absPath` resolves to a `.cbz`/`.zip` archive directly inside `filesDir`. */
+export function isAllowedComicArchivePath(absPath: string, filesDir: string): boolean {
+  if (!isPathInsideDir(absPath, filesDir)) return false
+  const resolved = path.resolve(absPath)
+  if (path.dirname(resolved) !== path.resolve(filesDir)) return false
+  return /\.(cbz|zip)$/i.test(path.basename(resolved))
+}
+
 const DOC_FILE_EXTS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub'])
 
-function scanComicDirectory(dirPath: string): {
+function scanComicDirectory(
+  dirPath: string,
+  strict = true
+): {
   images: ComicFolderEntry[]
   hasDocs: boolean
+  hasImages: boolean
 } {
   const images: ComicFolderEntry[] = []
   let hasDocs = false
+  let hasImages = false
+  let totalBytes = 0
   const visit = (currentDir: string, prefix: string, depth: number): void => {
     if (depth > 2) return
     for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
@@ -266,9 +292,22 @@ function scanComicDirectory(dirPath: string): {
           const mime = guessComicMime(rel)
           if (mime) {
             const st = fs.statSync(full)
-            if (st.size > 0 && st.size <= MAX_COMIC_PAGE_BYTES) {
-              images.push({ absPath: full, relPath: normalizeComicPath(rel), mime, size: st.size })
+            if (st.size <= 0) continue
+            hasImages = true
+            if (st.size > MAX_COMIC_PAGE_BYTES) {
+              if (strict) {
+                throw new Error(`单页图片体积超过限制（30MB）：${rel}`)
+              }
+              continue
             }
+            totalBytes += st.size
+            if (totalBytes > MAX_COMIC_TOTAL_BYTES) {
+              if (strict) {
+                throw new Error('漫画文件夹总体积超出安全上限（2GB）。')
+              }
+              continue
+            }
+            images.push({ absPath: full, relPath: normalizeComicPath(rel), mime, size: st.size })
           }
         }
       }
@@ -277,13 +316,13 @@ function scanComicDirectory(dirPath: string): {
   if (fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory()) {
     visit(dirPath, '', 0)
   }
-  return { images, hasDocs }
+  return { images, hasDocs, hasImages }
 }
 
 /** Return true when `dirPath` contains comic images (depth <= 2) and no regular document files. */
 export function isComicImageDirectory(dirPath: string): boolean {
-  const { images, hasDocs } = scanComicDirectory(dirPath)
-  return images.length > 0 && !hasDocs
+  const { hasImages, hasDocs } = scanComicDirectory(dirPath, false)
+  return hasImages && !hasDocs
 }
 
 /** Compute a fast, deterministic SHA-256 fingerprint for a comic image folder. */

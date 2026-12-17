@@ -26,6 +26,7 @@ import { decodeTextBytes } from '../shared/textEncoding'
 import {
   archiveComicFolder,
   buildAndWriteCbzManifest,
+  ComicManifestCache,
   computeFolderComicHash,
   copyFileAndHashSha256,
   isComicImageDirectory,
@@ -463,6 +464,7 @@ export interface RegisterIpcDeps {
   settingsStore: SettingsStore
   llm: LlmGateway
   assetCache: SiteAssetCacheManager
+  comicCache?: ComicManifestCache
   getMainWindow: () => BrowserWindow | null
   onRendererReady: () => void
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
@@ -485,6 +487,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     onPrepareForUpdateQuit,
     onRelaunchApp
   } = deps
+  const comicCache = deps.comicCache ?? new ComicManifestCache(8)
   let dataDirMigrating = false
 
   const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
@@ -578,7 +581,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     if (!doc || doc.format !== 'comic') {
       throw new Error('漫画不存在')
     }
-    return readOrRebuildComicManifest(docId, doc.filePath, paths.rootDir, paths.filesDir)
+    return comicCache.get(docId, doc.filePath, paths.rootDir, paths.filesDir)
   })
 
   ipcMain.handle('doc:import-sample', () => {
@@ -605,6 +608,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     const doc = db.getDocument(docId)
     if (!doc || !doc.filePath) {
       throw new Error('文档不存在或缺少归档文件')
+    }
+    if (doc.format === 'comic') {
+      throw new Error('漫画文档不支持通过 doc:read-file 整包读取，请使用漫画索引接口。')
     }
     const absPath = path.isAbsolute(doc.filePath)
       ? doc.filePath
@@ -685,6 +691,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   ipcMain.handle('doc:delete', (_e, docId: string) => {
+    comicCache.invalidate(docId)
     db.deleteDocument(docId)
   })
 

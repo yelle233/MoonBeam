@@ -8,7 +8,7 @@ import { LibraryDatabase } from './db'
 import { SiteAssetCacheManager } from './sites/siteAssetCache'
 import { recoverSiteStages } from './sites/siteStage'
 import { importLocalFiles, registerIpcHandlers } from './ipc'
-import { ComicManifestCache, readCbzPageBytes } from './comicArchive'
+import { ComicManifestCache, isAllowedComicArchivePath, readCbzPageBytes } from './comicArchive'
 import { LlmGateway } from './llm'
 import { isAllowedMoonbeamAssetPath } from './markdownAssets'
 import { getAppPaths } from './paths'
@@ -512,7 +512,7 @@ if (!gotLock) {
             const absCbz = doc.filePath
               ? (path.isAbsolute(doc.filePath) ? doc.filePath : path.join(paths.rootDir, doc.filePath))
               : path.join(paths.filesDir, `${docId}.cbz`)
-            if (!isAllowedMoonbeamAssetPath(absCbz, paths.capturesDir, paths.filesDir) || !fs.existsSync(absCbz)) {
+            if (!isAllowedComicArchivePath(absCbz, paths.filesDir) || !fs.existsSync(absCbz)) {
               return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
             }
             const bytes = readCbzPageBytes(absCbz, page)
@@ -587,6 +587,7 @@ if (!gotLock) {
       settingsStore: settingsInstance,
       llm: llmInstance,
       assetCache,
+      comicCache,
       getMainWindow: () => mainWindow,
       onRendererReady: () => {
         rendererReady = true
