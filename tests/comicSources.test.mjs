@@ -2420,4 +2420,228 @@ test('fetchSafeHttpResponse cleans up stream on unsupported Content-Encoding and
   }
 })
 
+test('validateComicSourceProfile rejects CRLF/colon header injection and enforces rateLimitMs & direction bounds', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { validateComicSourceProfile } = await server.ssrLoadModule('/src/shared/plugins.ts')
+
+    const base = {
+      id: 'header.guard',
+      urlPatterns: ['^https://example\\.com/'],
+      adapter: 'adapters/demo.js'
+    }
+
+    // Reject CR/LF in header value or CR/LF/colon in header name
+    for (const badHeaders of [
+      { Referer: 'https://example.com/\r\nX-Injected: 1' },
+      { Referer: 'https://example.com/\nX-Injected: 1' },
+      { 'Bad:Name': 'ok' },
+      { 'Bad\rName': 'ok' },
+      { 'Bad\nName': 'ok' },
+      { '': 'empty-key' },
+      { Referer: 123 }
+    ]) {
+      const res = validateComicSourceProfile({ ...base, headers: badHeaders })
+      assert.equal(res.ok, false, `Expected headers ${JSON.stringify(badHeaders)} to be rejected`)
+    }
+
+    // Reject > 16 headers
+    const tooManyHeaders = Object.fromEntries(
+      Array.from({ length: 17 }, (_, i) => [`X-H-${i}`, 'v'])
+    )
+    assert.equal(validateComicSourceProfile({ ...base, headers: tooManyHeaders }).ok, false)
+
+    // Reject invalid defaultDirection
+    assert.equal(validateComicSourceProfile({ ...base, defaultDirection: 'ttb' }).ok, false)
+    assert.equal(validateComicSourceProfile({ ...base, defaultDirection: 'ltr' }).ok, true)
+
+    // Enforce rateLimitMs: reject negative/NaN/string, clamp > 60000 to 60000, round decimals
+    for (const badRate of [-1, -100, Number.NaN, Number.POSITIVE_INFINITY, '300']) {
+      assert.equal(
+        validateComicSourceProfile({ ...base, rateLimitMs: badRate }).ok,
+        false,
+        `Expected rateLimitMs ${String(badRate)} to be rejected`
+      )
+    }
+    const zeroRate = validateComicSourceProfile({ ...base, rateLimitMs: 0 })
+    assert.equal(zeroRate.ok, true)
+    assert.equal(zeroRate.profile.rateLimitMs, 0)
+
+    const clampedRate = validateComicSourceProfile({ ...base, rateLimitMs: 999999 })
+    assert.equal(clampedRate.ok, true)
+    assert.equal(clampedRate.profile.rateLimitMs, 60000)
+
+    const roundedRate = validateComicSourceProfile({ ...base, rateLimitMs: 250.6 })
+    assert.equal(roundedRate.ok, true)
+    assert.equal(roundedRate.profile.rateLimitMs, 251)
+  } finally {
+    await server.close()
+  }
+})
+
+test('Android Kotlin parity: PluginStore, SiteHttpClient, ComicAuthStore, ComicArchive, and MainActivity enforce Stage 2 security & RPC contracts', () => {
+  const readKotlin = (rel) => fs.readFileSync(path.join(REPO_ROOT, 'android/app/src/main/java/com/moonbeam/reader', rel), 'utf8')
+  const pluginStoreKt = readKotlin('PluginStore.kt')
+  const siteHttpKt = readKotlin('SiteHttpClient.kt')
+  const comicAuthKt = readKotlin('ComicAuthStore.kt')
+  const comicArchiveKt = readKotlin('ComicArchive.kt')
+  const mainActivityKt = readKotlin('MainActivity.kt')
+
+  // 1. PluginStore.kt: comics:source permission, comicSources manifest validation, and listEnabledComicSources
+  assert.match(pluginStoreKt, /ALLOWED_PERMISSIONS[\s\S]*?"comics:source"/)
+  assert.match(pluginStoreKt, /comicSources\.length\(\)\s*>\s*0\s*&&\s*!seen\.contains\("comics:source"\)/)
+  assert.match(pluginStoreKt, /fun validateComicSourceProfileJson\(/)
+  assert.match(pluginStoreKt, /Regex\("\[\\\\r\\\\n:\]"\)\.containsMatchIn\(k\)/)
+  assert.match(pluginStoreKt, /fun listEnabledComicSources\(\):\s*JSONArray/)
+  assert.match(pluginStoreKt, /pluginSafeMode[\s\S]*?listEnabledComicSources|listEnabledComicSources[\s\S]*?pluginSafeMode/)
+
+  // 2. SiteHttpClient.kt: 5-header whitelist, 30MB cap, and cross-origin redirect stripping
+  const whitelistBlock = siteHttpKt.match(/SAFE_HEADER_WHITELIST\s*=\s*mapOf\(([\s\S]*?)\)/)
+  assert.ok(whitelistBlock, 'SAFE_HEADER_WHITELIST must exist in SiteHttpClient.kt')
+  for (const hdr of ['"referer"', '"user-agent"', '"accept"', '"authorization"', '"cookie"']) {
+    assert.ok(whitelistBlock[1].includes(hdr), `Whitelist must include ${hdr}`)
+  }
+  assert.equal((whitelistBlock[1].match(/to\s+"/g) ?? []).length, 5, 'Whitelist must remain strictly 5 headers')
+  assert.match(siteHttpKt, /MAX_COMIC_PAGE_BYTES\s*=\s*30\s*\*\s*1024\s*\*\s*1024/)
+  assert.match(
+    siteHttpKt,
+    /fun fetchBytesWithHeaders[\s\S]*?originKey\(next\)\s*!=\s*originKey\(current\)[\s\S]*?activeHeaders\.remove\("Authorization"\)[\s\S]*?activeHeaders\.remove\("Cookie"\)[\s\S]*?activeEtag\s*=\s*null/
+  )
+
+  // 3. ComicAuthStore.kt: AndroidKeyStore AES/GCM encryption + getAuthMeta/saveAuth without WebView plaintext leak
+  assert.match(comicAuthKt, /KeyStore\.getInstance\("AndroidKeyStore"\)/)
+  assert.match(comicAuthKt, /BLOCK_MODE_GCM/)
+  assert.match(comicAuthKt, /ENCRYPTION_PADDING_NONE/)
+  assert.match(comicAuthKt, /Cipher\.getInstance\("AES\/GCM\/NoPadding"\)/)
+  assert.match(comicAuthKt, /"ks:"\s*\+/)
+  assert.match(comicAuthKt, /fun getAuthMeta\(sourceId:\s*String\):\s*JSONObject/)
+  assert.match(comicAuthKt, /fun saveAuth\(sourceId:\s*String,\s*values:\s*JSONObject\):\s*JSONObject/)
+  assert.doesNotMatch(mainActivityKt, /"comic:get-auth"/)
+
+  // 4. ComicArchive.kt & MainActivity.kt: remote read-through caching, CORS *, MAX_COMIC_PAGES=5000, doc:delete containment
+  assert.match(comicArchiveKt, /MAX_COMIC_PAGES\s*=\s*5000/)
+  assert.match(comicArchiveKt, /MAX_COMIC_PAGE_BYTES\s*=\s*30L\s*\*\s*1024L\s*\*\s*1024L/)
+  assert.match(comicArchiveKt, /MAX_COMIC_TOTAL_BYTES\s*=\s*2L\s*\*\s*1024L\s*\*\s*1024L\s*\*\s*1024L/)
+  assert.match(comicArchiveKt, /fun cacheRemotePage\(/)
+  assert.match(comicArchiveKt, /remotePageInflight/)
+  assert.match(comicArchiveKt, /locator\.optString\("kind",\s*""\)\s*!=\s*"remote"/)
+  assert.match(comicArchiveKt, /buildRemoteAssetHeaders[\s\S]*?!sameOrigin\s*&&\s*\(lower\s*==\s*"authorization"\s*\|\|\s*lower\s*==\s*"cookie"\)/)
+  assert.match(
+    mainActivityKt,
+    /fun serveComicPage[\s\S]*?"remote"\s*->\s*\{[\s\S]*?ComicArchive\.cacheRemotePage[\s\S]*?"Access-Control-Allow-Origin"\s+to\s+"\*"/
+  )
+  assert.match(mainActivityKt, /handleSaveRemoteComic[\s\S]*?ComicArchive\.MAX_COMIC_PAGES/)
+  assert.match(mainActivityKt, /handleUpdateRemoteManifest[\s\S]*?ComicArchive\.MAX_COMIC_PAGES/)
+  assert.match(
+    mainActivityKt,
+    /"doc:delete"\s*->\s*\{[\s\S]*?ComicArchive\.cancelRemoteDownloads\(docId,\s*siteHttpClient\)[\s\S]*?canonicalAssets\.startsWith\(canonicalFiles\)\s*&&\s*canonicalAssets\s*!=\s*canonicalFiles[\s\S]*?assetsDir\.deleteRecursively\(\)/
+  )
+
+  // 5. All 11 Android native comic:* RPC channels match androidComicService.ts invocations
+  const androidServiceSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/mobile/comics/androidComicService.ts'), 'utf8')
+  const expectedNativeChannels = [
+    'comic:list-plugin-sources',
+    'comic:get-auth-meta',
+    'comic:save-auth',
+    'comic:fetch-http',
+    'comic:render-page',
+    'comic:save-remote-comic',
+    'comic:update-remote-manifest',
+    'comic:cache-remote-page',
+    'comic:clear-cache',
+    'comic:cache-stats',
+    'comic:remap-note-pages'
+  ]
+  const invokedNativeChannels = new Set(
+    [...androidServiceSrc.matchAll(/invokeNative(?:<[^>]+>)?\(\s*'(comic:[^']+)'/g)].map((m) => m[1])
+  )
+  const handledNativeChannels = new Set(
+    [...mainActivityKt.matchAll(/"(comic:[^"]+)"\s*->/g)].map((m) => m[1])
+  )
+  assert.deepEqual([...invokedNativeChannels].sort(), [...expectedNativeChannels].sort())
+  for (const ch of expectedNativeChannels) {
+    assert.ok(handledNativeChannels.has(ch), `MainActivity.kt must handle ${ch}`)
+  }
+})
+
+test('Cross-platform BanduApi and ComicReader/MobileComicReader parity for Stage 2 online comics', () => {
+  const nativeBridgeSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/mobile/nativeBridge.ts'), 'utf8')
+  const ipcSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/main/ipc.ts'), 'utf8')
+  const preloadSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/preload/index.ts'), 'utf8')
+  const desktopReaderSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/renderer/src/components/ComicReader.tsx'), 'utf8')
+  const mobileReaderSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/mobile/components/MobileComicReader.tsx'), 'utf8')
+
+  // 1. All 11 Stage 2 BanduApi methods/events are implemented in both preload/ipc (Desktop) and nativeBridge (Mobile)
+  const stage2BanduApiMethods = [
+    'listComicSources',
+    'getComicSourceAuthMeta',
+    'saveComicSourceAuth',
+    'importComicUrl',
+    'syncComicSource',
+    'ensureComicChapterPages',
+    'downloadComicChapters',
+    'cancelComicDownload',
+    'clearComicCache',
+    'getComicCacheStats',
+    'onComicCacheProgress'
+  ]
+  for (const method of stage2BanduApiMethods) {
+    assert.ok(preloadSrc.includes(`${method}:`), `src/preload/index.ts must expose ${method}`)
+    assert.ok(nativeBridgeSrc.includes(`${method}:`), `src/mobile/nativeBridge.ts must expose ${method}`)
+  }
+  const desktopIpcChannels = [
+    'comic:list-sources',
+    'comic:get-auth-meta',
+    'comic:save-auth',
+    'comic:import-url',
+    'comic:sync',
+    'comic:ensure-chapter-pages',
+    'comic:download-chapters',
+    'comic:cancel-download',
+    'comic:clear-cache',
+    'comic:cache-stats'
+  ]
+  for (const ch of desktopIpcChannels) {
+    assert.ok(ipcSrc.includes(`'${ch}'`), `src/main/ipc.ts must handle ${ch}`)
+    assert.ok(preloadSrc.includes(`'${ch}'`), `src/preload/index.ts must invoke ${ch}`)
+  }
+  assert.ok(ipcSrc.includes("'comic:cache-progress'"))
+  assert.ok(preloadSrc.includes("'comic:cache-progress'"))
+  assert.ok(nativeBridgeSrc.includes("'comic:cache-progress'"))
+
+  // Mobile deleteDocument cancels active Android comic downloads before invoking doc:delete (matching Desktop ipc.ts)
+  assert.match(
+    nativeBridgeSrc,
+    /deleteDocument:\s*async\s*\(docId\)\s*=>\s*\{[\s\S]*?cancelAndroidComicDownload\(docId,\s*invokeNative[\s\S]*?invokeNative\('doc:delete',\s*\[docId\]\)/
+  )
+
+  // 2. Desktop ComicReader.tsx and Mobile MobileComicReader.tsx share ?k= cache-busting, chapterId anchors, and lazy chapter loading
+  for (const [name, src] of [
+    ['ComicReader.tsx', desktopReaderSrc],
+    ['MobileComicReader.tsx', mobileReaderSrc]
+  ]) {
+    assert.match(
+      src,
+      /function getRemotePageCacheKey[\s\S]*?page\.locator\.kind\s*!==\s*'remote'[\s\S]*?page\.locator\.cacheKey\s*\|\|\s*`\$\{page\.chapterId\}:\$\{page\.name\}`/,
+      `${name} must compute remote ?k= cacheKey`
+    )
+    assert.match(
+      src,
+      /if\s*\(cacheKey\)\s*params\.push\(`k=\$\{encodeURIComponent\(cacheKey\)\}`\)/,
+      `${name} must append ?k= query param for remote pages`
+    )
+    assert.match(
+      src,
+      /anchor:\s*\{[^}]*kind:\s*'comic'[\s\S]*?pageNumber[\s\S]*?\.\.\.\(\w+\s*\?\s*\{\s*chapterId(?::\s*\w+)?\s*\}\s*:\s*\{\}\)/,
+      `${name} must preserve chapterId on kind: 'comic' anchors`
+    )
+    assert.match(
+      src,
+      /window\.api\.ensureComicChapterPages\(docId,\s*\w+(?:\.id)?\)/,
+      `${name} must wire lazy chapter loading via ensureComicChapterPages`
+    )
+  }
+})
+
+
 
