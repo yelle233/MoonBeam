@@ -15,6 +15,8 @@ import type {
   AppSettingsUpdate,
   ChatMessage,
   ChatSession,
+  ComicImportUrlResult,
+  ComicManifest,
   DocumentAnchor,
   DocumentRecord,
   HighlightColor,
@@ -27,9 +29,11 @@ import type {
   UpdateCheckResult
 } from '../shared/types'
 import { useDocSite } from '../renderer/src/hooks/useDocSite'
+import { stripComicIpcErrorPrefix } from '../renderer/src/components/ComicOnlineModals'
 import { PluginRuntimeManager } from '../renderer/src/engine/pluginRuntime'
 import { MobileBookshelf } from './components/MobileBookshelf'
 import { MobileCalendar } from './components/MobileCalendar'
+import { MobileComicCacheSyncSheet, MobileComicUrlImportSheet } from './components/MobileComicOnlineSheets'
 import { MobileReader } from './components/MobileReader'
 import { MobileSettings } from './components/MobileSettings'
 import {
@@ -123,6 +127,21 @@ export const MobileApp: React.FC = () => {
   const [toast, setToast] = useState<string | null>(null)
   const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null)
   const [updateNoticeNonce, setUpdateNoticeNonce] = useState(0)
+  const [comicUrlImportOpen, setComicUrlImportOpen] = useState(false)
+  const [comicCacheSheetDoc, setComicCacheSheetDoc] = useState<{ id: string; title: string } | null>(null)
+  const [activeComicManifest, setActiveComicManifest] = useState<ComicManifest | null>(null)
+  const [remoteComicIds, setRemoteComicIds] = useState<Set<string>>(() => new Set())
+  const [syncingComics, setSyncingComics] = useState<Set<string>>(() => new Set())
+  const probedComicIdsRef = useRef<Set<string>>(new Set())
+  const syncingComicsRef = useRef<Set<string>>(new Set())
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   const toastTimerRef = useRef<number | null>(null)
   const navEpochRef = useRef(0)
@@ -408,6 +427,7 @@ export const MobileApp: React.FC = () => {
     navEpochRef.current += 1
     sessionEpochRef.current += 1
     setActiveDoc(null)
+    setActiveComicManifest(null)
     setNotes([])
     setChatSessions([])
     setActiveSessionIdSynced(null)
@@ -429,6 +449,7 @@ export const MobileApp: React.FC = () => {
         setChatMessages([])
       }
       abortPendingEvidenceJump(doc.id)
+      setActiveComicManifest(null)
       setActiveDoc(nextDoc)
       setDocs((prev) => prev.map((d) => (d.id === doc.id ? { ...d, lastOpenedAt: openedAt } : d)))
 
@@ -588,6 +609,174 @@ export const MobileApp: React.FC = () => {
     }
   }, [openDoc, refreshLibrary, showToast])
 
+  // Probe comic manifests once per comic doc to flag online comics (`sourceKind === 'site'`)
+  useEffect(() => {
+    const comicDocs = docs.filter((d) => d.format === 'comic')
+    const liveIds = new Set(comicDocs.map((d) => d.id))
+    for (const id of [...probedComicIdsRef.current]) {
+      if (!liveIds.has(id)) probedComicIdsRef.current.delete(id)
+    }
+    setRemoteComicIds((prev) => {
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (liveIds.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+
+    const unprobed = comicDocs.filter((d) => !probedComicIdsRef.current.has(d.id))
+    if (unprobed.length === 0) return
+    for (const d of unprobed) probedComicIdsRef.current.add(d.id)
+
+    let cancelled = false
+    void Promise.all(
+      unprobed.map(async (d) => {
+        try {
+          const manifest = await window.api.readComicManifest(d.id)
+          return manifest.sourceKind === 'site' ? d.id : null
+        } catch {
+          return null
+        }
+      })
+    ).then((ids) => {
+      if (cancelled || !isMountedRef.current) return
+      const found = ids.filter((id): id is string => Boolean(id))
+      if (found.length === 0) return
+      setRemoteComicIds((prev) => {
+        let changed = false
+        const next = new Set(prev)
+        for (const id of found) {
+          if (!next.has(id)) {
+            next.add(id)
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [docs])
+
+  const handleComicUrlImported = useCallback(
+    async (result: ComicImportUrlResult) => {
+      if (result.manifest.sourceKind === 'site') {
+        probedComicIdsRef.current.add(result.doc.id)
+        setRemoteComicIds((prev) => {
+          if (prev.has(result.doc.id)) return prev
+          const next = new Set(prev)
+          next.add(result.doc.id)
+          return next
+        })
+      }
+      await refreshLibrary()
+      await openDoc(result.doc)
+      showToast(`已导入《${result.doc.title}》（${result.sourceName}）`)
+    },
+    [openDoc, refreshLibrary, showToast]
+  )
+
+  const syncRemoteComicFlag = useCallback((docId: string, manifest: ComicManifest) => {
+    if (manifest.sourceKind === 'site') {
+      probedComicIdsRef.current.add(docId)
+      setRemoteComicIds((prev) => {
+        if (prev.has(docId)) return prev
+        const next = new Set(prev)
+        next.add(docId)
+        return next
+      })
+    }
+  }, [])
+
+  const handleComicManifestLoaded = useCallback(
+    (docId: string, manifest: ComicManifest) => {
+      syncRemoteComicFlag(docId, manifest)
+      if (activeDocIdRef.current === docId) {
+        setActiveComicManifest(manifest)
+      }
+    },
+    [syncRemoteComicFlag]
+  )
+
+  const handleComicManifestUpdated = useCallback(
+    (docId: string, manifest: ComicManifest) => {
+      syncRemoteComicFlag(docId, manifest)
+      if (activeDocIdRef.current === docId) {
+        setActiveComicManifest(manifest)
+        void window.api
+          .listNotes(docId)
+          .then((fresh) => {
+            if (activeDocIdRef.current === docId) setNotes(fresh)
+          })
+          .catch(() => undefined)
+      }
+    },
+    [syncRemoteComicFlag]
+  )
+
+  const handleComicPageRemap = useCallback((docId: string) => {
+    if (activeDocIdRef.current === docId) {
+      void window.api
+        .listNotes(docId)
+        .then((fresh) => {
+          if (activeDocIdRef.current === docId) setNotes(fresh)
+        })
+        .catch(() => undefined)
+    }
+  }, [])
+
+  const refreshSyncedComicTitle = useCallback(
+    async (docId: string) => {
+      const list = await refreshLibrary().catch(() => null)
+      if (!list || !isMountedRef.current) return
+      const updatedDoc = list.find((d) => d.id === docId)
+      if (!updatedDoc) return
+      if (activeDocIdRef.current === docId) {
+        setActiveDoc((cur) =>
+          cur && cur.id === docId && cur.title !== updatedDoc.title
+            ? { ...cur, title: updatedDoc.title }
+            : cur
+        )
+      }
+      setComicCacheSheetDoc((cur) =>
+        cur && cur.id === docId && cur.title !== updatedDoc.title
+          ? { ...cur, title: updatedDoc.title }
+          : cur
+      )
+    },
+    [refreshLibrary]
+  )
+
+  const handleSyncComic = useCallback(
+    async (docId: string) => {
+      if (syncingComicsRef.current.has(docId)) return
+      syncingComicsRef.current.add(docId)
+      setSyncingComics(new Set(syncingComicsRef.current))
+      try {
+        const res = await window.api.syncComicSource(docId)
+        handleComicManifestUpdated(docId, res.manifest)
+        void refreshSyncedComicTitle(docId)
+        showToast(
+          res.addedChapters > 0
+            ? `已同步目录，新增 ${res.addedChapters} 话（共 ${res.totalChapters} 话）`
+            : `目录已是最新（共 ${res.totalChapters} 话）`
+        )
+      } catch (err) {
+        showToast(`同步失败：${stripComicIpcErrorPrefix(err)}`)
+      } finally {
+        syncingComicsRef.current.delete(docId)
+        if (isMountedRef.current) {
+          setSyncingComics(new Set(syncingComicsRef.current))
+        }
+      }
+    },
+    [handleComicManifestUpdated, refreshSyncedComicTitle, showToast]
+  )
+
   useEffect(() => {
     openDocRef.current = openDoc
   }, [openDoc])
@@ -622,7 +811,11 @@ export const MobileApp: React.FC = () => {
       try {
         await window.api.deleteDocument(docId)
         await refreshLibrary()
-        if (activeDoc?.id === docId) setActiveDoc(null)
+        if (activeDoc?.id === docId) {
+          setActiveDoc(null)
+          setActiveComicManifest(null)
+        }
+        setComicCacheSheetDoc((cur) => (cur?.id === docId ? null : cur))
         showToast('已删除文档')
       } catch {
         showToast('删除文档失败')
@@ -1082,6 +1275,12 @@ export const MobileApp: React.FC = () => {
           onNotice={showToast}
           availableUpdateVersion={availableUpdateVersion}
           onOpenUpdateNotice={openUpdateNotice}
+          externalComicManifest={activeDoc.format === 'comic' ? activeComicManifest : null}
+          syncingComic={syncingComics.has(activeDoc.id)}
+          onComicManifestChange={handleComicManifestLoaded}
+          onComicPageRemap={(docId) => handleComicPageRemap(docId)}
+          onSyncComic={(docId) => void handleSyncComic(docId)}
+          onOpenComicCache={(doc) => setComicCacheSheetDoc({ id: doc.id, title: doc.title })}
         />
       ) : (
         <>
@@ -1097,6 +1296,11 @@ export const MobileApp: React.FC = () => {
                 onOpenDoc={(doc) => void openDoc(doc)}
                 onImport={() => void handleImport()}
                 onImportComicFolder={handleImportComicFolder}
+                onOpenComicUrlImport={() => setComicUrlImportOpen(true)}
+                remoteComicIds={remoteComicIds}
+                syncingComics={syncingComics}
+                onSyncComic={(docId) => void handleSyncComic(docId)}
+                onOpenComicCache={(doc) => setComicCacheSheetDoc({ id: doc.id, title: doc.title })}
                 onOpenSample={() => void handleImportSample()}
                 onToggleFavorite={(id, fav, owner) => void handleToggleFavorite(id, fav, owner)}
                 onRenameDoc={handleRenameDoc}
@@ -1174,6 +1378,26 @@ export const MobileApp: React.FC = () => {
             </button>
           </nav>
         </>
+      )}
+
+      <MobileComicUrlImportSheet
+        open={comicUrlImportOpen}
+        onClose={() => setComicUrlImportOpen(false)}
+        onImported={handleComicUrlImported}
+        onNotice={showToast}
+      />
+
+      {comicCacheSheetDoc && (
+        <MobileComicCacheSyncSheet
+          open={Boolean(comicCacheSheetDoc)}
+          docId={comicCacheSheetDoc.id}
+          docTitle={comicCacheSheetDoc.title}
+          initialManifest={activeDoc?.id === comicCacheSheetDoc.id ? activeComicManifest : null}
+          onClose={() => setComicCacheSheetDoc(null)}
+          onManifestUpdated={handleComicManifestUpdated}
+          onSynced={refreshSyncedComicTitle}
+          onNotice={showToast}
+        />
       )}
 
       {toast && (

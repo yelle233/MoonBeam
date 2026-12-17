@@ -4,6 +4,7 @@ import { BUILTIN_MODEL_PROVIDERS } from '../shared/modelProviders'
 import type {
   AppSettings,
   BanduApi,
+  ComicCacheProgressEvent,
   ComicManifest,
   DocChunk,
   DocSite,
@@ -20,6 +21,18 @@ import type {
   SiteTocSummary,
   UpdateDownloadState
 } from '../shared/types'
+import {
+  cancelAndroidComicDownload,
+  clearAndroidComicCache,
+  downloadAndroidComicChapters,
+  ensureAndroidComicChapterPages,
+  getAndroidComicCacheStats,
+  getAndroidComicSourceAuthMeta,
+  importAndroidComicUrl,
+  listAndroidComicSources,
+  saveAndroidComicSourceAuth,
+  syncAndroidComicSource
+} from './comics/androidComicService'
 import {
   cancelAndroidSiteImport,
   cancelAndroidSiteSync,
@@ -64,9 +77,14 @@ const openDocListeners = new Set<(doc: DocumentRecord) => void>()
 const updateStateListeners = new Set<(state: UpdateDownloadState) => void>()
 const pluginAiStreamListeners = new Set<(ev: PluginAiStreamEvent) => void>()
 const siteProgressListeners = new Set<(site: DocSite) => void>()
+const comicCacheProgressListeners = new Set<(event: ComicCacheProgressEvent) => void>()
 
 function emitSiteProgress(site: DocSite): void {
   for (const fn of siteProgressListeners) fn(site)
+}
+
+function emitComicCacheProgress(event: ComicCacheProgressEvent): void {
+  for (const fn of comicCacheProgressListeners) fn(event)
 }
 
 interface MobileBackEntry {
@@ -273,7 +291,11 @@ export function installMobileApi(): void {
             : typeof parsed?.message === 'string'
               ? parsed.message
               : '操作失败'
-        entry.reject(new Error(msg))
+        const err = new Error(msg) as Error & { code?: string }
+        if (parsed && typeof parsed === 'object' && typeof parsed.code === 'string' && parsed.code) {
+          err.code = parsed.code
+        }
+        entry.reject(err)
       }
     } catch (err) {
       entry.reject(err instanceof Error ? err : new Error(String(err)))
@@ -291,6 +313,8 @@ export function installMobileApi(): void {
         for (const fn of updateStateListeners) fn(payload as UpdateDownloadState)
       } else if (channel === 'site:progress' && payload) {
         emitSiteProgress(payload as DocSite)
+      } else if (channel === 'comic:cache-progress' && payload) {
+        emitComicCacheProgress(payload as ComicCacheProgressEvent)
       } else if (channel === 'plugin:ai-stream-event' && payload) {
         for (const fn of pluginAiStreamListeners) fn(payload as PluginAiStreamEvent)
       }
@@ -337,6 +361,8 @@ export function installMobileApi(): void {
 
   const unsupportedDocSite = <T>(): Promise<T> =>
     Promise.reject(new Error('移动端暂不支持文档站功能'))
+  const unsupportedComicOnline = <T>(): Promise<T> =>
+    Promise.reject(new Error('当前环境暂不支持在线漫画图源'))
 
   const api: BanduApi = {
     onSiteProgress: (callback) => {
@@ -421,6 +447,50 @@ export function installMobileApi(): void {
       nativeAvailable
         ? invokeNative<ComicManifest>('doc:read-comic-manifest', [docId])
         : Promise.resolve({ v: 1, sourceKind: 'folder', chapters: [], pages: [] }),
+    listComicSources: () =>
+      nativeAvailable ? listAndroidComicSources(invokeNative) : Promise.resolve([]),
+    getComicSourceAuthMeta: (sourceId) =>
+      nativeAvailable
+        ? getAndroidComicSourceAuthMeta(sourceId, invokeNative)
+        : Promise.resolve({ sourceId, configuredKeys: [] }),
+    saveComicSourceAuth: (sourceId, values) =>
+      nativeAvailable
+        ? saveAndroidComicSourceAuth(sourceId, values, invokeNative)
+        : unsupportedComicOnline(),
+    importComicUrl: (url, sourceId) =>
+      nativeAvailable
+        ? importAndroidComicUrl(url, sourceId, invokeNative)
+        : unsupportedComicOnline(),
+    syncComicSource: (docId) =>
+      nativeAvailable
+        ? syncAndroidComicSource(docId, invokeNative)
+        : unsupportedComicOnline(),
+    ensureComicChapterPages: (docId, chapterId) =>
+      nativeAvailable
+        ? ensureAndroidComicChapterPages(docId, chapterId, invokeNative)
+        : unsupportedComicOnline(),
+    downloadComicChapters: (docId, chapterIds) =>
+      nativeAvailable
+        ? downloadAndroidComicChapters(docId, chapterIds, invokeNative, emitComicCacheProgress)
+        : unsupportedComicOnline(),
+    cancelComicDownload: (docId) =>
+      nativeAvailable
+        ? cancelAndroidComicDownload(docId, invokeNative)
+        : Promise.resolve(),
+    clearComicCache: (docId) =>
+      nativeAvailable
+        ? clearAndroidComicCache(docId, invokeNative)
+        : Promise.resolve({ docId, totalPages: 0, loadedPages: 0, cachedPages: 0, cachedBytes: 0 }),
+    getComicCacheStats: (docId) =>
+      nativeAvailable
+        ? getAndroidComicCacheStats(docId, invokeNative)
+        : Promise.resolve({ docId, totalPages: 0, loadedPages: 0, cachedPages: 0, cachedBytes: 0 }),
+    onComicCacheProgress: (callback) => {
+      comicCacheProgressListeners.add(callback)
+      return () => {
+        comicCacheProgressListeners.delete(callback)
+      }
+    },
     readDocumentCover: (docId, coverId, owner = 'document') =>
       nativeAvailable
         ? invokeNative('doc:read-cover', [docId, coverId, owner])
@@ -479,8 +549,11 @@ export function installMobileApi(): void {
       nativeAvailable
         ? invokeNative('doc:update-outline', [docId, outlineMd])
         : Promise.resolve(),
-    deleteDocument: (docId) =>
-      nativeAvailable ? invokeNative('doc:delete', [docId]) : Promise.resolve(),
+    deleteDocument: async (docId) => {
+      if (!nativeAvailable) return
+      await cancelAndroidComicDownload(docId, invokeNative, 2000).catch(() => undefined)
+      await invokeNative('doc:delete', [docId])
+    },
     listShelfGroups: () =>
       nativeAvailable ? invokeNative<ShelfGroup[]>('shelf-group:list') : Promise.resolve([]),
     createShelfGroup: (name) => invokeNative<ShelfGroup>('shelf-group:create', [name]),

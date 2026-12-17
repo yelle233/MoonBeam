@@ -20,6 +20,7 @@ import {
   CaseSensitive,
   ChevronUp,
   Puzzle,
+  RefreshCw,
   RotateCcw,
   ScanSearch,
   Search,
@@ -170,6 +171,12 @@ interface MobileReaderProps {
   onNotice: (msg: string) => void
   availableUpdateVersion?: string | null
   onOpenUpdateNotice?: () => void
+  externalComicManifest?: ComicManifest | null
+  syncingComic?: boolean
+  onComicManifestChange?: (docId: string, manifest: ComicManifest) => void
+  onComicPageRemap?: (docId: string, pageRemap: Record<number, number>) => void
+  onSyncComic?: (docId: string) => void
+  onOpenComicCache?: (doc: DocumentRecord) => void
 }
 
 function runLlmOnce(
@@ -263,7 +270,13 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   onJumpToEvidence,
   syncingSite,
   onSyncSite,
-  onSiteLinkMissing
+  onSiteLinkMissing,
+  externalComicManifest,
+  syncingComic,
+  onComicManifestChange,
+  onComicPageRemap,
+  onSyncComic,
+  onOpenComicCache
 }) => {
   useReadingHistory(doc.id)
 
@@ -334,7 +347,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   const [comicManifest, setComicManifest] = useState<ComicManifest | null>(null)
   const [comicPage, setComicPage] = useState(doc.lastPdfPage || 1)
   const [comicTotalPages, setComicTotalPages] = useState(0)
-  const [comicPageJump, setComicPageJump] = useState<{ page: number; nonce: number } | null>(null)
+  const [comicPageJump, setComicPageJump] = useState<{ page?: number; chapterId?: string; nonce: number } | null>(null)
+  const [comicLoadingChapterId, setComicLoadingChapterId] = useState<string | null>(null)
 
   // Outline generation state
   const [outlineGenerating, setOutlineGenerating] = useState(false)
@@ -362,7 +376,15 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
     setFindQuery('')
     setFindTotal(0)
     setFindActiveIndex(0)
+    setComicManifest(null)
+    setComicLoadingChapterId(null)
   }, [doc.id])
+
+  useEffect(() => {
+    if (doc.format === 'comic' && externalComicManifest) {
+      setComicManifest(externalComicManifest)
+    }
+  }, [doc.format, externalComicManifest])
 
   useEffect(() => {
     if (!pendingSiteFragment || pendingSiteFragment.docId !== doc.id) return
@@ -1070,13 +1092,23 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   }, [outlineTab, pluginPanels, pluginCommands])
 
   const comicTocItems = useMemo<TocItem[]>(() => {
-    if (!comicManifest || comicManifest.chapters.length <= 1) return []
+    if (!comicManifest) return []
+    if (comicManifest.chapters.length <= 1 && comicManifest.sourceKind !== 'site') return []
     return comicManifest.chapters.map((chapter) => ({
       id: `comic-chapter-${chapter.id}`,
       title: chapter.title,
       level: 1,
-      pageNumber: chapter.startPage
+      pageNumber: chapter.pagesLoaded === false ? undefined : chapter.startPage
     }))
+  }, [comicManifest])
+
+  const comicChapterByTocId = useMemo(() => {
+    const map = new Map<string, ComicManifest['chapters'][number]>()
+    if (!comicManifest) return map
+    for (const ch of comicManifest.chapters) {
+      map.set(`comic-chapter-${ch.id}`, ch)
+    }
+    return map
   }, [comicManifest])
 
   const activeToc = doc.format === 'comic' ? comicTocItems : toc
@@ -1092,37 +1124,52 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   }, [inspectedNote?.id])
 
   const renderTocNodes = (nodes: OutlineNode[], depth = 0): React.ReactNode =>
-    nodes.map((node) => (
-      <React.Fragment key={node.item.id}>
-        <button
-          type="button"
-          className="m-toc-item"
-          style={{ paddingLeft: 10 + depth * 16 }}
-          onClick={() => {
-            setActiveSheet(null)
-            if (doc.format === 'pdf' && node.item.pageNumber) {
-              setPdfPageJump({ page: node.item.pageNumber, nonce: Date.now() })
-            } else if (doc.format === 'comic' && node.item.pageNumber) {
-              setComicPageJump({ page: node.item.pageNumber, nonce: Date.now() })
-            } else {
-              setTocJumpTarget({ headingId: node.item.id, nonce: Date.now() })
-            }
-          }}
-        >
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {node.item.title}
-          </span>
-          {node.item.pageNumber ? (
-            <span style={{ fontSize: 12, color: 'var(--text-muted)', flexShrink: 0 }}>
-              P{node.item.pageNumber}
+    nodes.map((node) => {
+      const comicChapter = doc.format === 'comic' ? comicChapterByTocId.get(node.item.id) : undefined
+      const isUnloadedComicChapter = comicChapter?.pagesLoaded === false
+      const isLoadingComicChapter = Boolean(comicChapter && comicLoadingChapterId === comicChapter.id)
+      return (
+        <React.Fragment key={node.item.id}>
+          <button
+            type="button"
+            className="m-toc-item"
+            style={{ paddingLeft: 10 + depth * 16 }}
+            onClick={() => {
+              setActiveSheet(null)
+              if (doc.format === 'pdf' && node.item.pageNumber) {
+                setPdfPageJump({ page: node.item.pageNumber, nonce: Date.now() })
+              } else if (doc.format === 'comic' && comicChapter) {
+                setComicPageJump({
+                  page: comicChapter.pagesLoaded === false ? undefined : comicChapter.startPage,
+                  chapterId: comicChapter.id,
+                  nonce: Date.now()
+                })
+              } else if (doc.format === 'comic' && node.item.pageNumber) {
+                setComicPageJump({ page: node.item.pageNumber, nonce: Date.now() })
+              } else {
+                setTocJumpTarget({ headingId: node.item.id, nonce: Date.now() })
+              }
+            }}
+          >
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {node.item.title}
             </span>
-          ) : (
-            <ChevronRight size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
-          )}
-        </button>
-        {node.children.length > 0 && renderTocNodes(node.children, depth + 1)}
-      </React.Fragment>
-    ))
+            {isLoadingComicChapter ? (
+              <span style={{ fontSize: 12, color: 'var(--accent)', flexShrink: 0 }}>加载中…</span>
+            ) : isUnloadedComicChapter ? (
+              <span style={{ fontSize: 12, color: 'var(--text-muted)', flexShrink: 0 }}>未展开</span>
+            ) : node.item.pageNumber ? (
+              <span style={{ fontSize: 12, color: 'var(--text-muted)', flexShrink: 0 }}>
+                P{node.item.pageNumber}
+              </span>
+            ) : (
+              <ChevronRight size={15} color="var(--text-muted)" style={{ flexShrink: 0 }} />
+            )}
+          </button>
+          {node.children.length > 0 && renderTocNodes(node.children, depth + 1)}
+        </React.Fragment>
+      )
+    })
 
   // Clamp active index when totals shift
   useEffect(() => {
@@ -1463,8 +1510,14 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           chromeVisible={chromeVisible}
           prefsNonce={comicPrefsNonce}
           prefs={comicPrefs}
+          externalManifest={externalComicManifest}
           onPrefsInit={setComicPrefs}
-          onManifestLoaded={setComicManifest}
+          onManifestLoaded={(loaded) => {
+            setComicManifest(loaded)
+            onComicManifestChange?.(doc.id, loaded)
+          }}
+          onPageRemap={(remap) => onComicPageRemap?.(doc.id, remap)}
+          onChapterLoadingChange={setComicLoadingChapterId}
           onPageChange={(page, total) => {
             setComicPage(page)
             setComicTotalPages(total)
@@ -2534,6 +2587,36 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                 <span>{captureMode ? '关闭框选识图' : '框选识图'}</span>
               </button>
             </div>
+
+            {comicManifest?.sourceKind === 'site' && (
+              <div className="m-field">
+                <label className="m-label">在线漫画</label>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="m-btn m-btn-secondary m-btn-sm"
+                    style={{ flex: 1 }}
+                    disabled={Boolean(syncingComic)}
+                    onClick={() => onSyncComic?.(doc.id)}
+                  >
+                    <RefreshCw size={15} className={syncingComic ? 'm-comic-spin' : undefined} />
+                    <span>{syncingComic ? '同步中…' : '同步目录'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="m-btn m-btn-secondary m-btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      setActiveSheet(null)
+                      onOpenComicCache?.(doc)
+                    }}
+                  >
+                    <Download size={15} />
+                    <span>离线缓存管理</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {comicTotalPages > 1 && (
               <div className="m-field">

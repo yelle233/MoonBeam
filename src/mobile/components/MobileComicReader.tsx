@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { RefreshCw } from 'lucide-react'
 import {
   buildComicSpreads,
   findSpreadIndexForPage,
@@ -6,6 +7,7 @@ import {
 } from '../../shared/comicLayout'
 import { HIGHLIGHT_COLOR_MAP } from '../../shared/highlightColors'
 import type {
+  ComicChapter,
   ComicLayoutMode,
   ComicManifest,
   ComicPage,
@@ -19,6 +21,7 @@ import {
   resolveComicPrefs,
   saveComicPrefs
 } from '../../renderer/src/engine/comicPrefs'
+import { stripComicIpcErrorPrefix } from '../../renderer/src/components/ComicOnlineModals'
 import { classifyHorizontalSwipe, classifyTapZone } from '../../renderer/src/engine/flowPager'
 import { calculateReadingPercent, getScrollReadingPercent } from '../../renderer/src/engine/readingPercent'
 import { useScrollSave } from '../../renderer/src/engine/useScrollSave'
@@ -34,8 +37,11 @@ export interface MobileComicReaderProps {
   chromeVisible: boolean
   prefsNonce?: number
   prefs: ComicViewPrefs | null
+  externalManifest?: ComicManifest | null
   onPrefsInit: (prefs: ComicViewPrefs) => void
   onManifestLoaded: (manifest: ComicManifest) => void
+  onPageRemap?: (pageRemap: Record<number, number>) => void
+  onChapterLoadingChange?: (chapterId: string | null) => void
   onPageChange: (page: number, totalPages: number) => void
   onSaveScroll: (pos: ReadingPosition) => void
   onCancelCapture: () => void
@@ -43,7 +49,7 @@ export interface MobileComicReaderProps {
   onNoteTap: (noteId: string) => void
   onCenterTap: () => void
   jumpTarget: { anchor: DocumentAnchor; noteId?: string; nonce: number } | null
-  pageJumpRequest: { page: number; nonce: number } | null
+  pageJumpRequest: { page?: number; chapterId?: string; nonce: number } | null
   onNotice?: (msg: string) => void
 }
 
@@ -71,9 +77,36 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
-function getMobileComicPageUrl(docId: string, pageNumber: number, retryToken = 0): string {
+function remapPageRecord<T>(
+  record: Record<number, T>,
+  pageRemap: Record<number, number>
+): Record<number, T> {
+  const next: Record<number, T> = {}
+  for (const [rawKey, value] of Object.entries(record)) {
+    const oldIndex = Number(rawKey)
+    if (!Number.isFinite(oldIndex)) continue
+    const mapped = pageRemap[oldIndex] ?? oldIndex
+    next[mapped] = value
+  }
+  return next
+}
+
+function getRemotePageCacheKey(page?: ComicPage): string | undefined {
+  if (!page || page.locator.kind !== 'remote') return undefined
+  return page.locator.cacheKey || `${page.chapterId}:${page.name}`
+}
+
+function getMobileComicPageUrl(
+  docId: string,
+  pageNumber: number,
+  retryToken = 0,
+  cacheKey?: string
+): string {
   const base = resolveMobileAssetUrl(`moonbeam-asset://files/comic/${encodeURIComponent(docId)}/${pageNumber}`)
-  return retryToken > 0 ? `${base}?retry=${retryToken}` : base
+  const params: string[] = []
+  if (cacheKey) params.push(`k=${encodeURIComponent(cacheKey)}`)
+  if (retryToken > 0) params.push(`retry=${retryToken}`)
+  return params.length > 0 ? `${base}?${params.join('&')}` : base
 }
 
 function hasValidDimensions(w?: number, h?: number): boolean {
@@ -115,7 +148,7 @@ function probePageDimensions(docId: string, pages: ComicPage[]): Promise<Array<{
         doneOne()
       }
       img.onerror = doneOne
-      img.src = getMobileComicPageUrl(docId, page.index)
+      img.src = getMobileComicPageUrl(docId, page.index, 0, getRemotePageCacheKey(page))
     })
 
     if (remaining === 0) {
@@ -133,8 +166,11 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
   chromeVisible,
   prefsNonce,
   prefs,
+  externalManifest,
   onPrefsInit,
   onManifestLoaded,
+  onPageRemap,
+  onChapterLoadingChange,
   onPageChange,
   onSaveScroll,
   onCancelCapture,
@@ -169,6 +205,17 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
   const prevEffectiveModeRef = useRef<ComicLayoutMode | null>(null)
 
   const [manifest, setManifest] = useState<ComicManifest | null>(null)
+  const manifestRef = useRef<ComicManifest | null>(null)
+  manifestRef.current = manifest
+  const docEpochRef = useRef(0)
+  const loadingChapterRef = useRef<string | null>(null)
+  const failedAutoChaptersRef = useRef<Set<string>>(new Set())
+  const pendingChapterJumpRef = useRef<{
+    page: number
+    normYOffset?: number
+    flashNoteId?: string
+  } | null>(null)
+  const [loadingChapterId, setLoadingChapterId] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [dimensionsMap, setDimensionsMap] = useState<Record<number, PageDimensions>>({})
   const [loadedPages, setLoadedPages] = useState<Record<number, boolean>>({})
@@ -227,6 +274,8 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
   const callbacksRef = useRef({
     onPrefsInit,
     onManifestLoaded,
+    onPageRemap,
+    onChapterLoadingChange,
     onPageChange,
     onCancelCapture,
     onSelection,
@@ -238,6 +287,8 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
     callbacksRef.current = {
       onPrefsInit,
       onManifestLoaded,
+      onPageRemap,
+      onChapterLoadingChange,
       onPageChange,
       onCancelCapture,
       onSelection,
@@ -245,7 +296,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
       onNoteTap,
       onNotice
     }
-  }, [onPrefsInit, onManifestLoaded, onPageChange, onCancelCapture, onSelection, onCenterTap, onNoteTap, onNotice])
+  }, [onPrefsInit, onManifestLoaded, onPageRemap, onChapterLoadingChange, onPageChange, onCancelCapture, onSelection, onCenterTap, onNoteTap, onNotice])
 
   // Persist user prefs (preserving 'double' even when narrow viewport auto-renders 'single')
   useEffect(() => {
@@ -268,6 +319,12 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
   // Load manifest and resolve initial prefs
   useEffect(() => {
     let cancelled = false
+    const epoch = ++docEpochRef.current
+    loadingChapterRef.current = null
+    failedAutoChaptersRef.current.clear()
+    pendingChapterJumpRef.current = null
+    setLoadingChapterId(null)
+    callbacksRef.current.onChapterLoadingChange?.(null)
     preloadedUrlsRef.current.clear()
     prevFrameHeightsRef.current.clear()
     prevEffectiveModeRef.current = null
@@ -285,8 +342,36 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
 
     const init = async (): Promise<void> => {
       try {
-        const loaded = await window.api.readComicManifest(docId)
+        let loaded = await window.api.readComicManifest(docId)
         if (cancelled) return
+
+        // If all chapters are lazy on initial open, auto-expand the first chapter cleanly
+        if (loaded.pages.length === 0 && loaded.chapters[0]?.pagesLoaded === false) {
+          const firstCh = loaded.chapters[0]
+          setManifest(loaded)
+          callbacksRef.current.onManifestLoaded(loaded)
+          loadingChapterRef.current = firstCh.id
+          setLoadingChapterId(firstCh.id)
+          callbacksRef.current.onChapterLoadingChange?.(firstCh.id)
+          try {
+            const expanded = await window.api.ensureComicChapterPages(docId, firstCh.id)
+            if (cancelled || docEpochRef.current !== epoch) return
+            loaded = expanded.manifest
+            if (Object.keys(expanded.pageRemap).length > 0) {
+              callbacksRef.current.onPageRemap?.(expanded.pageRemap)
+            }
+          } catch (err) {
+            if (cancelled || docEpochRef.current !== epoch) return
+            failedAutoChaptersRef.current.add(firstCh.id)
+            callbacksRef.current.onNotice?.(`加载首话失败：${stripComicIpcErrorPrefix(err)}`)
+          } finally {
+            if (docEpochRef.current === epoch) {
+              loadingChapterRef.current = null
+              setLoadingChapterId(null)
+              callbacksRef.current.onChapterLoadingChange?.(null)
+            }
+          }
+        }
 
         const seededDims: Record<number, PageDimensions> = {}
         for (const page of loaded.pages) {
@@ -341,6 +426,8 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
     void init()
     return () => {
       cancelled = true
+      docEpochRef.current += 1
+      loadingChapterRef.current = null
       if (scrubberTimerRef.current !== null) {
         window.clearTimeout(scrubberTimerRef.current)
         scrubberTimerRef.current = null
@@ -387,7 +474,113 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
     return effectiveMode === prefs.mode ? prefs : { ...prefs, mode: effectiveMode }
   }, [prefs, stageSize.width])
 
+  const effectivePrefsRef = useRef<ComicViewPrefs | null>(effectivePrefs)
+  effectivePrefsRef.current = effectivePrefs
   const effectiveMode = effectivePrefs?.mode ?? 'single'
+
+  // Sync external manifest updates (e.g. from Sync or Cache sheet) without resetting zoom/position
+  useEffect(() => {
+    if (!externalManifest) return
+    const prev = manifestRef.current
+    if (!prev || prev === externalManifest) return
+
+    const prevPage = prev.pages.find((p) => p.index === currentPageRef.current)
+
+    const changedIndices = new Set<number>()
+    const maxLen = Math.max(prev.pages.length, externalManifest.pages.length)
+    for (let i = 0; i < maxLen; i += 1) {
+      const oldPage = prev.pages[i]
+      const newPage = externalManifest.pages[i]
+      const sameLocator =
+        oldPage?.locator.kind === 'remote' && newPage?.locator.kind === 'remote'
+          ? (oldPage.locator.cacheKey || oldPage.locator.url) === (newPage.locator.cacheKey || newPage.locator.url)
+          : oldPage?.locator.kind === newPage?.locator.kind
+      if (
+        !oldPage ||
+        !newPage ||
+        oldPage.index !== newPage.index ||
+        oldPage.chapterId !== newPage.chapterId ||
+        oldPage.name !== newPage.name ||
+        !sameLocator
+      ) {
+        if (oldPage) changedIndices.add(oldPage.index)
+        if (newPage) changedIndices.add(newPage.index)
+      }
+    }
+
+    if (changedIndices.size > 0) {
+      for (const idx of changedIndices) {
+        prevFrameHeightsRef.current.delete(idx)
+      }
+      preloadedUrlsRef.current.clear()
+      const pruneChanged = <T,>(rec: Record<number, T>): Record<number, T> => {
+        let mutated = false
+        const next: Record<number, T> = {}
+        for (const [k, v] of Object.entries(rec)) {
+          const idx = Number(k)
+          if (changedIndices.has(idx)) {
+            mutated = true
+          } else {
+            next[idx] = v
+          }
+        }
+        return mutated ? next : rec
+      }
+      setLoadedPages(pruneChanged)
+      setFailedPages(pruneChanged)
+      setRetryTokens(pruneChanged)
+      setDimensionsMap((cur) => {
+        const pruned = pruneChanged(cur)
+        let next: Record<number, PageDimensions> | null = null
+        for (const page of externalManifest.pages) {
+          if (hasValidDimensions(page.width, page.height) && !pruned[page.index]) {
+            if (!next) next = { ...pruned }
+            next[page.index] = { width: page.width!, height: page.height! }
+          }
+        }
+        return next ?? pruned
+      })
+    } else {
+      setDimensionsMap((cur) => {
+        let next: Record<number, PageDimensions> | null = null
+        for (const page of externalManifest.pages) {
+          if (hasValidDimensions(page.width, page.height) && !cur[page.index]) {
+            if (!next) next = { ...cur }
+            next[page.index] = { width: page.width!, height: page.height! }
+          }
+        }
+        return next ?? cur
+      })
+    }
+
+    const matchedNextPage = prevPage
+      ? externalManifest.pages.find(
+          (p) =>
+            p.chapterId === prevPage.chapterId &&
+            (prevPage.locator.kind === 'remote' && p.locator.kind === 'remote'
+              ? (p.locator.cacheKey || p.locator.url) === (prevPage.locator.cacheKey || prevPage.locator.url)
+              : p.name === prevPage.name)
+        )
+      : undefined
+
+    const total = externalManifest.pages.length
+    const targetPage = matchedNextPage
+      ? matchedNextPage.index
+      : total > 0
+        ? clamp(currentPageRef.current, 1, total)
+        : 1
+
+    if (targetPage !== currentPageRef.current) {
+      currentPageRef.current = targetPage
+      setCurrentPage(targetPage)
+      if (effectivePrefsRef.current?.mode === 'strip') {
+        pendingChapterJumpRef.current = { page: targetPage }
+      }
+    }
+
+    setManifest(externalManifest)
+    callbacksRef.current.onPageChange(targetPage, total)
+  }, [externalManifest])
 
   const pagesWithMeasuredDims = useMemo(() => {
     if (!manifest) return []
@@ -487,15 +680,145 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
     goToPageRef.current = goToPage
   }, [goToPage])
 
+  const unloadedNextAfterPage = useMemo(() => {
+    const map = new Map<number, ComicChapter>()
+    if (!manifest) return map
+    for (let i = 0; i < manifest.chapters.length - 1; i += 1) {
+      const ch = manifest.chapters[i]
+      const nextCh = manifest.chapters[i + 1]
+      if (ch.pagesLoaded !== false && ch.pageCount > 0 && nextCh && nextCh.pagesLoaded === false) {
+        map.set(ch.startPage + ch.pageCount - 1, nextCh)
+      }
+    }
+    return map
+  }, [manifest])
+
+  const activeUnloadedNextChapter = useMemo<ComicChapter | null>(() => {
+    if (!manifest || totalPages === 0) return null
+    if (effectiveMode !== 'strip' && activeSpread && activeSpread.pageNumbers.length > 0) {
+      const sortedPages = [...activeSpread.pageNumbers].sort((a, b) => a - b)
+      for (const pageNum of sortedPages) {
+        const nextUnloaded = unloadedNextAfterPage.get(pageNum)
+        if (nextUnloaded) return nextUnloaded
+      }
+      return null
+    }
+    return unloadedNextAfterPage.get(currentPage) ?? null
+  }, [activeSpread, currentPage, effectiveMode, manifest, totalPages, unloadedNextAfterPage])
+
+  const ensureChapterLoaded = useCallback(
+    async (
+      chapterId: string,
+      options?: { jump?: boolean; normYOffset?: number; flashNoteId?: string }
+    ): Promise<void> => {
+      if (loadingChapterRef.current) return
+      const epoch = docEpochRef.current
+      loadingChapterRef.current = chapterId
+      setLoadingChapterId(chapterId)
+      callbacksRef.current.onChapterLoadingChange?.(chapterId)
+
+      try {
+        const res = await window.api.ensureComicChapterPages(docId, chapterId)
+        if (docEpochRef.current !== epoch) return
+
+        failedAutoChaptersRef.current.delete(chapterId)
+        const hasRemap = Object.keys(res.pageRemap).length > 0
+
+        if (hasRemap) {
+          preloadedUrlsRef.current.clear()
+          prevFrameHeightsRef.current.clear()
+          setDimensionsMap((prev) => remapPageRecord(prev, res.pageRemap))
+          setLoadedPages((prev) => remapPageRecord(prev, res.pageRemap))
+          setFailedPages((prev) => remapPageRecord(prev, res.pageRemap))
+          setRetryTokens((prev) => remapPageRecord(prev, res.pageRemap))
+          const remappedCurrent = res.pageRemap[currentPageRef.current]
+          if (typeof remappedCurrent === 'number' && options?.jump === false) {
+            currentPageRef.current = remappedCurrent
+            setCurrentPage(remappedCurrent)
+          }
+          callbacksRef.current.onPageRemap?.(res.pageRemap)
+        }
+
+        setDimensionsMap((prev) => {
+          let next: Record<number, PageDimensions> | null = null
+          for (const page of res.manifest.pages) {
+            if (hasValidDimensions(page.width, page.height) && !prev[page.index]) {
+              if (!next) next = { ...prev }
+              next[page.index] = { width: page.width!, height: page.height! }
+            }
+          }
+          return next ?? prev
+        })
+
+        const shouldJump = options?.jump !== false && res.chapter.pageCount > 0
+        if (shouldJump) {
+          pendingRestoreRef.current = null
+          pendingChapterJumpRef.current = {
+            page: res.chapter.startPage,
+            normYOffset: options?.normYOffset,
+            flashNoteId: options?.flashNoteId
+          }
+        }
+
+        setManifest(res.manifest)
+        callbacksRef.current.onManifestLoaded(res.manifest)
+        if (!shouldJump) {
+          callbacksRef.current.onPageChange(currentPageRef.current, res.manifest.pages.length)
+        }
+      } catch (err) {
+        if (docEpochRef.current !== epoch) return
+        failedAutoChaptersRef.current.add(chapterId)
+        callbacksRef.current.onNotice?.(`加载章节失败：${stripComicIpcErrorPrefix(err)}`)
+      } finally {
+        if (docEpochRef.current === epoch) {
+          loadingChapterRef.current = null
+          setLoadingChapterId(null)
+          callbacksRef.current.onChapterLoadingChange?.(null)
+        }
+      }
+    },
+    [docId]
+  )
+
+  const ensureChapterLoadedRef = useRef(ensureChapterLoaded)
+  useLayoutEffect(() => {
+    ensureChapterLoadedRef.current = ensureChapterLoaded
+  }, [ensureChapterLoaded])
+
+  // Execute queued jump after a lazy chapter finishes expanding into manifest
+  useLayoutEffect(() => {
+    const pending = pendingChapterJumpRef.current
+    if (!pending || !manifest || !effectivePrefs) return
+    if (manifest.pages.length < pending.page) return
+    pendingChapterJumpRef.current = null
+    goToPage(pending.page, pending.normYOffset)
+    if (pending.flashNoteId) {
+      setFlashNoteId(pending.flashNoteId)
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current)
+      }
+      flashTimerRef.current = window.setTimeout(() => {
+        flashTimerRef.current = null
+        setFlashNoteId(null)
+      }, 1600)
+    }
+  }, [effectivePrefs, goToPage, manifest, spreads])
+
   const stepSpread = useCallback(
     (action: 'left' | 'right' | 'next' | 'prev') => {
       if (!effectivePrefs || spreads.length === 0) return
+      const isForward =
+        action === 'next' || (effectivePrefs.direction === 'ltr' ? action === 'right' : action === 'left')
+      if (isForward && activeUnloadedNextChapter) {
+        void ensureChapterLoadedRef.current(activeUnloadedNextChapter.id, { jump: true })
+        return
+      }
       const nextPage = stepComicSpread(currentPageRef.current, action, spreads, effectivePrefs.direction)
       if (nextPage !== currentPageRef.current) {
         goToPage(nextPage)
       }
     },
-    [effectivePrefs, goToPage, spreads]
+    [activeUnloadedNextChapter, effectivePrefs, goToPage, spreads]
   )
 
   // Restore initial scroll position & handle effective mode switching
@@ -645,7 +968,16 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
       const nextPage = anchorPage + offset
       if (nextPage > totalPages) break
       if (failedPages[nextPage]) continue
-      const url = getMobileComicPageUrl(docId, nextPage, retryTokens[nextPage] ?? 0)
+      const pageObj =
+        manifest.pages[nextPage - 1]?.index === nextPage
+          ? manifest.pages[nextPage - 1]
+          : manifest.pages.find((p) => p.index === nextPage)
+      const url = getMobileComicPageUrl(
+        docId,
+        nextPage,
+        retryTokens[nextPage] ?? 0,
+        getRemotePageCacheKey(pageObj)
+      )
       if (preloadedUrlsRef.current.has(url)) continue
       preloadedUrlsRef.current.add(url)
       const img = new Image()
@@ -655,10 +987,21 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
 
   // Handle jumpTarget (note highlight jump + flash)
   useEffect(() => {
-    if (!stageReady || !jumpTarget || jumpTarget.anchor.kind !== 'comic') return
+    if (!manifest || !effectivePrefs || !jumpTarget || jumpTarget.anchor.kind !== 'comic') return
     if (handledJumpNonceRef.current === jumpTarget.nonce) return
+    const { pageNumber, chapterId, rects } = jumpTarget.anchor
+    const targetChapter = chapterId ? manifest.chapters.find((c) => c.id === chapterId) : undefined
+    if (targetChapter && targetChapter.pagesLoaded === false) {
+      handledJumpNonceRef.current = jumpTarget.nonce
+      void ensureChapterLoadedRef.current(targetChapter.id, {
+        jump: true,
+        normYOffset: rects[0]?.y,
+        flashNoteId: jumpTarget.noteId
+      })
+      return
+    }
+    if (!stageReady) return
     handledJumpNonceRef.current = jumpTarget.nonce
-    const { pageNumber, rects } = jumpTarget.anchor
     goToPageRef.current(pageNumber, rects[0]?.y)
     setFlashNoteId(jumpTarget.noteId ?? null)
     if (flashTimerRef.current !== null) {
@@ -668,15 +1011,30 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
       flashTimerRef.current = null
       setFlashNoteId(null)
     }, 1600)
-  }, [jumpTarget, stageReady])
+  }, [effectivePrefs, jumpTarget, manifest, stageReady])
 
-  // Handle external pageJumpRequest
+  // Handle external pageJumpRequest (supports both page numbers and lazy chapterId jumps)
   useEffect(() => {
-    if (!stageReady || !pageJumpRequest) return
+    if (!manifest || !effectivePrefs || !pageJumpRequest) return
     if (handledPageJumpNonceRef.current === pageJumpRequest.nonce) return
     handledPageJumpNonceRef.current = pageJumpRequest.nonce
-    goToPageRef.current(pageJumpRequest.page)
-  }, [pageJumpRequest, stageReady])
+
+    if (pageJumpRequest.chapterId) {
+      const targetChapter = manifest.chapters.find((c) => c.id === pageJumpRequest.chapterId)
+      if (targetChapter && targetChapter.pagesLoaded === false) {
+        void ensureChapterLoadedRef.current(targetChapter.id, { jump: true })
+        return
+      }
+      if (targetChapter && targetChapter.pageCount > 0) {
+        goToPageRef.current(targetChapter.startPage)
+        return
+      }
+    }
+
+    if (typeof pageJumpRequest.page === 'number' && manifest.pages.length > 0) {
+      goToPageRef.current(pageJumpRequest.page)
+    }
+  }, [effectivePrefs, manifest, pageJumpRequest])
 
   const captureFocalPoint = useCallback((stage: HTMLDivElement, clientX: number, clientY: number) => {
     const sr = stage.getBoundingClientRect()
@@ -827,13 +1185,27 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
         pdfPage: detected,
         readingPercent: getScrollReadingPercent(curStage)
       })
+      if (
+        totalPages > 0 &&
+        curStage.scrollTop > 0 &&
+        curStage.scrollTop + curStage.clientHeight >= curStage.scrollHeight - 24
+      ) {
+        const tailNext = unloadedNextAfterPage.get(totalPages)
+        if (tailNext && !loadingChapterRef.current && !failedAutoChaptersRef.current.has(tailNext.id)) {
+          void ensureChapterLoadedRef.current(tailNext.id, { jump: false })
+        }
+      }
     })
-  }, [effectiveMode, findCurrentStripPage, manifest, saveScroll, totalPages])
+  }, [effectiveMode, findCurrentStripPage, manifest, saveScroll, totalPages, unloadedNextAfterPage])
 
   const handleStageTouchStart = (e: React.TouchEvent<HTMLDivElement>): void => {
     if (captureMode) return
     const targetEl = e.target as HTMLElement
-    if (targetEl.closest('.m-comic-scrubber, .m-comic-retry-btn, .m-comic-note-box')) {
+    if (
+      targetEl.closest(
+        '.m-comic-scrubber, .m-comic-retry-btn, .m-comic-note-box, .m-comic-chapter-boundary, .m-comic-next-chapter-btn, .m-comic-scrubber-next-btn'
+      )
+    ) {
       touchStartRef.current = null
       return
     }
@@ -865,7 +1237,13 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
     if (e.changedTouches.length === 0) return
 
     const targetEl = e.target as HTMLElement
-    if (targetEl.closest('.m-comic-scrubber, .m-comic-retry-btn, .m-comic-note-box')) return
+    if (
+      targetEl.closest(
+        '.m-comic-scrubber, .m-comic-retry-btn, .m-comic-note-box, .m-comic-chapter-boundary, .m-comic-next-chapter-btn, .m-comic-scrubber-next-btn'
+      )
+    ) {
+      return
+    }
 
     const t = e.changedTouches[0]
     const dx = t.clientX - start.x
@@ -1162,6 +1540,9 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
       const dataUrl = canvas.toDataURL('image/png')
       const imagePath = await window.api.saveCapture(dataUrl)
       const pageNumber = Number(targetImg.dataset.comicPage) || currentPageRef.current
+      const chapterId =
+        targetImg.dataset.comicChapterId ||
+        manifestRef.current?.pages.find((p) => p.index === pageNumber)?.chapterId
       const normRect = {
         x: Number(normX.toFixed(4)),
         y: Number(normY.toFixed(4)),
@@ -1181,6 +1562,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
         anchor: {
           kind: 'comic',
           pageNumber,
+          ...(chapterId ? { chapterId } : {}),
           rects: [normRect],
           imagePath
         }
@@ -1308,15 +1690,42 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
   }
 
   if (manifest.pages.length === 0) {
+    const firstUnloaded = manifest.chapters.find((ch) => ch.pagesLoaded === false) ?? null
+    const loadingTitle = loadingChapterId
+      ? manifest.chapters.find((ch) => ch.id === loadingChapterId)?.title
+      : undefined
     return (
       <div className="m-comic-stage">
-        <div className="m-comic-status">该漫画中没有可显示的图像页面</div>
+        <div className="m-comic-status">
+          {loadingChapterId ? (
+            <>
+              <RefreshCw size={18} className="m-comic-spin" aria-hidden="true" />
+              <span>正在加载章节{loadingTitle ? `「${loadingTitle}」` : ''}…</span>
+            </>
+          ) : firstUnloaded ? (
+            <>
+              <span>当前章节尚未展开页面</span>
+              <button
+                type="button"
+                className="m-comic-next-chapter-btn"
+                onClick={() => void ensureChapterLoaded(firstUnloaded.id, { jump: true })}
+              >
+                加载「{firstUnloaded.title}」
+              </button>
+            </>
+          ) : (
+            <span>该漫画中没有可显示的图像页面</span>
+          )}
+        </div>
       </div>
     )
   }
 
   const isStrip = effectiveMode === 'strip'
   const sliderValue = scrubberDraft ?? currentPage
+  const loadingChapterTitle = loadingChapterId
+    ? manifest.chapters.find((ch) => ch.id === loadingChapterId)?.title
+    : undefined
 
   return (
     <div
@@ -1327,6 +1736,13 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
       onTouchMove={handleStageTouchMove}
       onTouchEnd={handleStageTouchEnd}
     >
+      {loadingChapterId && (
+        <div className="m-comic-chapter-loading-banner" role="status" aria-live="polite">
+          <RefreshCw size={13} className="m-comic-spin" aria-hidden="true" />
+          <span>正在加载章节{loadingChapterTitle ? `「${loadingChapterTitle}」` : ''}…</span>
+        </div>
+      )}
+
       {isStrip ? (
         <div className="m-comic-strip-stack">
           {manifest.pages.map((page) => {
@@ -1337,30 +1753,25 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
             const estimatedHeight = Math.max(120, Math.round(targetWidth * ratio))
             const isLoaded = Boolean(loadedPages[page.index])
             const isFailed = Boolean(failedPages[page.index])
-
-            if (!isMounted) {
-              return (
-                <div
-                  key={page.index}
-                  ref={(el) => registerFrameRef(page.index, el)}
-                  data-comic-page={page.index}
-                  className="m-comic-page-frame"
-                  style={{ width: targetWidth, minHeight: estimatedHeight }}
-                >
-                  <div
-                    className="m-comic-page-placeholder"
-                    style={{ width: '100%', minHeight: estimatedHeight }}
-                  >
-                    第 {page.index} 页
-                  </div>
-                </div>
-              )
-            }
-
+            const nextUnloaded = unloadedNextAfterPage.get(page.index) ?? null
             const retryToken = retryTokens[page.index] ?? 0
-            return (
+
+            const frameNode = !isMounted ? (
               <div
-                key={page.index}
+                ref={(el) => registerFrameRef(page.index, el)}
+                data-comic-page={page.index}
+                className="m-comic-page-frame"
+                style={{ width: targetWidth, minHeight: estimatedHeight }}
+              >
+                <div
+                  className="m-comic-page-placeholder"
+                  style={{ width: '100%', minHeight: estimatedHeight }}
+                >
+                  第 {page.index} 页
+                </div>
+              </div>
+            ) : (
+              <div
                 ref={(el) => registerFrameRef(page.index, el)}
                 data-comic-page={page.index}
                 className="m-comic-page-frame"
@@ -1374,9 +1785,10 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
                 ) : (
                   <>
                     <img
-                      key={`${page.index}-${retryToken}`}
+                      key={`${page.chapterId}:${page.index}-${retryToken}`}
                       data-comic-page={page.index}
-                      src={getMobileComicPageUrl(docId, page.index, retryToken)}
+                      data-comic-chapter-id={page.chapterId}
+                      src={getMobileComicPageUrl(docId, page.index, retryToken, getRemotePageCacheKey(page))}
                       alt={page.name}
                       draggable={false}
                       onLoad={(ev) => handleImageLoad(page.index, ev.currentTarget)}
@@ -1386,6 +1798,42 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
                   </>
                 )}
               </div>
+            )
+
+            return (
+              <React.Fragment key={`${page.chapterId}:${page.index}`}>
+                {frameNode}
+                {nextUnloaded && (
+                  <div
+                    className="m-comic-chapter-boundary"
+                    onClick={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                    onTouchEnd={(e) => e.stopPropagation()}
+                  >
+                    <div className="m-comic-chapter-boundary-copy">
+                      <span className="m-comic-chapter-boundary-label">本话结束 · 下一话尚未展开</span>
+                      <span className="m-comic-chapter-boundary-title" title={nextUnloaded.title}>
+                        {nextUnloaded.title}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="m-comic-next-chapter-btn"
+                      disabled={Boolean(loadingChapterId)}
+                      onClick={() => void ensureChapterLoaded(nextUnloaded.id, { jump: true })}
+                    >
+                      {loadingChapterId === nextUnloaded.id ? (
+                        <>
+                          <RefreshCw size={13} className="m-comic-spin" aria-hidden="true" />
+                          加载中…
+                        </>
+                      ) : (
+                        '加载下一话'
+                      )}
+                    </button>
+                  </div>
+                )}
+              </React.Fragment>
             )
           })}
         </div>
@@ -1405,7 +1853,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
 
                 return (
                   <div
-                    key={page.index}
+                    key={`${page.chapterId}:${page.index}`}
                     data-comic-page={page.index}
                     className="m-comic-page-frame"
                     style={frameStyle}
@@ -1415,9 +1863,10 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
                     ) : (
                       <>
                         <img
-                          key={`${page.index}-${retryToken}`}
+                          key={`${page.chapterId}:${page.index}-${retryToken}`}
                           data-comic-page={page.index}
-                          src={getMobileComicPageUrl(docId, page.index, retryToken)}
+                          data-comic-chapter-id={page.chapterId}
+                          src={getMobileComicPageUrl(docId, page.index, retryToken, getRemotePageCacheKey(page))}
                           alt={page.name}
                           draggable={false}
                           style={
@@ -1443,7 +1892,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
         </div>
       )}
 
-      {totalPages > 1 && (
+      {(totalPages > 1 || (!isStrip && activeUnloadedNextChapter)) && (
         <div
           className={`m-comic-scrubber ${chromeVisible && !captureMode ? '' : 'is-hidden'}`}
           onClick={(e) => e.stopPropagation()}
@@ -1454,14 +1903,32 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
           <input
             type="range"
             min={1}
-            max={totalPages}
+            max={Math.max(1, totalPages)}
             value={sliderValue}
+            disabled={totalPages <= 1}
             aria-label="漫画页码进度条"
             onChange={handleScrubberChange}
           />
           <span className="m-comic-scrubber-label">
             {sliderValue} / {totalPages}
           </span>
+          {!isStrip && activeUnloadedNextChapter && (
+            <button
+              type="button"
+              className="m-comic-scrubber-next-btn"
+              disabled={Boolean(loadingChapterId)}
+              onClick={() => void ensureChapterLoaded(activeUnloadedNextChapter.id, { jump: true })}
+            >
+              {loadingChapterId === activeUnloadedNextChapter.id ? (
+                <>
+                  <RefreshCw size={11} className="m-comic-spin" aria-hidden="true" />
+                  加载中…
+                </>
+              ) : (
+                '加载下一话'
+              )}
+            </button>
+          )}
         </div>
       )}
 

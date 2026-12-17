@@ -106,6 +106,11 @@ interface MobileBookshelfProps {
   onOpenDoc: (doc: DocumentRecord) => void
   onImport: () => void
   onImportComicFolder?: () => Promise<void>
+  onOpenComicUrlImport?: () => void
+  remoteComicIds?: Set<string>
+  syncingComics?: Set<string>
+  onSyncComic?: (docId: string) => void
+  onOpenComicCache?: (doc: DocumentRecord) => void
   onOpenSample: () => void
   onToggleFavorite: (docId: string, nextFavorite: boolean, owner?: ShelfOwner) => void
   onRenameDoc: (docId: string, title: string, owner?: ShelfOwner) => Promise<void>
@@ -345,12 +350,14 @@ function MobileFolderCard({ group, members, dropActive, onOpen, onMore }: {
 
 const MobileBookCard: React.FC<{
   doc: DocumentRecord
+  isRemoteComic?: boolean
+  comicSyncing?: boolean
   onOpen: () => void
   onOpenActions: () => void
   groupNames: string[]
   dragging: boolean
   onBeginDrag: (event: ReactPointerEvent<HTMLElement>, doc: DocumentRecord) => void
-}> = React.memo(({ doc, onOpen, onOpenActions, groupNames, dragging, onBeginDrag }) => {
+}> = React.memo(({ doc, isRemoteComic, comicSyncing, onOpen, onOpenActions, groupNames, dragging, onBeginDrag }) => {
   const [coverUrl, setCoverUrl] = useState<string | null>(null)
 
   useEffect(() => {
@@ -398,7 +405,10 @@ const MobileBookCard: React.FC<{
       >
         <div className="m-book-cover-spine" />
         {coverUrl && <img draggable={false} src={coverUrl} alt="" loading="lazy" />}
-        <span className="m-book-format-badge">{FORMAT_LABELS[doc.format]}</span>
+        <span className="m-book-format-badge">
+          {FORMAT_LABELS[doc.format]}
+          {isRemoteComic && <span className="m-book-online-badge"> · 在线</span>}
+        </span>
         {!coverUrl && doc.format === 'epub' && (
           <BookOpen className="m-book-cover-mark" size={26} strokeWidth={1.35} />
         )}
@@ -446,7 +456,7 @@ const MobileBookCard: React.FC<{
           />
         </div>
         <div className="m-book-sub">
-          <span>已阅读 {pct}%</span>
+          <span>{comicSyncing ? '同步中…' : `已阅读 ${pct}%`}</span>
           <span>{(doc.format === 'pdf' || doc.format === 'comic') && doc.lastPdfPage > 1 ? `P${doc.lastPdfPage}` : ''}</span>
         </div>
       </div>
@@ -508,6 +518,11 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onOpenDoc,
   onImport,
   onImportComicFolder,
+  onOpenComicUrlImport,
+  remoteComicIds,
+  syncingComics,
+  onSyncComic,
+  onOpenComicCache,
   onOpenSample,
   onToggleFavorite,
   onRenameDoc,
@@ -1109,6 +1124,8 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               <MobileBookCard
                 key={entry.id}
                 doc={entry.doc}
+                isRemoteComic={entry.doc.format === 'comic' && Boolean(remoteComicIds?.has(entry.doc.id))}
+                comicSyncing={Boolean(syncingComics?.has(entry.doc.id))}
                 groupNames={groupNames}
                 dragging={dragging?.payload.owner === 'document' && dragging.payload.id === entry.id}
                 onBeginDrag={beginCardDrag}
@@ -1138,6 +1155,40 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
       >
         {menuDoc && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {menuDoc.format === 'comic' && remoteComicIds?.has(menuDoc.id) && (
+              <>
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary"
+                  style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+                  disabled={Boolean(syncingComics?.has(menuDoc.id))}
+                  onClick={() => {
+                    const targetId = menuDoc.id
+                    setMenuDoc(null)
+                    onSyncComic?.(targetId)
+                  }}
+                >
+                  <RefreshCw
+                    size={17}
+                    className={syncingComics?.has(menuDoc.id) ? 'm-comic-spin' : undefined}
+                  />
+                  <span>{syncingComics?.has(menuDoc.id) ? '同步中…' : '同步更新'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary"
+                  style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+                  onClick={() => {
+                    const target = menuDoc
+                    setMenuDoc(null)
+                    onOpenComicCache?.(target)
+                  }}
+                >
+                  <Download size={17} />
+                  <span>离线缓存管理</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="m-btn m-btn-secondary"
@@ -1311,6 +1362,22 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               <small>选择含漫画图片的本地目录</small>
             </span>
           </button>
+          {onOpenComicUrlImport && (
+            <button
+              type="button"
+              className="m-import-option"
+              onClick={() => {
+                setImportChooserOpen(false)
+                onOpenComicUrlImport()
+              }}
+            >
+              <span className="m-import-option-icon"><Link2 size={18} /></span>
+              <span className="m-import-option-text">
+                <strong>导入漫画网址…</strong>
+                <small>内置图源、OPDS 与漫画图源插件</small>
+              </span>
+            </button>
+          )}
           <button
             type="button"
             className="m-import-option"
