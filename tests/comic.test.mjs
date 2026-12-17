@@ -96,3 +96,97 @@ test('comicSort performs numeric natural sorting, filters unsafe entries, and gr
     await server.close()
   }
 })
+
+test('comicLayout builds strip/single/double spreads, isolates wide spreads, and maps RTL/LTR steps', async () => {
+  const server = await createModuleLoader()
+  try {
+    const {
+      detectWideSpread,
+      inferDefaultComicPrefs,
+      buildComicSpreads,
+      findSpreadIndexForPage,
+      stepComicSpread
+    } = await server.ssrLoadModule('/src/shared/comicLayout.ts')
+    const {
+      getStoredComicPrefs,
+      resolveComicPrefs,
+      saveComicPrefs
+    } = await server.ssrLoadModule('/src/renderer/src/engine/comicPrefs.ts')
+
+    assert.equal(detectWideSpread(1600, 1200), true)
+    assert.equal(detectWideSpread(800, 1200), false)
+    assert.equal(detectWideSpread(0, 100), false)
+    assert.equal(detectWideSpread(undefined, 100), false)
+
+    assert.equal(inferDefaultComicPrefs([{ width: 800, height: 3000 }, { width: 800, height: 2400 }]).mode, 'strip')
+    assert.equal(inferDefaultComicPrefs([{ width: 900, height: 1300 }]).mode, 'single')
+    assert.deepEqual(inferDefaultComicPrefs([]), {
+      mode: 'single',
+      direction: 'rtl',
+      singleCover: true,
+      fitMode: 'contain'
+    })
+
+    const pages = [
+      { index: 1, chapterId: 'ch-1', name: '01.jpg', mime: 'image/jpeg', width: 900, height: 1300, locator: { kind: 'file', relPath: 'p1' } },
+      { index: 2, chapterId: 'ch-1', name: '02.jpg', mime: 'image/jpeg', width: 900, height: 1300, locator: { kind: 'file', relPath: 'p2' } },
+      { index: 3, chapterId: 'ch-1', name: '03.jpg', mime: 'image/jpeg', width: 900, height: 1300, locator: { kind: 'file', relPath: 'p3' } },
+      { index: 4, chapterId: 'ch-1', name: '04_wide.jpg', mime: 'image/jpeg', width: 1800, height: 1300, locator: { kind: 'file', relPath: 'p4' } },
+      { index: 5, chapterId: 'ch-1', name: '05.jpg', mime: 'image/jpeg', width: 900, height: 1300, locator: { kind: 'file', relPath: 'p5' } },
+      { index: 6, chapterId: 'ch-1', name: '06.jpg', mime: 'image/jpeg', width: 900, height: 1300, locator: { kind: 'file', relPath: 'p6' } }
+    ]
+
+    assert.deepEqual(buildComicSpreads([], { mode: 'double', direction: 'rtl', singleCover: true }), [])
+    assert.equal(buildComicSpreads(pages, { mode: 'single', direction: 'rtl', singleCover: true }).length, 6)
+
+    const rtlSpreads = buildComicSpreads(pages, { mode: 'double', direction: 'rtl', singleCover: true })
+    assert.deepEqual(
+      rtlSpreads.map((s) => s.displayPages.map((p) => p.index)),
+      [[1], [3, 2], [4], [6, 5]]
+    )
+    assert.equal(findSpreadIndexForPage(rtlSpreads, 3), 1)
+    assert.equal(stepComicSpread(2, 'left', rtlSpreads, 'rtl'), 4)
+    assert.equal(stepComicSpread(4, 'right', rtlSpreads, 'rtl'), 2)
+    assert.equal(stepComicSpread(1, 'next', rtlSpreads, 'rtl'), 2)
+    assert.equal(stepComicSpread(1, 'prev', rtlSpreads, 'rtl'), 1)
+
+    const ltrSpreads = buildComicSpreads(pages, { mode: 'double', direction: 'ltr', singleCover: false })
+    assert.deepEqual(
+      ltrSpreads.map((s) => s.displayPages.map((p) => p.index)),
+      [[1, 2], [3], [4], [5, 6]]
+    )
+    assert.equal(stepComicSpread(1, 'right', ltrSpreads, 'ltr'), 3)
+    assert.equal(stepComicSpread(5, 'right', ltrSpreads, 'ltr'), 5)
+
+    const origLS = globalThis.localStorage
+    const store = new Map()
+    globalThis.localStorage = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => { store.set(k, String(v)) },
+      removeItem: (k) => { store.delete(k) }
+    }
+    try {
+      assert.equal(getStoredComicPrefs('c1'), null)
+      const initial = resolveComicPrefs('c1', [{ width: 800, height: 2200 }])
+      assert.equal(initial.mode, 'strip')
+      saveComicPrefs('c1', { mode: 'double', direction: 'ltr', singleCover: false, fitMode: 'contain' })
+      assert.deepEqual(resolveComicPrefs('c1', [{ width: 800, height: 2200 }]), {
+        mode: 'double',
+        direction: 'ltr',
+        singleCover: false,
+        fitMode: 'contain'
+      })
+
+      // Invalid/corrupted stored JSON falls back cleanly
+      store.set('moonbeam:comic-prefs:v1', '{bad json')
+      assert.equal(getStoredComicPrefs('c1'), null)
+      store.set('moonbeam:comic-prefs:v1', JSON.stringify({ c1: { mode: 'invalid' } }))
+      assert.equal(getStoredComicPrefs('c1'), null)
+    } finally {
+      if (origLS === undefined) delete globalThis.localStorage
+      else globalThis.localStorage = origLS
+    }
+  } finally {
+    await server.close()
+  }
+})
