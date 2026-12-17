@@ -155,6 +155,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
   const session = sessions.find((item) => item.id === sessionId)
   const chatReady = !loadingSessions && !changingSession && sessionId === loadedSessionId
   const isSiteMode = Boolean(activeDoc?.siteId)
+  const isComicDoc = activeDoc?.format === 'comic'
   const scopeOwner: ShelfOwner = isSiteMode ? 'site' : 'document'
   const scopeId = activeDoc?.siteId ?? activeDoc?.id ?? ''
   const versionMismatch = !isSiteMode && Boolean(session && session.documentVersion !== activeDoc?.fileHash)
@@ -374,7 +375,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
     const snapshotQuote = attachedContext?.quoteText
     const snapshotPrior = attachedContext?.aiExplanation
     const snapshotImage = attachedContext?.imagePath
-    const snapshotIncludeFull = includeFullText
+    const snapshotIncludeFull = isComicDoc ? false : includeFullText
     const snapshotWebSearch = enableWebSearch
     const requestId = `tutor-${crypto.randomUUID()}`
     stickToBottomRef.current = true
@@ -684,21 +685,23 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
           <div className="tutor-toolbar">
             <div className="tutor-toolbar-row">
-              <button
-                className={`icon-btn ${includeFullText ? 'active' : ''}`}
-                style={{ height: 26, fontSize: 'var(--ui-text-12)', flexShrink: 0 }}
-                onClick={() => setIncludeFullText((v) => !v)}
-                title={
-                  isSiteMode
-                    ? '包含当前页全文（仍检索全站）'
-                    : includeFullText
-                      ? '短文档可使用全文，长文档自动检索原文'
-                      : '使用目录、导读和相关原文片段'
-                }
-              >
-                <BookOpen size={13} />
-                <span>{includeFullText ? '自动上下文' : '仅检索'}</span>
-              </button>
+              {!isComicDoc && (
+                <button
+                  className={`icon-btn ${includeFullText ? 'active' : ''}`}
+                  style={{ height: 26, fontSize: 'var(--ui-text-12)', flexShrink: 0 }}
+                  onClick={() => setIncludeFullText((v) => !v)}
+                  title={
+                    isSiteMode
+                      ? '包含当前页全文（仍检索全站）'
+                      : includeFullText
+                        ? '短文档可使用全文，长文档自动检索原文'
+                        : '使用目录、导读和相关原文片段'
+                  }
+                >
+                  <BookOpen size={13} />
+                  <span>{includeFullText ? '自动上下文' : '仅检索'}</span>
+                </button>
+              )}
 
               <button
                 className={`icon-btn ${enableWebSearch ? 'active' : ''}`}
@@ -784,7 +787,7 @@ export const RightDrawer: React.FC<RightDrawerProps> = ({
               </div>
             ) : chatMessages.length === 0 && !isStreaming ? (
               <div style={{ color: 'var(--text-muted)', fontSize: 'var(--ui-text-13)', lineHeight: 1.65 }}>
-                选中正文内容，或在此直接提问。
+                {isComicDoc ? '框选漫画区域附带截图，或在此直接提问。' : '选中正文内容，或在此直接提问。'}
               </div>
             ) : (
               chatMessages.map((msg) => (

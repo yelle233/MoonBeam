@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
-import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Clock, Download, FileText, Folder, FolderInput, FolderOpen, FolderOutput, Heart, ImagePlus, LibraryBig, MoreHorizontal, RefreshCw, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Clock, Download, FileText, Folder, FolderInput, FolderOpen, FolderOutput, Heart, Image as ImageIcon, ImagePlus, LibraryBig, MoreHorizontal, RefreshCw, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
 import type { DocSite, DocumentRecord, ShelfGroup, SiteDeleteSummary, ShelfOwner } from '../../../shared/types'
 import type { AppearanceSettings } from './AppearanceControls'
 import { getPdfCover } from '../engine/bookCover'
@@ -118,6 +118,7 @@ function BookCover({ doc }: { doc: ShelfItem }) {
           <span className="book-cover-title">{title}</span>
           {(format === 'docx' || format === 'pdf') && <FileText className="book-cover-mark" strokeWidth={1.35} />}
           {format === 'epub' && <BookOpen className="book-cover-mark" strokeWidth={1.35} />}
+          {format === 'comic' && <ImageIcon className="book-cover-mark" strokeWidth={1.35} />}
         </>
       )}
     </span>
@@ -416,6 +417,7 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing
   onAppearanceChange: (patch: Partial<AppearanceSettings>) => void
   onOpenSettings: () => void
   onImport: () => void
+  onImportComicFolder?: () => void
   onOpenSample: () => void
   onRenameGroup: (groupId: string, name: string) => Promise<void>
   onDeleteGroup: (groupId: string) => Promise<void>
@@ -473,7 +475,7 @@ function FolderMiniTile({ item }: { item: ShelfItem }) {
   const src = useItemCoverSrc({ id: item.id, coverId: item.coverId, owner: isSite(item) ? 'site' : 'document' })
   return (
     <span className="folder-mini" data-format={item.format} aria-hidden="true">
-      {src ? <img src={src} alt="" draggable={false} /> : item.format === 'epub' ? <BookOpen size={11} strokeWidth={1.5} /> : <FileText size={11} strokeWidth={1.5} />}
+      {src ? <img src={src} alt="" draggable={false} /> : item.format === 'epub' ? <BookOpen size={11} strokeWidth={1.5} /> : item.format === 'comic' ? <ImageIcon size={11} strokeWidth={1.5} /> : <FileText size={11} strokeWidth={1.5} />}
     </span>
   )
 }
@@ -637,6 +639,7 @@ export function Bookshelf({
   onAppearanceChange,
   onOpenSettings,
   onImport,
+  onImportComicFolder,
   onOpenSample,
   onOpen,
   onCoverChange,
@@ -820,6 +823,7 @@ export function Bookshelf({
               onFiltersChange={onFiltersChange}
               onAppearanceChange={onAppearanceChange}
               onImport={onImport}
+              onImportComicFolder={onImportComicFolder}
               onImportUrl={onImportUrl}
               onCancelImport={onCancelImport}
               siteImport={siteImport}
@@ -938,7 +942,7 @@ export function Bookshelf({
           style={{ transform: `translate3d(${dragging.x}px, ${dragging.y}px, 0) translate(-50%, -50%) rotate(-2deg)` }}
         >
           <span className="shelf-drag-ghost-cover" data-format={dragging.payload.item.format}>
-            {dragging.coverSrc ? <img src={dragging.coverSrc} alt="" draggable={false} /> : dragging.payload.item.format === 'epub' ? <BookOpen size={16} strokeWidth={1.5} /> : <FileText size={16} strokeWidth={1.5} />}
+            {dragging.coverSrc ? <img src={dragging.coverSrc} alt="" draggable={false} /> : dragging.payload.item.format === 'epub' ? <BookOpen size={16} strokeWidth={1.5} /> : dragging.payload.item.format === 'comic' ? <ImageIcon size={16} strokeWidth={1.5} /> : <FileText size={16} strokeWidth={1.5} />}
           </span>
           <span className="shelf-drag-ghost-title">{dragging.payload.item.title}</span>
         </div>

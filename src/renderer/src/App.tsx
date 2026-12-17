@@ -11,6 +11,8 @@ import type { DetectedTextEncoding, TextEncodingOption } from '../../shared/text
 import type {
   AppSettings,
   AppSettingsUpdate,
+  ComicManifest,
+  ComicViewPrefs,
   DocChunk,
   DocChunkInput,
   DocumentAnchor,
@@ -29,8 +31,10 @@ import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
 import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
 import type { BookshelfFilters } from './components/BookshelfControls'
+import { ComicReader } from './components/ComicReader'
 import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
+import { saveComicPrefs } from './engine/comicPrefs'
 import type { ZoomFocalPoint } from './engine/zoomAnchor'
 import { LeftDrawer } from './components/LeftDrawer'
 import { useDocSite } from './hooks/useDocSite'
@@ -194,7 +198,7 @@ export const App: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false)
   const [topbarRevealed, setTopbarRevealed] = useState(false)
 
-  // Zoom & Capture Controls (PDF + Flow documents)
+  // Zoom & Capture Controls (PDF + Flow + Comic documents)
   const [pdfPage, setPdfPage] = useState(1)
   const [pdfTotalPages, setPdfTotalPages] = useState(0)
   const [pdfZoom, setPdfZoom] = useState(1.2)
@@ -202,6 +206,12 @@ export const App: React.FC = () => {
   const [flowZoom, setFlowZoom] = useState(1.0)
   const [captureMode, setCaptureMode] = useState(false)
   const [pdfPageJump, setPdfPageJump] = useState<{ page: number; nonce: number } | null>(null)
+  const [comicPrefs, setComicPrefs] = useState<ComicViewPrefs | null>(null)
+  const [comicPrefsNonce, setComicPrefsNonce] = useState(0)
+  const [comicManifest, setComicManifest] = useState<ComicManifest | null>(null)
+  const [comicPage, setComicPage] = useState(1)
+  const [comicTotalPages, setComicTotalPages] = useState(0)
+  const [comicPageJump, setComicPageJump] = useState<{ page: number; nonce: number } | null>(null)
 
   const [jumpTarget, setJumpTarget] = useState<{
     anchor: DocumentAnchor
@@ -495,6 +505,12 @@ export const App: React.FC = () => {
     setPdfTotalPages(0)
     setPdfFitZoom(null)
     setPdfPageJump(null)
+    setComicPrefs(null)
+    setComicPrefsNonce(0)
+    setComicManifest(null)
+    setComicPage(1)
+    setComicTotalPages(0)
+    setComicPageJump(null)
     setJumpTarget(null)
     setTocJumpTarget(null)
     resetSiteReader()
@@ -621,10 +637,14 @@ export const App: React.FC = () => {
   const notesRef = useRef<NoteRecord[]>([])
   const pdfPageRef = useRef<number>(1)
   const pdfTotalPagesRef = useRef<number>(0)
+  const comicPageRef = useRef<number>(1)
+  const comicTotalPagesRef = useRef<number>(0)
   activeDocRef.current = activeDoc
   notesRef.current = notes
   pdfPageRef.current = pdfPage
   pdfTotalPagesRef.current = pdfTotalPages
+  comicPageRef.current = comicPage
+  comicTotalPagesRef.current = comicTotalPages
 
   const syncPluginHostBridge = useCallback(() => {
     if (!pluginRuntimeRef.current) {
@@ -639,8 +659,18 @@ export const App: React.FC = () => {
           docId: cur?.id ?? null,
           title: cur?.title ?? '',
           format: cur?.format ?? null,
-          currentPage: cur?.format === 'pdf' ? pdfPageRef.current : cur?.lastPdfPage ?? 1,
-          totalPages: cur?.format === 'pdf' ? pdfTotalPagesRef.current : 0
+          currentPage:
+            cur?.format === 'pdf'
+              ? pdfPageRef.current
+              : cur?.format === 'comic'
+                ? comicPageRef.current
+                : cur?.lastPdfPage ?? 1,
+          totalPages:
+            cur?.format === 'pdf'
+              ? pdfTotalPagesRef.current
+              : cur?.format === 'comic'
+                ? comicTotalPagesRef.current
+                : 0
         }
       },
       openDocument: async (docId: string) => {
@@ -654,6 +684,8 @@ export const App: React.FC = () => {
       jumpToPage: (page: number) => {
         if (activeDocRef.current?.format === 'pdf') {
           setPdfPageJump({ page, nonce: Date.now() })
+        } else if (activeDocRef.current?.format === 'comic') {
+          setComicPageJump({ page, nonce: Date.now() })
         }
       },
       jumpToNote: (noteId: string) => {
@@ -711,13 +743,13 @@ export const App: React.FC = () => {
   }, [activeDoc])
 
   useEffect(() => {
-    if (!activeDoc || activeDoc.format !== 'pdf') return
+    if (!activeDoc || (activeDoc.format !== 'pdf' && activeDoc.format !== 'comic')) return
     pluginRuntimeRef.current?.emitEvent('page:change', {
       docId: activeDoc.id,
-      page: pdfPage,
-      totalPages: pdfTotalPages
+      page: activeDoc.format === 'comic' ? comicPage : pdfPage,
+      totalPages: activeDoc.format === 'comic' ? comicTotalPages : pdfTotalPages
     })
-  }, [activeDoc, pdfPage, pdfTotalPages])
+  }, [activeDoc, comicPage, comicTotalPages, pdfPage, pdfTotalPages])
 
   useEffect(() => {
     if (!activeDoc) return
@@ -731,7 +763,10 @@ export const App: React.FC = () => {
       docId: activeDoc.id,
       docTitle: activeDoc.title,
       surroundingText: selection.surroundingExplain || selection.surroundingTranslate,
-      pageNumber: selection.anchor.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+      pageNumber:
+        selection.anchor.kind === 'pdf' || selection.anchor.kind === 'comic'
+          ? selection.anchor.pageNumber
+          : undefined,
       imageDataUrl: selection.imageDataUrl
     })
   }, [activeDoc, selection])
@@ -766,6 +801,15 @@ export const App: React.FC = () => {
       await handleImported(await window.api.openFileDialog(), fromReader)
     } catch {
       showToast('无法导入文档')
+    }
+  }, [handleImported, showToast])
+
+  const handleImportComicFolder = useCallback(async () => {
+    const fromReader = activeDocIdRef.current ? navigationRef.current : null
+    try {
+      await handleImported(await window.api.importComicFolder(), fromReader)
+    } catch {
+      showToast('无法导入漫画目录')
     }
   }, [handleImported, showToast])
 
@@ -1150,10 +1194,24 @@ export const App: React.FC = () => {
     [activeDoc?.format, effectiveSettings.pdfFitWidth, saveQuickAppearance]
   )
 
+  const handleChangeComicPrefs = useCallback(
+    (patch: Partial<ComicViewPrefs>) => {
+      if (!activeDoc || activeDoc.format !== 'comic') return
+      setComicPrefs((prev) => {
+        if (!prev) return prev
+        const next = { ...prev, ...patch }
+        saveComicPrefs(activeDoc.id, next)
+        return next
+      })
+      setComicPrefsNonce((n) => n + 1)
+    },
+    [activeDoc]
+  )
+
   // Ctrl + Mouse Wheel zoom in reading viewport (#11)
   useEffect(() => {
     const el = readerMainRef.current
-    if (!el || !activeDoc || settingsOpen) return
+    if (!el || !activeDoc || activeDoc.format === 'comic' || settingsOpen) return
     const isPdfDoc = activeDoc.format === 'pdf'
     const minZoom = isPdfDoc ? 0.6 : 0.75
     const maxZoom = isPdfDoc ? 2.4 : 1.65
@@ -1206,7 +1264,7 @@ export const App: React.FC = () => {
         e.preventDefault()
         if (activeDoc) setLeftOpen((v) => !v)
         else setShelfSidebarExpanded((expanded) => !expanded)
-      } else if (activeDoc && mod && key === 'f') {
+      } else if (activeDoc && activeDoc.format !== 'comic' && mod && key === 'f') {
         e.preventDefault()
         setFindOpen(true)
         setFindFocusNonce((n) => n + 1)
@@ -1276,6 +1334,16 @@ export const App: React.FC = () => {
   }
 
   const isPdf = activeDoc?.format === 'pdf'
+  const isComic = activeDoc?.format === 'comic'
+  const comicTocItems = useMemo<TocItem[]>(() => {
+    if (!comicManifest || comicManifest.chapters.length <= 1) return []
+    return comicManifest.chapters.map((chapter) => ({
+      id: `comic-chapter-${chapter.id}`,
+      title: chapter.title,
+      level: 1,
+      pageNumber: chapter.startPage
+    }))
+  }, [comicManifest])
   const isFullscreenReading = isFullscreen && activeDoc !== null
   const availableUpdateVersion =
     updateCheckResult?.status === 'update-available' &&
@@ -1402,6 +1470,12 @@ export const App: React.FC = () => {
             })
           }}
           onTextEncodingChange={handleTextEncodingChange}
+          comicPrefs={comicPrefs}
+          comicPage={comicPage}
+          comicTotalPages={comicTotalPages}
+          onChangeComicPrefs={handleChangeComicPrefs}
+          onComicCaptureToggle={() => setCaptureMode((v) => !v)}
+          comicCaptureActive={captureMode}
           onMinimizeWindow={() => void window.api.minimizeWindow()}
           onToggleMaximizeWindow={() => void window.api.toggleMaximizeWindow()}
           onCloseWindow={() => void window.api.closeWindow()}
@@ -1442,6 +1516,7 @@ export const App: React.FC = () => {
             setSettingsOpen(true)
           }}
           onImport={() => void handleImportDialog()}
+          onImportComicFolder={() => void handleImportComicFolder()}
           onOpenSample={() => void handleImportSample()}
           onOpen={(doc) => void openDoc(doc)}
           onNotice={showToast}
@@ -1510,26 +1585,28 @@ export const App: React.FC = () => {
           )}
 
           <main ref={readerMainRef} data-docsite={activeDoc.siteId ? true : undefined} style={{ flex: 1, minWidth: 0, height: '100%', position: 'relative' }}>
-            <FindBar
-              open={findOpen}
-              focusNonce={findFocusNonce}
-              query={findQuery}
-              caseSensitive={findCaseSensitive}
-              activeIndex={findActiveIndex}
-              totalMatches={findTotalMatches}
-              onQueryChange={(next) => {
-                setFindQuery(next)
-                setFindActiveIndex(0)
-                setFindNavNonce((n) => n + 1)
-              }}
-              onToggleCaseSensitive={() => {
-                setFindCaseSensitive((v) => !v)
-                setFindActiveIndex(0)
-                setFindNavNonce((n) => n + 1)
-              }}
-              onStep={handleStepFind}
-              onClose={() => setFindOpen(false)}
-            />
+            {!isComic && (
+              <FindBar
+                open={findOpen}
+                focusNonce={findFocusNonce}
+                query={findQuery}
+                caseSensitive={findCaseSensitive}
+                activeIndex={findActiveIndex}
+                totalMatches={findTotalMatches}
+                onQueryChange={(next) => {
+                  setFindQuery(next)
+                  setFindActiveIndex(0)
+                  setFindNavNonce((n) => n + 1)
+                }}
+                onToggleCaseSensitive={() => {
+                  setFindCaseSensitive((v) => !v)
+                  setFindActiveIndex(0)
+                  setFindNavNonce((n) => n + 1)
+                }}
+                onStep={handleStepFind}
+                onClose={() => setFindOpen(false)}
+              />
+            )}
             {activeDoc.format === 'pdf' ? (
               <PdfReader
                 key={activeDoc.id}
@@ -1578,6 +1655,54 @@ export const App: React.FC = () => {
                 onNoteHoverStart={handleNoteHoverStart}
                 onNoteHoverEnd={handleNoteHoverEnd}
                 onScrollSave={saveActivePosition}
+              />
+            ) : activeDoc.format === 'comic' ? (
+              <ComicReader
+                key={activeDoc.id}
+                docId={activeDoc.id}
+                initialPage={activeDoc.lastPdfPage}
+                initialScrollPos={activeDoc.lastScrollPos}
+                notes={notes}
+                captureMode={captureMode}
+                prefsNonce={comicPrefsNonce}
+                prefs={comicPrefs}
+                onPrefsInit={(resolved) => {
+                  if (activeDocIdRef.current !== activeDoc.id) return
+                  setComicPrefs(resolved)
+                }}
+                onManifestLoaded={(manifest) => {
+                  if (activeDocIdRef.current !== activeDoc.id) return
+                  setComicManifest(manifest)
+                }}
+                onPageChange={(page, totalPages) => {
+                  if (activeDocIdRef.current !== activeDoc.id) return
+                  setComicPage(page)
+                  setComicTotalPages(totalPages)
+                }}
+                onSaveScroll={saveActivePosition}
+                onCancelCapture={() => setCaptureMode(false)}
+                onSelection={(payload) => {
+                  setHoveredNote(null)
+                  setSelection(payload)
+                  if (payload.kind === 'capture') {
+                    setCaptureMode(false)
+                  }
+                }}
+                onHoverNote={(note, rect) => handleNoteHoverStart(note.id, rect)}
+                onLeaveNote={handleNoteHoverEnd}
+                jumpTarget={
+                  jumpTarget && jumpTarget.anchor.kind === 'comic' && jumpTarget.noteId
+                    ? {
+                        noteId: jumpTarget.noteId,
+                        anchor: jumpTarget.anchor,
+                        nonce: jumpTarget.nonce
+                      }
+                    : null
+                }
+                pageJumpRequest={comicPageJump}
+                onToggleChrome={
+                  isFullscreen ? () => setTopbarRevealed((revealed) => !revealed) : undefined
+                }
               />
             ) : (
               <FlowReader
@@ -1659,9 +1784,25 @@ export const App: React.FC = () => {
             onTabChange={setRightTab}
             activeDoc={activeDoc}
             activeSite={activeSite}
-            currentPdfPage={activeDoc.format === 'pdf' ? pdfPage : undefined}
-            currentChunkIndex={activeDoc.format !== 'pdf' ? activeChunkIndex : undefined}
-            onJumpToPage={(page) => setPdfPageJump({ page, nonce: Date.now() })}
+            currentPdfPage={
+              activeDoc.format === 'pdf'
+                ? pdfPage
+                : activeDoc.format === 'comic'
+                  ? comicPage
+                  : undefined
+            }
+            currentChunkIndex={
+              activeDoc.format !== 'pdf' && activeDoc.format !== 'comic'
+                ? activeChunkIndex
+                : undefined
+            }
+            onJumpToPage={(page) => {
+              if (activeDoc.format === 'comic') {
+                setComicPageJump({ page, nonce: Date.now() })
+              } else {
+                setPdfPageJump({ page, nonce: Date.now() })
+              }
+            }}
             onJumpToEvidence={handleJumpToEvidence}
             onOpenDocById={(docId) => void openReadingHistoryDocument(docId)}
             activeProviderId={settings.activeProviderId}
@@ -1691,12 +1832,14 @@ export const App: React.FC = () => {
                   <ReaderOutline
                     key={activeDoc.id}
                     activeDoc={activeDoc}
-                    toc={toc}
+                    toc={activeDoc.format === 'comic' ? comicTocItems : toc}
                     chunks={chunks}
                     customPrompts={settings.customPrompts}
                     onJump={(item) => {
                       if (activeDoc.format === 'pdf' && item.pageNumber) {
                         setPdfPageJump({ page: item.pageNumber, nonce: Date.now() })
+                      } else if (activeDoc.format === 'comic' && item.pageNumber) {
+                        setComicPageJump({ page: item.pageNumber, nonce: Date.now() })
                       } else {
                         setTocJumpTarget({ headingId: item.id, nonce: Date.now() })
                       }
@@ -1728,6 +1871,7 @@ export const App: React.FC = () => {
         <SelectionPopover
           docId={activeDoc.id}
           docTitle={activeDoc.title}
+          docFormat={activeDoc.format}
           siteId={activeDoc.siteId ?? null}
           outlineMd={activeDoc.outlineMd}
           onJumpToEvidence={handleJumpToEvidence}
