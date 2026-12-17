@@ -734,6 +734,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   const hasActiveFilter = formatFilter !== 'all' || sortBy !== 'recent'
 
   const membership = useMemo(() => buildGroupMembership(groups), [groups])
+  const totalShelfCount = docs.length + sites.length
   const shelfView = useMemo(() => {
     const entries: ShelfEntry[] = [
       ...docs.map((doc): ShelfEntry => ({ owner: 'document', id: doc.id, title: doc.title, format: doc.format, doc })),
@@ -936,7 +937,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               setSelectedGroup(null)
             }}
           >
-            全部 ({docs.length})
+            全部 ({totalShelfCount})
           </button>
           <button
             type="button"
@@ -1000,13 +1001,13 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
       ) : visibleFolders.length === 0 && filteredEntries.length === 0 ? (
         <div className="m-empty">
           <BookOpen size={42} strokeWidth={1.5} color="var(--accent)" />
-          <h2>{docs.length === 0 ? '书架还是空的' : '没有匹配的文档'}</h2>
+          <h2>{totalShelfCount === 0 ? '书架还是空的' : '没有匹配的文档'}</h2>
           <p>
-            {docs.length === 0
+            {totalShelfCount === 0
               ? '点击下方按钮导入本地文档，开始专注精读。'
               : '换个关键词或切换上方分组试试。'}
           </p>
-          {docs.length === 0 && (
+          {totalShelfCount === 0 && (
             <div className="m-btn-row">
               <button type="button" className="m-btn m-btn-primary" onClick={() => setImportChooserOpen(true)}>
                 <FilePlus size={17} />

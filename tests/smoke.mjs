@@ -6484,11 +6484,11 @@ test('Mobile DocSite bridge, shared-engine Android adapters, and bookshelf align
   assert.ok(bridgeSrc.includes("'site:cache-assets'") && bridgeSrc.includes("'site:cancel-cache'") && bridgeSrc.includes("'site:search'") && bridgeSrc.includes("'site:toc-summary'"), 'DocSite bridge channels')
 
   // MobileApp: uses the shared renderer hook, keeps refs synced, and routes owner-aware actions.
-  assert.ok(appSrc.includes("import { useDocSite } from '../renderer/src/hooks/useDocSite'") && appSrc.includes('const docSite = useDocSite({'), 'mobile app uses the shared DocSite hook')
+  assert.ok(appSrc.includes("import { useDocSite } from '../renderer/src/hooks/useDocSite'") && appSrc.includes('} = useDocSite({'), 'mobile app uses the shared DocSite hook')
   assert.ok(appSrc.includes('activeDocIdRef.current = activeDoc?.id') && appSrc.includes('openDocRef.current = openDoc'), 'refs stay in sync with the active document')
-  assert.ok(appSrc.includes('const handleOpenSite = useCallback(') && appSrc.includes('const handleDeleteSite = useCallback(') && appSrc.includes('void docSite.refreshSites()'), 'site open, delete, and refresh flows')
-  assert.ok(appSrc.includes("owner: ShelfOwner = 'document'") && appSrc.includes("docSite.updateSiteCover(docId, coverId)") && appSrc.includes("docSite.updateSiteTitle(docId, saved)"), 'owner-aware cover and rename update sites')
-  assert.ok(appSrc.includes('sites={docSite.sites}') && appSrc.includes('onImportUrl={docSite.importSiteUrl}') && appSrc.includes('onDeleteSite={(siteId) => void handleDeleteSite(siteId)}'), 'bookshelf receives DocSite props')
+  assert.ok(appSrc.includes('const handleOpenSite = useCallback(') && appSrc.includes('const handleDeleteSite = useCallback(') && appSrc.includes('const handleDeleteSite = useCallback('), 'site open and delete flows')
+  assert.ok(appSrc.includes("owner: ShelfOwner = 'document'") && appSrc.includes("updateSiteCover(docId, coverId)") && appSrc.includes("updateSiteTitle(docId, saved)"), 'owner-aware cover and rename update sites')
+  assert.ok(appSrc.includes('sites={sites}') && appSrc.includes('onImportUrl={importSiteUrl}') && appSrc.includes('onDeleteSite={(siteId) => void handleDeleteSite(siteId)}'), 'bookshelf receives DocSite props')
 
   // Bookshelf: html format, unified entries, import chooser and paste sheet, site actions, delete confirmation.
   assert.ok(bookshelfSrc.includes("{ value: 'html', label: '文档站' }"), 'format filter includes DocSite')
@@ -6537,11 +6537,11 @@ test('Mobile DocSite reader: site nav drawer, full-site search, internal links, 
   assert.ok(app.includes('// The site conversation and any live stream carry over, but notes belong to the page.'), 'same-site switch keeps the conversation and live stream')
   assert.ok(app.includes('function chatTarget(doc: DocumentRecord): [string, ShelfOwner]') && app.includes("doc.siteId ? [doc.siteId, 'site'] : [doc.id, 'document']"), 'site pages use the site as the chat owner')
   assert.ok(app.includes('window.api.listChatSessions(target, owner)') && app.includes('window.api.createChatSession(target, owner)') && app.includes('refreshChatSessions(...chatTarget(activeDoc))'), 'chat calls pass the owner')
-  assert.ok(app.includes('docSite.abortPendingEvidenceJump(doc.id)') && app.includes('docSite.markSitePageOpened(doc, openedAt)') && app.includes('docSite.flushPendingEvidenceJump(doc.id)'), 'evidence jumps and page-open tracking run in openDoc')
+  assert.ok(app.includes('abortPendingEvidenceJump(doc.id)') && app.includes('markSitePageOpened(doc, openedAt)') && app.includes('flushPendingEvidenceJump(doc.id)'), 'evidence jumps and page-open tracking run in openDoc')
   assert.ok(app.includes('const handleOpenSitePage = useCallback(') && app.includes('if (docId === activeDocRef.current?.id && fragment)'), 'same-page fragments re-scroll without reloading')
   assert.ok(app.includes("showToast('该页面尚未同步到本地')") && app.includes('window.api.openExternal(siteUrl)'), 'unsynced links fall back to the site URL in the browser')
-  assert.ok(app.includes('onJumpToEvidence={docSite.handleJumpToEvidence}') && app.includes('onEvidenceJumpResult={docSite.handleEvidenceJumpResult}') && app.includes('evidenceJumpTarget={docSite.evidenceJumpTarget}'), 'evidence jump is wired into the reader')
-  assert.ok(app.includes('onCurrentChunkChange={docSite.setActiveChunkIndex}') && app.includes('activeChunkIndex={docSite.activeChunkIndex}'), 'visible chunk is tracked for the tutor')
+  assert.ok(app.includes('onJumpToEvidence={handleJumpToEvidence}') && app.includes('onEvidenceJumpResult={handleEvidenceJumpResult}') && app.includes('evidenceJumpTarget={evidenceJumpTarget}'), 'evidence jump is wired into the reader')
+  assert.ok(app.includes('onCurrentChunkChange={setActiveChunkIndex}') && app.includes('activeChunkIndex={activeChunkIndex}'), 'visible chunk is tracked for the tutor')
 
   // MobileFlowReader: site links, fragment candidates, external links, evidence jump, chunk report, removed notice, neighbors.
   assert.ok(flow.includes("link.getAttribute('data-linked-doc-id')") && flow.includes("link.getAttribute('data-linked-heading')") && flow.includes('onOpenSitePage(linkedDocId, fragment, siteUrl)'), 'internal site links use the engine attributes')
@@ -6600,14 +6600,14 @@ test('Mobile DocSite reader 5B fixes: site session read-only, per-page notes, si
 
   // Same-site switches reload this page's notes and keep the conversation.
   const sameSiteStart = app.indexOf('      if (sameSite) {')
-  const sameSiteEnd = app.indexOf('        docSite.flushPendingEvidenceJump(doc.id)\n        return\n      }', sameSiteStart)
+  const sameSiteEnd = app.indexOf('        flushPendingEvidenceJump(doc.id)\n        return\n      }', sameSiteStart)
   assert.ok(sameSiteStart >= 0 && sameSiteEnd > sameSiteStart, 'same-site branch is located')
   const sameSiteBlock = app.slice(sameSiteStart, sameSiteEnd)
   assert.ok(sameSiteBlock.includes('setNotes([])') && sameSiteBlock.includes('window.api.listNotes(doc.id)') && sameSiteBlock.includes('if (epoch === navEpochRef.current) setNotes(noteList)'), 'same-site switch reloads per-page notes behind the epoch guard')
   for (const sessionState of ['setChatSessions', 'setChatMessages', 'setActiveSessionIdSynced', 'sessionEpochRef']) {
     assert.ok(!sameSiteBlock.includes(sessionState), `same-site switch leaves ${sessionState} alone`)
   }
-  assert.ok(app.slice(sameSiteStart, sameSiteEnd + 60).includes('docSite.flushPendingEvidenceJump(doc.id)'), 'same-site switch still flushes the evidence jump')
+  assert.ok(app.slice(sameSiteStart, sameSiteEnd + 60).includes('flushPendingEvidenceJump(doc.id)'), 'same-site switch still flushes the evidence jump')
 
   // Site session refresh uses the site owner after archive and delete.
   const archiveStart = app.indexOf('const handleArchiveSession')
@@ -6673,8 +6673,8 @@ test('Mobile DocSite import: no silent failure, error surfacing, native Fake-IP 
   const source = read('src/mobile/sites/androidSiteSource.ts')
 
   // Import path: the callback is passed directly, so a rejected import reaches the sheet.
-  assert.ok(app.includes('onImportUrl={docSite.importSiteUrl}'), 'MobileApp passes the import callback without swallowing rejections')
-  assert.ok(!app.includes('onImportUrl={(url) => void docSite.importSiteUrl(url)}'), 'the silent void wrapper is gone')
+  assert.ok(app.includes('onImportUrl={importSiteUrl}'), 'MobileApp passes the import callback without swallowing rejections')
+  assert.ok(!app.includes('onImportUrl={(url) => void importSiteUrl(url)}') && !app.includes('onImportUrl={(url) => void docSite.importSiteUrl(url)}'), 'the silent void wrapper is gone')
   assert.ok(hook.includes('const id = safeRandomUuid()') && hook.includes('function safeRandomUuid(): string'), 'import id uses the safe UUID helper')
   assert.ok(!hook.includes('crypto.randomUUID()'), 'no bare crypto.randomUUID call remains in the hook')
   assert.ok(hook.includes("showToast(err instanceof Error ? err.message : String(err))"), 'toast shows the clean error message')
@@ -6715,4 +6715,31 @@ test('Mobile DocSite import: no silent failure, error surfacing, native Fake-IP 
   assert.ok(source.includes("if (!allowed(finalUrl)) throw withCode(") , 'the final redirect target is scope-checked')
   assert.ok(source.includes('const noSlash = root.pathname.length > 1'), 'trailing-slash fallback is tried')
   assert.ok(source.includes('rebase(pathname: string)'), 'rebase mirrors Desktop')
+})
+
+test('Android cold start shows imported DocSites: boot and refresh both load sites, and the shelf counts them', () => {
+  const app = fs.readFileSync(path.resolve('src/mobile/MobileApp.tsx'), 'utf8')
+  const bookshelf = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+
+  // refreshLibrary: sites load in the same batch as documents and groups.
+  const refreshStart = app.indexOf('const refreshLibrary = useCallback(async () => {')
+  assert.ok(refreshStart >= 0, 'refreshLibrary is declared')
+  const refreshBody = app.slice(refreshStart, app.indexOf('}, [setSites])', refreshStart))
+  assert.ok(refreshBody.includes('window.api.listDocSites()'), 'refreshLibrary loads the DocSite list')
+  assert.ok(refreshBody.includes('setSites(siteList)'), 'refreshLibrary stores the DocSite list')
+
+  // Boot effect: sites load before the first shelf render, not after an unrelated refresh.
+  const bootStart = app.indexOf('const [loadedSettings, list, siteList, groups] = await Promise.all([')
+  assert.ok(bootStart >= 0, 'boot effect loads the DocSite list in its batch')
+  const bootBody = app.slice(bootStart, app.indexOf('setShelfGroups(groups)', bootStart))
+  assert.ok(bootBody.includes('window.api.listDocSites()'), 'boot effect requests the DocSite list')
+  assert.ok(bootBody.includes('setSites(siteList)'), 'boot effect stores the DocSite list before the shelf renders')
+  assert.ok(app.includes('}, [openDoc, refreshLibrary, setSites, showToast])'), 'boot effect depends on setSites')
+
+  // Shelf: a site-only library is not reported as empty, and the all-count includes sites.
+  assert.ok(bookshelf.includes('const totalShelfCount = docs.length + sites.length'), 'shelf totals documents and sites')
+  assert.ok(bookshelf.includes('全部 ({totalShelfCount})'), 'the 全部 pill counts sites too')
+  assert.ok(bookshelf.includes("{totalShelfCount === 0 ? '书架还是空的' : '没有匹配的文档'}"), 'empty-shelf title uses the combined count')
+  assert.ok(bookshelf.includes('{totalShelfCount === 0 && ('), 'empty-shelf actions use the combined count')
+  assert.ok(!bookshelf.includes('全部 ({docs.length})'), 'the document-only all-count is gone')
 })

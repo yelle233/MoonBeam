@@ -824,3 +824,249 @@ test('DocSite Android entry: cross-origin entry redirect rebinds the root and im
     await vite.close()
   }
 })
+
+test('MobileApp boots once without useDocSite effect loop, redundant font stylesheet rewrites, or scroll bar churn', async () => {
+  const { parseHTML } = await import('linkedom')
+  const { window: domWindow, document: domDocument } = parseHTML('<!doctype html><html><head></head><body><div id="root"></div></body></html>')
+  const nativeSetTimeout = globalThis.setTimeout.bind(globalThis)
+  const nativeClearTimeout = globalThis.clearTimeout.bind(globalThis)
+  const activeTimers = new Set()
+  const trackedSetTimeout = (cb, ms, ...args) => {
+    const id = nativeSetTimeout(() => {
+      activeTimers.delete(id)
+      cb(...args)
+    }, ms)
+    activeTimers.add(id)
+    return id
+  }
+  const trackedClearTimeout = (id) => {
+    activeTimers.delete(id)
+    nativeClearTimeout(id)
+  }
+  domWindow.setTimeout = trackedSetTimeout
+  domWindow.clearTimeout = trackedClearTimeout
+  domWindow.requestAnimationFrame = (cb) => trackedSetTimeout(cb, 0)
+  domWindow.cancelAnimationFrame = trackedClearTimeout
+
+  const counts = {
+    getSettings: 0,
+    listDocuments: 0,
+    listShelfGroups: 0,
+    listFonts: 0,
+    notifyRendererReady: 0,
+    syncSystemBars: 0
+  }
+  let fontStyleWrites = 0
+
+  const origCreateElement = domDocument.createElement.bind(domDocument)
+  domDocument.createElement = (tag, ...rest) => {
+    const el = origCreateElement(tag, ...rest)
+    if (String(tag).toLowerCase() === 'style') {
+      const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'textContent')
+        ?? Object.getOwnPropertyDescriptor(domWindow.Node.prototype, 'textContent')
+      Object.defineProperty(el, 'textContent', {
+        configurable: true,
+        get() { return desc.get.call(this) },
+        set(val) {
+          if (this.id === 'mb-android-fonts') fontStyleWrites += 1
+          return desc.set.call(this, val)
+        }
+      })
+    }
+    return el
+  }
+
+  const baseSettings = {
+    theme: 'light',
+    accentColor: '#2f5e4e',
+    paperBgPreset: 'ivory',
+    fontSize: 16,
+    uiFontScale: 100,
+    uiFontFamily: 'system',
+    readerFontFamily: 'serif',
+    modelProviders: [{ id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', fastModel: '', hasApiKey: false, apiKeyPreview: '', builtin: true }],
+    activeProviderId: 'openai',
+    searchProvider: 'duckduckgo',
+    searxngUrl: '',
+    temperature: 0.7,
+    maxTokens: null,
+    customPrompts: {},
+    pluginSafeMode: false,
+    pluginRegistryUrl: ''
+  }
+  const sampleDoc = {
+    id: 'doc-1',
+    title: 'Sample',
+    format: 'md',
+    filePath: 'files/sample.md',
+    fileHash: 'h1',
+    outlineMd: null,
+    lastScrollPos: 0,
+    lastPdfPage: 1,
+    readingPercent: 0,
+    isFavorite: false,
+    coverId: null,
+    lastOpenedAt: null,
+    createdAt: 1,
+    updatedAt: 1
+  }
+
+  domWindow.__MOONBEAM_ANDROID__ = {
+    syncSystemBars() {
+      counts.syncSystemBars += 1
+    },
+    invoke(callId, method, argsJson) {
+      const reply = (val) => trackedSetTimeout(() => {
+        domWindow.__onMoonbeamNativeResponse?.(callId, true, JSON.stringify(val))
+      }, 2)
+      if (method === 'settings:get') { counts.getSettings += 1; return reply({ ...baseSettings }) }
+      if (method === 'settings:save') {
+        const patch = argsJson ? JSON.parse(argsJson)[0] : {}
+        return reply({ ...baseSettings, ...patch })
+      }
+      if (method === 'doc:list') { counts.listDocuments += 1; return reply([sampleDoc]) }
+      if (method === 'shelf-group:list') { counts.listShelfGroups += 1; return reply([]) }
+      if (method === 'font:list') {
+        counts.listFonts += 1
+        return reply({
+          fonts: [{ name: 'Noto Serif SC', fileName: 'NotoSerif.ttc', url: 'https://appassets.androidplatform.net/sysfont/NotoSerif.ttc', source: 'system' }],
+          defaultSerifUrl: 'https://appassets.androidplatform.net/sysfont/NotoSerif.ttc',
+          defaultMonoUrl: 'https://appassets.androidplatform.net/sysfont/Mono.ttf'
+        })
+      }
+      if (method === 'app:renderer-ready') { counts.notifyRendererReady += 1; return reply(null) }
+      if (method === 'plugin:list' || method === 'site:list' || method === 'note:list' || method === 'chat:list-sessions' || method === 'chat:list-messages') return reply([])
+      if (method === 'app:check-updates') return reply({ status: 'up-to-date', currentVersion: '1.0.8', checkedAt: Date.now(), skippedByCooldown: true })
+      return reply(null)
+    }
+  }
+
+  const captured = {}
+  const prevGlobals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    Node: globalThis.Node,
+    HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element,
+    Text: globalThis.Text,
+    DocumentFragment: globalThis.DocumentFragment,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+    __mbMobilePluginRuntime: globalThis.__mbMobilePluginRuntime
+  }
+  Object.assign(globalThis, {
+    window: domWindow,
+    document: domDocument,
+    Node: domWindow.Node,
+    HTMLElement: domWindow.HTMLElement,
+    Element: domWindow.Element,
+    Text: domWindow.Text,
+    DocumentFragment: domWindow.DocumentFragment,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    __mbMobilePluginRuntime: undefined
+  })
+
+  const vite = await createVite({
+    esbuild: { jsx: 'automatic' },
+    plugins: [{
+      name: 'stub-mobile-views',
+      enforce: 'pre',
+      resolveId(id) {
+        if (id === './components/MobileBookshelf') return '\0stub-mb-bookshelf'
+        if (id === './components/MobileCalendar') return '\0stub-mb-calendar'
+        if (id === './components/MobileReader') return '\0stub-mb-reader'
+        if (id === './components/MobileSettings') return '\0stub-mb-settings'
+        return null
+      },
+      load(id) {
+        if (id === '\0stub-mb-bookshelf') {
+          return `export const MobileBookshelf = (props) => { globalThis.__mbTestProps.bookshelf = props; return null }`
+        }
+        if (id === '\0stub-mb-calendar') return `export const MobileCalendar = () => null`
+        if (id === '\0stub-mb-reader') {
+          return `export const MobileReader = (props) => { globalThis.__mbTestProps.reader = props; return null }`
+        }
+        if (id === '\0stub-mb-settings') {
+          return `export const MobileSettings = (props) => { globalThis.__mbTestProps.settings = props; return null }`
+        }
+        return null
+      }
+    }]
+  })
+  globalThis.__mbTestProps = captured
+
+  let root
+  try {
+    const { act } = await import('react')
+    const { createRoot } = await import('react-dom/client')
+    const { installMobileApi } = await vite.ssrLoadModule('/src/mobile/nativeBridge.ts')
+    installMobileApi()
+    const { MobileApp } = await vite.ssrLoadModule('/src/mobile/MobileApp.tsx')
+
+    root = createRoot(domDocument.getElementById('root'))
+    await act(async () => {
+      root.render(createElement(MobileApp))
+    })
+    await act(async () => {
+      await new Promise((r) => nativeSetTimeout(r, 150))
+    })
+
+    // 1. Boot effect must execute once, not loop on unstable docSite object identity
+    assert.equal(counts.getSettings, 1, `getSettings should run once on boot, got ${counts.getSettings}`)
+    assert.equal(counts.listDocuments, 1, `listDocuments should run once on boot, got ${counts.listDocuments}`)
+    assert.equal(counts.listShelfGroups, 1, `listShelfGroups should run once on boot, got ${counts.listShelfGroups}`)
+    assert.equal(counts.listFonts, 1, `font:list should run once on boot, got ${counts.listFonts}`)
+    assert.equal(counts.notifyRendererReady, 1, `notifyRendererReady should run once on boot, got ${counts.notifyRendererReady}`)
+
+    // 2. Idle period must produce zero extra font stylesheet rewrites or syncSystemBars calls
+    const idleFontWritesBefore = fontStyleWrites
+    const idleBarsBefore = counts.syncSystemBars
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 120))
+    })
+    assert.equal(fontStyleWrites, idleFontWritesBefore, 'idle must not rewrite #mb-android-fonts')
+    assert.equal(counts.syncSystemBars, idleBarsBefore, 'idle must not invoke syncSystemBars')
+
+    // 3. Changing uiFontFamily does not change @font-face inventory and must not rewrite #mb-android-fonts
+    await act(async () => {
+      domDocument.querySelectorAll('.m-tab-btn')[2]?.click()
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    assert.ok(captured.settings?.onQuickAppearance, 'settings view mounted')
+    const writesBeforeFontChoice = fontStyleWrites
+    await act(async () => {
+      captured.settings.onQuickAppearance({ uiFontFamily: 'sans' })
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    assert.equal(fontStyleWrites, writesBeforeFontChoice, 'changing uiFontFamily must not rewrite #mb-android-fonts')
+
+    // 4. Saving scroll position while reading must not re-run theme/system-bar sync
+    await act(async () => {
+      domDocument.querySelectorAll('.m-tab-btn')[0]?.click()
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    await act(async () => {
+      captured.bookshelf.onOpenDoc(sampleDoc)
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    assert.ok(captured.reader?.onSavePosition, 'reader view mounted')
+    const barsBeforeScroll = counts.syncSystemBars
+    await act(async () => {
+      captured.reader.onSavePosition({ scrollPos: 240, readingPercent: 35 })
+      await new Promise((r) => setTimeout(r, 30))
+    })
+    assert.equal(counts.syncSystemBars, barsBeforeScroll, 'scroll position updates must not re-sync system bars')
+  } finally {
+    if (root) {
+      const { act } = await import('react')
+      await act(async () => { root.unmount() })
+    }
+    for (const id of activeTimers) clearTimeout(id)
+    activeTimers.clear()
+    delete globalThis.__mbTestProps
+    for (const [k, v] of Object.entries(prevGlobals)) {
+      if (v === undefined) delete globalThis[k]
+      else globalThis[k] = v
+    }
+    await vite.close()
+  }
+})
