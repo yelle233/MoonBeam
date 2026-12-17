@@ -634,6 +634,9 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
         {rec.manifest.permissions.includes('sites:profile') && (
           <span className="m-plugin-badge is-site-adapter">文档站适配器</span>
         )}
+        {rec.manifest.permissions.includes('comics:source') && (
+          <span className="m-plugin-badge is-comic-source">漫画图源</span>
+        )}
         {rec.manifest.permissions.length > 0 && (
           <div className="m-plugin-perms">
             {rec.manifest.permissions.map((perm) => (
@@ -792,6 +795,9 @@ export const MobilePluginsSheet: React.FC<MobilePluginsSheetProps> = ({
         )}
         {entry.permissions.includes('sites:profile') && (
           <span className="m-plugin-badge is-site-adapter">文档站适配器</span>
+        )}
+        {entry.permissions.includes('comics:source') && (
+          <span className="m-plugin-badge is-comic-source">漫画图源</span>
         )}
         {entry.permissions.length > 0 && (
           <details

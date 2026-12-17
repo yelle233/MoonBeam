@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 /// <reference lib="dom.iterable" />
 import { guessComicMime } from '../comicSort'
+import type { ComicLayoutMode, ComicReadDirection } from '../types'
 import {
   ComicSourceError,
   MAX_COMIC_PAGES,
@@ -159,6 +160,10 @@ export function buildAuthHeaders(auth: Record<string, string>): Record<string, s
     out.Cookie = sanitizeHeaderValue(auth.cookie)
   }
 
+  if (auth.xApiKey?.trim()) {
+    out['X-API-Key'] = sanitizeHeaderValue(auth.xApiKey)
+  }
+
   const customName = auth.headerName?.trim()
   const customValue = auth.headerValue?.trim()
   if (customName && customValue && !/[\r\n:]/.test(customName)) {
@@ -214,6 +219,9 @@ function normalizeFeedPage(raw: unknown, baseUrl: string, index: number): ComicR
     ...(typeof rec.cacheKey === 'string' && rec.cacheKey.trim() ? { cacheKey: rec.cacheKey.trim() } : {})
   }
 }
+
+const COMIC_READ_DIRECTIONS = new Set(['rtl', 'ltr'])
+const COMIC_VIEW_MODES = new Set(['strip', 'single', 'double'])
 
 function parseComicFeedPayload(raw: unknown, baseUrl: string): ComicSeriesPayload {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -290,6 +298,8 @@ function parseComicFeedPayload(raw: unknown, baseUrl: string): ComicSeriesPayloa
       ? resolveComicHttpUrl(baseUrl, rec.coverUrl) ?? undefined
       : undefined
   const headers = normalizeHeaderRecord(rec.headers)
+  const defaultDirection = COMIC_READ_DIRECTIONS.has(rec.defaultDirection as string) ? rec.defaultDirection : undefined
+  const defaultMode = COMIC_VIEW_MODES.has(rec.defaultMode as string) ? rec.defaultMode : undefined
 
   return {
     ...(typeof rec.remoteId === 'string' && rec.remoteId.trim() ? { remoteId: rec.remoteId.trim() } : {}),
@@ -300,8 +310,14 @@ function parseComicFeedPayload(raw: unknown, baseUrl: string): ComicSeriesPayloa
       : {}),
     ...(coverUrl ? { coverUrl } : {}),
     ...(headers ? { headers } : {}),
+    ...(defaultDirection ? { defaultDirection: defaultDirection as ComicReadDirection } : {}),
+    ...(defaultMode ? { defaultMode: defaultMode as ComicLayoutMode } : {}),
     chapters
   }
+}
+
+function notModifiedSeries(etag: string | undefined): ComicSeriesPayload {
+  return { title: '', chapters: [], notModified: true, ...(etag ? { etag } : {}) }
 }
 
 export const comicFeedSource: ComicSourceAdapter = {
@@ -310,10 +326,10 @@ export const comicFeedSource: ComicSourceAdapter = {
   builtin: true,
   authFields: [
     { key: 'apiKey', label: 'Bearer Token / API Key', type: 'password', secret: true },
+    { key: 'xApiKey', label: 'X-API-Key 请求头', type: 'password', secret: true, placeholder: '如 Komga / 自建服务的 X-API-Key' },
     { key: 'username', label: '用户名 (Basic)', type: 'text' },
     { key: 'password', label: '密码 (Basic)', type: 'password', secret: true },
-    { key: 'headerName', label: '自定义 Header 名称', type: 'text', placeholder: '如 X-API-Key' },
-    { key: 'headerValue', label: '自定义 Header 值', type: 'password', secret: true }
+    { key: 'cookie', label: 'Cookie', type: 'password', secret: true }
   ],
   urlPatterns: ['\\.json(?:[?#].*)?$'],
   async match(url, ctx) {
@@ -349,9 +365,10 @@ export const comicFeedSource: ComicSourceAdapter = {
       return false
     }
   },
-  async fetchSeries(url, ctx) {
+  async fetchSeries(url, ctx, options) {
     const headers = buildAuthHeaders(ctx.getAuth('builtin:comic-feed'))
-    const res = await ctx.fetchJson<unknown>(url, { headers })
+    const res = await ctx.fetchJson<unknown>(url, { headers, etag: options?.etag })
+    if (res.notModified) return notModifiedSeries(res.headers.etag || options?.etag)
     const payload = parseComicFeedPayload(res.data, res.url || url)
     if (res.headers.etag && !payload.etag) {
       payload.etag = res.headers.etag
@@ -440,15 +457,16 @@ function expandOpdsPageTemplate(
     throw new ComicSourceError('ERR_LIMIT_EXCEEDED', `OPDS 章节页数超过上限（${MAX_COMIC_PAGES} 页）`)
   }
   const pages: ComicRemotePageInput[] = []
-  const tokenRe = /(?:\{pageNumber\}|%7BpageNumber%7D)/gi
+  const pageNumberRe = /(?:\{pageNumber\}|%7BpageNumber%7D)/gi
+  const maxWidthRe = /(?:\{maxWidth\}|%7BmaxWidth%7D)/gi
   const safeMime = normalizeOpdsComicMime(mimeHint)
 
-  for (let pageNumber = 1; pageNumber <= count; pageNumber++) {
-    const url = templateUrl.replace(tokenRe, String(pageNumber))
+  for (let pageNumber = 0; pageNumber < count; pageNumber++) {
+    const url = templateUrl.replace(pageNumberRe, String(pageNumber)).replace(maxWidthRe, '4096')
     const inferredMime = safeMime ?? guessComicMime(url) ?? 'image/jpeg'
     pages.push({
       url,
-      name: `page-${String(pageNumber).padStart(4, '0')}`,
+      name: `page-${String(pageNumber + 1).padStart(4, '0')}`,
       mime: inferredMime
     })
   }
@@ -586,7 +604,8 @@ export const opdsPseSource: ComicSourceAdapter = {
   authFields: [
     { key: 'username', label: '用户名 (Basic)', type: 'text' },
     { key: 'password', label: '密码 (Basic)', type: 'password', secret: true },
-    { key: 'apiKey', label: 'API Key / Bearer Token', type: 'password', secret: true }
+    { key: 'apiKey', label: 'API Key / Bearer Token', type: 'password', secret: true },
+    { key: 'xApiKey', label: 'X-API-Key 请求头', type: 'password', secret: true, placeholder: 'Komga 等支持 X-API-Key 的服务' }
   ],
   urlPatterns: ['/opds(?:/|$)', '\\.(?:xml|atom|opds)(?:[?#].*)?$'],
   async match(url, ctx) {
@@ -611,9 +630,10 @@ export const opdsPseSource: ComicSourceAdapter = {
       return false
     }
   },
-  async fetchSeries(url, ctx) {
+  async fetchSeries(url, ctx, options) {
     const headers = buildAuthHeaders(ctx.getAuth('builtin:opds-pse'))
-    const res = await ctx.fetchText(url, { headers })
+    const res = await ctx.fetchText(url, { headers, etag: options?.etag })
+    if (res.notModified) return notModifiedSeries(res.headers.etag || options?.etag)
     const doc = ctx.parseXml(res.text)
     const payload = parseOpdsDocument(doc, res.url || url)
     if (res.headers.etag && !payload.etag) {

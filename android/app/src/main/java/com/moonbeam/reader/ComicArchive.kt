@@ -1098,6 +1098,10 @@ object ComicArchive {
         return synchronized(lock) { block() }
     }
 
+    fun removeManifestLock(docId: String) {
+        manifestLocks.remove(docId)
+    }
+
     fun writeManifestAtomic(docId: String, filesDir: File, manifest: JSONObject) {
         val assetsDir = File(filesDir, "$docId-assets").apply { mkdirs() }
         val dest = File(assetsDir, "comic.json")
@@ -1208,7 +1212,7 @@ object ComicArchive {
     ): Map<String, String> {
         val sourceMeta = manifest.optJSONObject("sourceMeta")
         val sourceUrl = sourceMeta?.let { SiteHttpClient.optNonBlankString(it, "sourceUrl") }
-        val sourceId = sourceMeta?.let { SiteHttpClient.optNonBlankString(it, "sourcePluginId") }
+        val sourceId = sourceMeta?.let { SiteHttpClient.optNonBlankString(it, "authScopeId") ?: SiteHttpClient.optNonBlankString(it, "sourcePluginId") }
         val sourceOrigin = getOriginSafe(sourceUrl)
         val targetOrigin = getOriginSafe(targetUrl)
         val sameOrigin = sourceOrigin != null && targetOrigin != null && sourceOrigin == targetOrigin
@@ -1224,7 +1228,7 @@ object ComicArchive {
                 val trimmedKey = k.trim()
                 if (trimmedKey.isEmpty()) continue
                 val lower = trimmedKey.lowercase(Locale.ROOT)
-                if (!sameOrigin && (lower == "authorization" || lower == "cookie")) continue
+                if (!sameOrigin && (lower == "authorization" || lower == "cookie" || lower == "x-api-key")) continue
                 merged[trimmedKey] = v
             }
         }
@@ -1243,7 +1247,7 @@ object ComicArchive {
                 val trimmedKey = k.trim()
                 if (trimmedKey.isEmpty()) continue
                 val lower = trimmedKey.lowercase(Locale.ROOT)
-                if (!sameOrigin && (lower == "authorization" || lower == "cookie")) continue
+                if (!sameOrigin && (lower == "authorization" || lower == "cookie" || lower == "x-api-key")) continue
                 merged[trimmedKey] = v
             }
         }

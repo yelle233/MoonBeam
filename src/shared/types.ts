@@ -192,7 +192,64 @@ export interface ComicManifest {
     newChapterCount?: number
     etag?: string
     headers?: Record<string, string>
+    defaultDirection?: ComicReadDirection
+    defaultMode?: ComicLayoutMode
+    rateLimitMs?: number
+    authScopeId?: string
+    opdsLibraryId?: string
   }
+}
+
+export interface OpdsLibraryRecord {
+  id: string
+  name: string
+  catalogUrl: string
+  createdAt: number
+  updatedAt: number
+  configuredAuthKeys: string[]
+}
+
+export interface OpdsLibraryInput {
+  id?: string
+  name: string
+  catalogUrl: string
+  auth?: Record<string, string>
+}
+
+export type OpdsEntryKind = 'navigation' | 'book'
+
+export interface OpdsCatalogEntry {
+  id: string
+  title: string
+  subtitle?: string
+  author?: string
+  updatedAt?: number
+  kind: OpdsEntryKind
+  href?: string
+  thumbnailUrl?: string
+  streamable: boolean
+  pageCount?: number
+}
+
+export interface OpdsCatalogFeed {
+  url: string
+  title: string
+  subtitle?: string
+  startUrl?: string
+  upUrl?: string
+  nextUrl?: string
+  prevUrl?: string
+  searchTemplate?: string
+  canImportFeed: boolean
+  importableChapterCount: number
+  importablePageCount: number
+  coverUrl?: string
+  entries: OpdsCatalogEntry[]
+}
+
+export interface ComicImportUrlOptions {
+  authScopeId?: string
+  opdsLibraryId?: string
 }
 
 export interface ComicSourceSummary {
@@ -811,7 +868,12 @@ export interface BanduApi {
   listComicSources: () => Promise<ComicSourceSummary[]>
   getComicSourceAuthMeta: (sourceId: string) => Promise<ComicSourceAuthMeta>
   saveComicSourceAuth: (sourceId: string, values: Record<string, string>) => Promise<ComicSourceAuthMeta>
-  importComicUrl: (url: string, sourceId?: string) => Promise<ComicImportUrlResult>
+  importComicUrl: (url: string, sourceId?: string, options?: ComicImportUrlOptions) => Promise<ComicImportUrlResult>
+  listOpdsLibraries: () => Promise<OpdsLibraryRecord[]>
+  saveOpdsLibrary: (input: OpdsLibraryInput) => Promise<OpdsLibraryRecord>
+  deleteOpdsLibrary: (libraryId: string) => Promise<void>
+  browseOpdsCatalog: (libraryId: string, feedUrl?: string) => Promise<OpdsCatalogFeed>
+  fetchOpdsThumbnail: (libraryId: string, thumbnailUrl: string) => Promise<string | null>
   syncComicSource: (docId: string) => Promise<ComicSyncResult>
   ensureComicChapterPages: (docId: string, chapterId: string) => Promise<ComicChapterPagesResult>
   downloadComicChapters: (docId: string, chapterIds?: string[]) => Promise<ComicCacheResult>

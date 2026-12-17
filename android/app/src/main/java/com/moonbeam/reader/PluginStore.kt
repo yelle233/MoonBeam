@@ -1237,7 +1237,8 @@ class PluginStore(
         if (siteProfiles != null) {
             for (i in 0 until siteProfiles.length()) {
                 val profileRel = siteProfiles.getString(i)
-                val (pc, pb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$profileRel", 10000)
+                val encodedProfile = profileRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                val (pc, pb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedProfile", 10000)
                 if (pc !in 200..299) throw IllegalArgumentException("下载文档站画像失败 ($pc)")
                 files[profileRel] = pb
                 val adapterRel = try {
@@ -1246,7 +1247,8 @@ class PluginStore(
                     ""
                 }
                 if (adapterRel.isNotEmpty() && isSafeRelativeAsset(adapterRel) && !files.containsKey(adapterRel)) {
-                    val (ac, ab) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$adapterRel", 10000)
+                    val encodedAdapter = adapterRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                    val (ac, ab) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedAdapter", 10000)
                     if (ac !in 200..299) throw IllegalArgumentException("下载文档站适配器失败 ($ac)")
                     files[adapterRel] = ab
                 }
@@ -1256,7 +1258,8 @@ class PluginStore(
         if (comicSources != null) {
             for (i in 0 until comicSources.length()) {
                 val sourceRel = comicSources.getString(i)
-                val (sc, sb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$sourceRel", 10000)
+                val encodedSource = sourceRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                val (sc, sb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedSource", 10000)
                 if (sc !in 200..299) throw IllegalArgumentException("下载漫画图源失败 ($sc)")
                 files[sourceRel] = sb
                 val adapterRel = try {
@@ -1265,7 +1268,8 @@ class PluginStore(
                     ""
                 }
                 if (adapterRel.isNotEmpty() && isSafeRelativeAsset(adapterRel) && !files.containsKey(adapterRel)) {
-                    val (ac, ab) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$adapterRel", 10000)
+                    val encodedAdapter = adapterRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                    val (ac, ab) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedAdapter", 10000)
                     if (ac !in 200..299) throw IllegalArgumentException("下载漫画图源适配器失败 ($ac)")
                     files[adapterRel] = ab
                 }

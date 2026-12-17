@@ -250,6 +250,11 @@ class ComicAuthStore(rootDir: File) {
                 }
             }
 
+            val xApiKey = auth["xApiKey"]?.trim().orEmpty()
+            if (xApiKey.isNotEmpty()) {
+                out["X-API-Key"] = sanitizeHeaderValue(xApiKey)
+            }
+
             val cookie = auth["cookie"]?.trim().orEmpty()
             if (cookie.isNotEmpty()) {
                 out["Cookie"] = sanitizeHeaderValue(cookie)

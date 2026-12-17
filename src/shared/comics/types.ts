@@ -2,7 +2,7 @@
 /// <reference lib="dom.iterable" />
 import type { ComicSourceAuthField, ComicSourceProfile } from '../plugins'
 import type { SitePlatform, SiteRenderFn } from '../sites/platform'
-import type { ComicChapter, ComicReadDirection } from '../types'
+import type { ComicChapter, ComicReadDirection, ComicLayoutMode } from '../types'
 
 export const MAX_COMIC_PAGES = 5000
 
@@ -89,6 +89,9 @@ export interface ComicSeriesPayload {
   coverUrl?: string
   etag?: string
   headers?: Record<string, string>
+  defaultDirection?: ComicReadDirection
+  defaultMode?: ComicLayoutMode
+  notModified?: boolean
   chapters: ComicChapterInput[]
 }
 
@@ -149,7 +152,11 @@ export interface ComicSourceAdapter {
   readonly rateLimitMs?: number
   readonly headers?: Record<string, string>
   match(url: string, ctx: ComicSourceContext): boolean | Promise<boolean>
-  fetchSeries(url: string, ctx: ComicSourceContext): Promise<ComicSeriesPayload>
+  fetchSeries(
+    url: string,
+    ctx: ComicSourceContext,
+    options?: { etag?: string }
+  ): Promise<ComicSeriesPayload>
   fetchChapterPages(
     chapter: Pick<ComicChapter, 'id' | 'remoteId' | 'title' | 'sourceUrl' | 'remoteUrl'>,
     seriesUrl: string,

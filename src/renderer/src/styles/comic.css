@@ -267,7 +267,7 @@
 
 .comic-next-chapter-btn:hover:not(:disabled) {
   border-color: var(--accent);
-  color: var(--accent-text);
+  color: var(--accent);
   background: var(--accent-soft);
 }
 
@@ -285,7 +285,7 @@
   border-radius: 999px;
   border: 1px solid var(--border-strong);
   background: var(--accent-soft);
-  color: var(--accent-text);
+  color: var(--accent);
   font-size: var(--ui-text-11, 11px);
   font-weight: 600;
   white-space: nowrap;
@@ -308,8 +308,13 @@
 }
 
 .book-card-online-badge {
-  color: var(--accent-text);
+  color: var(--accent);
   font-weight: 500;
+}
+
+.book-card-new-badge {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 /* Online Comic Modals (URL Import + Cache & Sync Manager) */
@@ -426,7 +431,7 @@
   padding: 1px 7px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent-text);
+  color: var(--accent);
   font-size: var(--ui-text-11, 11px);
   font-weight: 600;
   margin-left: auto;
@@ -502,7 +507,7 @@
 .comic-link-btn {
   border: 0;
   background: transparent;
-  color: var(--accent-text);
+  color: var(--accent);
   font-size: var(--ui-text-12);
   padding: 2px 4px;
   border-radius: 4px;
@@ -652,6 +657,11 @@
   min-width: 0;
   flex: 1;
   user-select: text;
+}
+
+.comic-source-new-pill {
+  color: var(--accent);
+  font-weight: 600;
 }
 
 .comic-source-meta-stats {
@@ -832,3 +842,86 @@
 [data-theme='dark'] .comic-clear-confirm-text {
   color: #f87171;
 }
+
+/* Online comic import: DocSite-style icon capsules */
+.comic-caps { display: flex; flex-wrap: wrap; gap: 6px; }
+.comic-cap {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 22px; padding: 0 8px; border-radius: 999px;
+  background: var(--bg-muted); color: var(--text-secondary);
+  font-size: var(--ui-text-12); white-space: nowrap;
+}
+.comic-cap.is-native { background: var(--accent-soft); color: var(--accent); }
+.comic-url-input-wrap { position: relative; }
+.comic-url-input-wrap .form-input { padding-inline-start: 32px; }
+.comic-url-input-icon {
+  position: absolute;
+  inset-inline-start: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+/* OPDS library browser */
+.opds-browser-panel {
+  width: min(860px, 94vw);
+  height: min(680px, 88vh);
+  max-width: none;
+  display: flex;
+  flex-direction: column;
+}
+.opds-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px 0; }
+.opds-library-select { min-width: 180px; max-width: 260px; }
+.opds-library-form { display: flex; flex-direction: column; gap: 10px; margin: 10px 16px 0; padding: 12px; border: 1px solid var(--border-subtle); border-radius: 10px; background: var(--bg-paper); }
+.opds-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.opds-auth-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.opds-form-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.opds-empty { padding: 24px 16px; color: var(--text-muted); font-size: 13px; text-align: center; }
+.opds-nav { display: flex; align-items: center; gap: 4px; margin: 10px 16px 0; min-width: 0; }
+.opds-nav-title { flex: 1; min-width: 0; overflow: hidden; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.opds-search { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.opds-search .form-input { width: 180px; height: 30px; }
+.opds-import-bar {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  margin: 10px 16px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-paper);
+}
+.opds-import-cover { display: grid; place-items: center; width: 44px; height: 60px; border-radius: 6px; overflow: hidden; background: var(--bg-muted); color: var(--text-muted); }
+.opds-import-cover img { width: 100%; height: 100%; object-fit: cover; }
+.opds-import-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: var(--text-muted); }
+.opds-import-meta strong { color: var(--text-primary); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.opds-import-status { color: var(--accent); }
+.opds-import-status.is-error { color: var(--danger); }
+.opds-import-actions { display: flex; gap: 8px; }
+.opds-body { flex: 1; min-height: 0; overflow: auto; padding: 10px 16px 12px; }
+.opds-body.is-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; align-content: start; }
+.opds-body.is-list { display: flex; flex-direction: column; gap: 6px; }
+.opds-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--bg-paper);
+  color: var(--text-primary);
+  text-align: start;
+}
+button.opds-entry { cursor: pointer; }
+button.opds-entry:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-hover); }
+.opds-body.is-grid .opds-entry { flex-direction: column; align-items: stretch; }
+.opds-entry-art { display: grid; place-items: center; flex: none; width: 40px; height: 56px; border-radius: 6px; overflow: hidden; background: var(--bg-muted); color: var(--text-muted); }
+.opds-body.is-grid .opds-entry-art { width: 100%; height: 150px; }
+.opds-entry-art img { width: 100%; height: 100%; object-fit: cover; }
+.opds-entry-title { min-width: 0; overflow: hidden; font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.opds-entry-sub { min-width: 0; overflow: hidden; font-size: 11.5px; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.opds-page-pill { margin-inline-start: auto; flex: none; padding: 0 8px; height: 22px; line-height: 22px; border-radius: 999px; background: var(--bg-muted); color: var(--text-secondary); font-size: 11.5px; }
+.opds-pager { display: flex; justify-content: center; gap: 8px; padding: 8px 16px 12px; border-top: 1px solid var(--border-subtle); }

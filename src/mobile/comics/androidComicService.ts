@@ -5,9 +5,11 @@ import {
 } from '../../shared/comics/manifestMerge'
 import {
   assertValidComicUrl,
+  createComicRateLimiter,
   createComicSourceContext,
   listComicSourceSummaries,
-  resolveComicSource
+  resolveComicSource,
+  wrapContextWithRateLimit
 } from '../../shared/comics/sourceRegistry'
 import {
   ComicSourceError,
@@ -135,13 +137,14 @@ async function withManifestLock<T>(docId: string, fn: () => Promise<T> | T): Pro
   }
 }
 
-function createAndroidComicContext(params: {
+export function createAndroidComicContext(params: {
   sourceUrl: string
   invokeNative: NativeInvoke
   pinnedSourceId?: string
+  authScopeId?: string
   signal?: AbortSignal
 }): { ctx: ComicSourceContext; setPinnedSourceId: (id: string) => void } {
-  const { sourceUrl, invokeNative, signal } = params
+  const { sourceUrl, invokeNative, signal, authScopeId } = params
   const sourceOrigin = getOriginSafe(sourceUrl)
   const explicitLanOrigin = sourceOrigin
   let pinnedSourceId = params.pinnedSourceId
@@ -159,9 +162,7 @@ function createAndroidComicContext(params: {
       }
       effectiveSignal?.addEventListener('abort', onAbort, { once: true })
       try {
-        const queriedSourceId = lastQueriedSourceId
-        lastQueriedSourceId = undefined
-        const effectiveSourceId = pinnedSourceId ?? queriedSourceId ?? null
+        const effectiveSourceId = authScopeId ?? pinnedSourceId ?? lastQueriedSourceId ?? null
         const res = await invokeNative<NativeComicFetchResponse>('comic:fetch-http', [
           {
             url: req.url,
@@ -335,14 +336,18 @@ export function saveAndroidComicSourceAuth(
 export async function importAndroidComicUrl(
   rawUrl: string,
   explicitSourceId: string | undefined,
-  invokeNative: NativeInvoke
+  invokeNative: NativeInvoke,
+  options?: { authScopeId?: string; opdsLibraryId?: string }
 ): Promise<ComicImportUrlResult> {
   const normalizedUrl = assertValidComicUrl(rawUrl)
+  const authScopeId = options?.authScopeId?.trim() || undefined
+  const opdsLibraryId = options?.opdsLibraryId?.trim() || undefined
   const pluginSources = await listPluginSources(invokeNative)
   const { ctx, setPinnedSourceId } = createAndroidComicContext({
     sourceUrl: normalizedUrl,
     invokeNative,
-    pinnedSourceId: explicitSourceId?.trim() || undefined
+    pinnedSourceId: explicitSourceId?.trim() || undefined,
+    authScopeId
   })
 
   const source = await resolveComicSource({
@@ -354,11 +359,15 @@ export async function importAndroidComicUrl(
   setPinnedSourceId(source.id)
 
   const fileHash = webSitePlatform.sha256Hex(`comic-site-v1:${source.id}:${normalizedUrl}`)
-  const series = await source.fetchSeries(normalizedUrl, ctx)
+  const series = await source.fetchSeries(normalizedUrl, wrapContextWithRateLimit(ctx, source.rateLimitMs))
   const manifest = buildRemoteComicManifest({
     sourceUrl: normalizedUrl,
     sourceId: source.id,
-    series
+    series,
+    defaultDirection: source.defaultDirection,
+    rateLimitMs: source.rateLimitMs,
+    authScopeId,
+    opdsLibraryId
   })
 
   const title = series.title.trim() || '未命名漫画'
@@ -399,7 +408,8 @@ export async function syncAndroidComicSource(
   const { ctx, setPinnedSourceId } = createAndroidComicContext({
     sourceUrl,
     invokeNative,
-    pinnedSourceId: sourcePluginId
+    pinnedSourceId: sourcePluginId,
+    authScopeId: manifest.sourceMeta?.authScopeId
   })
 
   const source = await resolveComicSource({
@@ -410,11 +420,18 @@ export async function syncAndroidComicSource(
   })
   setPinnedSourceId(source.id)
 
-  const series = await source.fetchSeries(sourceUrl, ctx)
+  const series = await source.fetchSeries(
+    sourceUrl,
+    wrapContextWithRateLimit(ctx, source.rateLimitMs),
+    { etag: manifest.sourceMeta?.etag }
+  )
 
   return withManifestLock(docId, async () => {
     const latest = await invokeNative<ComicManifest>('doc:read-comic-manifest', [docId])
-    const { manifest: merged, addedChapters } = mergeSyncedComicManifest(latest, series)
+    const { manifest: merged, addedChapters } = mergeSyncedComicManifest(latest, series, Date.now(), {
+      defaultDirection: source.defaultDirection,
+      rateLimitMs: source.rateLimitMs
+    })
     const nextTitle = series.title.trim()
     const options: { title?: string; touch: boolean } = { touch: true }
     if (nextTitle && nextTitle !== doc.title) {
@@ -468,6 +485,7 @@ export function ensureAndroidComicChapterPages(
         sourceUrl,
         invokeNative,
         pinnedSourceId: sourcePluginId,
+        authScopeId: manifest.sourceMeta?.authScopeId,
         signal
       })
 
@@ -479,7 +497,11 @@ export function ensureAndroidComicChapterPages(
       })
       setPinnedSourceId(source.id)
 
-      const rawPages = await source.fetchChapterPages(chapter, sourceUrl, ctx)
+      const rawPages = await source.fetchChapterPages(
+        chapter,
+        sourceUrl,
+        wrapContextWithRateLimit(ctx, source.rateLimitMs)
+      )
       if (signal?.aborted) {
         throw new ComicSourceError('ECANCELED', '操作已取消')
       }
@@ -644,6 +666,8 @@ export function downloadAndroidComicChapters(
           true
         )
 
+        const rateLimitMs = expandedManifest.sourceMeta?.rateLimitMs ?? 0
+        const rateLimiter = rateLimitMs > 0 ? createComicRateLimiter(rateLimitMs) : null
         let cursor = 0
         const workerCount = Math.min(DOWNLOAD_CONCURRENCY, pendingPages.length)
         const workers = Array.from({ length: workerCount }, async () => {
@@ -654,6 +678,7 @@ export function downloadAndroidComicChapters(
             const pageTaskId = nextTaskId(`comic-cache:${docId}`)
             taskIds.add(pageTaskId)
             try {
+              await rateLimiter?.acquire(controller.signal)
               await invokeNative('comic:cache-remote-page', [docId, page.index, pageTaskId])
               cached += 1
               completedPages += 1

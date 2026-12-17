@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { AlertCircle, BookOpen, Check, ChevronLeft, FileText, FolderOpen, FolderPlus, Globe, Home, Link2, Paintbrush, Palette, Plus, Puzzle, Search, SlidersHorizontal, X } from 'lucide-react'
+import { AlertCircle, BookOpen, Check, ChevronLeft, FileText, FolderOpen, FolderPlus, Globe, Home, Library, Link2, Paintbrush, Palette, Plus, Puzzle, Search, SlidersHorizontal, X } from 'lucide-react'
 import type { DocFormat, SiteImportActivity } from '../../../shared/types'
 import { formatLabels } from '../engine/formatLabels'
 import { AppearanceControls } from './AppearanceControls'
@@ -104,6 +104,7 @@ interface BookshelfControlsProps {
   onImport: () => void
   onImportComicFolder?: () => void
   onImportComicUrl?: () => void
+  onBrowseOpds?: () => void
   onImportUrl: (url: string) => Promise<boolean>
   onCancelImport: () => void
   siteImport: ShelfLinkImport | null
@@ -119,7 +120,7 @@ export function BookshelfControls({
   onQueryChange,
   onFiltersChange,
   onAppearanceChange,
-  onImport, onImportComicFolder, onImportComicUrl, onImportUrl, onCancelImport, siteImport, onNotice, onOpenGroupManager, groupManagerOpen
+  onImport, onImportComicFolder, onImportComicUrl, onBrowseOpds, onImportUrl, onCancelImport, siteImport, onNotice, onOpenGroupManager, groupManagerOpen
 }: BookshelfControlsProps) {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [searchOpen, setSearchOpen] = useState(false)
@@ -318,6 +319,9 @@ export function BookshelfControls({
             )}
             {onImportComicUrl && (
               <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportComicUrl() }}><Globe /><span>导入漫画网址…</span></button>
+            )}
+            {onBrowseOpds && (
+              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onBrowseOpds() }}><Library /><span>浏览 OPDS 书库…</span></button>
             )}
             <button type="button" className="shelf-add-choice" onClick={() => setEnteringLink(true)}><Link2 /><span>{siteImport ? '查看链接导入进度…' : '粘贴链接…'}</span></button>
           </>

@@ -558,7 +558,60 @@ test('builtin:comic-feed supports eager & lazy chapters, auth headers, and rejec
   }
 })
 
-test('builtin:opds-pse parses Komga Atom XML, expands {pageNumber} template 1..count, and sends Basic auth', async () => {
+test('builtin:opds-pse expands {pageNumber} 0-based over 0..count-1 and substitutes {maxWidth} with 4096', async () => {
+  const server = await createModuleLoader()
+  try {
+    const mods = await loadComicSourceModules(server)
+    const feed = (href) => `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+  <id>urn:demo:series:63</id>
+  <title>Demo Series</title>
+  <entry>
+    <id>urn:demo:book:1</id>
+    <title>Vol 1</title>
+    <link rel="http://vaemendis.net/opds-pse/stream" href="${href}" type="image/jpeg" pse:count="3"/>
+  </entry>
+</feed>`
+    const seriesFor = async (href) => {
+      const ctx = mods.createComicSourceContext({
+        platform: mods.platform,
+        http: {
+          request: async (req) => ({ status: 200, url: req.url, headers: {}, bodyText: feed(href) })
+        },
+        getAuth: () => ({})
+      })
+      return mods.opdsPseSource.fetchSeries('https://demo.example/opds/v1.2/series/63', ctx)
+    }
+
+    const plain = await seriesFor('https://demo.example/opds/v1.2/books/1/pages/{pageNumber}')
+    assert.deepEqual(
+      plain.chapters[0].pages.map((p) => p.url),
+      [
+        'https://demo.example/opds/v1.2/books/1/pages/0',
+        'https://demo.example/opds/v1.2/books/1/pages/1',
+        'https://demo.example/opds/v1.2/books/1/pages/2'
+      ]
+    )
+
+    const withWidth = await seriesFor('https://demo.example/opds/v1.2/books/1/pages/%7BpageNumber%7D?maxWidth=%7BmaxWidth%7D')
+    assert.deepEqual(
+      withWidth.chapters[0].pages.map((p) => p.url),
+      [
+        'https://demo.example/opds/v1.2/books/1/pages/0?maxWidth=4096',
+        'https://demo.example/opds/v1.2/books/1/pages/1?maxWidth=4096',
+        'https://demo.example/opds/v1.2/books/1/pages/2?maxWidth=4096'
+      ]
+    )
+    assert.deepEqual(withWidth.chapters[0].pages.map((p) => p.name), ['page-0001', 'page-0002', 'page-0003'])
+
+    const withBracesWidth = await seriesFor('https://demo.example/opds/v1.2/books/1/pages/{pageNumber}?maxWidth={maxWidth}')
+    assert.equal(withBracesWidth.chapters[0].pages[2].url, 'https://demo.example/opds/v1.2/books/1/pages/2?maxWidth=4096')
+  } finally {
+    await server.close()
+  }
+})
+
+test('builtin:opds-pse parses Komga Atom XML, expands {pageNumber} template 0..count-1, and sends Basic auth', async () => {
   const server = await createModuleLoader()
   try {
     const mods = await loadComicSourceModules(server)
@@ -611,9 +664,9 @@ test('builtin:opds-pse parses Komga Atom XML, expands {pageNumber} template 1..c
     assert.deepEqual(
       series.chapters[0].pages.map((p) => p.url),
       [
+        'https://komga.example.com/opds/v1.2/books/101/pages/0',
         'https://komga.example.com/opds/v1.2/books/101/pages/1',
-        'https://komga.example.com/opds/v1.2/books/101/pages/2',
-        'https://komga.example.com/opds/v1.2/books/101/pages/3'
+        'https://komga.example.com/opds/v1.2/books/101/pages/2'
       ]
     )
     assert.equal(seenHeaders[0]?.Authorization, `Basic ${Buffer.from('reader:pw!').toString('base64')}`)
@@ -1825,7 +1878,7 @@ test('ComicRemoteService end-to-end: comic-feed, opds-pse, lazy expand + note re
 </feed>`)
       return
     }
-    if (req.url === '/opds/books/1/pages/1') {
+    if (req.url === '/opds/books/1/pages/0') {
       const expectedAuth = `Basic ${Buffer.from('komga:pass123').toString('base64')}`
       if (req.headers.authorization !== expectedAuth) {
         res.writeHead(401, { 'www-authenticate': 'Basic realm="Komga"' })
@@ -2005,7 +2058,7 @@ test('ComicRemoteService end-to-end: comic-feed, opds-pse, lazy expand + note re
     assert.equal(opdsImported.manifest.pages.length, 2)
     assert.equal(
       opdsImported.manifest.pages[0].locator.url,
-      `${originSrv.origin}/opds/books/1/pages/1`
+      `${originSrv.origin}/opds/books/1/pages/0`
     )
     const opdsPage1 = await service.serveRemotePage(opdsImported.doc.id, 1)
     assert.equal(opdsPage1.mime, 'image/png')
@@ -2498,14 +2551,14 @@ test('Android Kotlin parity: PluginStore, SiteHttpClient, ComicAuthStore, ComicA
   // 2. SiteHttpClient.kt: 5-header whitelist, 30MB cap, and cross-origin redirect stripping
   const whitelistBlock = siteHttpKt.match(/SAFE_HEADER_WHITELIST\s*=\s*mapOf\(([\s\S]*?)\)/)
   assert.ok(whitelistBlock, 'SAFE_HEADER_WHITELIST must exist in SiteHttpClient.kt')
-  for (const hdr of ['"referer"', '"user-agent"', '"accept"', '"authorization"', '"cookie"']) {
+  for (const hdr of ['"referer"', '"user-agent"', '"accept"', '"authorization"', '"cookie"', '"x-api-key"']) {
     assert.ok(whitelistBlock[1].includes(hdr), `Whitelist must include ${hdr}`)
   }
-  assert.equal((whitelistBlock[1].match(/to\s+"/g) ?? []).length, 5, 'Whitelist must remain strictly 5 headers')
+  assert.equal((whitelistBlock[1].match(/to\s+"/g) ?? []).length, 6, 'Whitelist must remain strictly 6 headers')
   assert.match(siteHttpKt, /MAX_COMIC_PAGE_BYTES\s*=\s*30\s*\*\s*1024\s*\*\s*1024/)
   assert.match(
     siteHttpKt,
-    /fun fetchBytesWithHeaders[\s\S]*?originKey\(next\)\s*!=\s*originKey\(current\)[\s\S]*?activeHeaders\.remove\("Authorization"\)[\s\S]*?activeHeaders\.remove\("Cookie"\)[\s\S]*?activeEtag\s*=\s*null/
+    /fun fetchBytesWithHeaders[\s\S]*?originKey\(next\)\s*!=\s*originKey\(current\)[\s\S]*?activeHeaders\.remove\("Authorization"\)[\s\S]*?activeHeaders\.remove\("Cookie"\)[\s\S]*?activeHeaders\.remove\("X-API-Key"\)[\s\S]*?activeEtag\s*=\s*null/
   )
 
   // 3. ComicAuthStore.kt: AndroidKeyStore AES/GCM encryption + getAuthMeta/saveAuth without WebView plaintext leak
@@ -2525,7 +2578,7 @@ test('Android Kotlin parity: PluginStore, SiteHttpClient, ComicAuthStore, ComicA
   assert.match(comicArchiveKt, /fun cacheRemotePage\(/)
   assert.match(comicArchiveKt, /remotePageInflight/)
   assert.match(comicArchiveKt, /locator\.optString\("kind",\s*""\)\s*!=\s*"remote"/)
-  assert.match(comicArchiveKt, /buildRemoteAssetHeaders[\s\S]*?!sameOrigin\s*&&\s*\(lower\s*==\s*"authorization"\s*\|\|\s*lower\s*==\s*"cookie"\)/)
+  assert.match(comicArchiveKt, /buildRemoteAssetHeaders[\s\S]*?!sameOrigin\s*&&\s*\(lower\s*==\s*"authorization"\s*\|\|\s*lower\s*==\s*"cookie"\s*\|\|\s*lower\s*==\s*"x-api-key"\)/)
   assert.match(
     mainActivityKt,
     /fun serveComicPage[\s\S]*?"remote"\s*->\s*\{[\s\S]*?ComicArchive\.cacheRemotePage[\s\S]*?"Access-Control-Allow-Origin"\s+to\s+"\*"/
@@ -2643,5 +2696,1316 @@ test('Cross-platform BanduApi and ComicReader/MobileComicReader parity for Stage
   }
 })
 
+test('Stage 2 final: xApiKey auth header, honest authFields, and comic-feed defaultDirection/defaultMode parsing', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { buildAuthHeaders, comicFeedSource, opdsPseSource } = await server.ssrLoadModule('/src/shared/comics/builtinSources.ts')
+    assert.deepEqual(buildAuthHeaders({ xApiKey: ' key-1 ' }), { 'X-API-Key': 'key-1' })
+    assert.deepEqual(buildAuthHeaders({ headerName: 'X-Legacy', headerValue: 'v1' }), { 'X-Legacy': 'v1' })
+    assert.deepEqual(
+      comicFeedSource.authFields.map((f) => f.key),
+      ['apiKey', 'xApiKey', 'username', 'password', 'cookie']
+    )
+    assert.ok(opdsPseSource.authFields.some((f) => f.key === 'xApiKey' && f.secret === true))
 
+    const feedCtx = (data) => ({
+      getAuth: () => ({}),
+      fetchJson: async (url) => ({ status: 200, url, headers: {}, data })
+    })
+    const feed = await comicFeedSource.fetchSeries('https://feed.example/s.json', feedCtx({
+      moonbeamComicFeed: 1,
+      title: 'Feed',
+      defaultDirection: 'ltr',
+      defaultMode: 'single',
+      chapters: [{ title: 'c1', pages: ['p1.jpg'] }]
+    }))
+    assert.equal(feed.defaultDirection, 'ltr')
+    assert.equal(feed.defaultMode, 'single')
 
+    const invalid = await comicFeedSource.fetchSeries('https://feed.example/s.json', feedCtx({
+      moonbeamComicFeed: 1,
+      title: 'Feed',
+      defaultDirection: 'up',
+      defaultMode: 'triple',
+      chapters: [{ title: 'c1', pages: ['p1.jpg'] }]
+    }))
+    assert.equal(invalid.defaultDirection, undefined)
+    assert.equal(invalid.defaultMode, undefined)
+
+    let seenEtag
+    const notModified = await comicFeedSource.fetchSeries('https://feed.example/s.json', {
+      getAuth: () => ({}),
+      fetchJson: async (url, init) => {
+        seenEtag = init?.etag
+        return { status: 304, url, headers: { etag: '"v2"' }, data: undefined, notModified: true }
+      }
+    }, { etag: '"v1"' })
+    assert.equal(seenEtag, '"v1"')
+    assert.deepEqual(notModified, { title: '', chapters: [], notModified: true, etag: '"v2"' })
+
+    const opdsNotModified = await opdsPseSource.fetchSeries('https://opds.example/feed', {
+      getAuth: () => ({}),
+      parseXml: () => {
+        throw new Error('304 must not be parsed')
+      },
+      fetchText: async (url, init) => {
+        assert.equal(init?.etag, '"o1"')
+        return { status: 304, url, headers: {}, text: '', notModified: true }
+      }
+    }, { etag: '"o1"' })
+    assert.deepEqual(opdsNotModified, { title: '', chapters: [], notModified: true, etag: '"o1"' })
+  } finally {
+    await server.close()
+  }
+})
+
+test('Stage 2 final: createComicRateLimiter spaces slots, cancels cleanly, and wrapContextWithRateLimit throttles fetches', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { createComicRateLimiter, createComicSourceContext, wrapContextWithRateLimit } = await server.ssrLoadModule('/src/shared/comics/sourceRegistry.ts')
+    const limiter = createComicRateLimiter(80)
+    const stamps = []
+    await Promise.all([0, 1, 2].map(() => limiter.acquire().then(() => stamps.push(Date.now()))))
+    stamps.sort((a, b) => a - b)
+    assert.ok(stamps[1] - stamps[0] >= 75, `second slot gap ${stamps[1] - stamps[0]}ms`)
+    assert.ok(stamps[2] - stamps[1] >= 75, `third slot gap ${stamps[2] - stamps[1]}ms`)
+
+    const ac = new AbortController()
+    const pending = limiter.acquire(ac.signal)
+    ac.abort()
+    await assert.rejects(pending, (err) => err.code === 'ECANCELED')
+    const resumed = Date.now()
+    await limiter.acquire()
+    assert.ok(Date.now() - resumed < 1000, 'cancelled waiter must not stall later callers')
+
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await assert.rejects(createComicRateLimiter(0).acquire(preAborted.signal), (err) => err.code === 'ECANCELED')
+
+    const hits = []
+    const platform = {
+      decodeUtf8: (b) => Buffer.from(b).toString('utf8'),
+      parseHtml: () => null,
+      parseXml: () => null,
+      sha256Hex: () => '',
+      encodeUtf8: () => new Uint8Array(),
+      decodeBase64: () => new Uint8Array()
+    }
+    const baseCtx = createComicSourceContext({
+      platform,
+      http: {
+        request: async (req) => {
+          hits.push(Date.now())
+          return { status: 200, url: req.url, headers: {}, bodyText: '{"ok":true}' }
+        }
+      },
+      getAuth: () => ({ cookie: 'c=1' })
+    })
+    assert.equal(wrapContextWithRateLimit(baseCtx, 0), baseCtx)
+    const limited = wrapContextWithRateLimit(baseCtx, 80)
+    assert.equal(limited.platform, baseCtx.platform)
+    assert.deepEqual(limited.getAuth('x'), { cookie: 'c=1' })
+    const [a, b] = await Promise.all([
+      limited.fetchJson('https://h.example/1.json'),
+      limited.fetchText('https://h.example/2.json')
+    ])
+    assert.equal(a.data.ok, true)
+    assert.equal(b.text, '{"ok":true}')
+    hits.sort((x, y) => x - y)
+    assert.ok(hits[1] - hits[0] >= 75, `fetch gap ${hits[1] - hits[0]}ms`)
+  } finally {
+    await server.close()
+  }
+})
+
+test('Stage 2 final: pluginSource resolves relative URLs, dedupes headers case-insensitively, forwards defaults, and binds getAuth before requests', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { compilePluginComicAdapter } = await server.ssrLoadModule('/src/shared/comics/pluginSource.ts')
+    const profile = {
+      id: 'plugin-rel',
+      name: 'Rel',
+      urlPatterns: ['^https://h\\.example/'],
+      headers: { Referer: 'https://h.example/' },
+      defaultDirection: 'ltr',
+      adapterCode: `
+        module.exports = {
+          match: async () => true,
+          fetchSeries: async (url) => ({
+            title: 'T',
+            coverUrl: 'cover.png',
+            defaultDirection: 'rtl',
+            defaultMode: 'single',
+            headers: { referer: 'https://series.example/' },
+            chapters: [{ title: 'C1', sourceUrl: 'ch/1', remoteUrl: 'ch/1r', pagesUrl: 'ch/1.json', pageCount: 2 }]
+          }),
+          fetchChapterPages: async (chapter, seriesUrl, ctx) => {
+            await ctx.fetchText(seriesUrl, { headers: { Referer: 'https://chapter.example/' } })
+            return [{ url: 'p1.jpg' }]
+          }
+        }`
+    }
+    const calls = []
+    const ctx = {
+      getAuth: (id) => {
+        calls.push(['getAuth', id])
+        return {}
+      },
+      fetchText: async (url, init) => {
+        calls.push(['fetchText', url, init?.headers])
+        return { status: 200, url, headers: {}, text: '' }
+      },
+      fetchJson: async (url) => ({ status: 200, url, headers: {}, data: {} }),
+      parseHtml: () => null,
+      parseXml: () => null,
+      resolveUrl: () => null,
+      encodeBase64: (t) => t,
+      detectChallenge: () => null
+    }
+    const adapter = compilePluginComicAdapter(profile, 'plugin.rel')
+
+    const series = await adapter.fetchSeries('https://h.example/a/series.json', ctx)
+    assert.equal(series.coverUrl, 'https://h.example/a/cover.png')
+    assert.equal(series.chapters[0].sourceUrl, 'https://h.example/a/ch/1')
+    assert.equal(series.chapters[0].remoteUrl, 'https://h.example/a/ch/1r')
+    assert.equal(series.chapters[0].pagesUrl, 'https://h.example/a/ch/1.json')
+    assert.equal(series.defaultDirection, 'rtl')
+    assert.equal(series.defaultMode, 'single')
+    assert.deepEqual(Object.keys(series.headers).filter((k) => k.toLowerCase() === 'referer'), ['referer'])
+    assert.equal(series.headers.referer, 'https://series.example/')
+
+    calls.length = 0
+    await adapter.fetchChapterPages({ id: 'c', title: 'C1' }, 'https://h.example/a/series.json', ctx)
+    assert.deepEqual(calls[0], ['getAuth', 'plugin-rel'])
+    assert.equal(calls[1][0], 'fetchText')
+    assert.deepEqual(Object.keys(calls[1][2]), ['Referer'])
+    assert.equal(calls[1][2].Referer, 'https://chapter.example/')
+
+    const fallback = compilePluginComicAdapter({
+      ...profile,
+      id: 'plugin-fallback',
+      adapterCode: `module.exports = {
+        fetchSeries: async () => ({ title: 'OK', chapters: [{ title: 'c', pages: [{ url: 'p.jpg' }] }] }),
+        fetchChapterPages: async () => []
+      }`
+    })
+    const fallbackSeries = await fallback.fetchSeries('https://h.example/ok.json', ctx)
+    assert.equal(fallbackSeries.defaultDirection, 'ltr')
+
+    const unsafe = compilePluginComicAdapter({
+      ...profile,
+      id: 'plugin-unsafe',
+      adapterCode: `module.exports = {
+        fetchSeries: async () => ({ title: 'X', chapters: [{ title: 'c', sourceUrl: 'javascript:alert(1)', pages: [] }] }),
+        fetchChapterPages: async () => []
+      }`
+    })
+    await assert.rejects(unsafe.fetchSeries('https://h.example/x.json', ctx), (err) => err.code === 'ERR_OUT_OF_SCOPE')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Stage 2 final: manifestMerge stores defaults & rateLimitMs, matches chapters across sourceUrl/pagesUrl/remoteUrl, and keeps manifest on notModified', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { buildRemoteComicManifest, mergeSyncedComicManifest } = await server.ssrLoadModule('/src/shared/comics/manifestMerge.ts')
+    const base = buildRemoteComicManifest({
+      sourceUrl: 'https://h.example/series.json',
+      sourceId: 'builtin:comic-feed',
+      defaultDirection: 'ltr',
+      rateLimitMs: 250,
+      series: {
+        title: 'S',
+        defaultMode: 'double',
+        chapters: [{ title: 'Old', sourceUrl: 'https://h.example/old', remoteUrl: 'https://h.example/shared', pageCount: 2 }]
+      },
+      now: 1000
+    })
+    assert.equal(base.sourceMeta.defaultDirection, 'ltr')
+    assert.equal(base.sourceMeta.defaultMode, 'double')
+    assert.equal(base.sourceMeta.rateLimitMs, 250)
+
+    const overridden = buildRemoteComicManifest({
+      sourceUrl: 'https://h.example/series.json',
+      sourceId: 'plugin.x',
+      defaultDirection: 'ltr',
+      series: { title: 'S', defaultDirection: 'rtl', chapters: [{ title: 'c', pages: [{ url: 'https://h.example/p.jpg' }] }] }
+    })
+    assert.equal(overridden.sourceMeta.defaultDirection, 'rtl')
+    assert.equal(overridden.sourceMeta.defaultMode, undefined)
+    assert.equal(overridden.sourceMeta.rateLimitMs, undefined)
+
+    const renamed = mergeSyncedComicManifest(base, {
+      title: 'S',
+      chapters: [{ title: 'Renamed', sourceUrl: 'https://h.example/new', pagesUrl: 'https://h.example/shared', pageCount: 2 }]
+    }, 2000)
+    assert.equal(renamed.addedChapters, 0)
+    assert.equal(renamed.manifest.chapters.length, 1)
+    assert.equal(renamed.manifest.chapters[0].id, base.chapters[0].id)
+    assert.equal(renamed.manifest.sourceMeta.rateLimitMs, 250)
+    assert.equal(renamed.manifest.sourceMeta.defaultDirection, 'ltr')
+
+    const updated = mergeSyncedComicManifest(base, { title: 'S', defaultMode: 'strip', chapters: [] }, 2500, { rateLimitMs: 500 })
+    assert.equal(updated.manifest.sourceMeta.defaultMode, 'strip')
+    assert.equal(updated.manifest.sourceMeta.rateLimitMs, 500)
+
+    const untouched = mergeSyncedComicManifest(base, { title: '', chapters: [], notModified: true, etag: '"e2"' }, 3000)
+    assert.deepEqual(untouched.manifest.chapters, base.chapters)
+    assert.deepEqual(untouched.manifest.pages, base.pages)
+    assert.equal(untouched.manifest.sourceMeta.lastSyncedAt, 3000)
+    assert.equal(untouched.manifest.sourceMeta.newChapterCount, 0)
+    assert.equal(untouched.manifest.sourceMeta.etag, '"e2"')
+    assert.equal(untouched.addedChapters, 0)
+  } finally {
+    await server.close()
+  }
+})
+
+test('Stage 2 final: fetchJson short-circuits 304 notModified without parsing the empty body', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { createComicSourceContext } = await server.ssrLoadModule('/src/shared/comics/sourceRegistry.ts')
+    let seenEtag
+    const ctx = createComicSourceContext({
+      platform: {
+        decodeUtf8: () => '',
+        parseHtml: () => null,
+        parseXml: () => null,
+        sha256Hex: () => '',
+        encodeUtf8: () => new Uint8Array(),
+        decodeBase64: () => new Uint8Array()
+      },
+      http: {
+        request: async (req) => {
+          seenEtag = req.etag
+          return { status: 304, url: req.url, headers: { etag: '"n1"' }, bodyText: '', notModified: true }
+        }
+      }
+    })
+    const res = await ctx.fetchJson('https://h.example/feed.json', { etag: '"n1"' })
+    assert.equal(seenEtag, '"n1"')
+    assert.equal(res.notModified, true)
+    assert.equal(res.status, 304)
+    assert.equal(res.data, undefined)
+  } finally {
+    await server.close()
+  }
+})
+
+test('Stage 2 final: comicPrefs keeps stored prefs, applies remote defaults only when none are stored, and defaults legacy singleCover to true', async () => {
+  const server = await createModuleLoader()
+  const originalStorage = globalThis.localStorage
+  const store = new Map()
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k)
+  }
+  try {
+    const { getStoredComicPrefs, resolveComicPrefs, saveComicPrefs } = await server.ssrLoadModule('/src/renderer/src/engine/comicPrefs.ts')
+    store.set('moonbeam:comic-prefs:v1', JSON.stringify({
+      'doc-legacy': { mode: 'single', direction: 'rtl', fitMode: 'width' }
+    }))
+    assert.equal(getStoredComicPrefs('doc-legacy').singleCover, true)
+
+    const inferred = resolveComicPrefs('doc-new', [], { direction: 'ltr', mode: 'double' })
+    assert.equal(inferred.direction, 'ltr')
+    assert.equal(inferred.mode, 'double')
+
+    saveComicPrefs('doc-user', { mode: 'strip', direction: 'rtl', singleCover: false, fitMode: 'contain' })
+    assert.deepEqual(resolveComicPrefs('doc-user', [], { direction: 'ltr', mode: 'double' }), {
+      mode: 'strip',
+      direction: 'rtl',
+      singleCover: false,
+      fitMode: 'contain'
+    })
+  } finally {
+    globalThis.localStorage = originalStorage
+    await server.close()
+  }
+})
+
+test('Stage 2 final: X-API-Key is sent same-origin only and conditional sync sends If-None-Match, treating 304 as a no-op for comic-feed and opds-pse', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-etag-'))
+  const filesDir = path.join(root, 'files')
+  const capturesDir = path.join(root, 'captures')
+  const exportsDir = path.join(root, 'exports')
+  const pluginsDir = path.join(root, 'plugins')
+  for (const dir of [filesDir, capturesDir, exportsDir, pluginsDir]) fs.mkdirSync(dir, { recursive: true })
+
+  const seen = { feedKey: [], feedNoneMatch: [], opdsKey: [], opdsNoneMatch: [] }
+  const cdnSrv = await startHttpServer((req, res) => {
+    res.writeHead(200, { 'content-type': 'image/png' })
+    res.end(TINY_PNG)
+  })
+  const srv = await startHttpServer((req, res) => {
+    if (req.url === '/feed.json') {
+      seen.feedKey.push(req.headers['x-api-key'])
+      seen.feedNoneMatch.push(req.headers['if-none-match'])
+      if (req.headers['if-none-match'] === '"f1"') {
+        res.writeHead(304, { etag: '"f1"' })
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json', etag: '"f1"' })
+      res.end(JSON.stringify({
+        moonbeamComicFeed: 1,
+        title: 'Feed Series',
+        chapters: [{ remoteId: 'f-ch-1', title: 'F1', pages: [{ url: `${cdnSrv.origin}/f1.png` }] }]
+      }))
+      return
+    }
+    if (req.url === '/opds/feed') {
+      seen.opdsKey.push(req.headers['x-api-key'])
+      seen.opdsNoneMatch.push(req.headers['if-none-match'])
+      if (req.headers['if-none-match'] === '"o1"') {
+        res.writeHead(304, { etag: '"o1"' })
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/atom+xml', etag: '"o1"' })
+      res.end(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+  <id>urn:opds:series:1</id>
+  <title>OPDS Series</title>
+  <entry>
+    <id>urn:opds:book:1</id>
+    <title>Vol 1</title>
+    <link rel="http://vaemendis.net/opds-pse/stream" href="${srv.origin}/opds/pages/{pageNumber}" type="image/png" pse:count="1"/>
+  </entry>
+</feed>`)
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await server.ssrLoadModule('/src/main/comicRemoteService.ts')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const settingsStore = {
+      getPublicSettings: () => ({ pluginSafeMode: false, theme: 'light', paperBgPreset: 'default', closeBehavior: 'tray' })
+    }
+    const pluginManager = new PluginManager(pluginsDir, settingsStore, {})
+    const authStore = new ComicAuthStore(pluginsDir)
+    const comicCache = new ComicManifestCache(8)
+    const allowedOrigins = new Set([srv.origin, cdnSrv.origin])
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore,
+      pluginManager,
+      comicCache,
+      checkHostSafety: async (url) => allowedOrigins.has(url.origin),
+      createConnection: (rootUrl) => async (url) => {
+        if (!allowedOrigins.has(url.origin) || url.origin !== rootUrl.origin) throw new Error('blocked')
+        return {}
+      }
+    })
+
+    service.saveAuth('builtin:comic-feed', { xApiKey: 'key-123' })
+    service.saveAuth('builtin:opds-pse', { xApiKey: 'key-123' })
+
+    const feed = await service.importComicUrl(`${srv.origin}/feed.json`)
+    assert.ok(seen.feedKey.length > 0 && seen.feedKey.every((k) => k === 'key-123'), 'X-API-Key must be sent on same-origin comic-feed requests')
+    assert.equal(feed.manifest.sourceMeta.etag, '"f1"')
+    const servedPage = await service.serveRemotePage(feed.doc.id, 1)
+    assert.equal(servedPage.mime, 'image/png')
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const feedSynced = await service.syncComicSource(feed.doc.id)
+    assert.equal(seen.feedNoneMatch.at(-1), '"f1"')
+    assert.equal(feedSynced.addedChapters, 0)
+    assert.equal(feedSynced.manifest.chapters.length, feed.manifest.chapters.length)
+    assert.equal(feedSynced.manifest.sourceMeta.newChapterCount, 0)
+    assert.equal(feedSynced.manifest.sourceMeta.etag, '"f1"')
+    assert.ok(feedSynced.manifest.sourceMeta.lastSyncedAt > feed.manifest.sourceMeta.lastSyncedAt)
+    assert.ok(
+      feedSynced.manifest.pages.find((p) => p.index === 1).locator.cachedFile,
+      'cached page must survive a 304 sync'
+    )
+
+    const opds = await service.importComicUrl(`${srv.origin}/opds/feed`, 'builtin:opds-pse')
+    assert.ok(seen.opdsKey.length > 0 && seen.opdsKey.every((k) => k === 'key-123'), 'X-API-Key must be sent on same-origin OPDS requests')
+    assert.equal(opds.manifest.sourceMeta.etag, '"o1"')
+    const opdsSynced = await service.syncComicSource(opds.doc.id)
+    assert.equal(seen.opdsNoneMatch.at(-1), '"o1"')
+    assert.equal(opdsSynced.addedChapters, 0)
+    assert.equal(opdsSynced.manifest.chapters.length, opds.manifest.chapters.length)
+  } finally {
+    await srv.close()
+    await cdnSrv.close()
+    await server.close()
+  }
+})
+
+test('Stage 2 final: fetchSafeHttpResponse strips X-API-Key on cross-origin redirect while keeping it same-origin', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const seenB = []
+  const srvB = await startHttpServer((req, res) => {
+    seenB.push({ ...req.headers })
+    res.writeHead(200, { 'content-type': 'image/png' })
+    res.end(TINY_PNG)
+  })
+  const seenA = []
+  const srvA = await startHttpServer((req, res) => {
+    seenA.push({ ...req.headers })
+    if (req.url === '/same') {
+      res.writeHead(302, { location: '/final' })
+      res.end()
+      return
+    }
+    if (req.url === '/cross') {
+      res.writeHead(302, { location: `${srvB.origin}/img.png` })
+      res.end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end('ok')
+  })
+  try {
+    const { fetchSafeHttpResponse } = await server.ssrLoadModule('/src/main/sites/siteConnection.ts')
+    const allowedOrigins = new Set([srvA.origin, srvB.origin])
+    const opts = {
+      checkHostSafety: async (url) => allowedOrigins.has(url.origin),
+      createConnection: (root) => async (url) => {
+        if (!allowedOrigins.has(url.origin) || url.origin !== root.origin) throw new Error('blocked')
+        return {}
+      },
+      headers: { 'X-API-Key': 'key-123', Authorization: 'Bearer t', Cookie: 'a=b' }
+    }
+    await fetchSafeHttpResponse({ ...opts, url: `${srvA.origin}/same` })
+    assert.equal(seenA.at(-1)['x-api-key'], 'key-123')
+    await fetchSafeHttpResponse({ ...opts, url: `${srvA.origin}/cross` })
+    assert.equal(seenB.length, 1)
+    assert.equal(seenB[0]['x-api-key'], undefined)
+    assert.equal(seenB[0].authorization, undefined)
+    assert.equal(seenB[0].cookie, undefined)
+  } finally {
+    await srvA.close()
+    await srvB.close()
+    await server.close()
+  }
+})
+
+test('Stage 2 final: rateLimitMs spaces remote page fetches per document in ComicRemoteService', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-rate-'))
+  const filesDir = path.join(root, 'files')
+  const capturesDir = path.join(root, 'captures')
+  const exportsDir = path.join(root, 'exports')
+  const pluginsDir = path.join(root, 'plugins')
+  for (const dir of [filesDir, capturesDir, exportsDir, pluginsDir]) fs.mkdirSync(dir, { recursive: true })
+
+  const hits = []
+  const cdnSrv = await startHttpServer((req, res) => {
+    hits.push(Date.now())
+    res.writeHead(200, { 'content-type': 'image/png' })
+    res.end(TINY_PNG)
+  })
+  const srv = await startHttpServer((req, res) => {
+    if (req.url === '/series.json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        moonbeamComicFeed: 1,
+        title: 'Throttled',
+        chapters: [{
+          remoteId: 'r-ch',
+          title: 'R1',
+          pages: [1, 2, 3].map((n) => ({ url: `${cdnSrv.origin}/p${n}.png` }))
+        }]
+      }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await server.ssrLoadModule('/src/main/comicRemoteService.ts')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const settingsStore = {
+      getPublicSettings: () => ({ pluginSafeMode: false, theme: 'light', paperBgPreset: 'default', closeBehavior: 'tray' })
+    }
+    const pluginManager = new PluginManager(pluginsDir, settingsStore, {})
+    const authStore = new ComicAuthStore(pluginsDir)
+    const comicCache = new ComicManifestCache(8)
+    const allowedOrigins = new Set([srv.origin, cdnSrv.origin])
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore,
+      pluginManager,
+      comicCache,
+      checkHostSafety: async (url) => allowedOrigins.has(url.origin),
+      createConnection: (rootUrl) => async (url) => {
+        if (!allowedOrigins.has(url.origin) || url.origin !== rootUrl.origin) throw new Error('blocked')
+        return {}
+      }
+    })
+
+    const imported = await service.importComicUrl(`${srv.origin}/series.json`)
+    const manifestPath = path.join(filesDir, `${imported.doc.id}-assets`, 'comic.json')
+    const stored = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+    stored.sourceMeta.rateLimitMs = 150
+    fs.writeFileSync(manifestPath, JSON.stringify(stored))
+    comicCache.invalidate(imported.doc.id)
+
+    await Promise.all([1, 2, 3].map((n) => service.serveRemotePage(imported.doc.id, n)))
+    assert.equal(hits.length, 3)
+    hits.sort((a, b) => a - b)
+    for (let i = 1; i < hits.length; i++) {
+      assert.ok(hits[i] - hits[i - 1] >= 120, `remote fetch gap ${hits[i] - hits[i - 1]}ms must respect rateLimitMs`)
+    }
+  } finally {
+    await srv.close()
+    await cdnSrv.close()
+    await server.close()
+  }
+})
+
+test('Stage 2 final parity: native auth/lock/encoding fixes, reader and online-sheet race guards, newChapterCount & new-badge UI, and comics:source badge', () => {
+  const readRel = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const kotlin = (rel) => readRel(`android/app/src/main/java/com/moonbeam/reader/${rel}`)
+  const sliceKotlinFn = (src, name) => {
+    const start = src.indexOf(`fun ${name}(`)
+    assert.ok(start >= 0, `${name} must exist`)
+    const next = src.slice(start + 1).search(/\n {4}(?:private |internal |suspend )*fun /)
+    return next < 0 ? src.slice(start) : src.slice(start, start + 1 + next)
+  }
+  const sliceTsFn = (src, name) => {
+    const start = src.indexOf(`const ${name} = async`)
+    assert.ok(start >= 0, `${name} must exist`)
+    const next = src.slice(start + 1).search(/\n {2}const /)
+    return next < 0 ? src.slice(start) : src.slice(start, start + 1 + next)
+  }
+
+  // Native: X-API-Key parity, manifest lock cleanup on delete, and Uri-encoded GitHub installs
+  const comicAuthKt = kotlin('ComicAuthStore.kt')
+  const comicArchiveKt = kotlin('ComicArchive.kt')
+  const mainActivityKt = kotlin('MainActivity.kt')
+  const pluginStoreKt = kotlin('PluginStore.kt')
+  assert.match(sliceKotlinFn(comicAuthKt, 'buildAuthHeaders'), /"xApiKey"[\s\S]*?"X-API-Key"/)
+  assert.match(comicArchiveKt, /fun removeManifestLock\(docId:\s*String\)\s*\{\s*manifestLocks\.remove\(docId\)\s*\}/)
+  assert.match(
+    mainActivityKt,
+    /"doc:delete"\s*->\s*\{[\s\S]*?ComicArchive\.withManifestLock\(docId\)[\s\S]*?ComicArchive\.removeManifestLock\(docId\)/
+  )
+  const githubInstall = sliceKotlinFn(pluginStoreKt, 'installFromGithubRepo')
+  assert.match(githubInstall, /split\('\/'\)\.joinToString\("\/"\)\s*\{\s*android\.net\.Uri\.encode\(it\)\s*\}/)
+  assert.ok(
+    (githubInstall.match(/android\.net\.Uri\.encode/g) ?? []).length >= 4,
+    'installFromGithubRepo must encode profile and adapter/source path segments'
+  )
+
+  // Shared desktop/mobile reader and sheet fixes
+  const desktopReader = readRel('src/renderer/src/components/ComicReader.tsx')
+  const mobileReader = readRel('src/mobile/components/MobileComicReader.tsx')
+  for (const [name, src] of [
+    ['ComicReader.tsx', desktopReader],
+    ['MobileComicReader.tsx', mobileReader]
+  ]) {
+    assert.match(src, /if \(hasRemap\) \{[\s\S]{0,200}?prevFrameHeightsRef\.current\.clear\(\)/, `${name} must clear frame heights on remap`)
+    assert.match(src, /\}, \[[^\]]*\bloadingChapterId\b[^\]]*\]\)/, `${name} must retry pageJump after in-flight chapter load`)
+    assert.match(
+      src,
+      /resolveComicPrefs\(docId,\s*sampleDims,\s*\{\s*direction:\s*\w+\.sourceMeta\?\.defaultDirection,\s*mode:\s*\w+\.sourceMeta\?\.defaultMode\s*\}\)/,
+      `${name} must pass remote defaultDirection/defaultMode to resolveComicPrefs`
+    )
+  }
+
+  const desktopModals = readRel('src/renderer/src/components/ComicOnlineModals.tsx')
+  const mobileSheets = readRel('src/mobile/components/MobileComicOnlineSheets.tsx')
+  for (const [name, src] of [
+    ['ComicOnlineModals.tsx', desktopModals],
+    ['MobileComicOnlineSheets.tsx', mobileSheets]
+  ]) {
+    for (const fn of ['handleSyncCatalog', 'handleDownload', 'handleClearCache']) {
+      const body = sliceTsFn(src, fn)
+      assert.ok(
+        (body.match(/refreshEpochRef\.current \+= 1/g) ?? []).length >= 2,
+        `${name} ${fn} must bump refreshEpochRef before and after its await`
+      )
+    }
+    assert.match(src, /新增 \+\$\{[^}]*newChapterCount/, `${name} must show newChapterCount pill`)
+  }
+
+  // Shelf new-chapter badges on remote comic cards (desktop + mobile)
+  const shelfChecks = [
+    ['src/renderer/src/App.tsx', /remoteComicNewCounts/],
+    ['src/renderer/src/components/Bookshelf.tsx', /book-card-new-badge[\s\S]*?remoteComicNewCounts|remoteComicNewCounts[\s\S]*?book-card-new-badge/],
+    ['src/mobile/MobileApp.tsx', /remoteComicNewCounts/],
+    ['src/mobile/components/MobileBookshelf.tsx', /m-shelf-new-badge[\s\S]*?remoteComicNewCounts|remoteComicNewCounts[\s\S]*?m-shelf-new-badge/]
+  ]
+  for (const [rel, re] of shelfChecks) {
+    assert.match(readRel(rel), re, `${rel} must track and render remoteComicNewCounts`)
+  }
+
+  // Android lastQueriedSourceId is set by getAuth and never wiped inside http.request
+  const androidServiceSrc = readRel('src/mobile/comics/androidComicService.ts')
+  assert.doesNotMatch(androidServiceSrc, /const queriedSourceId = lastQueriedSourceId;\s*lastQueriedSourceId = undefined/)
+  assert.match(androidServiceSrc, /getAuth:[\s\S]*?lastQueriedSourceId\s*=\s*!pinnedSourceId/)
+
+  // Mobile plugin sheet badges comics:source plugins in installed and marketplace views
+  const pluginsSheet = readRel('src/mobile/components/MobilePluginsSheet.tsx')
+  assert.ok(
+    (pluginsSheet.match(/m-plugin-badge is-comic-source/g) ?? []).length >= 2,
+    'MobilePluginsSheet must render the comics:source badge in both card and detail views'
+  )
+  assert.match(pluginsSheet, /permissions\.includes\('comics:source'\)/)
+  assert.match(readRel('src/mobile/styles/mobile.css'), /\.m-plugin-badge\.is-site-adapter,\s*\.m-plugin-badge\.is-comic-source/)
+})
+
+test('Stage 2 final: plugin notModified preserves the returned etag and falls back to the request etag', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { compilePluginComicAdapter } = await server.ssrLoadModule('/src/shared/comics/pluginSource.ts')
+    const ctx = {
+      getAuth: () => ({}),
+      fetchText: async (url) => ({ status: 200, url, headers: {}, text: '' }),
+      fetchJson: async (url) => ({ status: 200, url, headers: {}, data: {} }),
+      parseHtml: () => null,
+      parseXml: () => null,
+      resolveUrl: () => null,
+      encodeBase64: (t) => t,
+      detectChallenge: () => null
+    }
+    const adapterWith = (id, returned) => compilePluginComicAdapter({
+      id,
+      urlPatterns: ['^https://h\\.example/'],
+      adapterCode: `module.exports = {
+        fetchSeries: async () => (${returned}),
+        fetchChapterPages: async () => []
+      }`
+    })
+    const withEtag = await adapterWith('plugin-p2', "{ notModified: true, etag: '\"p2\"' }").fetchSeries(
+      'https://h.example/a.json',
+      ctx,
+      { etag: '"p1"' }
+    )
+    assert.deepEqual(withEtag, { title: '', chapters: [], notModified: true, etag: '"p2"' })
+
+    const fallback = await adapterWith('plugin-fallback-etag', '{ notModified: true }').fetchSeries(
+      'https://h.example/a.json',
+      ctx,
+      { etag: '"p1"' }
+    )
+    assert.deepEqual(fallback, { title: '', chapters: [], notModified: true, etag: '"p1"' })
+  } finally {
+    await server.close()
+  }
+})
+
+test('Stage 2 final: docRateLimiters follows rateLimitMs changes, clearing on 0 and recreating on new intervals', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-rate-change-'))
+  const filesDir = path.join(root, 'files')
+  const capturesDir = path.join(root, 'captures')
+  const exportsDir = path.join(root, 'exports')
+  const pluginsDir = path.join(root, 'plugins')
+  for (const dir of [filesDir, capturesDir, exportsDir, pluginsDir]) fs.mkdirSync(dir, { recursive: true })
+
+  const hits = []
+  const cdnSrv = await startHttpServer((req, res) => {
+    hits.push({ url: req.url, at: Date.now() })
+    res.writeHead(200, { 'content-type': 'image/png' })
+    res.end(TINY_PNG)
+  })
+  const srv = await startHttpServer((req, res) => {
+    if (req.url === '/series.json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        moonbeamComicFeed: 1,
+        title: 'Rate Change',
+        chapters: [{
+          remoteId: 'rc-ch',
+          title: 'RC1',
+          pages: [1, 2, 3, 4, 5, 6].map((n) => ({ url: `${cdnSrv.origin}/rc${n}.png` }))
+        }]
+      }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await server.ssrLoadModule('/src/main/comicRemoteService.ts')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const settingsStore = {
+      getPublicSettings: () => ({ pluginSafeMode: false, theme: 'light', paperBgPreset: 'default', closeBehavior: 'tray' })
+    }
+    const pluginManager = new PluginManager(pluginsDir, settingsStore, {})
+    const authStore = new ComicAuthStore(pluginsDir)
+    const comicCache = new ComicManifestCache(8)
+    const allowedOrigins = new Set([srv.origin, cdnSrv.origin])
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore,
+      pluginManager,
+      comicCache,
+      checkHostSafety: async (url) => allowedOrigins.has(url.origin),
+      createConnection: (rootUrl) => async (url) => {
+        if (!allowedOrigins.has(url.origin) || url.origin !== rootUrl.origin) throw new Error('blocked')
+        return {}
+      }
+    })
+
+    const imported = await service.importComicUrl(`${srv.origin}/series.json`)
+    const manifestPath = path.join(filesDir, `${imported.doc.id}-assets`, 'comic.json')
+    const setRateLimit = (ms) => {
+      const stored = JSON.parse(fs.readFileSync(manifestPath, 'utf8'))
+      if (ms === undefined) delete stored.sourceMeta.rateLimitMs
+      else stored.sourceMeta.rateLimitMs = ms
+      fs.writeFileSync(manifestPath, JSON.stringify(stored))
+      comicCache.invalidate(imported.doc.id)
+    }
+    const servePair = async (first, second) => {
+      hits.length = 0
+      await Promise.all([service.serveRemotePage(imported.doc.id, first), service.serveRemotePage(imported.doc.id, second)])
+      const times = hits.map((h) => h.at).sort((a, b) => a - b)
+      return times[1] - times[0]
+    }
+
+    setRateLimit(300)
+    assert.ok(await servePair(1, 2) >= 270, 'initial 300ms limit must space fetches')
+
+    setRateLimit(undefined)
+    assert.ok(await servePair(3, 4) < 150, 'clearing rateLimitMs must drop the cached limiter')
+
+    setRateLimit(200)
+    const newIntervalGap = await servePair(5, 6)
+    assert.ok(newIntervalGap >= 170 && newIntervalGap < 260, `a new interval must replace the cached limiter (gap ${newIntervalGap}ms, expected ~200ms)`)
+  } finally {
+    await srv.close()
+    await cdnSrv.close()
+    await server.close()
+  }
+})
+
+test('Stage 3 visual comic import restored: original Bookshelf and form layouts with DocSite-style capsules and contrast safety', () => {
+  const readRel = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const desktopModals = readRel('src/renderer/src/components/ComicOnlineModals.tsx')
+  const mobileSheets = readRel('src/mobile/components/MobileComicOnlineSheets.tsx')
+  const desktopComicCss = readRel('src/renderer/src/styles/comic.css')
+  const mobileCss = readRel('src/mobile/styles/mobile.css')
+  const shelfControls = readRel('src/renderer/src/components/BookshelfControls.tsx')
+  const shelfControlsCss = readRel('src/renderer/src/styles/bookshelf-controls.css')
+  const mobileBookshelf = readRel('src/mobile/components/MobileBookshelf.tsx')
+
+  // Artwork and 2x2 tile grid are gone
+  assert.ok(!fs.existsSync(path.join(REPO_ROOT, 'src/renderer/src/components/ComicImportArtwork.tsx')), 'ComicImportArtwork.tsx must be deleted')
+  assert.ok(!shelfControls.includes('ComicImportArtwork') && !shelfControls.includes('shelf-add-grid'), 'desktop Bookshelf has no tile grid')
+  assert.ok(!mobileBookshelf.includes('ComicImportArtwork') && !mobileBookshelf.includes('m-import-tile'), 'mobile Bookshelf has no tile art')
+  assert.ok(!shelfControlsCss.includes('shelf-add-tile') && !shelfControlsCss.includes('shelf-add-grid'), 'desktop CSS has no tile rules')
+  assert.ok(!mobileCss.includes('m-import-tile-art') && !mobileCss.includes('m-comic-url-hero'), 'mobile CSS has no Pass-1 leftovers')
+
+  // Bookshelf `+` entry: original single-column list
+  for (const label of ['选择文件…', '导入漫画目录…', '导入漫画网址…', '粘贴链接…']) {
+    assert.ok(shelfControls.includes(label), `desktop Bookshelf keeps ${label}`)
+  }
+  assert.ok(shelfControls.includes('className="shelf-add-choice"'), 'desktop Bookshelf keeps shelf-add-choice rows')
+  assert.ok(shelfControlsCss.includes('width: min(216px, calc(100vw - 24px));') && shelfControlsCss.includes('padding: 6px;'), 'desktop add panel is back to 216px / 6px padding')
+  assert.ok(mobileBookshelf.includes('CBZ') && mobileBookshelf.includes('PDF / MD / EPUB / DOCX / TXT / CBZ'), 'mobile local file option lists CBZ')
+  assert.ok(mobileBookshelf.includes('m-import-options') && mobileBookshelf.includes('m-import-option-icon') && mobileBookshelf.includes('m-import-option-text'), 'mobile keeps the original vertical import list')
+  assert.match(mobileCss, /\.m-import-options \{\s*display: flex;\s*flex-direction: column;\s*gap: 10px;\s*\}/, 'mobile import list CSS is the original single column')
+  assert.ok(mobileBookshelf.includes('remoteComicNewCount'), 'Stage 2 remote new-count badge stays on mobile cards')
+
+  // Online comic import: original form structure with SelectMenu / MobileSelect
+  assert.ok(desktopModals.includes('<label htmlFor="comic-import-url-input">漫画地址（URL）</label>'), 'desktop keeps the URL label')
+  assert.ok(desktopModals.includes('<SelectMenu') && desktopModals.includes('comic-source-select'), 'desktop keeps the SelectMenu source picker')
+  assert.ok(desktopModals.includes('disabled={importing || savingAuth}') && desktopModals.includes('导入漫画'), 'desktop keeps busy guards and the original submit label')
+  assert.ok(mobileSheets.includes('<MobileSelect') && mobileSheets.includes('sourceSelectGroups'), 'mobile keeps the MobileSelect source picker')
+  assert.ok(mobileSheets.includes('导入漫画') && mobileSheets.includes('漫画地址（URL）'), 'mobile keeps the original labels')
+
+  for (const [name, src] of [
+    ['ComicOnlineModals.tsx', desktopModals],
+    ['MobileComicOnlineSheets.tsx', mobileSheets]
+  ]) {
+    for (const pill of ['OPDS 1.2', 'Comic Feed', '插件扩展', '本地加密', '同源隔离', '按需加载', '离线缓存']) {
+      assert.ok(src.includes(pill), `${name} renders capsule ${pill}`)
+    }
+    assert.ok(src.includes('role="status"'), `${name} keeps the status live region`)
+    assert.ok(src.includes('已指定：') && src.includes('已匹配：'), `${name} shows specified and matched capsules`)
+    assert.ok(src.includes('解析目录中…'), `${name} shows the importing capsule`)
+    assert.ok(src.includes('refreshEpochRef') === false || src.includes('refreshEpochRef.current'), `${name} keeps Stage 2 epoch guards`)
+    assert.ok(!src.includes('支持内置 Comic Feed JSON、OPDS-PSE（如 Komga / Kavita）及已安装的漫画图源插件'), `${name} removed the verbose source hint`)
+    assert.ok(!src.includes('凭据仅在本地主进程安全加密存储'), `${name} removed the verbose auth note`)
+    assert.ok(!src.includes('章节图片支持按需加载与离线缓存'), `${name} removed the verbose footer note`)
+    assert.ok(src.includes('请在上方「漫画图源」下拉框选择对应图源后展开「图源凭据设置」配置账号、Token 或 Cookie。') || src.includes('请在上方「漫画图源」选择对应图源后展开「图源凭据设置」配置账号、Token 或 Cookie。'), `${name} keeps the original auth error hint`)
+  }
+  assert.ok(desktopModals.includes('comic-caps') && desktopModals.includes('comic-cap'), 'desktop uses the comic capsule classes')
+  assert.ok(mobileSheets.includes('m-link-caps') && mobileSheets.includes('m-link-cap'), 'mobile reuses the DocSite link capsule classes')
+
+  // DocSite-style capsule CSS, verbatim
+  assert.match(desktopComicCss, /\.comic-cap \{\s*display: inline-flex; align-items: center; gap: 4px;\s*height: 22px; padding: 0 8px; border-radius: 999px;\s*background: var\(--bg-muted\); color: var\(--text-secondary\);\s*font-size: var\(--ui-text-12\); white-space: nowrap;\s*\}/, 'desktop capsule matches the 22px DocSite style')
+  assert.match(desktopComicCss, /\.comic-cap\.is-native \{ background: var\(--accent-soft\); color: var\(--accent\); \}/, 'desktop native capsule uses soft accent')
+  assert.ok(desktopComicCss.includes('.comic-url-input-wrap') && desktopComicCss.includes('.comic-url-input-icon'), 'desktop keeps the icon-wrapped URL input')
+  assert.ok(!desktopComicCss.includes('.comic-source-card') && !desktopComicCss.includes('.comic-url-hero') && !desktopComicCss.includes('.comic-footer-traits') && !desktopComicCss.includes('.comic-security-strip'), 'desktop comic CSS has no Pass-1 leftovers')
+  assert.ok(!desktopComicCss.includes('max-width: 500px'), 'desktop modal keeps the original 580px width')
+  assert.ok(!mobileCss.includes('.m-comic-source-card') && !mobileCss.includes('.m-comic-footer-traits') && !mobileCss.includes('.m-comic-security-strip') && !mobileCss.includes('.m-comic-caps'), 'mobile comic CSS has no Pass-1 leftovers')
+  assert.match(mobileCss, /\.m-comic-sheet-note \.m-link-caps \{ justify-content: center; \}/, 'mobile footer capsules are centered')
+
+  // Contrast safety: --accent-text never on soft/transparent backgrounds
+  const ruleBodies = (css, className) => {
+    const re = new RegExp(`\\.${className}(?![\\w-])`)
+    const out = []
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (re.test(m[1])) out.push(m[2])
+    }
+    return out
+  }
+  for (const [css, classes] of [
+    [desktopComicCss, ['comic-cap']],
+    [mobileCss, ['m-link-cap']]
+  ]) {
+    for (const cls of classes) {
+      const bodies = ruleBodies(css, cls)
+      assert.ok(bodies.length > 0, `.${cls} must have styles`)
+      for (const body of bodies) {
+        assert.ok(!/color:\s*var\(--accent-text/.test(body), `.${cls} must not use --accent-text on soft backgrounds`)
+      }
+    }
+  }
+})
+
+test('OPDS 1.2 catalog parser: Komga catalog, series list, PSE chapters with navigation-marked self link, and OpenSearch templates', async () => {
+  const server = await createModuleLoader()
+  try {
+    const mods = await loadComicSourceModules(server)
+    const opds = await server.ssrLoadModule('/src/shared/comics/opdsCatalog.ts')
+    const parse = (xml) => mods.platform.parseXml(xml)
+    const base = 'http://komga.example.com:25600/opds/v1.2/catalog'
+
+    const catalogXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:opds="http://opds-spec.org/2010/catalog">
+  <id>urn:komga:root</id>
+  <title>Komga</title>
+  <link rel="self" href="/opds/v1.2/catalog" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="start" href="/opds/v1.2/catalog" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="search" href="/opds/v1.2/search/opensearch.xml" type="application/opensearchdescription+xml"/>
+  <entry>
+    <id>urn:komga:libraries</id>
+    <title>Libraries</title>
+    <link rel="subsection" href="/opds/v1.2/libraries" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  </entry>
+  <entry>
+    <id>urn:komga:series-all</id>
+    <title>All series</title>
+    <link rel="subsection" href="/opds/v1.2/series" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  </entry>
+</feed>`
+    const root = opds.parseOpdsCatalogFeed(parse(catalogXml), base)
+    assert.equal(root.feed.title, 'Komga')
+    assert.equal(root.feed.canImportFeed, false)
+    assert.equal(root.feed.entries.length, 2)
+    assert.equal(root.feed.entries[0].kind, 'navigation')
+    assert.equal(root.feed.entries[0].href, 'http://komga.example.com:25600/opds/v1.2/libraries')
+    assert.equal(root.openSearchDescUrl, 'http://komga.example.com:25600/opds/v1.2/search/opensearch.xml')
+    assert.equal(root.feed.startUrl, 'http://komga.example.com:25600/opds/v1.2/catalog')
+
+    const seriesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+  <id>urn:komga:series-list</id>
+  <title>Series</title>
+  <link rel="self" href="/opds/v1.2/series" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="next" href="/opds/v1.2/series?page=2" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <entry>
+    <id>urn:komga:series:63</id>
+    <title>Bleach</title>
+    <link rel="subsection" href="/opds/v1.2/series/63" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+    <link rel="http://opds-spec.org/image/thumbnail" href="/api/v1/series/63/thumbnail" type="image/jpeg"/>
+    <link rel="http://opds-spec.org/image" href="/api/v1/series/63/thumbnail" type="image/jpeg"/>
+  </entry>
+</feed>`
+    const series = opds.parseOpdsCatalogFeed(parse(seriesXml), 'http://komga.example.com:25600/opds/v1.2/series')
+    assert.equal(series.feed.nextUrl, 'http://komga.example.com:25600/opds/v1.2/series?page=2')
+    assert.equal(series.feed.entries[0].kind, 'navigation')
+    assert.equal(series.feed.entries[0].thumbnailUrl, 'http://komga.example.com:25600/api/v1/series/63/thumbnail')
+    assert.equal(series.feed.coverUrl, 'http://komga.example.com:25600/api/v1/series/63/thumbnail')
+
+    const chaptersXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+  <id>urn:komga:series:63</id>
+  <title>Bleach</title>
+  <subtitle>&lt;p&gt;Soul Reaper &lt;b&gt;story&lt;/b&gt;&lt;/p&gt;</subtitle>
+  <link rel="self" href="/opds/v1.2/series/63" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <link rel="up" href="/opds/v1.2/series" type="application/atom+xml;profile=opds-catalog;kind=navigation"/>
+  <entry>
+    <id>urn:komga:book:101</id>
+    <title>Volume 1</title>
+    <updated>2026-01-02T03:04:05Z</updated>
+    <author><name>Tite Kubo</name></author>
+    <link rel="http://vaemendis.net/opds-pse/stream" href="/opds/v1.2/books/101/pages/{pageNumber}" type="image/jpeg" pse:count="32"/>
+    <link rel="http://opds-spec.org/image/thumbnail" href="/api/v1/books/101/thumbnail" type="image/jpeg"/>
+  </entry>
+  <entry>
+    <id>urn:komga:book:102</id>
+    <title>Volume 2</title>
+    <link rel="http://vaemendis.net/opds-pse/stream" href="/opds/v1.2/books/102/pages/%7BpageNumber%7D" type="image/jpeg" pse:count="28"/>
+  </entry>
+</feed>`
+    const chapters = opds.parseOpdsCatalogFeed(parse(chaptersXml), 'http://komga.example.com:25600/opds/v1.2/series/63')
+    assert.equal(chapters.feed.canImportFeed, true)
+    assert.equal(chapters.feed.importableChapterCount, 2)
+    assert.equal(chapters.feed.importablePageCount, 60)
+    assert.equal(chapters.feed.entries[0].kind, 'book')
+    assert.equal(chapters.feed.entries[0].streamable, true)
+    assert.equal(chapters.feed.entries[0].pageCount, 32)
+    assert.equal(chapters.feed.entries[0].href, 'http://komga.example.com:25600/opds/v1.2/books/101/pages/{pageNumber}')
+    assert.equal(chapters.feed.entries[0].author, 'Tite Kubo')
+    assert.equal(chapters.feed.entries[0].thumbnailUrl, 'http://komga.example.com:25600/api/v1/books/101/thumbnail')
+    assert.equal(chapters.feed.subtitle, 'Soul Reaper story')
+    assert.equal(chapters.feed.upUrl, 'http://komga.example.com:25600/opds/v1.2/series')
+
+    const osXml = `<?xml version="1.0" encoding="UTF-8"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>Komga</ShortName>
+  <Url type="application/atom+xml" template="http://komga.example.com:25600/opds/v1.2/search?query={searchTerms}"/>
+  <Url type="text/html" template="http://komga.example.com:25600/search?q={searchTerms}"/>
+</OpenSearchDescription>`
+    const osTemplate = opds.parseOpenSearchTemplate(parse(osXml), 'http://komga.example.com:25600/opds/v1.2/search/opensearch.xml')
+    assert.equal(osTemplate, 'http://komga.example.com:25600/opds/v1.2/search?query={searchTerms}')
+    assert.equal(opds.expandOpenSearchTemplate(osTemplate, '  one piece  '), 'http://komga.example.com:25600/opds/v1.2/search?query=one%20piece')
+    assert.equal(opds.expandOpenSearchTemplate(osTemplate, '   '), null)
+
+    assert.throws(() => opds.parseOpdsCatalogFeed(parse('<html><body/></html>'), base), (err) => err.code === 'ERR_NOT_SUPPORTED')
+    assert.equal(opds.normalizeOpdsCatalogUrl('http://a.example/opds#frag'), 'http://a.example/opds')
+    assert.equal(opds.getOpdsLibraryAuthScopeId(' lib-1 '), 'opds-lib:lib-1')
+  } finally {
+    await server.close()
+  }
+})
+
+test('OPDS 1.2 Suwayomi OpenSearch: relative template resolves against the feed and expands {searchTerms}, %7BsearchTerms%7D and optional placeholders', async () => {
+  const server = await createModuleLoader()
+  try {
+    const mods = await loadComicSourceModules(server)
+    const opds = await server.ssrLoadModule('/src/shared/comics/opdsCatalog.ts')
+    const parse = (xml) => mods.platform.parseXml(xml)
+    const base = 'http://suwayomi.example.com:4567/api/opds/v1.2/library'
+
+    const catalogXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>urn:suwayomi:library</id>
+  <title>Suwayomi Library</title>
+  <link rel="search" href="/api/opds/v1.2/library/search?query={searchTerms}" type="application/atom+xml"/>
+  <entry>
+    <id>urn:suwayomi:series:1</id>
+    <title>Kaguya</title>
+    <link rel="subsection" href="/api/opds/v1.2/series/1" type="application/atom+xml;profile=opds-catalog"/>
+  </entry>
+</feed>`
+    const parsed = opds.parseOpdsCatalogFeed(parse(catalogXml), base)
+    assert.equal(parsed.openSearchDescUrl, undefined)
+    assert.equal(parsed.feed.searchTemplate, 'http://suwayomi.example.com:4567/api/opds/v1.2/library/search?query={searchTerms}')
+    assert.equal(
+      opds.expandOpenSearchTemplate(parsed.feed.searchTemplate, 'kaguya'),
+      'http://suwayomi.example.com:4567/api/opds/v1.2/library/search?query=kaguya'
+    )
+    assert.equal(
+      opds.expandOpenSearchTemplate('http://a.example/s?q=%7BsearchTerms%7D&lang=en&page={startPage?}', ' x&y '),
+      'http://a.example/s?q=x%26y&lang=en&page='
+    )
+    assert.equal(opds.expandOpenSearchTemplate('javascript:{searchTerms}', 'x'), null)
+
+    const osXml = `<?xml version="1.0"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <Url type="application/atom+xml" template="/api/opds/v1.2/library/series?query={searchTerms}&amp;lang=en"/>
+</OpenSearchDescription>`
+    const template = opds.parseOpenSearchTemplate(parse(osXml), base)
+    assert.equal(template, 'http://suwayomi.example.com:4567/api/opds/v1.2/library/series?query={searchTerms}&lang=en')
+    assert.equal(
+      opds.expandOpenSearchTemplate(template, 'one piece'),
+      'http://suwayomi.example.com:4567/api/opds/v1.2/library/series?query=one%20piece&lang=en'
+    )
+  } finally {
+    await server.close()
+  }
+})
+
+test('OPDS libraries: per-library credential isolation, browse/thumbnail/import/sync/page/download/delete authenticate with the library scope only', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-opds-lib-'))
+  const filesDir = path.join(root, 'files')
+  const pluginsDir = path.join(root, 'plugins')
+  const capturesDir = path.join(root, 'captures')
+  const exportsDir = path.join(root, 'exports')
+  for (const dir of [filesDir, pluginsDir, capturesDir, exportsDir]) fs.mkdirSync(dir, { recursive: true })
+
+  const basic = `Basic ${Buffer.from('admin:secret').toString('base64')}`
+  const seen = { a: [], b: [], c: [] }
+  const feedXml = (body) => `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:pse="http://vaemendis.net/opds-pse/ns">
+${body}
+</feed>`
+  const srvA = await startHttpServer((req, res) => {
+    seen.a.push({ url: req.url, authorization: req.headers.authorization })
+    if (req.headers.authorization !== basic) {
+      res.writeHead(401, { 'www-authenticate': 'Basic realm="A"' })
+      res.end('Unauthorized')
+      return
+    }
+    const base = srvA.origin
+    if (req.url === '/opds/root') {
+      res.writeHead(200, { 'content-type': 'application/atom+xml' })
+      res.end(feedXml(`<id>urn:a:root</id><title>Library A</title>
+<entry><id>urn:a:series</id><title>Series</title><link rel="subsection" href="/opds/series" type="application/atom+xml;profile=opds-catalog;kind=navigation"/></entry>`))
+      return
+    }
+    if (req.url === '/opds/series') {
+      res.writeHead(200, { 'content-type': 'application/atom+xml' })
+      res.end(feedXml(`<id>urn:a:series-list</id><title>Series</title>
+<entry><id>urn:a:book</id><title>Book</title><link rel="subsection" href="/opds/book/1" type="application/atom+xml;profile=opds-catalog;kind=navigation"/><link rel="http://opds-spec.org/image/thumbnail" href="/thumb.png" type="image/png"/></entry>`))
+      return
+    }
+    if (req.url === '/opds/book/1') {
+      res.writeHead(200, { 'content-type': 'application/atom+xml' })
+      res.end(feedXml(`<id>urn:a:book:1</id><title>Book 1</title>
+<entry><id>urn:a:vol:1</id><title>Vol 1</title><link rel="http://vaemendis.net/opds-pse/stream" href="${base}/opds/pages/{pageNumber}" type="image/png" pse:count="2"/></entry>`))
+      return
+    }
+    if (req.url === '/thumb.png' || req.url === '/opds/pages/0' || req.url === '/opds/pages/1') {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(TINY_PNG)
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  const srvB = await startHttpServer((req, res) => {
+    seen.b.push({ url: req.url, apiKey: req.headers['x-api-key'] })
+    if (req.headers['x-api-key'] !== 'key-b') {
+      res.writeHead(403)
+      res.end('Forbidden')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/atom+xml' })
+    res.end(feedXml('<id>urn:b:root</id><title>Library B</title>'))
+  })
+
+  const srvC = await startHttpServer((req, res) => {
+    seen.c.push({ url: req.url, authorization: req.headers.authorization, apiKey: req.headers['x-api-key'] })
+    res.writeHead(200, { 'content-type': 'application/atom+xml' })
+    res.end(feedXml('<id>urn:c:root</id><title>Library C</title>'))
+  })
+
+  const allowedOrigins = new Set([srvA.origin, srvB.origin, srvC.origin])
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await server.ssrLoadModule('/src/main/comicRemoteService.ts')
+    const { OpdsLibraryStore } = await server.ssrLoadModule('/src/main/opdsLibraryStore.ts')
+    const { getOpdsLibraryAuthScopeId } = await server.ssrLoadModule('/src/shared/comics/opdsCatalog.ts')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const settingsStore = {
+      getPublicSettings: () => ({ pluginSafeMode: false, theme: 'light', paperBgPreset: 'default', closeBehavior: 'tray' })
+    }
+    const pluginManager = new PluginManager(pluginsDir, settingsStore, {})
+    const authStore = new ComicAuthStore(pluginsDir)
+    const comicCache = new ComicManifestCache(8)
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore,
+      opdsLibraryStore: new OpdsLibraryStore(pluginsDir),
+      pluginManager,
+      comicCache,
+      checkHostSafety: async (url) => allowedOrigins.has(url.origin),
+      createConnection: (rootUrl) => async (url) => {
+        if (!allowedOrigins.has(url.origin) || url.origin !== rootUrl.origin) throw new Error('blocked')
+        return {}
+      }
+    })
+
+    authStore.saveAuth('builtin:opds-pse', { username: 'leak', password: 'global' })
+
+    const libA = service.saveOpdsLibrary({ name: 'A', catalogUrl: `${srvA.origin}/opds/root`, auth: { username: 'admin', password: 'secret' } })
+    const libB = service.saveOpdsLibrary({ name: 'B', catalogUrl: `${srvB.origin}/opds/root`, auth: { xApiKey: 'key-b' } })
+    const libC = service.saveOpdsLibrary({ name: 'C', catalogUrl: `${srvC.origin}/opds/root` })
+    const libNoAuthOnA = service.saveOpdsLibrary({ name: 'A-noauth', catalogUrl: `${srvA.origin}/opds/root` })
+
+    assert.equal(libA.id.length > 0, true)
+    assert.deepEqual([...libA.configuredAuthKeys].sort(), ['password', 'username'])
+    assert.deepEqual(libC.configuredAuthKeys, [])
+    assert.equal(service.listOpdsLibraries().length, 4)
+    assert.throws(() => service.saveOpdsLibrary({ name: '  ', catalogUrl: `${srvA.origin}/opds/root` }), /书库名称/)
+
+    // Browse: each library authenticates only with its own credentials
+    const rootA = await service.browseOpdsCatalog(libA.id)
+    assert.equal(rootA.title, 'Library A')
+    assert.equal(rootA.entries[0].kind, 'navigation')
+    const seriesA = await service.browseOpdsCatalog(libA.id, `${srvA.origin}/opds/series`)
+    assert.equal(seriesA.entries[0].thumbnailUrl, `${srvA.origin}/thumb.png`)
+    assert.ok(seen.a.every((r) => r.authorization === basic || r.url === '/opds/root' && r.authorization === undefined), 'library A requests must carry only its own Basic credentials')
+    const rootB = await service.browseOpdsCatalog(libB.id)
+    assert.equal(rootB.title, 'Library B')
+    assert.ok(seen.b.every((r) => r.apiKey === 'key-b'), 'library B must send its own X-API-Key')
+    const rootC = await service.browseOpdsCatalog(libC.id)
+    assert.equal(rootC.title, 'Library C')
+    assert.ok(seen.c.every((r) => r.authorization === undefined && r.apiKey === undefined), 'library C must never receive the global builtin:opds-pse credentials')
+
+    await assert.rejects(service.browseOpdsCatalog(libNoAuthOnA.id).catch((err) => {
+      throw err
+    }), (err) => err.code === 'ERR_AUTH_REQUIRED')
+    service.deleteOpdsLibrary(libNoAuthOnA.id)
+
+    // Thumbnails: same-origin only, valid image data URL
+    const thumbA = await service.fetchOpdsThumbnail(libA.id, `${srvA.origin}/thumb.png`)
+    assert.ok(thumbA && thumbA.startsWith('data:image/png;base64,'))
+    const thumbCrossOrigin = await service.fetchOpdsThumbnail(libC.id, `${srvA.origin}/thumb.png`)
+    assert.equal(thumbCrossOrigin, null)
+    assert.equal(await service.fetchOpdsThumbnail('missing-library', `${srvA.origin}/thumb.png`), null)
+
+    // Import from the library binds the manifest to its scope and authenticates pages
+    const scopeA = getOpdsLibraryAuthScopeId(libA.id)
+    const imported = await service.importComicUrl(`${srvA.origin}/opds/book/1`, 'builtin:opds-pse', {
+      authScopeId: scopeA,
+      opdsLibraryId: libA.id
+    })
+    assert.equal(imported.manifest.sourceMeta.authScopeId, scopeA)
+    assert.equal(imported.manifest.sourceMeta.opdsLibraryId, libA.id)
+    assert.equal(imported.manifest.pages.length, 2)
+    const page1 = await service.serveRemotePage(imported.doc.id, 1)
+    assert.deepEqual(Buffer.from(page1.bytes), TINY_PNG)
+
+    // Sync and download keep authenticating with the library scope
+    const synced = await service.syncComicSource(imported.doc.id)
+    assert.equal(synced.manifest.sourceMeta.authScopeId, scopeA)
+    const downloaded = await service.downloadChapters(imported.doc.id)
+    assert.equal(downloaded.failed, 0)
+    assert.ok(seen.a.filter((r) => r.url.startsWith('/opds/')).every((r) => r.authorization === basic || r.url === '/opds/root'))
+
+    // Deleting a library removes its stored credentials and its entry
+    service.deleteOpdsLibrary(libA.id)
+    assert.deepEqual(authStore.getAuthMeta(scopeA).configuredKeys, [])
+    assert.equal(service.listOpdsLibraries().some((lib) => lib.id === libA.id), false)
+    assert.deepEqual(authStore.getAuthMeta('builtin:opds-pse').configuredKeys.sort(), ['password', 'username'], 'global source credentials stay untouched')
+  } finally {
+    await srvA.close()
+    await srvB.close()
+    await srvC.close()
+    await server.close()
+  }
+})
+
+test('OPDS browser wiring: desktop and Android entry points, IPC/preload/bridge exposure, Android auth scope, and accent contrast', () => {
+  const readRel = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const shelf = readRel('src/renderer/src/components/BookshelfControls.tsx')
+  const bookshelf = readRel('src/renderer/src/components/Bookshelf.tsx')
+  const app = readRel('src/renderer/src/App.tsx')
+  const desktopModal = readRel('src/renderer/src/components/OpdsBrowserModal.tsx')
+  const desktopCss = readRel('src/renderer/src/styles/comic.css')
+  const ipc = readRel('src/main/ipc.ts')
+  const preload = readRel('src/preload/index.ts')
+  const mobileBookshelf = readRel('src/mobile/components/MobileBookshelf.tsx')
+  const mobileApp = readRel('src/mobile/MobileApp.tsx')
+  const mobileSheet = readRel('src/mobile/components/MobileOpdsBrowserSheet.tsx')
+  const mobileCss = readRel('src/mobile/styles/mobile.css')
+  const bridge = readRel('src/mobile/nativeBridge.ts')
+  const comicArchiveKt = readRel('android/app/src/main/java/com/moonbeam/reader/ComicArchive.kt')
+
+  assert.ok(shelf.includes('onBrowseOpds') && shelf.includes('浏览 OPDS 书库…') && shelf.includes('<Library />'), 'desktop + menu lists the OPDS browser under the URL import')
+  assert.ok(bookshelf.includes('onBrowseOpds'), 'Bookshelf threads onBrowseOpds')
+  assert.ok(app.includes('OpdsBrowserModal') && app.includes('opdsBrowserOpen') && app.includes('handleOpdsLibraryImported') && app.includes('onBrowseOpds={() => setOpdsBrowserOpen(true)}'), 'App renders the OPDS browser and wires it to the shelf')
+
+  for (const fragment of ['browseOpdsCatalog', 'fetchOpdsThumbnail', "'builtin:opds-pse'", 'getOpdsLibraryAuthScopeId', 'authScopeId: getOpdsLibraryAuthScopeId(libraryId)', 'downloadComicChapters', 'onComicCacheProgress', '加入书架', '加入并离线下载', '立即阅读', 'expandOpenSearchTemplate', 'saveOpdsLibrary', 'deleteOpdsLibrary']) {
+    assert.ok(desktopModal.includes(fragment), `desktop OPDS browser uses ${fragment}`)
+  }
+  assert.ok(desktopModal.includes('已保存') && desktopModal.includes('清空凭据'), 'desktop credentials show saved badges and a clear action without echoing secrets')
+
+  for (const channel of ['opds:list-libraries', 'opds:save-library', 'opds:delete-library', 'opds:browse-catalog', 'opds:fetch-thumbnail']) {
+    assert.ok(ipc.includes(`'${channel}'`) && preload.includes(`'${channel}'`), `${channel} is handled in ipc.ts and exposed in preload`)
+  }
+  assert.ok(ipc.includes("'comic:import-url', (_e, url: string, sourceId?: string, options?: ComicImportUrlOptions)") && preload.includes("ipcRenderer.invoke('comic:import-url', url, sourceId, options)"), 'comic:import-url forwards scope options')
+
+  assert.ok(mobileBookshelf.includes('onOpenOpdsBrowser') && mobileBookshelf.includes('浏览 OPDS 书库…') && mobileBookshelf.includes('连接 Komga / Suwayomi 等书库并选书下载'), 'mobile import chooser lists the OPDS browser')
+  assert.ok(mobileApp.includes('MobileOpdsBrowserSheet') && mobileApp.includes('opdsBrowserOpen') && mobileApp.includes('onOpenOpdsBrowser={() => setOpdsBrowserOpen(true)}'), 'MobileApp renders the OPDS browser')
+  for (const fragment of ['browseOpdsCatalog', 'fetchOpdsThumbnail', 'importComicUrl', 'opdsLibraryId', '加入并离线下载', '立即阅读', 'expandOpenSearchTemplate']) {
+    assert.ok(mobileSheet.includes(fragment), `mobile OPDS sheet uses ${fragment}`)
+  }
+  for (const fragment of ['listOpdsLibraries', 'saveOpdsLibrary', 'deleteOpdsLibrary', 'browseOpdsCatalog', 'fetchOpdsThumbnail']) {
+    assert.ok(bridge.includes(`${fragment}:`), `nativeBridge exposes ${fragment}`)
+  }
+  assert.ok(bridge.includes('importComicUrl: (url, sourceId, options)') && bridge.includes('importAndroidComicUrl(url, sourceId, invokeNative, options)'), 'Android importComicUrl forwards scope options')
+  assert.ok(comicArchiveKt.includes('"authScopeId") ?: SiteHttpClient.optNonBlankString(it, "sourcePluginId")'), 'Android remote asset auth prefers authScopeId')
+
+  const ruleBodies = (css, className) => {
+    const re = new RegExp(`\\.${className}(?![\\w-])`)
+    const out = []
+    for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (re.test(m[1])) out.push(m[2])
+    }
+    return out
+  }
+  for (const [css, classes] of [
+    [desktopCss, ['opds-page-pill', 'opds-entry-sub', 'opds-import-status']],
+    [mobileCss, ['m-opds-status', 'm-opds-entry-title']]
+  ]) {
+    for (const cls of classes) {
+      const bodies = ruleBodies(css, cls)
+      assert.ok(bodies.length > 0, `.${cls} must have styles`)
+      for (const body of bodies) {
+        assert.ok(!/color:\s*var\(--accent-text/.test(body), `.${cls} must not use --accent-text on soft backgrounds`)
+      }
+    }
+  }
+  assert.ok(mobileSheet.includes('m-opds-sheet') && mobileCss.includes('.m-opds-sheet') && desktopCss.includes('.opds-browser-panel'), 'OPDS browser styles exist on both platforms')
+})

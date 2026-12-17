@@ -117,6 +117,7 @@ class SiteHttpClient {
                             if (originKey(next) != originKey(current)) {
                                 activeHeaders.remove("Authorization")
                                 activeHeaders.remove("Cookie")
+                                activeHeaders.remove("X-API-Key")
                                 activeEtag = null
                             }
                             if (code == 303 && activeMethod == "HEAD") {
@@ -226,6 +227,7 @@ class SiteHttpClient {
                         if (originKey(next) != originKey(current)) {
                             activeHeaders.remove("Authorization")
                             activeHeaders.remove("Cookie")
+                            activeHeaders.remove("X-API-Key")
                             activeEtag = null
                         }
                         if (code == 303 && activeMethod == "HEAD") {
@@ -372,7 +374,8 @@ class SiteHttpClient {
             "user-agent" to "User-Agent",
             "accept" to "Accept",
             "authorization" to "Authorization",
-            "cookie" to "Cookie"
+            "cookie" to "Cookie",
+            "x-api-key" to "X-API-Key"
         )
         private val CRLF_RE = Regex("[\\r\\n]+")
 

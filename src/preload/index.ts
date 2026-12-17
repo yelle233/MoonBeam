@@ -21,7 +21,9 @@ import type {
   UpdateDownloadState,
   UpdateNoteInput,
   DataDirChangeMode,
-  DataDirChangeOptions
+  DataDirChangeOptions,
+  ComicImportUrlOptions,
+  OpdsLibraryInput
 } from '../shared/types'
 
 const api: BanduApi = {
@@ -75,7 +77,15 @@ const api: BanduApi = {
   getComicSourceAuthMeta: (sourceId: string) => ipcRenderer.invoke('comic:get-auth-meta', sourceId),
   saveComicSourceAuth: (sourceId: string, values: Record<string, string>) =>
     ipcRenderer.invoke('comic:save-auth', sourceId, values),
-  importComicUrl: (url: string, sourceId?: string) => ipcRenderer.invoke('comic:import-url', url, sourceId),
+  importComicUrl: (url: string, sourceId?: string, options?: ComicImportUrlOptions) =>
+    ipcRenderer.invoke('comic:import-url', url, sourceId, options),
+  listOpdsLibraries: () => ipcRenderer.invoke('opds:list-libraries'),
+  saveOpdsLibrary: (input: OpdsLibraryInput) => ipcRenderer.invoke('opds:save-library', input),
+  deleteOpdsLibrary: (libraryId: string) => ipcRenderer.invoke('opds:delete-library', libraryId),
+  browseOpdsCatalog: (libraryId: string, feedUrl?: string) =>
+    ipcRenderer.invoke('opds:browse-catalog', libraryId, feedUrl),
+  fetchOpdsThumbnail: (libraryId: string, thumbnailUrl: string) =>
+    ipcRenderer.invoke('opds:fetch-thumbnail', libraryId, thumbnailUrl),
   syncComicSource: (docId: string) => ipcRenderer.invoke('comic:sync', docId),
   ensureComicChapterPages: (docId: string, chapterId: string) =>
     ipcRenderer.invoke('comic:ensure-chapter-pages', docId, chapterId),

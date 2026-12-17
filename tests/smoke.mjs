@@ -6341,7 +6341,7 @@ test('Android SQLite v6 DocSite schema, FTS4 full-site search, and PluginStore s
   assert.ok(pluginKt.includes('siteProfiles') && pluginKt.includes('必须在 permissions 中包含 sites:profile'), 'manifest validates siteProfiles against permissions')
   assert.ok(pluginKt.includes('private fun validateSiteProfileJson(') && pluginKt.includes('站点画像必须声明安全的相对 .js 适配器路径'), 'profile JSON validation mirrors shared/plugins.ts')
   assert.ok(pluginKt.includes('private fun validateProfileAssets(') && pluginKt.includes('val profileAssets = validateProfileAssets('), 'install validates and copies profiles and adapters')
-  assert.ok(pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$profileRel"') && pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$adapterRel"'), 'GitHub installs fetch profiles and adapters')
+  assert.ok(pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedProfile"') && pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedAdapter"'), 'GitHub installs fetch Uri-encoded profiles and adapters')
   assert.ok(pluginKt.includes('fun listEnabledSiteProfiles(): JSONArray') && pluginKt.includes('prof.put("adapterCode"') && pluginKt.includes('pluginSafeMode'), 'listEnabledSiteProfiles loads adapter code and honors safe mode')
 })
 

@@ -289,6 +289,7 @@ const SAFE_HEADER_WHITELIST: Record<string, string> = {
   accept: "Accept",
   authorization: "Authorization",
   cookie: "Cookie",
+  "x-api-key": "X-API-Key",
 };
 
 const MAX_SAFE_REDIRECTS = 5;
@@ -538,6 +539,7 @@ export async function fetchSafeHttpResponse(
         if (nextUrl.origin !== currentUrl.origin) {
           delete activeHeaders.Authorization;
           delete activeHeaders.Cookie;
+          delete activeHeaders["X-API-Key"];
           activeEtag = undefined;
         }
         if (status === 303 && activeMethod === "HEAD") {

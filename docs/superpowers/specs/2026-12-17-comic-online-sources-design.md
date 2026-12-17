@@ -20,7 +20,7 @@
   - 第三方漫画站全部由社区插件通过 `'comics:source'` 权限 + `manifest.comicSources` 扩展。
 - **防盗链、SPA 渲染与鉴权边界**：
   - 复用桌面端 `siteConnection.ts` + `siteBrowser.ts` 与 Android 端 `SiteHttpClient.kt` + `SiteRenderHost.kt` 的 SSRF 守卫、私有 IP 校验（仅显式导入局域网源时放行目标来源）与隐藏无头渲染沙箱。
-  - 支持白名单请求头（`Referer` / `User-Agent` / `Accept` / `Authorization` / `Cookie`），**跨源重定向时强制剥离 `Authorization` 与 `Cookie`**。
+  - 支持白名单请求头（`Referer` / `User-Agent` / `Accept` / `Authorization` / `Cookie` / `X-API-Key`），**跨源重定向时强制剥离 `Authorization`、`Cookie` 与 `X-API-Key`**。
   - 支持插件声明的 `authFields`（如 API Key、Basic Auth、Cookie），分别经由 Electron `safeStorage` 与 Android Keystore AES-GCM 加密存储，明文凭据永不回传渲染进程。
   - 遇到 Cloudflare Turnstile / hCaptcha / reCAPTCHA 等人机验证时直接返回 `ERR_CHALLENGE_REQUIRED` 明确提示，绝不尝试破解或绕过。
 
@@ -42,20 +42,19 @@
 
   export interface ComicSourceProfile {
     id: string
-    name: string
+    name?: string
     urlPatterns: string[]
-    browser?: {
-      mode: 'static' | 'structure' | 'auto' | 'render'
-      readySelector?: string
-      settleMs?: number
-      expandSelector?: string
-    }
-    authFields?: ComicSourceAuthField[]
-    headers?: Record<string, string>
     adapter: string
     adapterCode?: string
+    authFields?: ComicSourceAuthField[]
+    defaultDirection?: 'rtl' | 'ltr'
+    rateLimitMs?: number
+    headers?: Record<string, string>
   }
   ```
+
+- `rateLimitMs` 由宿主按图源限速（桌面 `ComicRemoteService` 与 Android `androidComicService` 的页面抓取、章节请求与离线缓存均生效，上限 60 秒）；`defaultDirection` 与系列级 `defaultMode` 仅作为首次阅读的默认值，用户已保存的阅读偏好始终优先。
+- SPA 渲染不再使用声明式 `browser` 配置块，改由适配器在需要时调用 `ctx.renderPage(...)`。
 
 ### 2.2 沙箱适配器接口（`adapter.js`）
 图源适配器以严格受限函数体在跨端运行时内运行（禁用 Node 全局对象、屏蔽网络直接访问），通过宿主注入 `ctx` 完成网络与解析操作：

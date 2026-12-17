@@ -35,7 +35,8 @@ import {
   Link2,
   Pause,
   Puzzle,
-  RefreshCw
+  RefreshCw,
+  Library
 } from 'lucide-react'
 import type { DocFormat, DocSite, DocumentRecord, ShelfGroup, ShelfOwner, SiteDeleteSummary, SiteImportActivity } from '../../shared/types'
 import type { ShelfLinkImport } from '../../renderer/src/components/BookshelfControls'
@@ -107,7 +108,9 @@ interface MobileBookshelfProps {
   onImport: () => void
   onImportComicFolder?: () => Promise<void>
   onOpenComicUrlImport?: () => void
+  onOpenOpdsBrowser?: () => void
   remoteComicIds?: Set<string>
+  remoteComicNewCounts?: Record<string, number>
   syncingComics?: Set<string>
   onSyncComic?: (docId: string) => void
   onOpenComicCache?: (doc: DocumentRecord) => void
@@ -351,13 +354,14 @@ function MobileFolderCard({ group, members, dropActive, onOpen, onMore }: {
 const MobileBookCard: React.FC<{
   doc: DocumentRecord
   isRemoteComic?: boolean
+  remoteComicNewCount?: number
   comicSyncing?: boolean
   onOpen: () => void
   onOpenActions: () => void
   groupNames: string[]
   dragging: boolean
   onBeginDrag: (event: ReactPointerEvent<HTMLElement>, doc: DocumentRecord) => void
-}> = React.memo(({ doc, isRemoteComic, comicSyncing, onOpen, onOpenActions, groupNames, dragging, onBeginDrag }) => {
+}> = React.memo(({ doc, isRemoteComic, remoteComicNewCount, comicSyncing, onOpen, onOpenActions, groupNames, dragging, onBeginDrag }) => {
   const [coverUrl, setCoverUrl] = useState<string | null>(null)
 
   useEffect(() => {
@@ -408,6 +412,7 @@ const MobileBookCard: React.FC<{
         <span className="m-book-format-badge">
           {FORMAT_LABELS[doc.format]}
           {isRemoteComic && <span className="m-book-online-badge"> · 在线</span>}
+          {isRemoteComic && remoteComicNewCount ? <span className="m-shelf-new-badge"> · +{remoteComicNewCount} 话</span> : null}
         </span>
         {!coverUrl && doc.format === 'epub' && (
           <BookOpen className="m-book-cover-mark" size={26} strokeWidth={1.35} />
@@ -519,7 +524,9 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onImport,
   onImportComicFolder,
   onOpenComicUrlImport,
+  onOpenOpdsBrowser,
   remoteComicIds,
+  remoteComicNewCounts,
   syncingComics,
   onSyncComic,
   onOpenComicCache,
@@ -1125,6 +1132,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
                 key={entry.id}
                 doc={entry.doc}
                 isRemoteComic={entry.doc.format === 'comic' && Boolean(remoteComicIds?.has(entry.doc.id))}
+                remoteComicNewCount={remoteComicNewCounts?.[entry.doc.id]}
                 comicSyncing={Boolean(syncingComics?.has(entry.doc.id))}
                 groupNames={groupNames}
                 dragging={dragging?.payload.owner === 'document' && dragging.payload.id === entry.id}
@@ -1344,7 +1352,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             <span className="m-import-option-icon"><FilePlus size={18} /></span>
             <span className="m-import-option-text">
               <strong>导入本地文件</strong>
-              <small>PDF / Markdown / EPUB / Word / TXT</small>
+              <small>PDF / MD / EPUB / DOCX / TXT / CBZ</small>
             </span>
           </button>
           <button
@@ -1375,6 +1383,22 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               <span className="m-import-option-text">
                 <strong>导入漫画网址…</strong>
                 <small>内置图源、OPDS 与漫画图源插件</small>
+              </span>
+            </button>
+          )}
+          {onOpenOpdsBrowser && (
+            <button
+              type="button"
+              className="m-import-option"
+              onClick={() => {
+                setImportChooserOpen(false)
+                onOpenOpdsBrowser()
+              }}
+            >
+              <span className="m-import-option-icon"><Library size={18} /></span>
+              <span className="m-import-option-text">
+                <strong>浏览 OPDS 书库…</strong>
+                <small>连接 Komga / Suwayomi 等书库并选书下载</small>
               </span>
             </button>
           )}

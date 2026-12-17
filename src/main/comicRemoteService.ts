@@ -2,7 +2,13 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { nativeImage } from 'electron'
-import { buildAuthHeaders } from '../shared/comics/builtinSources'
+import { buildAuthHeaders, detectChallengeResponse } from '../shared/comics/builtinSources'
+import {
+  getOpdsLibraryAuthScopeId,
+  normalizeOpdsCatalogUrl,
+  parseOpdsCatalogFeed,
+  parseOpenSearchTemplate
+} from '../shared/comics/opdsCatalog'
 import {
   applyChapterPagesToManifest,
   buildRemoteComicManifest,
@@ -11,9 +17,11 @@ import {
 } from '../shared/comics/manifestMerge'
 import {
   assertValidComicUrl,
+  createComicRateLimiter,
   createComicSourceContext,
   listComicSourceSummaries,
-  resolveComicSource
+  resolveComicSource,
+  wrapContextWithRateLimit
 } from '../shared/comics/sourceRegistry'
 import {
   ComicSourceError,
@@ -31,7 +39,11 @@ import type {
   ComicPage,
   ComicSourceAuthMeta,
   ComicSourceSummary,
-  ComicSyncResult
+  ComicSyncResult,
+  ComicImportUrlOptions,
+  OpdsCatalogFeed,
+  OpdsLibraryInput,
+  OpdsLibraryRecord
 } from '../shared/types'
 import {
   ComicManifestCache,
@@ -40,6 +52,7 @@ import {
 } from './comicArchive'
 import type { ComicAuthStore } from './comicAuthStore'
 import type { LibraryDatabase } from './db'
+import { OpdsLibraryStore } from './opdsLibraryStore'
 import { isPathInsideDir } from './markdownAssets'
 import type { AppPaths } from './paths'
 import type { PluginManager } from './pluginManager'
@@ -73,6 +86,7 @@ export interface ComicRemoteServiceDeps {
   db: LibraryDatabase
   paths: AppPaths
   authStore: ComicAuthStore
+  opdsLibraryStore?: OpdsLibraryStore
   pluginManager: PluginManager
   comicCache: ComicManifestCache
   resolveProxy?: ProxyResolver
@@ -187,6 +201,8 @@ function writeManifestAtomic(assetsDir: string, manifest: ComicManifest): void {
   }
 }
 
+const CROSS_ORIGIN_STRIPPED_HEADERS = ['authorization', 'cookie', 'x-api-key']
+
 function getOriginSafe(rawUrl?: string): string | undefined {
   if (!rawUrl) return undefined
   try {
@@ -238,8 +254,30 @@ export class ComicRemoteService {
     string,
     { controller: AbortController; promise: Promise<ComicCacheResult> }
   >()
+  private readonly docRateLimiters = new Map<
+    string,
+    { intervalMs: number; limiter: ReturnType<typeof createComicRateLimiter> }
+  >()
 
-  constructor(private readonly deps: ComicRemoteServiceDeps) {}
+  private readonly libraryStore: OpdsLibraryStore
+  private readonly opdsThumbCache = new Map<string, string>()
+
+  constructor(private readonly deps: ComicRemoteServiceDeps) {
+    this.libraryStore = deps.opdsLibraryStore ?? new OpdsLibraryStore(deps.paths.pluginsDir)
+  }
+
+  private getDocRateLimiter(docId: string, manifest: ComicManifest): ReturnType<typeof createComicRateLimiter> | null {
+    const rateLimitMs = manifest.sourceMeta?.rateLimitMs ?? 0
+    if (!(rateLimitMs > 0)) {
+      this.docRateLimiters.delete(docId)
+      return null
+    }
+    const cached = this.docRateLimiters.get(docId)
+    if (cached && cached.intervalMs === rateLimitMs) return cached.limiter
+    const limiter = createComicRateLimiter(rateLimitMs)
+    this.docRateLimiters.set(docId, { intervalMs: rateLimitMs, limiter })
+    return limiter
+  }
 
   listSources(): ComicSourceSummary[] {
     return listComicSourceSummaries(this.deps.pluginManager.listEnabledComicSources())
@@ -251,6 +289,151 @@ export class ComicRemoteService {
 
   saveAuth(sourceId: string, values: Record<string, string>): ComicSourceAuthMeta {
     return this.deps.authStore.saveAuth(sourceId, values)
+  }
+
+  listOpdsLibraries(): OpdsLibraryRecord[] {
+    return this.libraryStore.list().map((lib) => this.enrichOpdsLibrary(lib))
+  }
+
+  saveOpdsLibrary(input: OpdsLibraryInput): OpdsLibraryRecord {
+    const lib = this.libraryStore.save({ id: input.id, name: input.name, catalogUrl: input.catalogUrl })
+    if (input.auth && typeof input.auth === 'object') {
+      this.deps.authStore.saveAuth(getOpdsLibraryAuthScopeId(lib.id), input.auth)
+    }
+    this.clearOpdsThumbnails(lib.id)
+    return this.enrichOpdsLibrary(lib)
+  }
+
+  deleteOpdsLibrary(libraryId: string): void {
+    const cleanId = typeof libraryId === 'string' ? libraryId.trim() : ''
+    const scopeId = getOpdsLibraryAuthScopeId(cleanId)
+    const keys = this.deps.authStore.getAuthMeta(scopeId).configuredKeys
+    if (keys.length > 0) {
+      this.deps.authStore.saveAuth(scopeId, Object.fromEntries(keys.map((key) => [key, ''])))
+    }
+    this.libraryStore.delete(cleanId)
+    this.clearOpdsThumbnails(cleanId)
+  }
+
+  async browseOpdsCatalog(libraryId: string, feedUrl?: string): Promise<OpdsCatalogFeed> {
+    const lib = this.requireOpdsLibrary(libraryId)
+    const targetUrl = normalizeOpdsCatalogUrl(feedUrl || lib.catalogUrl)
+    const libraryOrigin = getOriginSafe(lib.catalogUrl)
+    const headers = this.opdsRequestHeaders(lib.id, lib.catalogUrl, targetUrl)
+    const res = await this.fetchOpdsText(targetUrl, headers, libraryOrigin)
+    const { feed, openSearchDescUrl } = parseOpdsCatalogFeed(nodeSitePlatform.parseXml(res.text), res.url || targetUrl)
+    if (openSearchDescUrl && !feed.searchTemplate) {
+      try {
+        const osRes = await this.fetchOpdsText(
+          openSearchDescUrl,
+          this.opdsRequestHeaders(lib.id, lib.catalogUrl, openSearchDescUrl),
+          libraryOrigin
+        )
+        feed.searchTemplate = parseOpenSearchTemplate(nodeSitePlatform.parseXml(osRes.text), osRes.url || openSearchDescUrl)
+      } catch {
+        feed.searchTemplate = undefined
+      }
+    }
+    return feed
+  }
+
+  async fetchOpdsThumbnail(libraryId: string, thumbnailUrl: string): Promise<string | null> {
+    const lib = this.libraryStore.get(libraryId)
+    if (!lib) return null
+    let url: string
+    try {
+      url = normalizeOpdsCatalogUrl(thumbnailUrl)
+    } catch {
+      return null
+    }
+    const cacheKey = `${lib.id}\0${url}`
+    const cached = this.opdsThumbCache.get(cacheKey)
+    if (cached) {
+      this.opdsThumbCache.delete(cacheKey)
+      this.opdsThumbCache.set(cacheKey, cached)
+      return cached
+    }
+    const libraryOrigin = getOriginSafe(lib.catalogUrl)
+    try {
+      const res = await fetchSafeHttpResponse({
+        url,
+        method: 'GET',
+        headers: this.opdsRequestHeaders(lib.id, lib.catalogUrl, url),
+        maxBytes: 2 * 1024 * 1024,
+        resolveProxy: this.deps.resolveProxy,
+        explicitLanOrigin: libraryOrigin,
+        checkHostSafety: this.deps.checkHostSafety,
+        createConnection: this.deps.createConnection
+      })
+      if (res.status < 200 || res.status >= 300 || res.bytes.length === 0) return null
+      const detected = detectComicImage(res.bytes)
+      if (!detected) return null
+      const dataUrl = `data:${detected.mime};base64,${res.bytes.toString('base64')}`
+      this.opdsThumbCache.set(cacheKey, dataUrl)
+      if (this.opdsThumbCache.size > 80) {
+        const oldest = this.opdsThumbCache.keys().next().value
+        if (oldest !== undefined) this.opdsThumbCache.delete(oldest)
+      }
+      return dataUrl
+    } catch {
+      return null
+    }
+  }
+
+  private enrichOpdsLibrary(lib: { id: string; name: string; catalogUrl: string; createdAt: number; updatedAt: number }): OpdsLibraryRecord {
+    return {
+      ...lib,
+      configuredAuthKeys: this.deps.authStore.getAuthMeta(getOpdsLibraryAuthScopeId(lib.id)).configuredKeys
+    }
+  }
+
+  private requireOpdsLibrary(libraryId: string) {
+    const lib = this.libraryStore.get(libraryId)
+    if (!lib) throw new Error('书库不存在或已删除')
+    return lib
+  }
+
+  private clearOpdsThumbnails(libraryId: string): void {
+    for (const key of Array.from(this.opdsThumbCache.keys())) {
+      if (key.startsWith(`${libraryId}\0`)) this.opdsThumbCache.delete(key)
+    }
+  }
+
+  private opdsRequestHeaders(libraryId: string, catalogUrl: string, targetUrl: string): Record<string, string> {
+    const sameOrigin = getOriginSafe(targetUrl) === getOriginSafe(catalogUrl)
+    const authHeaders = sameOrigin ? buildAuthHeaders(this.deps.authStore.getAuth(getOpdsLibraryAuthScopeId(libraryId))) : {}
+    return { Accept: 'application/atom+xml, application/xml, text/xml, */*;q=0.8', ...authHeaders }
+  }
+
+  private async fetchOpdsText(
+    url: string,
+    headers: Record<string, string>,
+    libraryOrigin: string | undefined
+  ): Promise<{ text: string; url: string }> {
+    const res = await fetchSafeHttpResponse({
+      url,
+      method: 'GET',
+      headers,
+      maxBytes: MAX_COMIC_TEXT_BYTES,
+      resolveProxy: this.deps.resolveProxy,
+      explicitLanOrigin: libraryOrigin,
+      checkHostSafety: this.deps.checkHostSafety,
+      createConnection: this.deps.createConnection
+    })
+    const text = res.bytes.toString('utf8')
+    const challenge = detectChallengeResponse(res.status, res.headers, text)
+    if (challenge) throw challenge
+    if (res.status === 401 || res.status === 403) {
+      throw new ComicSourceError(
+        'ERR_AUTH_REQUIRED',
+        `书库需要认证或账号凭据无效（HTTP ${res.status}），请点击「编辑」检查用户名/密码或 X-API-Key`,
+        { status: res.status, url: res.url }
+      )
+    }
+    if (res.status >= 400) {
+      throw new ComicSourceError('ERR_HTTP', `书库请求失败（HTTP ${res.status}）`, { status: res.status, url: res.url })
+    }
+    return { text, url: res.url || url }
   }
 
   private trackInflight<T>(docId: string, promise: Promise<T>): Promise<T> {
@@ -335,7 +518,8 @@ export class ComicRemoteService {
   private async withSourceContext<T>(
     sourceUrl: string,
     fn: (ctx: ComicSourceContext) => Promise<T>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    authScopeId?: string
   ): Promise<T> {
     const explicitLanOrigin = getOriginSafe(sourceUrl)
     const hostSafety = this.deps.checkHostSafety ?? checkSiteHostSafety
@@ -386,7 +570,12 @@ export class ComicRemoteService {
     const ctx = createComicSourceContext({
       platform: nodeSitePlatform,
       http: this.createHttpClient(explicitLanOrigin, signal),
-      getAuth: (sourceId) => (sourceId ? this.deps.authStore.getAuth(sourceId) : {}),
+      getAuth: (sourceId) =>
+        authScopeId
+          ? this.deps.authStore.getAuth(authScopeId)
+          : sourceId
+            ? this.deps.authStore.getAuth(sourceId)
+            : {},
       renderPage,
       signal
     })
@@ -405,7 +594,7 @@ export class ComicRemoteService {
     pageHeaders?: Record<string, string>
   ): Record<string, string> {
     const sourceUrl = manifest.sourceMeta?.sourceUrl
-    const sourceId = manifest.sourceMeta?.sourcePluginId
+    const effectiveAuthId = manifest.sourceMeta?.authScopeId || manifest.sourceMeta?.sourcePluginId
     const sourceOrigin = getOriginSafe(sourceUrl)
     const targetOrigin = getOriginSafe(targetUrl)
     const sameOrigin = Boolean(sourceOrigin && targetOrigin && sourceOrigin === targetOrigin)
@@ -414,12 +603,12 @@ export class ComicRemoteService {
     if (manifest.sourceMeta?.headers) {
       for (const [k, v] of Object.entries(manifest.sourceMeta.headers)) {
         const lower = k.toLowerCase()
-        if (!sameOrigin && (lower === 'authorization' || lower === 'cookie')) continue
+        if (!sameOrigin && CROSS_ORIGIN_STRIPPED_HEADERS.includes(lower)) continue
         merged[k] = v
       }
     }
-    if (sameOrigin && sourceId) {
-      const authHeaders = buildAuthHeaders(this.deps.authStore.getAuth(sourceId))
+    if (sameOrigin && effectiveAuthId) {
+      const authHeaders = buildAuthHeaders(this.deps.authStore.getAuth(effectiveAuthId))
       for (const [k, v] of Object.entries(authHeaders)) {
         merged[k] = v
       }
@@ -427,7 +616,7 @@ export class ComicRemoteService {
     if (pageHeaders) {
       for (const [k, v] of Object.entries(pageHeaders)) {
         const lower = k.toLowerCase()
-        if (!sameOrigin && (lower === 'authorization' || lower === 'cookie')) continue
+        if (!sameOrigin && CROSS_ORIGIN_STRIPPED_HEADERS.includes(lower)) continue
         merged[k] = v
       }
     }
@@ -460,8 +649,14 @@ export class ComicRemoteService {
     }
   }
 
-  async importComicUrl(rawUrl: string, explicitSourceId?: string): Promise<ComicImportUrlResult> {
+  async importComicUrl(
+    rawUrl: string,
+    explicitSourceId?: string,
+    options?: ComicImportUrlOptions
+  ): Promise<ComicImportUrlResult> {
     const normalizedUrl = assertValidComicUrl(rawUrl)
+    const authScopeId = options?.authScopeId?.trim() || undefined
+    const opdsLibraryId = options?.opdsLibraryId?.trim() || undefined
     return this.withSourceContext(normalizedUrl, async (ctx) => {
       const pluginSources = this.deps.pluginManager.listEnabledComicSources()
       const source = await resolveComicSource({
@@ -477,6 +672,7 @@ export class ComicRemoteService {
         .digest('hex')
 
       const existing = this.deps.db.findDocumentByHash(fileHash)
+      const limitedCtx = wrapContextWithRateLimit(ctx, source.rateLimitMs)
       if (existing) {
         this.deps.db.touchDocument(existing.id)
         const doc = this.deps.db.getDocument(existing.id) ?? existing
@@ -488,12 +684,27 @@ export class ComicRemoteService {
             this.deps.paths.rootDir,
             this.deps.paths.filesDir
           )
+          if (
+            manifest.sourceMeta &&
+            (manifest.sourceMeta.authScopeId !== authScopeId || manifest.sourceMeta.opdsLibraryId !== opdsLibraryId)
+          ) {
+            const nextSourceMeta = { ...manifest.sourceMeta, authScopeId, opdsLibraryId }
+            if (!authScopeId) delete nextSourceMeta.authScopeId
+            if (!opdsLibraryId) delete nextSourceMeta.opdsLibraryId
+            manifest = { ...manifest, sourceMeta: nextSourceMeta }
+            writeManifestAtomic(path.join(this.deps.paths.filesDir, `${doc.id}-assets`), manifest)
+            this.deps.comicCache.invalidate(doc.id)
+          }
         } catch {
-          const series = await source.fetchSeries(normalizedUrl, ctx)
+          const series = await source.fetchSeries(normalizedUrl, limitedCtx)
           manifest = buildRemoteComicManifest({
             sourceUrl: normalizedUrl,
             sourceId: source.id,
-            series
+            series,
+            defaultDirection: source.defaultDirection,
+            rateLimitMs: source.rateLimitMs,
+            authScopeId,
+            opdsLibraryId
           })
           const assetsDir = path.join(this.deps.paths.filesDir, `${doc.id}-assets`)
           writeManifestAtomic(assetsDir, manifest)
@@ -502,11 +713,15 @@ export class ComicRemoteService {
         return { doc, manifest, sourceName: source.name }
       }
 
-      const series = await source.fetchSeries(normalizedUrl, ctx)
+      const series = await source.fetchSeries(normalizedUrl, limitedCtx)
       const manifest = buildRemoteComicManifest({
         sourceUrl: normalizedUrl,
         sourceId: source.id,
-        series
+        series,
+        defaultDirection: source.defaultDirection,
+        rateLimitMs: source.rateLimitMs,
+        authScopeId,
+        opdsLibraryId
       })
 
       const coverBytes = await this.fetchRemoteCoverBestEffort(manifest.sourceMeta?.coverUrl, manifest)
@@ -549,7 +764,7 @@ export class ComicRemoteService {
         this.deps.comicCache.invalidate(docId)
         throw error
       }
-    })
+    }, undefined, authScopeId)
   }
 
   async syncComicSource(docId: string): Promise<ComicSyncResult> {
@@ -560,7 +775,7 @@ export class ComicRemoteService {
     const sourceUrl = manifest.sourceMeta.sourceUrl
     const sourcePluginId = manifest.sourceMeta.sourcePluginId
 
-    const series = await this.withSourceContext(sourceUrl, async (ctx) => {
+    const { series, source } = await this.withSourceContext(sourceUrl, async (ctx) => {
       const pluginSources = this.deps.pluginManager.listEnabledComicSources()
       const source = await resolveComicSource({
         url: sourceUrl,
@@ -568,12 +783,20 @@ export class ComicRemoteService {
         pluginSources,
         ctx
       })
-      return source.fetchSeries(sourceUrl, ctx)
-    })
+      const series = await source.fetchSeries(
+        sourceUrl,
+        wrapContextWithRateLimit(ctx, source.rateLimitMs),
+        { etag: manifest.sourceMeta?.etag }
+      )
+      return { series, source }
+    }, undefined, manifest.sourceMeta?.authScopeId)
 
     const { merged, addedChapters } = await this.withManifestLock(docId, () => {
       const latest = this.loadRemoteComic(docId).manifest
-      const res = mergeSyncedComicManifest(latest, series)
+      const res = mergeSyncedComicManifest(latest, series, Date.now(), {
+        defaultDirection: source.defaultDirection,
+        rateLimitMs: source.rateLimitMs
+      })
       const assetsDir = path.join(this.deps.paths.filesDir, `${docId}-assets`)
       writeManifestAtomic(assetsDir, res.manifest)
       this.deps.comicCache.invalidate(docId)
@@ -639,9 +862,10 @@ export class ComicRemoteService {
               pluginSources,
               ctx
             })
-            return source.fetchChapterPages(chapter, sourceUrl, ctx)
+            return source.fetchChapterPages(chapter, sourceUrl, wrapContextWithRateLimit(ctx, source.rateLimitMs))
           },
-          signal
+          signal,
+          manifest.sourceMeta?.authScopeId
         )
 
         const applied = await this.withManifestLock(docId, () => {
@@ -756,6 +980,7 @@ export class ComicRemoteService {
 
         const sourceOrigin = getOriginSafe(manifest.sourceMeta?.sourceUrl)
         const headers = this.buildAssetHeaders(remoteUrl, manifest, pageHeaders)
+        await this.getDocRateLimiter(docId, manifest)?.acquire(signal)
 
         const res = await fetchSafeHttpResponse({
           url: remoteUrl,
@@ -1066,6 +1291,7 @@ export class ComicRemoteService {
   }
 
   async cancelDownload(docId: string, maxDrainMs?: number): Promise<void> {
+    this.docRateLimiters.delete(docId)
     const active = this.activeDownloads.get(docId)
     const waits: Promise<unknown>[] = []
     if (active) {

@@ -6,12 +6,21 @@ import {
   ChevronRight,
   Download,
   ExternalLink,
+  FileJson,
   Globe,
+  HardDrive,
   KeyRound,
+  Link2,
+  Lock,
+  Puzzle,
   RefreshCw,
+  Server,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Trash2,
-  X
+  X,
+  Zap
 } from 'lucide-react'
 import type {
   ComicCacheProgressEvent,
@@ -159,6 +168,14 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
     }
     return matchedSource
   }, [matchedSource, selectedSourceId, sources])
+  const urlPlaceholder =
+    selectedSourceId === 'builtin:opds-pse'
+      ? 'https://your-server/opds/v1.2/series/42'
+      : selectedSourceId === 'builtin:comic-feed'
+        ? 'https://example.com/comic/feed.json'
+        : selectedSourceId === 'auto'
+          ? '粘贴漫画网址（OPDS / JSON / 插件）'
+          : 'https://example.com/manga/...'
 
   const effectiveSourceId = effectiveSource?.id ?? null
 
@@ -374,19 +391,22 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
           <div className="modal-body comic-modal-body comic-url-modal-body">
             <div className="comic-field">
               <label htmlFor="comic-import-url-input">漫画地址（URL）</label>
-              <input
-                id="comic-import-url-input"
-                ref={urlInputRef}
-                className="form-input"
-                type="url"
-                value={url}
-                disabled={importing}
-                placeholder="https://example.com/comic/feed.json 或 OPDS / 插件图源网址"
-                onChange={(e) => {
-                  setUrl(e.target.value)
-                  if (errorInfo) setErrorInfo(null)
-                }}
-              />
+              <div className="comic-url-input-wrap">
+                <Link2 size={14} className="comic-url-input-icon" aria-hidden="true" />
+                <input
+                  id="comic-import-url-input"
+                  ref={urlInputRef}
+                  className="form-input"
+                  type="url"
+                  value={url}
+                  disabled={importing || savingAuth}
+                  placeholder={urlPlaceholder}
+                  onChange={(e) => {
+                    setUrl(e.target.value)
+                    if (errorInfo) setErrorInfo(null)
+                  }}
+                />
+              </div>
             </div>
 
             <div className="comic-field">
@@ -412,15 +432,19 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
                 }}
               />
 
-              <p className="comic-source-hint" role="status">
+              <span className="comic-caps" role="status">
                 {selectedSourceId !== 'auto' && effectiveSource ? (
-                  <>已指定图源：<strong>{effectiveSource.name}</strong></>
+                  <span className="comic-cap is-native"><Check size={12} aria-hidden="true" /><span>已指定：{effectiveSource.name}</span></span>
                 ) : matchedSource ? (
-                  <>已自动匹配图源：<strong>{matchedSource.name}</strong></>
+                  <span className="comic-cap is-native"><Sparkles size={12} aria-hidden="true" /><span>已匹配：{matchedSource.name}</span></span>
                 ) : (
-                  <>支持内置 Comic Feed JSON、OPDS-PSE（如 Komga / Kavita）及已安装的漫画图源插件</>
+                  <>
+                    <span className="comic-cap is-native" title="内置支持 OPDS 1.2 + Page Streaming（如 Komga / Kavita / Lanraragi）"><Server size={12} aria-hidden="true" /><span>OPDS 1.2</span></span>
+                    <span className="comic-cap is-native" title="内置支持 MoonBeam Comic Feed 轻量 JSON 清单"><FileJson size={12} aria-hidden="true" /><span>Comic Feed</span></span>
+                    <span className="comic-cap" title="可通过 comics:source 插件扩展其他漫画图源"><Puzzle size={12} aria-hidden="true" /><span>插件扩展</span></span>
+                  </>
                 )}
-              </p>
+              </span>
             </div>
 
             {hasAuthFields && effectiveSource && (
@@ -444,9 +468,10 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
 
                 {authOpen && (
                   <div className="comic-auth-panel">
-                    <p className="comic-auth-security-note">
-                      凭据仅在本地主进程安全加密存储，界面与插件适配器均不回显明文。
-                    </p>
+                    <div className="comic-caps">
+                      <span className="comic-cap is-native" title="桌面端由 safeStorage、Android 端由 Keystore 本地加密保存，明文不回显"><Lock size={12} aria-hidden="true" /><span>本地加密</span></span>
+                      <span className="comic-cap" title="仅在与漫画来源同源时发送，跨源重定向自动剥离"><ShieldCheck size={12} aria-hidden="true" /><span>同源隔离</span></span>
+                    </div>
                     {effectiveSource.authFields.map((field) => {
                       const isConfigured = configuredKeys.includes(field.key)
                       const draftValue = authDrafts[field.key] ?? ''
@@ -581,7 +606,14 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
 
           <div className="modal-footer">
             <span className="comic-modal-footer-note">
-              {importing ? '正在连接图源并解析章节目录…' : '章节图片支持按需加载与离线缓存'}
+              {importing ? (
+                <span className="comic-cap is-native"><RefreshCw size={12} className="comic-spin" aria-hidden="true" /><span>解析目录中…</span></span>
+              ) : (
+                <span className="comic-caps">
+                  <span className="comic-cap" title="翻到对应章节与页面时按需拉取图片"><Zap size={12} aria-hidden="true" /><span>按需加载</span></span>
+                  <span className="comic-cap" title="浏览自动落盘，支持按话或全本离线下载"><HardDrive size={12} aria-hidden="true" /><span>离线缓存</span></span>
+                </span>
+              )}
             </span>
             <div className="modal-footer-actions">
               <button
@@ -756,6 +788,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
   const handleSyncCatalog = async (): Promise<void> => {
     if (syncing || downloading || clearing) return
     const targetDocId = docId
+    refreshEpochRef.current += 1
     setSyncing(true)
     setErrorMessage(null)
     setStatusMessage(null)
@@ -769,6 +802,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
           : `目录已是最新（共 ${res.totalChapters} 话）`
       onNotice?.(msg)
       if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
+      refreshEpochRef.current += 1
       setManifest(res.manifest)
       setStats(freshStats)
       setStatusMessage(msg)
@@ -783,6 +817,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
   const handleDownload = async (chapterIds?: string[]): Promise<void> => {
     if (downloading || syncing || clearing) return
     const targetDocId = docId
+    refreshEpochRef.current += 1
     setDownloading(true)
     setCancelling(false)
     setErrorMessage(null)
@@ -805,6 +840,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
           : `离线缓存完成（本次写入 ${res.cached} 页）`
       onNotice?.(msg)
       if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
+      refreshEpochRef.current += 1
       setManifest(res.manifest)
       setStats(freshStats)
       setStatusMessage(msg)
@@ -836,6 +872,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
     }
     if (clearing || downloading || syncing) return
     const targetDocId = docId
+    refreshEpochRef.current += 1
     setClearing(true)
     setErrorMessage(null)
     setStatusMessage(null)
@@ -846,6 +883,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
       const msg = '已清理离线缓存（保留目录与笔记）'
       onNotice?.(msg)
       if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
+      refreshEpochRef.current += 1
       setStats(clearedStats)
       setManifest(freshManifest)
       setConfirmClear(false)
@@ -964,6 +1002,9 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
 
             <div className="comic-source-meta-stats">
               <span>上次同步：{formatSyncTime(lastSyncedAt)}</span>
+              {(manifest?.sourceMeta?.newChapterCount ?? 0) > 0 && (
+                <span className="comic-source-new-pill">{`新增 +${manifest?.sourceMeta?.newChapterCount} 话`}</span>
+              )}
               <span>
                 已缓存：{stats ? `${stats.cachedPages} / ${stats.totalPages} 页` : '—'}
                 {stats && stats.cachedBytes > 0 ? `（${formatByteSize(stats.cachedBytes)}）` : ''}

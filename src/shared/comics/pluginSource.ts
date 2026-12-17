@@ -2,7 +2,12 @@
 /// <reference lib="dom.iterable" />
 import type { ComicSourceProfile } from '../plugins'
 import type { SiteRenderFn, SiteRenderRequest } from '../sites/platform'
-import { assertHttpComicUrl, detectChallengeResponse, normalizeHeaderRecord } from './builtinSources'
+import {
+  assertHttpComicUrl,
+  detectChallengeResponse,
+  normalizeHeaderRecord,
+  resolveComicHttpUrl
+} from './builtinSources'
 import {
   ComicSourceError,
   MAX_COMIC_PAGES,
@@ -55,7 +60,11 @@ export interface PluginControlledContext {
 
 interface RawPluginAdapterModule {
   match?: (url: string, ctx: PluginControlledContext) => boolean | Promise<boolean>
-  fetchSeries?: (url: string, ctx: PluginControlledContext) => Promise<ComicSeriesPayload>
+  fetchSeries?: (
+    url: string,
+    ctx: PluginControlledContext,
+    options?: { etag?: string }
+  ) => Promise<ComicSeriesPayload>
   fetchChapterPages?: (
     chapter: { id: string; remoteId?: string; title: string; sourceUrl?: string; remoteUrl?: string },
     seriesUrl: string,
@@ -63,20 +72,33 @@ interface RawPluginAdapterModule {
   ) => Promise<ComicRemotePageInput[]>
 }
 
+function mergeHeaderRecords(
+  ...records: Array<Record<string, string> | undefined>
+): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+  for (const record of records) {
+    for (const [k, v] of Object.entries(record ?? {})) {
+      for (const existing of Object.keys(out)) {
+        if (existing.toLowerCase() === k.toLowerCase()) delete out[existing]
+      }
+      out[k] = v
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 function buildControlledContext(
   profile: ComicSourceProfile,
   ctx: ComicSourceContext
 ): PluginControlledContext {
   const defaultHeaders = normalizeHeaderRecord(profile.headers)
-  const mergeHeaders = (override?: Record<string, string>): Record<string, string> | undefined => {
-    const safeOverride = normalizeHeaderRecord(override)
-    if (!defaultHeaders && !safeOverride) return undefined
-    return { ...(defaultHeaders ?? {}), ...(safeOverride ?? {}) }
-  }
+  const mergeHeaders = (override?: Record<string, string>): Record<string, string> | undefined =>
+    mergeHeaderRecords(defaultHeaders, normalizeHeaderRecord(override))
 
   const controlled: PluginControlledContext = {
     fetchText(url, init) {
       const safeUrl = assertHttpComicUrl(url)
+      ctx.getAuth(profile.id)
       return ctx.fetchText(safeUrl, {
         ...init,
         headers: mergeHeaders(init?.headers)
@@ -84,6 +106,7 @@ function buildControlledContext(
     },
     fetchJson<T = unknown>(url: string, init?: { headers?: Record<string, string>; etag?: string }) {
       const safeUrl = assertHttpComicUrl(url)
+      ctx.getAuth(profile.id)
       return ctx.fetchJson<T>(safeUrl, {
         ...init,
         headers: mergeHeaders(init?.headers)
@@ -125,11 +148,23 @@ function buildControlledContext(
   return controlled
 }
 
-function normalizePluginSeries(raw: unknown, seriesUrl: string, profileHeaders?: Record<string, string>): ComicSeriesPayload {
+function resolvePluginUrl(seriesUrl: string, raw: string, label: string): string {
+  const resolved = resolveComicHttpUrl(seriesUrl, raw)
+  if (!resolved) {
+    throw new ComicSourceError('ERR_OUT_OF_SCOPE', `插件返回的${label}无效或超出 http/https 范围`, { url: raw })
+  }
+  return resolved
+}
+
+function normalizePluginSeries(raw: unknown, seriesUrl: string, profile: ComicSourceProfile, etag?: string): ComicSeriesPayload {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new ComicSourceError('ERR_NOT_SUPPORTED', '插件图源 fetchSeries 返回值格式无效')
   }
   const rec = raw as Record<string, unknown>
+  if (rec.notModified === true) {
+    const nextEtag = typeof rec.etag === 'string' && rec.etag.trim() ? rec.etag.trim() : etag
+    return { title: '', chapters: [], notModified: true, ...(nextEtag ? { etag: nextEtag } : {}) }
+  }
   if (typeof rec.title !== 'string' || !rec.title.trim()) {
     throw new ComicSourceError('ERR_NOT_SUPPORTED', '插件图源 fetchSeries 缺少有效 title')
   }
@@ -163,20 +198,30 @@ function normalizePluginSeries(raw: unknown, seriesUrl: string, profileHeaders?:
     return {
       ...(typeof ch.remoteId === 'string' && ch.remoteId.trim() ? { remoteId: ch.remoteId.trim() } : {}),
       title,
-      ...(typeof ch.sourceUrl === 'string' && ch.sourceUrl.trim() ? { sourceUrl: assertHttpComicUrl(ch.sourceUrl) } : {}),
-      ...(typeof ch.remoteUrl === 'string' && ch.remoteUrl.trim() ? { remoteUrl: assertHttpComicUrl(ch.remoteUrl) } : {}),
-      ...(typeof ch.pagesUrl === 'string' && ch.pagesUrl.trim() ? { pagesUrl: assertHttpComicUrl(ch.pagesUrl) } : {}),
+      ...(typeof ch.sourceUrl === 'string' && ch.sourceUrl.trim()
+        ? { sourceUrl: resolvePluginUrl(seriesUrl, ch.sourceUrl, `章节「${title}」sourceUrl`) }
+        : {}),
+      ...(typeof ch.remoteUrl === 'string' && ch.remoteUrl.trim()
+        ? { remoteUrl: resolvePluginUrl(seriesUrl, ch.remoteUrl, `章节「${title}」remoteUrl`) }
+        : {}),
+      ...(typeof ch.pagesUrl === 'string' && ch.pagesUrl.trim()
+        ? { pagesUrl: resolvePluginUrl(seriesUrl, ch.pagesUrl, `章节「${title}」pagesUrl`) }
+        : {}),
       ...(typeof ch.updatedAt === 'number' && Number.isFinite(ch.updatedAt) ? { updatedAt: ch.updatedAt } : {}),
       ...(pages ? { pages } : {}),
       ...(pageCount ? { pageCount } : {})
     }
   })
 
-  const safeProfileHeaders = normalizeHeaderRecord(profileHeaders)
-  const safeSeriesHeaders = normalizeHeaderRecord(rec.headers)
-  const headers =
-    safeProfileHeaders || safeSeriesHeaders
-      ? { ...(safeProfileHeaders ?? {}), ...(safeSeriesHeaders ?? {}) }
+  const headers = mergeHeaderRecords(
+    normalizeHeaderRecord(profile.headers),
+    normalizeHeaderRecord(rec.headers)
+  )
+  const defaultDirection =
+    rec.defaultDirection === 'rtl' || rec.defaultDirection === 'ltr' ? rec.defaultDirection : profile.defaultDirection
+  const defaultMode =
+    rec.defaultMode === 'strip' || rec.defaultMode === 'single' || rec.defaultMode === 'double'
+      ? rec.defaultMode
       : undefined
 
   return {
@@ -187,10 +232,12 @@ function normalizePluginSeries(raw: unknown, seriesUrl: string, profileHeaders?:
       ? { description: rec.description.trim() }
       : {}),
     ...(typeof rec.coverUrl === 'string' && rec.coverUrl.trim()
-      ? { coverUrl: assertHttpComicUrl(rec.coverUrl) }
+      ? { coverUrl: resolvePluginUrl(seriesUrl, rec.coverUrl, '封面地址') }
       : {}),
     ...(typeof rec.etag === 'string' && rec.etag.trim() ? { etag: rec.etag.trim() } : {}),
-    ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+    ...(headers ? { headers } : {}),
+    ...(defaultDirection ? { defaultDirection } : {}),
+    ...(defaultMode ? { defaultMode } : {}),
     chapters
   }
 }
@@ -309,10 +356,10 @@ export function compilePluginComicAdapter(
         return false
       }
     },
-    async fetchSeries(url, ctx) {
+    async fetchSeries(url, ctx, options) {
       const controlled = buildControlledContext(profile, ctx)
-      const res = await compiled.fetchSeries!(url, controlled)
-      return normalizePluginSeries(res, url, profile.headers)
+      const res = await compiled.fetchSeries!(url, controlled, options)
+      return normalizePluginSeries(res, url, profile, options?.etag)
     },
     async fetchChapterPages(chapter, seriesUrl, ctx) {
       const controlled = buildControlledContext(profile, ctx)

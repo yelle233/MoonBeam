@@ -1777,6 +1777,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                                 ComicArchive.invalidateManifest(docId)
                             }
+                            ComicArchive.removeManifestLock(docId)
                             null
                         }
                         "shelf-group:list" -> db.listShelfGroups()

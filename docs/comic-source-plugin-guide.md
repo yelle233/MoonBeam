@@ -162,7 +162,8 @@ module.exports = {
    - 插件**不得**尝试绕过 Cloudflare Turnstile、hCaptcha 或 reCAPTCHA。若站点返回人机验证页面，应直接让 `ctx.fetchText` 自动抛出或手动 `throw ctx.detectChallenge(status, headers, body)`（`ERR_CHALLENGE_REQUIRED`），提示用户在浏览器完成验证。
 2. **SSRF 与跨源凭据剥离**
    - 所有 URL 仅允许 `http:` / `https:`，禁止 `file:`、`javascript:`、`data:` 与 `user:pass@host` 嵌入凭据。
-   - 宿主 HTTP 客户端在每一跳重定向均重新校验目标 IP 安全性；**一旦重定向跨源（`origin` 变化），自动剥离 `Authorization`、`Cookie` 与 `If-None-Match`**。
+   - 宿主 HTTP 客户端在每一跳重定向均重新校验目标 IP 安全性；**一旦重定向跨源（`origin` 变化），自动剥离 `Authorization`、`Cookie`、`X-API-Key` 与 `If-None-Match`**。
+   - 宿主仅放行 6 个白名单请求头：`Referer`、`User-Agent`、`Accept`、`Authorization`、`Cookie`、`X-API-Key`；其余自定义头一律丢弃。
    - 图片抓取与离线缓存时，仅当图片地址与漫画 `sourceUrl` 同源时才注入已保存的图源凭据。
 3. **双端认证存储与读取差异（重要）**
    - 桌面端使用 Electron `safeStorage` 加密存储凭据；Android 端使用 `AndroidKeyStore`（AES-256-GCM，`ks:` 前缀）加密存储。
@@ -172,7 +173,8 @@ module.exports = {
      - `apiKey` / `token` → `Authorization: Bearer <value>`（若已带 `Bearer`/`Basic`/`ApiKey` 前缀则保留）
      - `username` + `password` → `Authorization: Basic <base64>`
      - `cookie` → `Cookie: <value>`
-     - `headerName` + `headerValue` → `<headerName>: <headerValue>`（经白名单过滤后生效）
+     - `xApiKey` → `X-API-Key: <value>`
+     - `headerName` + `headerValue` → `<headerName>: <headerValue>`（旧版已保存配置的向后兼容回退）
    - 因此，若希望插件同时兼容 Android 端，请优先使用上述标准 `authFields.key` 命名，避免依赖 JS 手动拼接自定义私密头。
 4. **资源与媒体硬性上限**
    - 单页图片 `<= 30 MB`，且宿主必须校验真实图片魔数，仅允许 **JPEG / PNG / WebP / GIF / AVIF / BMP**（严格拒绝 `image/svg+xml`、HTML 或伪造扩展名）。
@@ -346,11 +348,11 @@ module.exports = {
 }
 ```
 
-其中懒加载目标 `chapters/ch2.json` 返回 `{ "pages": ["../imgs/001.webp", ...] }`（或直接返回数组）即可。若服务需要鉴权，可在导入弹窗的 **图源认证设置** 中为 `builtin:comic-feed` 配置 `apiKey`（Bearer Token）或 `username` / `password`（Basic Auth）。
+其中懒加载目标 `chapters/ch2.json` 返回 `{ "pages": ["../imgs/001.webp", ...] }`（或直接返回数组）即可。清单还可选声明 `"defaultDirection": "rtl" | "ltr"` 与 `"defaultMode": "strip" | "single" | "double"`，作为首次阅读的默认翻页方向与版式。若服务需要鉴权，可在导入弹窗的 **图源认证设置** 中为 `builtin:comic-feed` 配置 `apiKey`（Bearer Token）、`xApiKey`（`X-API-Key` 请求头）、`username` / `password`（Basic Auth）或 `cookie`。服务返回 `ETag` 时，后续同步会携带 `If-None-Match`，未变化则返回 `304`，宿主保持目录与缓存不变。
 
 ### 6.2 `builtin:opds-pse`（Komga / Kavita / Lanraragi）
 
 原生支持带 **OPDS Page Streaming Extension (`opds-pse`)** 的 Atom XML 系列订阅源（链接包含 `/opds` 或 `.xml` / `.atom` / `.opds`）：
-1. 在「导入在线漫画」弹窗点击 **图源认证设置**，选择 `OPDS 1.2 + Page Streaming`，填入自建书库的 `username` / `password`（或 `apiKey`）。
+1. 在「导入在线漫画」弹窗点击 **图源认证设置**，选择 `OPDS 1.2 + Page Streaming`，填入自建书库的 `username` / `password`、`apiKey`，或 Komga 等支持的 `xApiKey`（`X-API-Key` 请求头）。
 2. 复制 Komga / Kavita 某部作品系列的 OPDS 1.2 链接（形如 `http://192.168.x.x:25600/opds/v1.2/series/42`）粘贴导入。
 3. 宿主会自动识别 `<link rel="http://vaemendis.net/opds-pse/stream" href=".../pages/{pageNumber}" pse:count="N" />` 并展开全话分页，同时把该局域网源（`explicitLanOrigin`）加入当前导入的安全白名单，支持边看边缓存与整话离线下载。

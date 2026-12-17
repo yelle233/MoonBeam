@@ -5,7 +5,8 @@ import {
   type ComicChapter,
   type ComicManifest,
   type ComicPage,
-  type ComicPageLocator
+  type ComicPageLocator,
+  type ComicReadDirection
 } from '../types'
 import {
   ComicSourceError,
@@ -151,8 +152,13 @@ export function buildRemoteComicManifest(params: {
   sourceId: string
   series: ComicSeriesPayload
   now?: number
+  defaultDirection?: ComicReadDirection
+  rateLimitMs?: number
+  authScopeId?: string
+  opdsLibraryId?: string
 }): ComicManifest {
-  const { sourceUrl, sourceId, series, now = Date.now() } = params
+  const { sourceUrl, sourceId, series, now = Date.now(), rateLimitMs, authScopeId, opdsLibraryId } = params
+  const defaultDirection = series.defaultDirection ?? params.defaultDirection
   const usedIds = new Set<string>()
   const chapters: ComicChapter[] = []
   const pages: ComicPage[] = []
@@ -221,7 +227,12 @@ export function buildRemoteComicManifest(params: {
       ...(series.coverUrl ? { coverUrl: series.coverUrl } : {}),
       newChapterCount: 0,
       ...(series.etag ? { etag: series.etag } : {}),
-      ...(series.headers && Object.keys(series.headers).length > 0 ? { headers: { ...series.headers } } : {})
+      ...(series.headers && Object.keys(series.headers).length > 0 ? { headers: { ...series.headers } } : {}),
+      ...(defaultDirection ? { defaultDirection } : {}),
+      ...(series.defaultMode ? { defaultMode: series.defaultMode } : {}),
+      ...(rateLimitMs && rateLimitMs > 0 ? { rateLimitMs } : {}),
+      ...(authScopeId ? { authScopeId } : {}),
+      ...(opdsLibraryId ? { opdsLibraryId } : {})
     }
   }
 }
@@ -342,13 +353,14 @@ function matchExistingChapter(
     if (byRemoteId) return byRemoteId
   }
 
-  const remoteSourceUrl = (remote.sourceUrl ?? remote.pagesUrl ?? '').trim()
-  if (remoteSourceUrl) {
+  const remoteUrls = [remote.sourceUrl, remote.pagesUrl, remote.remoteUrl]
+    .map((url) => url?.trim() ?? '')
+    .filter(Boolean)
+  if (remoteUrls.length > 0) {
     const byUrl = existingChapters.find(
       (ch) =>
         !consumedIds.has(ch.id) &&
-        ((ch.sourceUrl && ch.sourceUrl.trim() === remoteSourceUrl) ||
-          (ch.remoteUrl && ch.remoteUrl.trim() === remoteSourceUrl))
+        remoteUrls.some((url) => ch.sourceUrl?.trim() === url || ch.remoteUrl?.trim() === url)
     )
     if (byUrl) return byUrl
   }
@@ -380,10 +392,31 @@ function pagesMatchUrls(existingPages: ComicPage[], remotePages: ComicRemotePage
 export function mergeSyncedComicManifest(
   existing: ComicManifest,
   series: ComicSeriesPayload,
-  now = Date.now()
+  now = Date.now(),
+  options?: { defaultDirection?: ComicReadDirection; rateLimitMs?: number }
 ): { manifest: ComicManifest; addedChapters: number } {
   const sourceUrl = existing.sourceMeta?.sourceUrl || ''
   const sourceId = existing.sourceMeta?.sourcePluginId || ''
+
+  if (series.notModified) {
+    const etag = series.etag ?? existing.sourceMeta?.etag
+    return {
+      manifest: {
+        ...existing,
+        sourceMeta: existing.sourceMeta && {
+          ...existing.sourceMeta,
+          lastSyncedAt: now,
+          newChapterCount: 0,
+          ...(etag ? { etag } : {})
+        }
+      },
+      addedChapters: 0
+    }
+  }
+
+  const defaultDirection = series.defaultDirection ?? options?.defaultDirection ?? existing.sourceMeta?.defaultDirection
+  const defaultMode = series.defaultMode ?? existing.sourceMeta?.defaultMode
+  const rateLimitMs = options?.rateLimitMs ?? existing.sourceMeta?.rateLimitMs
   const existingPagesByChapter = groupPagesByChapter(existing.pages)
   const consumedIds = new Set<string>()
   const usedIds = new Set<string>(existing.chapters.map((ch) => ch.id))
@@ -548,7 +581,12 @@ export function mergeSyncedComicManifest(
         ...(series.etag ?? existing.sourceMeta?.etag ? { etag: series.etag ?? existing.sourceMeta?.etag } : {}),
         ...(series.headers ?? existing.sourceMeta?.headers
           ? { headers: { ...(series.headers ?? existing.sourceMeta?.headers) } }
-          : {})
+          : {}),
+        ...(defaultDirection ? { defaultDirection } : {}),
+        ...(defaultMode ? { defaultMode } : {}),
+        ...(rateLimitMs ? { rateLimitMs } : {}),
+        ...(existing.sourceMeta?.authScopeId ? { authScopeId: existing.sourceMeta.authScopeId } : {}),
+        ...(existing.sourceMeta?.opdsLibraryId ? { opdsLibraryId: existing.sourceMeta.opdsLibraryId } : {})
       }
     },
     addedChapters

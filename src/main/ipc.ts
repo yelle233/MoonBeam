@@ -43,7 +43,13 @@ import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markd
 import { getDataDirInfo, getDefaultDataDir, type AppPaths } from './paths'
 import { inspectDataDirTarget, migrateOrSwitchDataDir } from './dataDirMigration'
 import { PluginManager } from './pluginManager'
-import type { DataDirChangeMode, DataDirChangeOptions, DataDirChangeResult } from '../shared/types'
+import type {
+  ComicImportUrlOptions,
+  DataDirChangeMode,
+  DataDirChangeOptions,
+  DataDirChangeResult,
+  OpdsLibraryInput
+} from '../shared/types'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
 import type { SiteAssetCacheManager } from './sites/siteAssetCache'
@@ -611,8 +617,17 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('comic:save-auth', (_e, sourceId: string, values: Record<string, string>) =>
     comicRemoteService.saveAuth(sourceId, values)
   )
-  ipcMain.handle('comic:import-url', (_e, url: string, sourceId?: string) =>
-    comicRemoteService.importComicUrl(url, sourceId)
+  ipcMain.handle('comic:import-url', (_e, url: string, sourceId?: string, options?: ComicImportUrlOptions) =>
+    comicRemoteService.importComicUrl(url, sourceId, options)
+  )
+  ipcMain.handle('opds:list-libraries', () => comicRemoteService.listOpdsLibraries())
+  ipcMain.handle('opds:save-library', (_e, input: OpdsLibraryInput) => comicRemoteService.saveOpdsLibrary(input))
+  ipcMain.handle('opds:delete-library', (_e, libraryId: string) => comicRemoteService.deleteOpdsLibrary(libraryId))
+  ipcMain.handle('opds:browse-catalog', (_e, libraryId: string, feedUrl?: string) =>
+    comicRemoteService.browseOpdsCatalog(libraryId, feedUrl)
+  )
+  ipcMain.handle('opds:fetch-thumbnail', (_e, libraryId: string, thumbnailUrl: string) =>
+    comicRemoteService.fetchOpdsThumbnail(libraryId, thumbnailUrl)
   )
   ipcMain.handle('comic:sync', (_e, docId: string) => comicRemoteService.syncComicSource(docId))
   ipcMain.handle('comic:ensure-chapter-pages', (_e, docId: string, chapterId: string) =>

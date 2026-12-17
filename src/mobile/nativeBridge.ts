@@ -34,6 +34,13 @@ import {
   syncAndroidComicSource
 } from './comics/androidComicService'
 import {
+  browseAndroidOpdsCatalog,
+  deleteAndroidOpdsLibrary,
+  fetchAndroidOpdsThumbnail,
+  listAndroidOpdsLibraries,
+  saveAndroidOpdsLibrary
+} from './comics/androidOpdsService'
+import {
   cancelAndroidSiteImport,
   cancelAndroidSiteSync,
   deleteAndroidSite,
@@ -457,10 +464,20 @@ export function installMobileApi(): void {
       nativeAvailable
         ? saveAndroidComicSourceAuth(sourceId, values, invokeNative)
         : unsupportedComicOnline(),
-    importComicUrl: (url, sourceId) =>
+    importComicUrl: (url, sourceId, options) =>
       nativeAvailable
-        ? importAndroidComicUrl(url, sourceId, invokeNative)
+        ? importAndroidComicUrl(url, sourceId, invokeNative, options)
         : unsupportedComicOnline(),
+    listOpdsLibraries: () =>
+      nativeAvailable ? listAndroidOpdsLibraries(invokeNative) : Promise.resolve([]),
+    saveOpdsLibrary: (input) =>
+      nativeAvailable ? saveAndroidOpdsLibrary(input, invokeNative) : unsupportedComicOnline(),
+    deleteOpdsLibrary: (libraryId) =>
+      nativeAvailable ? deleteAndroidOpdsLibrary(libraryId, invokeNative) : unsupportedComicOnline(),
+    browseOpdsCatalog: (libraryId, feedUrl) =>
+      nativeAvailable ? browseAndroidOpdsCatalog(libraryId, feedUrl, invokeNative) : unsupportedComicOnline(),
+    fetchOpdsThumbnail: (libraryId, thumbnailUrl) =>
+      nativeAvailable ? fetchAndroidOpdsThumbnail(libraryId, thumbnailUrl, invokeNative) : Promise.resolve(null),
     syncComicSource: (docId) =>
       nativeAvailable
         ? syncAndroidComicSource(docId, invokeNative)

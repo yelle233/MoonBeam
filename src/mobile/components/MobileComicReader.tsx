@@ -414,7 +414,10 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
           return changed ? next : prev
         })
 
-        const resolved = resolveComicPrefs(docId, sampleDims)
+        const resolved = resolveComicPrefs(docId, sampleDims, {
+          direction: loaded.sourceMeta?.defaultDirection,
+          mode: loaded.sourceMeta?.defaultMode
+        })
         saveComicPrefs(docId, resolved)
         callbacksRef.current.onPrefsInit(resolved)
       } catch (err) {
@@ -1017,16 +1020,19 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
   useEffect(() => {
     if (!manifest || !effectivePrefs || !pageJumpRequest) return
     if (handledPageJumpNonceRef.current === pageJumpRequest.nonce) return
+    const pendingChapter = pageJumpRequest.chapterId
+      ? manifest.chapters.find((c) => c.id === pageJumpRequest.chapterId)
+      : undefined
+    if (pendingChapter && pendingChapter.pagesLoaded === false && loadingChapterRef.current) return
     handledPageJumpNonceRef.current = pageJumpRequest.nonce
 
-    if (pageJumpRequest.chapterId) {
-      const targetChapter = manifest.chapters.find((c) => c.id === pageJumpRequest.chapterId)
-      if (targetChapter && targetChapter.pagesLoaded === false) {
-        void ensureChapterLoadedRef.current(targetChapter.id, { jump: true })
+    if (pendingChapter) {
+      if (pendingChapter.pagesLoaded === false) {
+        void ensureChapterLoadedRef.current(pendingChapter.id, { jump: true })
         return
       }
-      if (targetChapter && targetChapter.pageCount > 0) {
-        goToPageRef.current(targetChapter.startPage)
+      if (pendingChapter.pageCount > 0) {
+        goToPageRef.current(pendingChapter.startPage)
         return
       }
     }
@@ -1034,7 +1040,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
     if (typeof pageJumpRequest.page === 'number' && manifest.pages.length > 0) {
       goToPageRef.current(pageJumpRequest.page)
     }
-  }, [effectivePrefs, manifest, pageJumpRequest])
+  }, [effectivePrefs, loadingChapterId, manifest, pageJumpRequest])
 
   const captureFocalPoint = useCallback((stage: HTMLDivElement, clientX: number, clientY: number) => {
     const sr = stage.getBoundingClientRect()

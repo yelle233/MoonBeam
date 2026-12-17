@@ -17,6 +17,70 @@ import {
   type PluginComicSourceEntry
 } from './types'
 
+const RATE_LIMIT_MAX_MS = 60_000
+
+function waitForSlot(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(new ComicSourceError('ECANCELED', '操作已取消'))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** Creates a limiter that reserves FIFO slots at least `minIntervalMs` apart; a cancelled waiter releases its slot. */
+export function createComicRateLimiter(minIntervalMs: number): { acquire(signal?: AbortSignal): Promise<void> } {
+  const interval =
+    Number.isFinite(minIntervalMs) && minIntervalMs > 0 ? Math.min(RATE_LIMIT_MAX_MS, Math.round(minIntervalMs)) : 0
+  let nextSlotAt = 0
+  return {
+    acquire(signal) {
+      if (signal?.aborted) {
+        return Promise.reject(new ComicSourceError('ECANCELED', '操作已取消'))
+      }
+      if (interval === 0) return Promise.resolve()
+      const now = Date.now()
+      const slot = Math.max(now, nextSlotAt)
+      const reservedEnd = slot + interval
+      nextSlotAt = reservedEnd
+      return waitForSlot(slot - now, signal).catch((error) => {
+        if (nextSlotAt === reservedEnd) nextSlotAt = slot
+        throw error
+      })
+    }
+  }
+}
+
+/** Wraps a `ComicHttpClient` so every request first acquires a slot from `createComicRateLimiter`. */
+export function wrapHttpClientWithRateLimit(http: ComicHttpClient, minIntervalMs = 0): ComicHttpClient {
+  const limiter = createComicRateLimiter(minIntervalMs)
+  return {
+    request: async (req) => {
+      await limiter.acquire(req.signal)
+      return http.request(req)
+    }
+  }
+}
+
+/** Returns a context whose `fetchText`/`fetchJson` are throttled to `minIntervalMs`; unchanged when no limit is set. */
+export function wrapContextWithRateLimit(ctx: ComicSourceContext, minIntervalMs?: number): ComicSourceContext {
+  if (!(minIntervalMs && minIntervalMs > 0)) return ctx
+  const http = wrapHttpClientWithRateLimit(ctx.http, minIntervalMs)
+  const limited = createComicSourceContext({
+    platform: ctx.platform,
+    http,
+    getAuth: (sourceId) => ctx.getAuth(sourceId),
+    renderPage: ctx.renderPage,
+    signal: ctx.signal
+  })
+  return { ...ctx, http, fetchText: limited.fetchText, fetchJson: limited.fetchJson }
+}
+
 /** Validates that a comic URL uses http/https without embedded credentials and returns its normalized form. */
 export function assertValidComicUrl(rawUrl: string): string {
   return assertHttpComicUrl(rawUrl)
@@ -81,6 +145,9 @@ export function createComicSourceContext(options: {
     init?: { headers?: Record<string, string>; etag?: string }
   ) => {
     const res = await fetchText(url, init)
+    if (res.notModified) {
+      return { status: res.status, url: res.url, headers: res.headers, data: undefined as T, notModified: true }
+    }
     let data: T
     try {
       data = JSON.parse(res.text) as T

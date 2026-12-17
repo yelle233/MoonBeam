@@ -34,6 +34,7 @@ import { PluginRuntimeManager } from '../renderer/src/engine/pluginRuntime'
 import { MobileBookshelf } from './components/MobileBookshelf'
 import { MobileCalendar } from './components/MobileCalendar'
 import { MobileComicCacheSyncSheet, MobileComicUrlImportSheet } from './components/MobileComicOnlineSheets'
+import { MobileOpdsBrowserSheet } from './components/MobileOpdsBrowserSheet'
 import { MobileReader } from './components/MobileReader'
 import { MobileSettings } from './components/MobileSettings'
 import {
@@ -89,6 +90,18 @@ const DEFAULT_SETTINGS: AppSettings = {
   pluginRegistryUrl: 'https://raw.githubusercontent.com/yelle233/MoonBeam-Plugins/main/registry.json'
 }
 
+function withRemoteComicNewCount(
+  counts: Record<string, number>,
+  docId: string,
+  newCount: number
+): Record<string, number> {
+  if (newCount > 0) return counts[docId] === newCount ? counts : { ...counts, [docId]: newCount }
+  if (!(docId in counts)) return counts
+  const next = { ...counts }
+  delete next[docId]
+  return next
+}
+
 function pluginRuntimeRefInit(): PluginRuntimeManager {
   if (!(globalThis as { __mbMobilePluginRuntime?: PluginRuntimeManager }).__mbMobilePluginRuntime) {
     ;(globalThis as { __mbMobilePluginRuntime?: PluginRuntimeManager }).__mbMobilePluginRuntime =
@@ -128,9 +141,11 @@ export const MobileApp: React.FC = () => {
   const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null)
   const [updateNoticeNonce, setUpdateNoticeNonce] = useState(0)
   const [comicUrlImportOpen, setComicUrlImportOpen] = useState(false)
+  const [opdsBrowserOpen, setOpdsBrowserOpen] = useState(false)
   const [comicCacheSheetDoc, setComicCacheSheetDoc] = useState<{ id: string; title: string } | null>(null)
   const [activeComicManifest, setActiveComicManifest] = useState<ComicManifest | null>(null)
   const [remoteComicIds, setRemoteComicIds] = useState<Set<string>>(() => new Set())
+  const [remoteComicNewCounts, setRemoteComicNewCounts] = useState<Record<string, number>>({})
   const [syncingComics, setSyncingComics] = useState<Set<string>>(() => new Set())
   const probedComicIdsRef = useRef<Set<string>>(new Set())
   const syncingComicsRef = useRef<Set<string>>(new Set())
@@ -636,15 +651,21 @@ export const MobileApp: React.FC = () => {
       unprobed.map(async (d) => {
         try {
           const manifest = await window.api.readComicManifest(d.id)
-          return manifest.sourceKind === 'site' ? d.id : null
+          return manifest.sourceKind === 'site'
+            ? { id: d.id, newCount: manifest.sourceMeta?.newChapterCount ?? 0 }
+            : null
         } catch {
           return null
         }
       })
-    ).then((ids) => {
+    ).then((probed) => {
       if (cancelled || !isMountedRef.current) return
       settled = true
-      const found = ids.filter((id): id is string => Boolean(id))
+      const hits = probed.filter((hit): hit is { id: string; newCount: number } => Boolean(hit))
+      setRemoteComicNewCounts((prev) =>
+        hits.reduce((acc, hit) => withRemoteComicNewCount(acc, hit.id, hit.newCount), prev)
+      )
+      const found = hits.map((hit) => hit.id)
       if (found.length === 0) return
       setRemoteComicIds((prev) => {
         let changed = false
@@ -666,6 +687,23 @@ export const MobileApp: React.FC = () => {
       }
     }
   }, [docs])
+
+  const handleOpdsLibraryImported = useCallback(
+    async (result: ComicImportUrlResult) => {
+      if (result.manifest.sourceKind === 'site') {
+        probedComicIdsRef.current.add(result.doc.id)
+        setRemoteComicIds((prev) => {
+          if (prev.has(result.doc.id)) return prev
+          const next = new Set(prev)
+          next.add(result.doc.id)
+          return next
+        })
+      }
+      await refreshLibrary()
+      showToast(`已加入书架《${result.doc.title}》`)
+    },
+    [refreshLibrary, showToast]
+  )
 
   const handleComicUrlImported = useCallback(
     async (result: ComicImportUrlResult) => {
@@ -695,6 +733,8 @@ export const MobileApp: React.FC = () => {
         return next
       })
     }
+    const newCount = manifest.sourceKind === 'site' ? manifest.sourceMeta?.newChapterCount ?? 0 : 0
+    setRemoteComicNewCounts((prev) => withRemoteComicNewCount(prev, docId, newCount))
   }, [])
 
   const handleComicManifestLoaded = useCallback(
@@ -1302,7 +1342,9 @@ export const MobileApp: React.FC = () => {
                 onImport={() => void handleImport()}
                 onImportComicFolder={handleImportComicFolder}
                 onOpenComicUrlImport={() => setComicUrlImportOpen(true)}
+                onOpenOpdsBrowser={() => setOpdsBrowserOpen(true)}
                 remoteComicIds={remoteComicIds}
+                remoteComicNewCounts={remoteComicNewCounts}
                 syncingComics={syncingComics}
                 onSyncComic={(docId) => void handleSyncComic(docId)}
                 onOpenComicCache={(doc) => setComicCacheSheetDoc({ id: doc.id, title: doc.title })}
@@ -1385,6 +1427,15 @@ export const MobileApp: React.FC = () => {
         </>
       )}
 
+      <MobileOpdsBrowserSheet
+        open={opdsBrowserOpen}
+        onClose={() => setOpdsBrowserOpen(false)}
+        onImported={handleOpdsLibraryImported}
+        onOpenDoc={(doc) => {
+          setOpdsBrowserOpen(false)
+          void openDoc(doc)
+        }}
+      />
       <MobileComicUrlImportSheet
         open={comicUrlImportOpen}
         onClose={() => setComicUrlImportOpen(false)}

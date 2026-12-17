@@ -31,6 +31,7 @@ import type { AppearanceSettings } from './components/AppearanceControls'
 import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
 import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
+import { OpdsBrowserModal } from './components/OpdsBrowserModal'
 import type { BookshelfFilters } from './components/BookshelfControls'
 import { ComicReader, type ComicReaderHandle } from './components/ComicReader'
 import {
@@ -109,6 +110,18 @@ const DEFAULT_SETTINGS: AppSettings = {
   pluginSafeMode: false,
   pluginRegistryUrl:
     'https://raw.githubusercontent.com/yelle233/MoonBeam/main/docs/plugins/registry.json'
+}
+
+function withRemoteComicNewCount(
+  counts: Record<string, number>,
+  docId: string,
+  newCount: number
+): Record<string, number> {
+  if (newCount > 0) return counts[docId] === newCount ? counts : { ...counts, [docId]: newCount }
+  if (!(docId in counts)) return counts
+  const next = { ...counts }
+  delete next[docId]
+  return next
 }
 
 function getStoredDocEncoding(docId: string): TextEncodingOption {
@@ -223,10 +236,12 @@ export const App: React.FC = () => {
   } | null>(null)
   const [comicLoadingChapterId, setComicLoadingChapterId] = useState<string | null>(null)
   const [comicUrlImportOpen, setComicUrlImportOpen] = useState(false)
+  const [opdsBrowserOpen, setOpdsBrowserOpen] = useState(false)
   const [comicCacheModalDoc, setComicCacheModalDoc] = useState<{ id: string; title: string } | null>(
     null
   )
   const [remoteComicIds, setRemoteComicIds] = useState<Set<string>>(() => new Set())
+  const [remoteComicNewCounts, setRemoteComicNewCounts] = useState<Record<string, number>>({})
   const [syncingComics, setSyncingComics] = useState<Set<string>>(() => new Set())
   const probedComicIdsRef = useRef<Set<string>>(new Set())
   const syncingComicsRef = useRef<Set<string>>(new Set())
@@ -860,11 +875,17 @@ export const App: React.FC = () => {
     void Promise.all(
       candidates.map(async (doc) => {
         const manifest = await window.api.readComicManifest(doc.id).catch(() => null)
-        return manifest?.sourceKind === 'site' ? doc.id : null
+        return manifest?.sourceKind === 'site'
+          ? { id: doc.id, newCount: manifest.sourceMeta?.newChapterCount ?? 0 }
+          : null
       })
-    ).then((ids) => {
+    ).then((probed) => {
       if (!isMountedRef.current) return
-      const found = ids.filter((id): id is string => Boolean(id))
+      const hits = probed.filter((hit): hit is { id: string; newCount: number } => Boolean(hit))
+      setRemoteComicNewCounts((prev) =>
+        hits.reduce((acc, hit) => withRemoteComicNewCount(acc, hit.id, hit.newCount), prev)
+      )
+      const found = hits.map((hit) => hit.id)
       if (found.length === 0) return
       setRemoteComicIds((prev) => {
         let changed = false
@@ -879,6 +900,22 @@ export const App: React.FC = () => {
       })
     })
   }, [docs])
+
+  const handleOpdsLibraryImported = useCallback(
+    async (result: ComicImportUrlResult) => {
+      if (result.manifest.sourceKind === 'site') {
+        probedComicIdsRef.current.add(result.doc.id)
+        setRemoteComicIds((prev) => {
+          if (prev.has(result.doc.id)) return prev
+          const next = new Set(prev)
+          next.add(result.doc.id)
+          return next
+        })
+      }
+      await refreshLibrary()
+    },
+    [refreshLibrary]
+  )
 
   const handleComicUrlImported = useCallback(
     async (result: ComicImportUrlResult) => {
@@ -908,6 +945,8 @@ export const App: React.FC = () => {
         return next
       })
     }
+    const newCount = manifest.sourceKind === 'site' ? manifest.sourceMeta?.newChapterCount ?? 0 : 0
+    setRemoteComicNewCounts((prev) => withRemoteComicNewCount(prev, docId, newCount))
     if (activeDocIdRef.current === docId) {
       setComicManifest(manifest)
       void window.api
@@ -1658,6 +1697,7 @@ export const App: React.FC = () => {
           cachingSites={cachingSites}
           onCacheAssets={cacheSiteAssets}
           remoteComicIds={remoteComicIds}
+          remoteComicNewCounts={remoteComicNewCounts}
           syncingComics={syncingComics}
           onSyncComic={(doc) => void handleSyncComic(doc.id)}
           onManageComicCache={(doc) => setComicCacheModalDoc({ id: doc.id, title: doc.title })}
@@ -1689,6 +1729,7 @@ export const App: React.FC = () => {
           onImport={() => void handleImportDialog()}
           onImportComicFolder={() => void handleImportComicFolder()}
           onImportComicUrl={() => setComicUrlImportOpen(true)}
+          onBrowseOpds={() => setOpdsBrowserOpen(true)}
           onOpenSample={() => void handleImportSample()}
           onOpen={(doc) => void openDoc(doc)}
           onNotice={showToast}
@@ -2144,6 +2185,15 @@ export const App: React.FC = () => {
         onClose={() => setComicUrlImportOpen(false)}
         onImported={handleComicUrlImported}
         onNotice={showToast}
+      />
+      <OpdsBrowserModal
+        open={opdsBrowserOpen}
+        onClose={() => setOpdsBrowserOpen(false)}
+        onImported={handleOpdsLibraryImported}
+        onOpenDoc={(doc) => {
+          setOpdsBrowserOpen(false)
+          void openDoc(doc)
+        }}
       />
 
       {comicCacheModalDoc && (

@@ -1,5 +1,5 @@
 import { inferDefaultComicPrefs } from '../../../shared/comicLayout'
-import type { ComicViewPrefs } from '../../../shared/types'
+import type { ComicLayoutMode, ComicReadDirection, ComicViewPrefs } from '../../../shared/types'
 
 const STORAGE_KEY = 'moonbeam:comic-prefs:v1'
 
@@ -31,19 +31,27 @@ export function getStoredComicPrefs(docId: string): ComicViewPrefs | null {
     return {
       mode: candidate.mode,
       direction: candidate.direction,
-      singleCover: Boolean(candidate.singleCover),
+      singleCover: typeof candidate.singleCover === 'boolean' ? candidate.singleCover : true,
       fitMode: candidate.fitMode
     }
   }
   return null
 }
 
-/** Returns stored preferences for a document or infers defaults from sampled page dimensions. */
+/** Returns stored preferences, else inferred defaults overridden by the source's declared direction/mode. */
 export function resolveComicPrefs(
   docId: string,
-  sampleDimensions: Array<{ width?: number; height?: number }>
+  sampleDimensions: Array<{ width?: number; height?: number }>,
+  defaults?: { direction?: ComicReadDirection; mode?: ComicLayoutMode }
 ): ComicViewPrefs {
-  return getStoredComicPrefs(docId) ?? inferDefaultComicPrefs(sampleDimensions)
+  const stored = getStoredComicPrefs(docId)
+  if (stored) return stored
+  const inferred = inferDefaultComicPrefs(sampleDimensions)
+  return {
+    ...inferred,
+    ...(defaults?.direction ? { direction: defaults.direction } : {}),
+    ...(defaults?.mode ? { mode: defaults.mode } : {})
+  }
 }
 
 /** Persists per-document comic view preferences to localStorage. */
