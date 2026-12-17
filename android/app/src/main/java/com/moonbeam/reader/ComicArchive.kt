@@ -13,6 +13,8 @@ import java.io.FileNotFoundException
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.nio.charset.Charset
+import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.Collator
 import java.util.Locale
@@ -115,6 +117,8 @@ object ComicArchive {
 
         override fun read(): Int {
             if (bytesRead >= maxBytes) {
+                val next = super.read()
+                if (next < 0) return -1
                 throw IllegalStateException("单页图片体积超过限制（30MB）")
             }
             val b = super.read()
@@ -125,6 +129,8 @@ object ComicArchive {
         override fun read(b: ByteArray, off: Int, len: Int): Int {
             if (len == 0) return 0
             if (bytesRead >= maxBytes) {
+                val next = super.read()
+                if (next < 0) return -1
                 throw IllegalStateException("单页图片体积超过限制（30MB）")
             }
             val allowed = min(len.toLong(), maxBytes - bytesRead).toInt()
@@ -301,6 +307,50 @@ object ComicArchive {
             ((buf[offset + 3].toLong() and 0xFFL) shl 24)
     }
 
+    private fun readUint64LE(buf: ByteArray, offset: Int): Long {
+        var result = 0L
+        for (i in 0 until 8) {
+            result = result or ((buf[offset + i].toLong() and 0xFFL) shl (i * 8))
+        }
+        return result
+    }
+
+    private fun openZipFileWithFallback(file: File): ZipFile {
+        val charsets = ArrayList<Charset>(3).apply {
+            add(StandardCharsets.UTF_8)
+            for (name in listOf("GB18030", "GBK")) {
+                if (Charset.isSupported(name)) {
+                    add(Charset.forName(name))
+                }
+            }
+        }
+        var lastError: IllegalArgumentException? = null
+        for (charset in charsets) {
+            var zip: ZipFile? = null
+            try {
+                zip = ZipFile(file, charset)
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    entries.nextElement()
+                }
+                return zip
+            } catch (e: IllegalArgumentException) {
+                lastError = e
+                try {
+                    zip?.close()
+                } catch (_: Exception) {
+                }
+            } catch (t: Throwable) {
+                try {
+                    zip?.close()
+                } catch (_: Exception) {
+                }
+                throw t
+            }
+        }
+        throw lastError ?: IllegalArgumentException("无法解析漫画压缩包文件名编码")
+    }
+
     private fun verifyZipContainerAndNotEncrypted(cbzFile: File) {
         if (!cbzFile.exists() || !cbzFile.isFile) {
             throw FileNotFoundException("找不到漫画压缩包文件")
@@ -345,23 +395,82 @@ object ComicArchive {
                 throw IllegalArgumentException("无效的漫画包：找不到 ZIP 中央目录。")
             }
 
-            val cdCount = readUint16LE(tail, eocdPos + 10)
-            val cdSize = readUint32LE(tail, eocdPos + 12)
-            val cdOffset = readUint32LE(tail, eocdPos + 16)
-            if (cdCount == 0xFFFF || cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL) {
-                return
+            val eocdFileOffset = tailOffset + eocdPos
+            val eocdCdCount = readUint16LE(tail, eocdPos + 10)
+            val eocdCdSize = readUint32LE(tail, eocdPos + 12)
+            val eocdCdOffset = readUint32LE(tail, eocdPos + 16)
+
+            val cdCount: Long
+            val cdSize: Long
+            val cdOffset: Long
+
+            if (eocdCdCount == 0xFFFF || eocdCdSize == 0xFFFFFFFFL || eocdCdOffset == 0xFFFFFFFFL) {
+                if (eocdFileOffset < 20L) {
+                    throw IllegalArgumentException("无效的漫画包：ZIP64 中央目录定位信息缺失。")
+                }
+                val locatorFileOffset = eocdFileOffset - 20L
+                val locator = ByteArray(20)
+                raf.seek(locatorFileOffset)
+                raf.readFully(locator)
+                if (readUint32LE(locator, 0) != 0x07064B50L) {
+                    throw IllegalArgumentException("无效的漫画包：找不到 ZIP64 中央目录定位器。")
+                }
+                val locatorDisk = readUint32LE(locator, 4)
+                val zip64EocdOffset = readUint64LE(locator, 8)
+                val totalDisks = readUint32LE(locator, 16)
+                if (locatorDisk != 0L || (totalDisks != 0L && totalDisks != 1L)) {
+                    throw IllegalArgumentException("暂不支持分卷压缩的漫画压缩包。")
+                }
+                if (zip64EocdOffset < 0L || locatorFileOffset - zip64EocdOffset < 56L) {
+                    throw IllegalArgumentException("无效的漫画包：ZIP64 中央目录记录偏移异常。")
+                }
+
+                val zip64Eocd = ByteArray(56)
+                raf.seek(zip64EocdOffset)
+                raf.readFully(zip64Eocd)
+                if (readUint32LE(zip64Eocd, 0) != 0x06064B50L) {
+                    throw IllegalArgumentException("无效的漫画包：ZIP64 中央目录记录签名无效。")
+                }
+                val recordSize = readUint64LE(zip64Eocd, 4)
+                if (recordSize < 44L || recordSize > locatorFileOffset - zip64EocdOffset - 12L) {
+                    throw IllegalArgumentException("无效的漫画包：ZIP64 中央目录记录长度异常。")
+                }
+                val diskNum = readUint32LE(zip64Eocd, 16)
+                val cdStartDisk = readUint32LE(zip64Eocd, 20)
+                if (diskNum != 0L || cdStartDisk != 0L) {
+                    throw IllegalArgumentException("暂不支持分卷压缩的漫画压缩包。")
+                }
+                val z64Count = readUint64LE(zip64Eocd, 32)
+                val z64Size = readUint64LE(zip64Eocd, 40)
+                val z64Offset = readUint64LE(zip64Eocd, 48)
+                if (z64Count < 0L || z64Size < 0L || z64Offset < 0L) {
+                    throw IllegalArgumentException("无效的漫画包：ZIP64 中央目录参数溢出。")
+                }
+                cdCount = z64Count
+                cdSize = z64Size
+                cdOffset = z64Offset
+            } else {
+                cdCount = eocdCdCount.toLong()
+                cdSize = eocdCdSize
+                cdOffset = eocdCdOffset
             }
-            if (cdOffset + cdSize > size) {
+
+            if (cdOffset < 0L || cdSize < 0L || cdOffset > eocdFileOffset || cdSize > eocdFileOffset - cdOffset) {
                 throw IllegalArgumentException("漫画压缩包中央目录偏移异常。")
             }
 
             raf.seek(cdOffset)
             val header = ByteArray(46)
             var remaining = cdSize
-            for (e in 0 until cdCount) {
-                if (remaining < 46L) break
+            var checked = 0L
+            while (checked < cdCount) {
+                if (remaining < 46L) {
+                    throw IllegalArgumentException("漫画压缩包中央目录已损坏或截断。")
+                }
                 raf.readFully(header)
-                if (readUint32LE(header, 0) != 0x02014B50L) break
+                if (readUint32LE(header, 0) != 0x02014B50L) {
+                    throw IllegalArgumentException("漫画压缩包中央目录已损坏或截断。")
+                }
                 val flags = readUint16LE(header, 8)
                 if ((flags and 0x0001) != 0) {
                     throw IllegalArgumentException("暂不支持加密的漫画压缩包，请解密后导入。")
@@ -378,18 +487,19 @@ object ComicArchive {
                     raf.seek(raf.filePointer + skipBytes)
                 }
                 remaining -= totalEntryBytes
+                checked++
             }
         }
     }
 
     fun buildAndWriteCbzManifest(cbzFile: File, docId: String, filesDir: File): JSONObject {
         verifyZipContainerAndNotEncrypted(cbzFile)
-        invalidateZipPoolEntry(cbzFile)
+        invalidateZipPool(cbzFile)
 
         val rawEntries = ArrayList<RawComicEntry>()
         var totalBytes = 0L
 
-        ZipFile(cbzFile).use { zip ->
+        openZipFileWithFallback(cbzFile).use { zip ->
             val entries = zip.entries()
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
@@ -560,88 +670,94 @@ object ComicArchive {
 
         val sortedCandidates = candidates.sortedWith { a, b -> compareNaturalPaths(a.relPath, b.relPath) }
         val assetsDir = File(filesDir, "$docId-assets")
-        val pagesDir = File(assetsDir, "pages").apply { mkdirs() }
+        try {
+            File(assetsDir, "pages").mkdirs()
 
-        val copiedPages = ArrayList<CopiedSafPage>(sortedCandidates.size)
-        var actualTotalBytes = 0L
-        val buffer = ByteArray(1 shl 16)
+            val copiedPages = ArrayList<CopiedSafPage>(sortedCandidates.size)
+            var actualTotalBytes = 0L
+            val buffer = ByteArray(1 shl 16)
 
-        for (candidate in sortedCandidates) {
-            val dotIdx = candidate.relPath.lastIndexOf('.')
-            val ext = if (dotIdx >= 0) candidate.relPath.substring(dotIdx).lowercase(Locale.ROOT) else ".jpg"
-            val pageNum = copiedPages.size + 1
-            val storedName = String.format(Locale.US, "%04d%s", pageNum, ext)
-            val storedRelPath = "pages/$storedName"
-            val destFile = File(assetsDir, storedRelPath)
+            for (candidate in sortedCandidates) {
+                val dotIdx = candidate.relPath.lastIndexOf('.')
+                val ext = if (dotIdx >= 0) candidate.relPath.substring(dotIdx).lowercase(Locale.ROOT) else ".jpg"
+                val pageNum = copiedPages.size + 1
+                val storedName = String.format(Locale.US, "%04d%s", pageNum, ext)
+                val storedRelPath = "pages/$storedName"
+                val destFile = File(assetsDir, storedRelPath)
 
-            var entryBytes = 0L
-            val input = resolver.openInputStream(candidate.docUri)
-                ?: throw IllegalStateException("无法读取图片文件：${candidate.relPath}")
-            input.use { stream ->
-                destFile.outputStream().use { out ->
-                    while (true) {
-                        val read = stream.read(buffer)
-                        if (read < 0) break
-                        entryBytes += read
-                        if (entryBytes > MAX_COMIC_PAGE_BYTES) {
-                            throw IllegalArgumentException("单页图片体积超过限制（30MB）：${candidate.relPath}")
+                var entryBytes = 0L
+                val input = resolver.openInputStream(candidate.docUri)
+                    ?: throw IllegalStateException("无法读取图片文件：${candidate.relPath}")
+                input.use { stream ->
+                    destFile.outputStream().use { out ->
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read < 0) break
+                            entryBytes += read
+                            if (entryBytes > MAX_COMIC_PAGE_BYTES) {
+                                throw IllegalArgumentException("单页图片体积超过限制（30MB）：${candidate.relPath}")
+                            }
+                            actualTotalBytes += read
+                            if (actualTotalBytes > MAX_COMIC_TOTAL_BYTES) {
+                                throw IllegalArgumentException("漫画文件夹总体积超出安全上限（2GB）。")
+                            }
+                            out.write(buffer, 0, read)
                         }
-                        actualTotalBytes += read
-                        if (actualTotalBytes > MAX_COMIC_TOTAL_BYTES) {
-                            throw IllegalArgumentException("漫画文件夹总体积超出安全上限（2GB）。")
-                        }
-                        out.write(buffer, 0, read)
                     }
+                }
+
+                if (entryBytes <= 0L) {
+                    destFile.delete()
+                    continue
+                }
+
+                copiedPages.add(
+                    CopiedSafPage(
+                        relPath = candidate.relPath,
+                        mime = candidate.mime,
+                        storedRelPath = storedRelPath,
+                        destFile = destFile,
+                        actualSize = entryBytes
+                    )
+                )
+            }
+
+            if (copiedPages.isEmpty()) {
+                throw IllegalArgumentException("所选文件夹内未找到可用图片文件。")
+            }
+
+            val rawEntries = copiedPages.map {
+                RawComicEntry(relPath = it.relPath, mime = it.mime, storedRelPath = it.storedRelPath)
+            }
+            val (chapters, pages) = buildComicStructure(rawEntries) { entry, _ ->
+                JSONObject().apply {
+                    put("kind", "file")
+                    put("relPath", entry.storedRelPath)
                 }
             }
 
-            if (entryBytes <= 0L) {
-                destFile.delete()
-                continue
+            val fileHash = computeFolderHash(copiedPages)
+            val manifest = JSONObject().apply {
+                put("v", COMIC_ARCHIVE_VERSION)
+                put("sourceKind", "folder")
+                put("chapters", chapters)
+                put("pages", pages)
+            }
+            File(assetsDir, "comic.json").writeText(manifest.toString(), Charsets.UTF_8)
+            cacheManifest(docId, manifest)
+
+            val coverBytes = try {
+                if (copiedPages[0].actualSize <= MAX_COMIC_PAGE_BYTES) copiedPages[0].destFile.readBytes() else null
+            } catch (_: Exception) {
+                null
             }
 
-            copiedPages.add(
-                CopiedSafPage(
-                    relPath = candidate.relPath,
-                    mime = candidate.mime,
-                    storedRelPath = storedRelPath,
-                    destFile = destFile,
-                    actualSize = entryBytes
-                )
-            )
+            return Triple(manifest, coverBytes, fileHash)
+        } catch (t: Throwable) {
+            assetsDir.deleteRecursively()
+            invalidateManifest(docId)
+            throw t
         }
-
-        if (copiedPages.isEmpty()) {
-            throw IllegalArgumentException("所选文件夹内未找到可用图片文件。")
-        }
-
-        val rawEntries = copiedPages.map {
-            RawComicEntry(relPath = it.relPath, mime = it.mime, storedRelPath = it.storedRelPath)
-        }
-        val (chapters, pages) = buildComicStructure(rawEntries) { entry, _ ->
-            JSONObject().apply {
-                put("kind", "file")
-                put("relPath", entry.storedRelPath)
-            }
-        }
-
-        val fileHash = computeFolderHash(copiedPages)
-        val manifest = JSONObject().apply {
-            put("v", COMIC_ARCHIVE_VERSION)
-            put("sourceKind", "folder")
-            put("chapters", chapters)
-            put("pages", pages)
-        }
-        File(assetsDir, "comic.json").writeText(manifest.toString(), Charsets.UTF_8)
-        cacheManifest(docId, manifest)
-
-        val coverBytes = try {
-            if (copiedPages[0].actualSize <= MAX_COMIC_PAGE_BYTES) copiedPages[0].destFile.readBytes() else null
-        } catch (_: Exception) {
-            null
-        }
-
-        return Triple(manifest, coverBytes, fileHash)
     }
 
     private fun computeFolderHash(copiedPages: List<CopiedSafPage>): String {
@@ -718,7 +834,7 @@ object ComicArchive {
             val p = if (hit != null && !hit.evicted) {
                 hit
             } else {
-                val created = PooledZipFile(ZipFile(cbzFile))
+                val created = PooledZipFile(openZipFileWithFallback(cbzFile))
                 zipPool[key] = created
                 created
             }
@@ -729,7 +845,11 @@ object ComicArchive {
         try {
             val zip = pooled.zipFile
             val normalizedTarget = normalizeComicPath(entryName)
-            var entry = zip.getEntry(entryName) ?: zip.getEntry(normalizedTarget)
+            var entry = try {
+                zip.getEntry(entryName) ?: zip.getEntry(normalizedTarget)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
             if (entry == null) {
                 val all = zip.entries()
                 while (all.hasMoreElements()) {
@@ -783,8 +903,12 @@ object ComicArchive {
         }
     }
 
-    private fun invalidateZipPoolEntry(cbzFile: File) {
-        val key = cbzFile.canonicalPath
+    fun invalidateZipPool(file: File) {
+        val key = try {
+            file.canonicalPath
+        } catch (_: Exception) {
+            file.absolutePath
+        }
         var toClose: ZipFile? = null
         synchronized(zipPoolLock) {
             val removed = zipPool.remove(key)

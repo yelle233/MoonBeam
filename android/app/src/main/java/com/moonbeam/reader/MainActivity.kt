@@ -911,6 +911,9 @@ class MainActivity : AppCompatActivity() {
                     }
                     db.insertDocument(docId, title, fmtPair.first, relPath, hash)
                 } catch (t: Throwable) {
+                    if (fmtPair.first == "comic") {
+                        ComicArchive.invalidateZipPool(target)
+                    }
                     target.delete()
                     assetsDir.deleteRecursively()
                     ComicArchive.invalidateManifest(docId)
@@ -976,13 +979,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 imported.put(db.getDocument(docId) ?: record)
             }
-        } catch (e: Exception) {
-            assetsDir.deleteRecursively()
-            ComicArchive.invalidateManifest(docId)
-            skipped.put(JSONObject().apply {
-                put("filePath", treeUri.toString())
-                put("reason", e.message ?: "导入漫画文件夹失败")
-            })
         } catch (_: OutOfMemoryError) {
             assetsDir.deleteRecursively()
             ComicArchive.invalidateManifest(docId)
@@ -990,6 +986,17 @@ class MainActivity : AppCompatActivity() {
                 put("filePath", treeUri.toString())
                 put("reason", "文件过大，内存不足，无法导入")
             })
+        } catch (e: Exception) {
+            assetsDir.deleteRecursively()
+            ComicArchive.invalidateManifest(docId)
+            skipped.put(JSONObject().apply {
+                put("filePath", treeUri.toString())
+                put("reason", e.message ?: "导入漫画文件夹失败")
+            })
+        } catch (t: Throwable) {
+            assetsDir.deleteRecursively()
+            ComicArchive.invalidateManifest(docId)
+            throw t
         }
         return JSONObject().apply {
             put("imported", imported)
@@ -1372,6 +1379,19 @@ class MainActivity : AppCompatActivity() {
                         }
                         "doc:delete" -> {
                             val docId = args.getString(0)
+                            val doc = db.getDocument(docId)
+                            if (doc != null && doc.optString("format", "") == "comic") {
+                                val relFilePath = doc.optString("filePath", "").ifBlank { null }
+                                if (relFilePath != null) {
+                                    val lower = relFilePath.lowercase(Locale.ROOT)
+                                    if (lower.endsWith(".cbz") || lower.endsWith(".zip")) {
+                                        val cbzFile = File(relFilePath).let {
+                                            if (it.isAbsolute) it else File(dataRootDir, relFilePath)
+                                        }
+                                        ComicArchive.invalidateZipPool(cbzFile)
+                                    }
+                                }
+                            }
                             ComicArchive.invalidateManifest(docId)
                             db.deleteDocument(docId)
                             null
