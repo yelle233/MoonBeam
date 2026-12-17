@@ -1062,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
     private fun handleComicFetchHttp(req: JSONObject): JSONObject {
         val url = SiteHttpClient.optNonBlankString(req, "url")
             ?: throw IllegalArgumentException("comic:fetch-http 缺少有效的 url")
-        val method = req.optString("method", "GET").uppercase(Locale.ROOT)
+        val method = SiteHttpClient.optNonBlankString(req, "method")?.uppercase(Locale.ROOT) ?: "GET"
         val maxBytes = req.optInt("maxBytes", SiteHttpClient.DEFAULT_MAX_BYTES)
             .coerceIn(1, SiteHttpClient.MAX_COMIC_PAGE_BYTES)
         val rawExplicitLanOrigin = SiteHttpClient.optNonBlankString(req, "explicitLanOrigin")
@@ -1178,8 +1178,12 @@ class MainActivity : AppCompatActivity() {
             ?: throw IllegalArgumentException("缺少有效的漫画 fileHash")
         val manifest = payload.optJSONObject("manifest")
             ?: throw IllegalArgumentException("缺少有效的漫画 manifest")
-        if (manifest.optInt("v", -1) != ComicArchive.COMIC_ARCHIVE_VERSION || manifest.optJSONArray("pages") == null) {
+        val pages = manifest.optJSONArray("pages")
+        if (manifest.optInt("v", -1) != ComicArchive.COMIC_ARCHIVE_VERSION || pages == null) {
             throw IllegalArgumentException("漫画 manifest 格式无效")
+        }
+        if (pages.length() > ComicArchive.MAX_COMIC_PAGES) {
+            throw IllegalArgumentException("漫画总页数超出上限（${ComicArchive.MAX_COMIC_PAGES} 页）。")
         }
         val rawTitle = SiteHttpClient.optNonBlankString(payload, "title") ?: "未命名漫画"
 
@@ -1251,8 +1255,12 @@ class MainActivity : AppCompatActivity() {
         if (doc == null || doc.optString("format", "") != "comic") {
             throw IllegalArgumentException("漫画不存在")
         }
-        if (manifest.optInt("v", -1) != ComicArchive.COMIC_ARCHIVE_VERSION || manifest.optJSONArray("pages") == null) {
+        val pages = manifest.optJSONArray("pages")
+        if (manifest.optInt("v", -1) != ComicArchive.COMIC_ARCHIVE_VERSION || pages == null) {
             throw IllegalArgumentException("漫画 manifest 格式无效")
+        }
+        if (pages.length() > ComicArchive.MAX_COMIC_PAGES) {
+            throw IllegalArgumentException("漫画总页数超出上限（${ComicArchive.MAX_COMIC_PAGES} 页）。")
         }
         ComicArchive.withManifestLock(docId) {
             ComicArchive.writeManifestAtomic(docId, db.filesDir, manifest)
@@ -1739,20 +1747,32 @@ class MainActivity : AppCompatActivity() {
                         "doc:delete" -> {
                             val docId = args.getString(0)
                             val doc = db.getDocument(docId)
-                            if (doc != null && doc.optString("format", "") == "comic") {
+                            val cbzFile = if (doc != null && doc.optString("format", "") == "comic") {
                                 val relFilePath = doc.optString("filePath", "").ifBlank { null }
                                 if (relFilePath != null) {
                                     val lower = relFilePath.lowercase(Locale.ROOT)
                                     if (lower.endsWith(".cbz") || lower.endsWith(".zip")) {
-                                        val cbzFile = File(relFilePath).let {
+                                        File(relFilePath).let {
                                             if (it.isAbsolute) it else File(dataRootDir, relFilePath)
                                         }
-                                        ComicArchive.invalidateZipPool(cbzFile)
-                                    }
-                                }
+                                    } else null
+                                } else null
+                            } else null
+                            if (cbzFile != null) {
+                                ComicArchive.invalidateZipPool(cbzFile)
                             }
-                            ComicArchive.invalidateManifest(docId)
                             db.deleteDocument(docId)
+                            ComicArchive.cancelRemoteDownloads(docId, siteHttpClient)
+                            ComicArchive.withManifestLock(docId) {
+                                if (cbzFile != null) {
+                                    ComicArchive.invalidateZipPool(cbzFile)
+                                }
+                                val assetsDir = File(db.filesDir, "$docId-assets")
+                                if (assetsDir.exists()) {
+                                    assetsDir.deleteRecursively()
+                                }
+                                ComicArchive.invalidateManifest(docId)
+                            }
                             null
                         }
                         "shelf-group:list" -> db.listShelfGroups()

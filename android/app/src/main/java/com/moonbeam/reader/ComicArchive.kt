@@ -77,6 +77,7 @@ object ComicArchive {
 
     private val manifestLocks = ConcurrentHashMap<String, Any>()
     private val remotePageInflight = ConcurrentHashMap<String, CompletableFuture<CachedRemotePage>>()
+    private val activeRemoteTasks = ConcurrentHashMap<String, MutableSet<String>>()
 
     private val DRIVE_PREFIX_RE = Regex("^[a-zA-Z]:")
 
@@ -1220,9 +1221,11 @@ object ComicArchive {
                 val k = keys.next()
                 if (metaHeaders.isNull(k)) continue
                 val v = metaHeaders.opt(k) as? String ?: continue
-                val lower = k.lowercase(Locale.ROOT)
+                val trimmedKey = k.trim()
+                if (trimmedKey.isEmpty()) continue
+                val lower = trimmedKey.lowercase(Locale.ROOT)
                 if (!sameOrigin && (lower == "authorization" || lower == "cookie")) continue
-                merged[k] = v
+                merged[trimmedKey] = v
             }
         }
         if (sameOrigin && !sourceId.isNullOrBlank()) {
@@ -1237,9 +1240,11 @@ object ComicArchive {
                 val k = keys.next()
                 if (pageHeaders.isNull(k)) continue
                 val v = pageHeaders.opt(k) as? String ?: continue
-                val lower = k.lowercase(Locale.ROOT)
+                val trimmedKey = k.trim()
+                if (trimmedKey.isEmpty()) continue
+                val lower = trimmedKey.lowercase(Locale.ROOT)
                 if (!sameOrigin && (lower == "authorization" || lower == "cookie")) continue
-                merged[k] = v
+                merged[trimmedKey] = v
             }
         }
         return merged
@@ -1262,6 +1267,13 @@ object ComicArchive {
         return null
     }
 
+    fun cancelRemoteDownloads(docId: String, httpClient: SiteHttpClient) {
+        val taskSet = activeRemoteTasks.remove(docId) ?: return
+        for (tid in taskSet.toList()) {
+            runCatching { httpClient.cancelTask(tid) }
+        }
+    }
+
     /**
      * Read-through cache for a remote comic page (`locator.kind == "remote"`):
      * deduplicates concurrent downloads per `(docId, remoteUrl)`, verifies image magic bytes,
@@ -1281,43 +1293,54 @@ object ComicArchive {
         if (docId.isBlank() || docId.contains("..") || docId.contains('/') || docId.contains('\\') || pageIndex <= 0) {
             throw IllegalArgumentException("无效的漫画页码")
         }
-        val doc = db.getDocument(docId)
-            ?: throw IllegalArgumentException("漫画不存在")
-        if (doc.optString("format", "") != "comic") {
-            throw IllegalArgumentException("目标文档不是漫画")
-        }
-        val relFilePath = doc.optString("filePath", "").ifBlank { null }
-        val manifest = readOrRebuildManifest(docId, relFilePath, rootDir, filesDir)
-        val page = findPageInManifest(manifest, pageIndex)
-            ?: throw FileNotFoundException("远程漫画页面不存在")
-        val locator = page.optJSONObject("locator")
-            ?: throw FileNotFoundException("远程漫画页面定位信息缺失")
-        if (locator.optString("kind", "") != "remote") {
-            throw IllegalArgumentException("该页面不是远程图源页面")
-        }
 
         val assetsDir = File(filesDir, "$docId-assets")
         val remoteDir = File(assetsDir, "remote")
 
-        val existingCachedRel = SiteHttpClient.optNonBlankString(locator, "cachedFile")
-        if (existingCachedRel != null && !existingCachedRel.contains("..")) {
-            val existingFile = File(assetsDir, existingCachedRel).canonicalFile
-            if (isInsideDirCanonical(existingFile, remoteDir) && existingFile.exists() && existingFile.isFile) {
-                val cachedMime = SiteHttpClient.optNonBlankString(locator, "mime")
-                    ?: SiteHttpClient.optNonBlankString(page, "mime")
-                    ?: "image/jpeg"
-                return CachedRemotePage(
-                    file = existingFile,
-                    relCachedFile = existingCachedRel,
-                    mime = cachedMime,
-                    byteSize = existingFile.length()
-                )
-            }
-        }
+        var relFilePath: String? = null
+        lateinit var manifest: JSONObject
+        lateinit var remoteUrl: String
+        var pageHeaders: JSONObject? = null
 
-        val remoteUrl = SiteHttpClient.optNonBlankString(locator, "url")
-            ?: throw IllegalArgumentException("远程漫画页面缺少 URL")
-        val pageHeaders = locator.optJSONObject("headers")
+        val cachedHit = withManifestLock(docId) {
+            val doc = db.getDocument(docId)
+                ?: throw IllegalArgumentException("漫画不存在")
+            if (doc.optString("format", "") != "comic") {
+                throw IllegalArgumentException("目标文档不是漫画")
+            }
+            relFilePath = doc.optString("filePath", "").ifBlank { null }
+            manifest = readOrRebuildManifest(docId, relFilePath, rootDir, filesDir)
+            val page = findPageInManifest(manifest, pageIndex)
+                ?: throw FileNotFoundException("远程漫画页面不存在")
+            val locator = page.optJSONObject("locator")
+                ?: throw FileNotFoundException("远程漫画页面定位信息缺失")
+            if (locator.optString("kind", "") != "remote") {
+                throw IllegalArgumentException("该页面不是远程图源页面")
+            }
+
+            val existingCachedRel = SiteHttpClient.optNonBlankString(locator, "cachedFile")
+            if (existingCachedRel != null && !existingCachedRel.contains("..")) {
+                val existingFile = File(assetsDir, existingCachedRel).canonicalFile
+                if (isInsideDirCanonical(existingFile, remoteDir) && existingFile.exists() && existingFile.isFile) {
+                    val cachedMime = SiteHttpClient.optNonBlankString(locator, "mime")
+                        ?: SiteHttpClient.optNonBlankString(page, "mime")
+                        ?: "image/jpeg"
+                    return@withManifestLock CachedRemotePage(
+                        file = existingFile,
+                        relCachedFile = existingCachedRel,
+                        mime = cachedMime,
+                        byteSize = existingFile.length()
+                    )
+                }
+            }
+
+            remoteUrl = SiteHttpClient.optNonBlankString(locator, "url")
+                ?: throw IllegalArgumentException("远程漫画页面缺少 URL")
+            pageHeaders = locator.optJSONObject("headers")
+            null
+        }
+        if (cachedHit != null) return cachedHit
+
         val inflightKey = "$docId\u0000$remoteUrl"
 
         val createdFuture = CompletableFuture<CachedRemotePage>()
@@ -1340,15 +1363,22 @@ object ComicArchive {
                 manifest.optJSONObject("sourceMeta")?.let { SiteHttpClient.optNonBlankString(it, "sourceUrl") }
             )
             val headers = buildRemoteAssetHeaders(remoteUrl, manifest, authStore, pageHeaders)
-            val res = httpClient.fetchBytesWithHeaders(
-                url = remoteUrl,
-                method = "GET",
-                headers = headers,
-                maxBytes = MAX_COMIC_PAGE_BYTES.toInt(),
-                explicitLanOrigin = sourceOrigin,
-                taskId = taskId,
-                allowErrorBody = false
-            )
+            val effectiveTaskId = taskId ?: "comic-remote:$docId:${UUID.randomUUID()}"
+            val taskSet = activeRemoteTasks.computeIfAbsent(docId) { ConcurrentHashMap.newKeySet() }
+            taskSet.add(effectiveTaskId)
+            val res = try {
+                httpClient.fetchBytesWithHeaders(
+                    url = remoteUrl,
+                    method = "GET",
+                    headers = headers,
+                    maxBytes = MAX_COMIC_PAGE_BYTES.toInt(),
+                    explicitLanOrigin = sourceOrigin,
+                    taskId = effectiveTaskId,
+                    allowErrorBody = false
+                )
+            } finally {
+                taskSet.remove(effectiveTaskId)
+            }
             if (res.status !in 200..299) {
                 throw IllegalStateException("下载漫画页面失败（HTTP ${res.status}）")
             }
@@ -1361,41 +1391,12 @@ object ComicArchive {
             val detected = detectComicImage(res.bytes)
                 ?: throw IllegalStateException("远程漫画页面不是受支持的图片格式")
 
-            if (db.getDocument(docId) == null) {
-                throw IllegalStateException("漫画已删除")
-            }
-
             val urlHash = SiteHttpClient.sha256Hex(remoteUrl.toByteArray(Charsets.UTF_8))
             val relCachedFile = "remote/$urlHash${detected.ext}"
             val absDest = File(assetsDir, relCachedFile)
-            remoteDir.mkdirs()
-            if (!isInsideDirCanonical(absDest, remoteDir)) {
-                throw IllegalStateException("非法的远程缓存文件路径")
-            }
-
-            val tmpFile = File(remoteDir, "$urlHash${detected.ext}.${UUID.randomUUID()}.tmp")
-            var moved = false
-            try {
-                tmpFile.writeBytes(res.bytes)
-                if (db.getDocument(docId) == null) {
-                    throw IllegalStateException("漫画已删除")
-                }
-                if (tmpFile.renameTo(absDest)) {
-                    moved = true
-                } else {
-                    tmpFile.copyTo(absDest, overwrite = true)
-                    moved = true
-                    tmpFile.delete()
-                }
-            } finally {
-                if (!moved) {
-                    runCatching { tmpFile.delete() }
-                }
-            }
 
             withManifestLock(docId) {
                 if (db.getDocument(docId) == null) {
-                    runCatching { absDest.delete() }
                     throw IllegalStateException("漫画已删除")
                 }
                 val manifestFile = File(assetsDir, "comic.json")
@@ -1406,9 +1407,30 @@ object ComicArchive {
                 }
                 val lockedBytes = computeRemoteComicStats(docId, latest).optLong("cachedBytes", 0L)
                 if (lockedBytes + res.bytes.size.toLong() > MAX_COMIC_TOTAL_BYTES) {
-                    runCatching { absDest.delete() }
                     throw IllegalStateException("漫画缓存总体积超出安全上限（2GB）")
                 }
+                if (!isInsideDirCanonical(absDest, remoteDir)) {
+                    throw IllegalStateException("非法的远程缓存文件路径")
+                }
+
+                remoteDir.mkdirs()
+                val tmpFile = File(remoteDir, "$urlHash${detected.ext}.${UUID.randomUUID()}.tmp")
+                var moved = false
+                try {
+                    tmpFile.writeBytes(res.bytes)
+                    if (tmpFile.renameTo(absDest)) {
+                        moved = true
+                    } else {
+                        tmpFile.copyTo(absDest, overwrite = true)
+                        moved = true
+                        tmpFile.delete()
+                    }
+                } finally {
+                    if (!moved) {
+                        runCatching { tmpFile.delete() }
+                    }
+                }
+
                 val latestPages = latest.optJSONArray("pages")
                 var changed = false
                 if (latestPages != null) {
