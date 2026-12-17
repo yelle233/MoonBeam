@@ -37,7 +37,7 @@ export class SiteAssetCacheManager {
   private readonly sharedFetcher: AssetFetcher;
   private readonly inflight = new Map<
     string,
-    Promise<{ bytes: Buffer; mime: string }>
+    Promise<{ bytes: Uint8Array; mime: string }>
   >();
   private readonly inflightBySite = new Map<string, Set<Promise<unknown>>>();
   private readonly activeJobs = new Map<
@@ -74,7 +74,7 @@ export class SiteAssetCacheManager {
     fetcher: AssetFetcher,
     priority: number,
     signal?: AbortSignal,
-  ): Promise<{ bytes: Buffer; mime: string }> {
+  ): Promise<{ bytes: Uint8Array; mime: string }> {
     const dir = path.join(
       this.archiveRoot,
       "files",
@@ -156,7 +156,7 @@ export class SiteAssetCacheManager {
     siteId: string,
     stored: string,
     absPath: string,
-  ): Promise<{ bytes: Buffer; mime: string } | null> {
+  ): Promise<{ bytes: Uint8Array; mime: string } | null> {
     const row = this.db.getSiteAsset(siteId, stored);
     try {
       const bytes = await fs.readFile(absPath);

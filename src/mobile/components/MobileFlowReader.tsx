@@ -3,10 +3,13 @@ import type {
   DocChunkInput,
   DocFormat,
   DocumentAnchor,
+  DocumentEvidence,
   NoteRecord,
   ReadingPosition,
+  SiteNeighbors,
   TocItem
 } from '../../shared/types'
+import { computeViewportChunkIndex, locateEvidenceInSections } from '../../renderer/src/engine/evidenceLocator'
 import {
   applyFlowHighlights,
   buildFlowAnchor,
@@ -88,8 +91,16 @@ interface MobileFlowReaderProps {
   onNoteTap: (noteId: string) => void
   onCenterTap: () => void
   onScrollSave: (position: ReadingPosition) => void
+  evidenceJumpTarget?: { docId: string; evidence: DocumentEvidence; nonce: number } | null
+  onEvidenceJumpResult?: (nonce: number, result: { ok: boolean; reason?: 'removed' | 'changed' }) => void
+  onCurrentChunkChange?: (chunkIndex: number) => void
+  siteNeighbors?: SiteNeighbors | null
+  onOpenSitePage?: (docId: string, fragment?: string, siteUrl?: string) => void
+  sourceRemoved?: boolean
+  onSiteLinkMissing?: (siteUrl: string | null) => void
 }
 
+const SITE_ANCHOR_PREFIX = 'site-anchor-'
 const EMPTY_NOTES: NoteRecord[] = []
 const EMPTY_FIND_MATCHES: FlowFindMatch[] = []
 
@@ -172,8 +183,23 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   onSelectText,
   onNoteTap,
   onCenterTap,
-  onScrollSave
+  onScrollSave,
+  evidenceJumpTarget,
+  onEvidenceJumpResult,
+  onCurrentChunkChange,
+  siteNeighbors,
+  onOpenSitePage,
+  sourceRemoved,
+  onSiteLinkMissing
 }) => {
+  const onEvidenceJumpResultRef = useRef(onEvidenceJumpResult)
+  onEvidenceJumpResultRef.current = onEvidenceJumpResult
+  const onCurrentChunkChangeRef = useRef(onCurrentChunkChange)
+  onCurrentChunkChangeRef.current = onCurrentChunkChange
+  const handledEvidenceNonceRef = useRef<number | null>(null)
+  const handledTocNonceRef = useRef<number | null>(null)
+  const lastChunkIndexRef = useRef<number | null>(null)
+  const [flashBlock, setFlashBlock] = useState<number | null>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const proseRef = useRef<HTMLDivElement>(null)
   const chunksRef = useRef<DocChunkInput[]>([])
@@ -228,6 +254,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   } | null>(null)
   const pendingJumpRef = useRef<
     | { kind: 'toc'; headingId: string; secIdx: number; nonce: number }
+    | { kind: 'evidence'; blockIndex: number; secIdx: number; nonce: number }
     | {
         kind: 'note'
         anchor: Extract<DocumentAnchor, { kind: 'flow' }>
@@ -765,16 +792,24 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     (headingId: string, nonce = Date.now()): void => {
       const prose = proseRef.current
       if (!prose) return
-      const existingTarget = prose.querySelector(`#${CSS.escape(headingId)}`)
-      if (existingTarget) {
-        pendingJumpRef.current = null
-        isProgrammaticScrollRef.current = false
-        setPinnedSectionIndex(null)
-        scrollToHeadingEl(existingTarget, stageRef.current)
-        return
+      const candidates = [
+        headingId,
+        headingId.startsWith(SITE_ANCHOR_PREFIX) ? headingId.slice(SITE_ANCHOR_PREFIX.length) : `${SITE_ANCHOR_PREFIX}${headingId}`
+      ]
+      for (const candidate of candidates) {
+        const existingTarget = prose.querySelector(`#${CSS.escape(candidate)}`) ??
+          prose.querySelector(`[data-heading-id="${CSS.escape(candidate)}"]`) ??
+          prose.querySelector(`[name="${CSS.escape(candidate)}"]`)
+        if (existingTarget) {
+          pendingJumpRef.current = null
+          isProgrammaticScrollRef.current = false
+          setPinnedSectionIndex(null)
+          scrollToHeadingEl(existingTarget, stageRef.current)
+          return
+        }
       }
       if (!isVirtualized) return
-      const secIdx = findSectionForHeadingId(sections, headingId)
+      const secIdx = candidates.map((candidate) => findSectionForHeadingId(sections, candidate)).find((idx) => idx >= 0) ?? -1
       if (secIdx < 0) return
       const stage = stageRef.current
       if (stage) {
@@ -816,6 +851,22 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
       scrollToHeadingEl(target, stage)
       isProgrammaticScrollRef.current = false
       setPinnedSectionIndex(null)
+    } else if (pending.kind === 'evidence') {
+      const target = prose.querySelector(`[data-block-index="${pending.blockIndex}"]`) as HTMLElement | null
+      if (!target) {
+        if (mounted) {
+          pendingJumpRef.current = null
+          isProgrammaticScrollRef.current = false
+          setPinnedSectionIndex(null)
+          onEvidenceJumpResultRef.current?.(pending.nonce, { ok: false, reason: 'changed' })
+        }
+        return
+      }
+      pendingJumpRef.current = null
+      scrollToHeadingEl(target, stage)
+      isProgrammaticScrollRef.current = false
+      setPinnedSectionIndex(null)
+      onEvidenceJumpResultRef.current?.(pending.nonce, { ok: true })
     } else {
       const hasMark = pending.noteId ? prose.querySelector(`mark[data-note-id="${pending.noteId}"]`) : null
       const hasBlock = prose.querySelector(`[data-block-index="${pending.anchor.blockIndex}"]`)
@@ -835,9 +886,95 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
   }, [isVirtualized, visibleRange, jumpSeq])
 
   useEffect(() => {
-    if (!tocJumpTarget) return
+    if (!tocJumpTarget || loading) return
+    if (handledTocNonceRef.current === tocJumpTarget.nonce) return
+    handledTocNonceRef.current = tocJumpTarget.nonce
     jumpToHeadingId(tocJumpTarget.headingId, tocJumpTarget.nonce)
-  }, [tocJumpTarget, jumpToHeadingId])
+  }, [tocJumpTarget, loading, jumpToHeadingId])
+
+  // Cross-page AI evidence jump, mirroring FlowReader: locate the block, scroll it, and flash it.
+  useEffect(() => {
+    if (!evidenceJumpTarget || evidenceJumpTarget.docId !== docId) return
+    if (handledEvidenceNonceRef.current === evidenceJumpTarget.nonce) return
+    if (loading) return
+    handledEvidenceNonceRef.current = evidenceJumpTarget.nonce
+    const reportResult = (ok: boolean, reason?: 'removed' | 'changed'): void => {
+      onEvidenceJumpResultRef.current?.(evidenceJumpTarget.nonce, ok ? { ok } : { ok, reason: reason ?? 'changed' })
+    }
+
+    const prose = proseRef.current
+    if (loadError || !prose || sections.length === 0) {
+      reportResult(false)
+      return
+    }
+    const hit = locateEvidenceInSections(sections, evidenceJumpTarget.evidence)
+    if (!hit) {
+      reportResult(false)
+      return
+    }
+
+    const existingBlock = prose.querySelector(`[data-block-index="${hit.blockIndex}"]`) as HTMLElement | null
+    if (!isVirtualized || existingBlock) {
+      if (existingBlock) {
+        pendingJumpRef.current = null
+        isProgrammaticScrollRef.current = false
+        setPinnedSectionIndex(null)
+        scrollToHeadingEl(existingBlock, stageRef.current)
+        setFlashBlock(hit.blockIndex)
+        reportResult(true)
+      } else {
+        reportResult(false)
+      }
+      return
+    }
+
+    const stage = stageRef.current
+    if (stage) {
+      const approxTop = Math.max(0, prose.offsetTop + (metricsRef.current.offsets[hit.secIdx] ?? 0) - 120)
+      isProgrammaticScrollRef.current = true
+      stage.scrollTo({ top: approxTop, behavior: 'instant' })
+    }
+    pendingJumpRef.current = {
+      kind: 'evidence',
+      blockIndex: hit.blockIndex,
+      secIdx: hit.secIdx,
+      nonce: evidenceJumpTarget.nonce
+    }
+    setPinnedSectionIndex(hit.secIdx)
+    setJumpSeq((n) => n + 1)
+    setFlashBlock(hit.blockIndex)
+  }, [evidenceJumpTarget, docId, loading, loadError, isVirtualized, sections])
+
+  useEffect(() => {
+    if (flashBlock === null) return
+    const target = proseRef.current?.querySelector(`[data-block-index="${flashBlock}"]`) as HTMLElement | null
+    target?.classList.add('m-evidence-flash')
+    const timer = window.setTimeout(() => {
+      target?.classList.remove('m-evidence-flash')
+      setFlashBlock(null)
+    }, 1600)
+    return () => {
+      window.clearTimeout(timer)
+      target?.classList.remove('m-evidence-flash')
+    }
+  }, [flashBlock])
+
+  const reportCurrentChunk = useCallback((): void => {
+    const stage = stageRef.current
+    const callback = onCurrentChunkChangeRef.current
+    if (!stage || !callback) return
+    const maxScroll = stage.scrollHeight - stage.clientHeight
+    const ratio = maxScroll > 0 ? stage.scrollTop / maxScroll : 0
+    const chunkIndex = computeViewportChunkIndex({
+      stage,
+      prose: proseRef.current,
+      chunks: chunksRef.current,
+      scrollRatio: ratio
+    })
+    if (chunkIndex === undefined || chunkIndex === lastChunkIndexRef.current) return
+    lastChunkIndexRef.current = chunkIndex
+    callback(chunkIndex)
+  }, [])
 
   useEffect(() => {
     if (!jumpTarget || jumpTarget.anchor.kind !== 'flow' || !proseRef.current) return
@@ -883,6 +1020,7 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
     const maxScroll = stage.scrollHeight - stage.clientHeight
     if (maxScroll > 0) scrollRatioRef.current = stage.scrollTop / maxScroll
     saveScroll({ scrollPos: stage.scrollTop, readingPercent: getScrollReadingPercent(stage) })
+    reportCurrentChunk()
     if (isVirtualized && scrollRafRef.current === null) {
       scrollRafRef.current = requestAnimationFrame(() => {
         scrollRafRef.current = null
@@ -1026,25 +1164,35 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
 
     const link = target.closest('a') as HTMLAnchorElement | null
     if (link) {
+      e.preventDefault()
+      e.stopPropagation()
       const tocId = link.getAttribute('data-toc-id')
       if (tocId) {
-        e.preventDefault()
         jumpToHeadingId(tocId)
+        return
+      }
+      const linkedDocId = link.getAttribute('data-linked-doc-id')
+      if (linkedDocId) {
+        const heading = link.getAttribute('data-linked-heading') || undefined
+        const fragment = heading?.startsWith(SITE_ANCHOR_PREFIX) ? heading.slice(SITE_ANCHOR_PREFIX.length) : heading
+        const siteUrl = link.getAttribute('data-site-url') ?? undefined
+        if (onOpenSitePage) {
+          onOpenSitePage(linkedDocId, fragment, siteUrl)
+        } else {
+          onSiteLinkMissing?.(siteUrl ?? null)
+        }
         return
       }
       const rawHref = (link.getAttribute('href') ?? '').trim()
       if (rawHref.startsWith('#')) {
-        e.preventDefault()
         const fragment = rawHref.slice(1)
-        if (fragment) jumpToHeadingId(fragment)
+        if (fragment) jumpToHeadingId(decodeURIComponent(fragment))
         return
       }
       if (/^https?:\/\//i.test(rawHref) || /^mailto:/i.test(rawHref)) {
-        e.preventDefault()
         void window.api.openExternal(rawHref)
         return
       }
-      e.preventDefault()
       return
     }
 
@@ -1116,6 +1264,12 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
       ) : loadError ? (
         <div style={{ color: 'var(--danger)', padding: '24px 0' }}>文档加载失败：{loadError}</div>
       ) : (
+        <>
+        {sourceRemoved && (
+          <div className="m-site-removed-banner" role="note">
+            该页面已从原文档站移除，因包含笔记或对话而保留离线副本。
+          </div>
+        )}
         <div
           ref={proseRef}
           className={`prose-paper ${turnDirection ? `m-turn-${turnDirection}` : ''}`}
@@ -1145,6 +1299,25 @@ export const MobileFlowReader: React.FC<MobileFlowReaderProps> = ({
             </>
           )}
         </div>
+        {siteNeighbors && (siteNeighbors.previous || siteNeighbors.next) && (
+          <nav className="m-site-neighbors" aria-label="文档站翻页">
+            <button
+              type="button"
+              disabled={!siteNeighbors.previous}
+              onClick={() => siteNeighbors.previous && onOpenSitePage?.(siteNeighbors.previous.id)}
+            >
+              {siteNeighbors.previous ? `← 上一页：${siteNeighbors.previous.title}` : '没有上一页'}
+            </button>
+            <button
+              type="button"
+              disabled={!siteNeighbors.next}
+              onClick={() => siteNeighbors.next && onOpenSitePage?.(siteNeighbors.next.id)}
+            >
+              {siteNeighbors.next ? `下一页：${siteNeighbors.next.title} →` : '没有下一页'}
+            </button>
+          </nav>
+        )}
+        </>
       )}
     </div>
   )

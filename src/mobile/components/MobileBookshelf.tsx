@@ -27,9 +27,17 @@ import {
   Sparkles,
   Sun,
   Trash2,
-  X
+  X,
+  Download,
+  Globe,
+  Home,
+  Link2,
+  Pause,
+  Puzzle,
+  RefreshCw
 } from 'lucide-react'
-import type { DocFormat, DocumentRecord, ShelfGroup, ShelfOwner } from '../../shared/types'
+import type { DocFormat, DocSite, DocumentRecord, ShelfGroup, ShelfOwner, SiteDeleteSummary, SiteImportActivity } from '../../shared/types'
+import type { ShelfLinkImport } from '../../renderer/src/components/BookshelfControls'
 import { buildGroupMembership, computeAddItemToGroup, computeRemoveItemFromGroup, filterShelfFoldersAndItems, getItemGroupIds } from '../../renderer/src/engine/shelfFolders'
 import { useShelfPointerDrag } from '../../renderer/src/components/useShelfPointerDrag'
 import type { ShelfDropTarget } from '../../renderer/src/components/useShelfPointerDrag'
@@ -42,7 +50,10 @@ import { MobileBottomSheet } from './MobileBottomSheet'
 const NO_GROUP_NAMES: string[] = []
 
 interface MobileDragPayload {
-  doc: DocumentRecord
+  id: string
+  title: string
+  format: DocFormat
+  owner: ShelfOwner
 }
 
 type ShelfScope = 'all' | 'recent' | 'favorites'
@@ -55,7 +66,8 @@ const FORMAT_CHOICES: Array<{ value: FormatFilter; label: string }> = [
   { value: 'md', label: 'Markdown' },
   { value: 'docx', label: 'Word' },
   { value: 'epub', label: 'EPUB' },
-  { value: 'txt', label: 'TXT' }
+  { value: 'txt', label: 'TXT' },
+  { value: 'html', label: '文档站' }
 ]
 
 const FORMAT_LABELS: Record<DocFormat, string> = {
@@ -91,10 +103,10 @@ interface MobileBookshelfProps {
   onOpenDoc: (doc: DocumentRecord) => void
   onImport: () => void
   onOpenSample: () => void
-  onToggleFavorite: (docId: string, nextFavorite: boolean) => void
-  onRenameDoc: (docId: string, title: string) => Promise<void>
-  onChooseCover: (docId: string) => Promise<void>
-  onResetCover: (docId: string) => Promise<void>
+  onToggleFavorite: (docId: string, nextFavorite: boolean, owner?: ShelfOwner) => void
+  onRenameDoc: (docId: string, title: string, owner?: ShelfOwner) => Promise<void>
+  onChooseCover: (docId: string, owner?: ShelfOwner) => Promise<void>
+  onResetCover: (docId: string, owner?: ShelfOwner) => Promise<void>
   onDeleteDoc: (docId: string) => void
   availableUpdateVersion?: string | null
   onOpenUpdateNotice?: () => void
@@ -103,14 +115,157 @@ interface MobileBookshelfProps {
   onRenameGroup: (groupId: string, name: string) => Promise<void>
   onDeleteGroup: (groupId: string) => Promise<void>
   onReorderGroups: (groupIds: string[]) => Promise<void>
-  onSetItemGroups: (itemId: string, groupIds: string[], owner: 'document') => Promise<void>
+  onSetItemGroups: (itemId: string, groupIds: string[], owner: ShelfOwner) => Promise<void>
   onChooseGroupCover: (groupId: string) => Promise<void>
   onResetGroupCover: (groupId: string) => Promise<void>
   onNotice?: (message: string) => void
+  sites: DocSite[]
+  siteImport: ShelfLinkImport | null
+  syncingSites: Set<string>
+  cachingSites: Set<string>
+  onOpenSite: (site: DocSite) => void
+  onImportUrl: (url: string) => Promise<boolean>
+  onCancelImport: () => void
+  onSyncSite: (site: DocSite) => void
+  onCacheSiteAssets: (site: DocSite) => void
+  onDeleteSite: (siteId: string) => void
 }
 
-function MobileFolderMiniTile({ doc }: { doc: DocumentRecord }) {
-  const src = useItemCoverSrc({ id: doc.id, coverId: doc.coverId, owner: 'document' })
+type ShelfEntry = { id: string; title: string; format: DocFormat } & (
+  | { owner: 'document'; doc: DocumentRecord }
+  | { owner: 'site'; site: DocSite }
+)
+
+function entryInScope(entry: ShelfEntry, scope: ShelfScope): boolean {
+  if (scope === 'favorites') return entry.owner === 'document' ? entry.doc.isFavorite : entry.site.isFavorite
+  if (scope === 'recent') return entry.owner === 'document' ? hasBeenOpened(entry.doc) : entry.site.lastOpenedAt !== null
+  return true
+}
+
+function entryCreatedAt(entry: ShelfEntry): number {
+  return entry.owner === 'document' ? entry.doc.createdAt : entry.site.createdAt
+}
+
+function entryUpdatedAt(entry: ShelfEntry): number {
+  return entry.owner === 'document' ? entry.doc.updatedAt : entry.site.createdAt
+}
+
+function entryOpenedAt(entry: ShelfEntry): number {
+  return entry.owner === 'document' ? getOpenedTimestamp(entry.doc) : entry.site.lastOpenedAt ?? -1
+}
+
+const IMPORT_PHASE_LABELS: Record<SiteImportActivity['phase'], string> = {
+  queued: '等待中',
+  home: '连接首页',
+  index: '读取索引',
+  paths: '确认路径',
+  page: '读取页面',
+  asset: '下载图片',
+  navigation: '整理导航'
+}
+
+function importActivityLabel(activity: SiteImportActivity): string {
+  return IMPORT_PHASE_LABELS[activity.phase]
+}
+
+function importActivityProgress(activity: SiteImportActivity): { value: number; max: number } | null {
+  if (activity.phase === 'paths') return { value: activity.checked, max: Math.max(1, activity.total) }
+  if (activity.phase === 'page' || activity.phase === 'asset') return { value: activity.ready, max: Math.max(1, activity.total) }
+  if (activity.phase === 'navigation') return { value: activity.ready, max: Math.max(1, activity.total) }
+  return null
+}
+
+const MobileSiteCard: React.FC<{
+  site: DocSite
+  groupNames: string[]
+  dragging: boolean
+  busy: string | null
+  onBeginDrag: (event: ReactPointerEvent<HTMLElement>, site: DocSite) => void
+  onOpen: () => void
+  onOpenActions: () => void
+}> = React.memo(({ site, groupNames, dragging, busy, onBeginDrag, onOpen, onOpenActions }) => {
+  const coverUrl = useItemCoverSrc({ id: site.id, coverId: site.coverId, owner: 'site' })
+  const importing = site.readyCount < site.pageCount
+  const status = busy ?? (importing
+    ? `导入中 ${site.readyCount}/${site.pageCount} 页`
+    : `${site.readyCount} 页 · 已读 ${site.readPages}`)
+
+  return (
+    <div
+      className={`m-book-card m-site-card${dragging ? ' is-dragging' : ''}`}
+      data-format="html"
+      onClick={onOpen}
+      onContextMenu={(event) => event.preventDefault()}
+      onPointerDown={(event) => {
+        if ((event.target as HTMLElement).closest('.m-book-more')) return
+        onBeginDrag(event, site)
+      }}
+    >
+      <div className="m-book-cover m-site-cover" data-format="html">
+        <div className="m-book-cover-spine" />
+        {coverUrl ? (
+          <img draggable={false} src={coverUrl} alt="" loading="lazy" />
+        ) : (
+          <span className="m-site-art" aria-hidden="true">
+            <Globe size={34} strokeWidth={1.3} />
+          </span>
+        )}
+        <span className="m-book-format-badge">文档站</span>
+        {!coverUrl && <div className="m-book-cover-title">{site.title}</div>}
+        {site.isFavorite && (
+          <span className="m-book-fav-dot" aria-label="已收藏">
+            <Heart size={14} fill="currentColor" />
+          </span>
+        )}
+      </div>
+
+      <div className="m-book-meta">
+        <div className="m-book-meta-row">
+          <div className="m-book-name">{site.title}</div>
+          <button
+            type="button"
+            className="m-book-more"
+            aria-label="文档站操作"
+            onClick={(e) => {
+              e.stopPropagation()
+              onOpenActions()
+            }}
+          >
+            <MoreVertical size={17} />
+          </button>
+        </div>
+
+        {groupNames.length > 0 && (
+          <div className="m-book-group-row">
+            <span className="m-book-group-pill">{groupNames[0]}</span>
+            {groupNames.length > 1 && <span className="m-book-group-pill is-more">+{groupNames.length - 1}</span>}
+          </div>
+        )}
+
+        <div className="m-book-sub">
+          <span>{status}</span>
+          {site.pendingAssetCount > 0 && <span>待缓存 {site.pendingAssetCount} 图</span>}
+        </div>
+      </div>
+    </div>
+  )
+})
+MobileSiteCard.displayName = 'MobileSiteCard'
+
+function MobileFolderMiniTile({ entry }: { entry: ShelfEntry }) {
+  const src = useItemCoverSrc({
+    id: entry.id,
+    coverId: entry.owner === 'document' ? entry.doc.coverId : entry.site.coverId,
+    owner: entry.owner
+  })
+  if (entry.owner === 'site') {
+    return (
+      <span className="m-folder-mini" data-format="html" aria-hidden="true">
+        {src ? <img draggable={false} src={src} alt="" /> : <Globe size={10} strokeWidth={1.5} />}
+      </span>
+    )
+  }
+  const doc = entry.doc
   return (
     <span className="m-folder-mini" data-format={doc.format} aria-hidden="true">
       {src ? <img draggable={false} src={src} alt="" /> : doc.format === 'epub' ? <BookOpen size={10} strokeWidth={1.5} /> : <FileText size={10} strokeWidth={1.5} />}
@@ -118,13 +273,13 @@ function MobileFolderMiniTile({ doc }: { doc: DocumentRecord }) {
   )
 }
 
-function MobileFolderCover({ group, members }: { group: ShelfGroup; members: DocumentRecord[] }) {
+function MobileFolderCover({ group, members }: { group: ShelfGroup; members: ShelfEntry[] }) {
   const src = useGroupCoverSrc(group)
   return (
     <span className="m-folder-cover" aria-hidden="true">
       {src ? <img draggable={false} src={src} alt="" /> : group.coverId ? null : members.length ? (
         <span className="m-folder-mosaic">
-          {members.map((doc) => <MobileFolderMiniTile key={doc.id} doc={doc} />)}
+          {members.map((entry) => <MobileFolderMiniTile key={`${entry.owner}:${entry.id}`} entry={entry} />)}
         </span>
       ) : (
         <span className="m-folder-empty"><FolderOpen size={24} strokeWidth={1.35} /></span>
@@ -153,7 +308,7 @@ const COVER_TINTS: Record<string, string> = {
 
 function MobileFolderCard({ group, members, dropActive, onOpen, onMore }: {
   group: ShelfGroup
-  members: DocumentRecord[]
+  members: ShelfEntry[]
   dropActive: boolean
   onOpen: () => void
   onMore: () => void
@@ -360,11 +515,30 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onSetItemGroups,
   onChooseGroupCover,
   onResetGroupCover,
-  onNotice
+  onNotice,
+  sites,
+  siteImport,
+  syncingSites,
+  cachingSites,
+  onOpenSite,
+  onImportUrl,
+  onCancelImport,
+  onSyncSite,
+  onCacheSiteAssets,
+  onDeleteSite
 }) => {
   const [scope, setScope] = useState<ShelfScope>('all')
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
-  const [assignDoc, setAssignDoc] = useState<DocumentRecord | null>(null)
+  const [assignTarget, setAssignTarget] = useState<{ id: string; title: string; owner: ShelfOwner } | null>(null)
+  const [importChooserOpen, setImportChooserOpen] = useState(false)
+  const [pasteOpen, setPasteOpen] = useState(false)
+  const [pasteDraft, setPasteDraft] = useState('')
+  const [pasteError, setPasteError] = useState<string | null>(null)
+  const pasteOpenRef = useRef(false)
+  pasteOpenRef.current = pasteOpen
+  const [siteMenuId, setSiteMenuId] = useState<string | null>(null)
+  const [siteDeleteTarget, setSiteDeleteTarget] = useState<DocSite | null>(null)
+  const [siteDeleteSummary, setSiteDeleteSummary] = useState<SiteDeleteSummary | null>(null)
   const [assignSelection, setAssignSelection] = useState<string[]>([])
   const [assignDraft, setAssignDraft] = useState('')
   const [assignError, setAssignError] = useState<string | null>(null)
@@ -398,13 +572,24 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     for (const [docId, list] of groupsForDoc) map.set(docId, list.map((group) => group.name))
     return map
   }, [groupsForDoc])
+  const groupNameById = useMemo(() => new Map(groups.map((group) => [group.id, group.name] as const)), [groups])
+  const siteMenuSite = sites.find((site) => site.id === siteMenuId) ?? null
+  const openSiteDelete = (site: DocSite): void => {
+    setSiteMenuId(null)
+    setSiteDeleteSummary(null)
+    setSiteDeleteTarget(site)
+    window.api
+      .getSiteDeleteSummary(site.id)
+      .then((summary) => setSiteDeleteSummary(summary))
+      .catch(() => setSiteDeleteSummary({ pages: 0, notes: 0, sessions: 0 }))
+  }
   const currentMobileGroup = activeGroup !== null
     ? groups.find((group) => group.id === activeGroup) ?? null
     : null
 
-  const openAssign = (doc: DocumentRecord) => {
-    setAssignDoc(doc)
-    setAssignSelection((groupsForDoc.get(doc.id) ?? []).map((group) => group.id))
+  const openAssign = (target: { id: string; title: string; owner: ShelfOwner }) => {
+    setAssignTarget(target)
+    setAssignSelection(getItemGroupIds(membership, target.id, target.owner))
     setAssignDraft('')
     setAssignError(null)
   }
@@ -437,11 +622,11 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   }
 
   const saveAssign = (): Promise<void> => {
-    if (!assignDoc) return Promise.resolve()
-    const docId = assignDoc.id
+    if (!assignTarget) return Promise.resolve()
+    const { id, owner } = assignTarget
     return runGroupAction(
-      () => onSetItemGroups(docId, assignSelection, 'document'),
-      () => setAssignDoc(null),
+      () => onSetItemGroups(id, assignSelection, owner),
+      () => setAssignTarget(null),
       setAssignError
     )
   }
@@ -516,14 +701,14 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   const [query, setQuery] = useState('')
   const [menuDoc, setMenuDoc] = useState<DocumentRecord | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const [renameDoc, setRenameDoc] = useState<DocumentRecord | null>(null)
+  const [renameDoc, setRenameDoc] = useState<{ id: string; title: string; owner: ShelfOwner } | null>(null)
   const [renameInput, setRenameInput] = useState('')
   const [renameError, setRenameError] = useState<string | null>(null)
   const [renameSaving, setRenameSaving] = useState(false)
 
-  const openRenameSheet = (doc: DocumentRecord): void => {
-    setRenameDoc(doc)
-    setRenameInput(doc.title)
+  const openRenameSheet = (target: { id: string; title: string; owner: ShelfOwner }): void => {
+    setRenameDoc(target)
+    setRenameInput(target.title)
     setRenameError(null)
     setRenameSaving(false)
   }
@@ -537,7 +722,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     }
     setRenameSaving(true)
     try {
-      await onRenameDoc(renameDoc.id, trimmed)
+      await onRenameDoc(renameDoc.id, trimmed, renameDoc.owner)
       setRenameDoc(null)
     } catch (err) {
       setRenameError(err instanceof Error ? err.message : '重命名失败')
@@ -549,10 +734,12 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   const hasActiveFilter = formatFilter !== 'all' || sortBy !== 'recent'
 
   const membership = useMemo(() => buildGroupMembership(groups), [groups])
+  const totalShelfCount = docs.length + sites.length
   const shelfView = useMemo(() => {
-    const entries = docs
-      .filter((doc) => (scope === 'favorites' ? doc.isFavorite : scope === 'recent' ? hasBeenOpened(doc) : true))
-      .map((doc) => ({ id: doc.id, title: doc.title, format: doc.format, owner: 'document' as ShelfOwner, doc }))
+    const entries: ShelfEntry[] = [
+      ...docs.map((doc): ShelfEntry => ({ owner: 'document', id: doc.id, title: doc.title, format: doc.format, doc })),
+      ...sites.map((site): ShelfEntry => ({ owner: 'site', id: site.id, title: site.title, format: 'html', site }))
+    ].filter((entry) => entryInScope(entry, scope))
     const result = filterShelfFoldersAndItems({
       items: entries,
       groups,
@@ -562,34 +749,34 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
       format: formatFilter,
       query
     })
-    const list = result.visibleItems.map((entry) => entry.doc)
+    const list = [...result.visibleItems]
     if (sortBy === 'title') {
       list.sort((a, b) => titleCollator.compare(a.title, b.title))
     } else if (sortBy === 'added') {
-      list.sort((a, b) => b.createdAt - a.createdAt)
+      list.sort((a, b) => entryCreatedAt(b) - entryCreatedAt(a))
     } else {
       list.sort(
         (a, b) =>
-          getOpenedTimestamp(b) - getOpenedTimestamp(a) ||
-          b.updatedAt - a.updatedAt ||
-          b.createdAt - a.createdAt
+          entryOpenedAt(b) - entryOpenedAt(a) ||
+          entryUpdatedAt(b) - entryUpdatedAt(a) ||
+          entryCreatedAt(b) - entryCreatedAt(a)
       )
     }
-    return { folders: result.visibleFolders, docs: list }
-  }, [docs, scope, formatFilter, sortBy, query, activeGroup, groups, membership])
+    return { folders: result.visibleFolders, entries: list }
+  }, [docs, sites, scope, formatFilter, sortBy, query, activeGroup, groups, membership])
   const visibleFolders = shelfView.folders
-  const filteredDocs = shelfView.docs
+  const filteredEntries = shelfView.entries
 
-  const moveOutOfFolder = (doc: DocumentRecord, group: ShelfGroup): void => {
-    const { nextGroupIds, changed } = computeRemoveItemFromGroup(getItemGroupIds(membership, doc.id, 'document'), group.id)
+  const moveOutOfFolder = (target: { id: string; owner: ShelfOwner }, group: ShelfGroup): void => {
+    const { nextGroupIds, changed } = computeRemoveItemFromGroup(getItemGroupIds(membership, target.id, target.owner), group.id)
     if (!changed) return
-    onSetItemGroups(doc.id, nextGroupIds, 'document')
+    onSetItemGroups(target.id, nextGroupIds, target.owner)
       .then(() => onNotice?.(`已移出「${group.name}」`))
       .catch((error) => onNotice?.(shelfErrorMessage(error)))
   }
 
   const handleShelfDrop = (payload: MobileDragPayload, target: ShelfDropTarget): void => {
-    const currentIds = getItemGroupIds(membership, payload.doc.id, 'document')
+    const currentIds = getItemGroupIds(membership, payload.id, payload.owner)
     if (target.kind === 'folder') {
       const group = groups.find((candidate) => candidate.id === target.groupId)
       if (!group) return
@@ -598,14 +785,44 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
         onNotice?.(`已在「${group.name}」中`)
         return
       }
-      onSetItemGroups(payload.doc.id, nextGroupIds, 'document')
+      onSetItemGroups(payload.id, nextGroupIds, payload.owner)
         .then(() => onNotice?.(`已移入「${group.name}」`))
         .catch((error) => onNotice?.(shelfErrorMessage(error)))
       return
     }
-    if (currentMobileGroup) moveOutOfFolder(payload.doc, currentMobileGroup)
+    if (currentMobileGroup) moveOutOfFolder(payload, currentMobileGroup)
   }
 
+  const submitPasteUrl = async (): Promise<void> => {
+    if (siteImport) return
+    const url = pasteDraft.trim()
+    let valid = /^https?:\/\//i.test(url)
+    if (valid) {
+      try {
+        const parsed = new URL(url)
+        valid = !parsed.username && !parsed.password
+      } catch {
+        valid = false
+      }
+    }
+    if (!valid) {
+      setPasteError('请输入 HTTP(S) 文档站地址')
+      return
+    }
+    setPasteError(null)
+    try {
+      const ok = await onImportUrl(url)
+      if (ok) {
+        setPasteDraft('')
+        setPasteError(null)
+        setPasteOpen(false)
+      }
+    } catch (err) {
+      const message = (err instanceof Error ? err.message : String(err)).replace(/^Error:\s*/i, '').trim() || '导入文档站失败'
+      setPasteError(message)
+      if (!pasteOpenRef.current) onNotice?.(message)
+    }
+  }
   const shelfRootRef = useRef<HTMLDivElement>(null)
   const drag = useShelfPointerDrag<MobileDragPayload>({
     resolveTarget: (x, y) => {
@@ -627,11 +844,20 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
       }
     }
   })
-  const beginCardDrag = (event: ReactPointerEvent<HTMLElement>, doc: DocumentRecord): void => {
+  const beginEntryDrag = (event: ReactPointerEvent<HTMLElement>, payload: MobileDragPayload): void => {
     if (groups.length === 0 && activeGroup === null) return
-    if (menuDoc || assignDoc || groupManagerOpen || folderMenuGroup || renameDoc || filterOpen) return
+    if (
+      menuDoc || assignTarget || groupManagerOpen || folderMenuGroup || renameDoc || filterOpen ||
+      siteMenuId || siteDeleteTarget || importChooserOpen || pasteOpen
+    ) return
     const card = event.currentTarget
-    drag.begin(event, { doc }, () => card.querySelector<HTMLImageElement>('.m-book-cover img')?.getAttribute('src') ?? null)
+    drag.begin(event, payload, () => card.querySelector<HTMLImageElement>('.m-book-cover img')?.getAttribute('src') ?? null)
+  }
+  const beginCardDrag = (event: ReactPointerEvent<HTMLElement>, doc: DocumentRecord): void => {
+    beginEntryDrag(event, { id: doc.id, title: doc.title, format: doc.format, owner: 'document' })
+  }
+  const beginSiteDrag = (event: ReactPointerEvent<HTMLElement>, site: DocSite): void => {
+    beginEntryDrag(event, { id: site.id, title: site.title, format: 'html', owner: 'site' })
   }
   const dragging = drag.session
   const dropTarget = dragging?.target ?? null
@@ -711,7 +937,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               setSelectedGroup(null)
             }}
           >
-            全部 ({docs.length})
+            全部 ({totalShelfCount})
           </button>
           <button
             type="button"
@@ -738,6 +964,13 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
 
       </header>
 
+      {siteImport && !loading && (
+        <button type="button" className="m-site-import-banner" onClick={() => setPasteOpen(true)}>
+          <Globe size={14} aria-hidden="true" />
+          <span>正在导入文档站 · {importActivityLabel(siteImport.activity)}</span>
+        </button>
+      )}
+
       {continueDoc && !loading && (
         <MobileContinueCard doc={continueDoc} onOpen={() => onOpenDoc(continueDoc)} />
       )}
@@ -751,7 +984,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             <span className="m-folder-thumb" aria-hidden="true"><Inbox size={15} /></span>
           )}
           <span className="m-folder-bar-title">{currentMobileGroup?.name}</span>
-          <span className="m-count-badge">{filteredDocs.length}</span>
+          <span className="m-count-badge">{filteredEntries.length}</span>
           {dropTarget?.kind === 'root' && <FolderOutput size={15} aria-hidden="true" />}
           {currentMobileGroup && (
             <button type="button" className="m-icon-btn" aria-label="分组操作" onClick={() => openFolderMenu(currentMobileGroup)}>
@@ -765,18 +998,18 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
         <div className="m-empty">
           <p>正在加载书架…</p>
         </div>
-      ) : visibleFolders.length === 0 && filteredDocs.length === 0 ? (
+      ) : visibleFolders.length === 0 && filteredEntries.length === 0 ? (
         <div className="m-empty">
           <BookOpen size={42} strokeWidth={1.5} color="var(--accent)" />
-          <h2>{docs.length === 0 ? '书架还是空的' : '没有匹配的文档'}</h2>
+          <h2>{totalShelfCount === 0 ? '书架还是空的' : '没有匹配的文档'}</h2>
           <p>
-            {docs.length === 0
+            {totalShelfCount === 0
               ? '点击下方按钮导入本地文档，开始专注精读。'
               : '换个关键词或切换上方分组试试。'}
           </p>
-          {docs.length === 0 && (
+          {totalShelfCount === 0 && (
             <div className="m-btn-row">
-              <button type="button" className="m-btn m-btn-primary" onClick={onImport}>
+              <button type="button" className="m-btn m-btn-primary" onClick={() => setImportChooserOpen(true)}>
                 <FilePlus size={17} />
                 导入文档
               </button>
@@ -795,31 +1028,57 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               group={group}
               members={group.items
                 .slice(0, 4)
-                .map((member) => docs.find((doc) => doc.id === member.id))
-                .filter((doc): doc is DocumentRecord => Boolean(doc))}
+                .map((member): ShelfEntry | null => {
+                  if (member.owner === 'site') {
+                    const site = sites.find((candidate) => candidate.id === member.id)
+                    return site ? { owner: 'site', id: site.id, title: site.title, format: 'html', site } : null
+                  }
+                  const doc = docs.find((candidate) => candidate.id === member.id)
+                  return doc ? { owner: 'document', id: doc.id, title: doc.title, format: doc.format, doc } : null
+                })
+                .filter((entry): entry is ShelfEntry => entry !== null)}
               dropActive={dropTarget?.kind === 'folder' && dropTarget.groupId === group.id}
               onOpen={() => setSelectedGroup(group.id)}
               onMore={() => openFolderMenu(group)}
             />
           ))}
-          {filteredDocs.map((doc) => (
-            <MobileBookCard
-              key={doc.id}
-              doc={doc}
-              groupNames={(groupNamesByDoc.get(doc.id) ?? NO_GROUP_NAMES).filter((name) => name !== currentMobileGroup?.name)}
-              dragging={dragging?.payload.doc.id === doc.id}
-              onBeginDrag={beginCardDrag}
-              onOpen={() => onOpenDoc(doc)}
-              onOpenActions={() => {
-                setConfirmDelete(false)
-                setMenuDoc(doc)
-              }}
-            />
-          ))}
+          {filteredEntries.map((entry) => {
+            const groupNames = getItemGroupIds(membership, entry.id, entry.owner)
+              .map((groupId) => groupNameById.get(groupId))
+              .filter((name): name is string => Boolean(name) && name !== currentMobileGroup?.name)
+            if (entry.owner === 'site') {
+              return (
+                <MobileSiteCard
+                  key={`site:${entry.id}`}
+                  site={entry.site}
+                  groupNames={groupNames}
+                  dragging={dragging?.payload.owner === 'site' && dragging.payload.id === entry.id}
+                  busy={syncingSites.has(entry.id) ? '同步中…' : cachingSites.has(entry.id) ? '缓存中…' : null}
+                  onBeginDrag={beginSiteDrag}
+                  onOpen={() => onOpenSite(entry.site)}
+                  onOpenActions={() => setSiteMenuId(entry.id)}
+                />
+              )
+            }
+            return (
+              <MobileBookCard
+                key={entry.id}
+                doc={entry.doc}
+                groupNames={groupNames}
+                dragging={dragging?.payload.owner === 'document' && dragging.payload.id === entry.id}
+                onBeginDrag={beginCardDrag}
+                onOpen={() => onOpenDoc(entry.doc)}
+                onOpenActions={() => {
+                  setConfirmDelete(false)
+                  setMenuDoc(entry.doc)
+                }}
+              />
+            )
+          })}
         </div>
       )}
 
-      <button type="button" className="m-fab" onClick={onImport}>
+      <button type="button" className="m-fab" onClick={() => setImportChooserOpen(true)}>
         <FilePlus size={19} />
         <span>导入文档</span>
       </button>
@@ -853,7 +1112,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               onClick={() => {
                 const target = menuDoc
                 setMenuDoc(null)
-                openAssign(target)
+                openAssign({ id: target.id, title: target.title, owner: 'document' })
               }}
             >
               <Folder size={18} />
@@ -867,7 +1126,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
                 onClick={() => {
                   const target = menuDoc
                   setMenuDoc(null)
-                  moveOutOfFolder(target, currentMobileGroup)
+                  moveOutOfFolder({ id: target.id, owner: 'document' }, currentMobileGroup)
                 }}
               >
                 <FolderOutput size={18} />
@@ -882,7 +1141,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               onClick={() => {
                 const target = menuDoc
                 setMenuDoc(null)
-                openRenameSheet(target)
+                openRenameSheet({ id: target.id, title: target.title, owner: 'document' })
               }}
             >
               <Pencil size={17} />
@@ -969,21 +1228,286 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
           aria-hidden="true"
           style={{ transform: `translate3d(${dragging.x}px, ${dragging.y}px, 0) translate(-50%, -50%) rotate(-2deg)` }}
         >
-          <span className="m-drag-ghost-cover" data-format={dragging.payload.doc.format}>
-            {dragging.coverSrc ? <img src={dragging.coverSrc} alt="" draggable={false} /> : dragging.payload.doc.format === 'epub' ? <BookOpen size={14} strokeWidth={1.5} /> : <FileText size={14} strokeWidth={1.5} />}
+          <span className="m-drag-ghost-cover" data-format={dragging.payload.format}>
+            {dragging.coverSrc ? <img src={dragging.coverSrc} alt="" draggable={false} /> : dragging.payload.format === 'html' ? <Globe size={14} strokeWidth={1.5} /> : dragging.payload.format === 'epub' ? <BookOpen size={14} strokeWidth={1.5} /> : <FileText size={14} strokeWidth={1.5} />}
           </span>
-          <span className="m-drag-ghost-title">{dragging.payload.doc.title}</span>
+          <span className="m-drag-ghost-title">{dragging.payload.title}</span>
         </div>
       )}
 
+      <MobileBottomSheet open={importChooserOpen} title="导入内容" onClose={() => setImportChooserOpen(false)}>
+        <div className="m-import-options">
+          <button
+            type="button"
+            className="m-import-option"
+            onClick={() => {
+              setImportChooserOpen(false)
+              onImport()
+            }}
+          >
+            <span className="m-import-option-icon"><FilePlus size={18} /></span>
+            <span className="m-import-option-text">
+              <strong>导入本地文件</strong>
+              <small>PDF / Markdown / EPUB / Word / TXT</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="m-import-option"
+            onClick={() => {
+              setImportChooserOpen(false)
+              setPasteError(null)
+              setPasteOpen(true)
+            }}
+          >
+            <span className="m-import-option-icon"><Globe size={18} /></span>
+            <span className="m-import-option-text">
+              <strong>粘贴文档站链接…</strong>
+              <small>Sphinx 与插件支持的文档站</small>
+            </span>
+          </button>
+        </div>
+      </MobileBottomSheet>
+
+      <MobileBottomSheet open={pasteOpen} title="粘贴文档站链接" onClose={() => setPasteOpen(false)}>
+        <div className="m-site-paste">
+          <div className="m-link-caps">
+            <span className="m-link-cap is-native" title="原生内置支持 Sphinx 文档站">
+              <BookOpen size={12} aria-hidden="true" />
+              <span>Sphinx</span>
+            </span>
+            <span className="m-link-cap" title="其他文档站框架可通过插件扩展">
+              <Puzzle size={12} aria-hidden="true" />
+              <span>插件扩展</span>
+            </span>
+            <span className="m-link-cap" title="请粘贴文档站首页网址">
+              <Home size={12} aria-hidden="true" />
+              <span>首页 URL</span>
+            </span>
+          </div>
+          <div className="m-link-input-row">
+            <Link2 size={15} aria-hidden="true" />
+            <input
+              className="m-input"
+              type="url"
+              inputMode="url"
+              placeholder="https://docs.example.com/"
+              value={pasteDraft}
+              disabled={Boolean(siteImport)}
+              onChange={(event) => {
+                setPasteDraft(event.target.value)
+                setPasteError(null)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  void submitPasteUrl()
+                }
+              }}
+            />
+            {pasteDraft && !siteImport && (
+              <button type="button" className="m-icon-btn" aria-label="清空链接" onClick={() => setPasteDraft('')}>
+                <X size={15} />
+              </button>
+            )}
+          </div>
+          {pasteError && <p className="m-form-error" role="alert">{pasteError}</p>}
+          {siteImport ? (
+            <div className="m-site-import-progress">
+              <div className="m-site-import-head">
+                <Globe size={13} aria-hidden="true" />
+                <span>{siteImport.cancelling ? '正在取消…' : importActivityLabel(siteImport.activity)}</span>
+              </div>
+              {(() => {
+                const progress = importActivityProgress(siteImport.activity)
+                return progress ? (
+                  <progress value={progress.value} max={progress.max} />
+                ) : (
+                  <progress />
+                )
+              })()}
+              <button
+                type="button"
+                className="m-btn m-btn-secondary"
+                disabled={siteImport.cancelling}
+                onClick={() => onCancelImport()}
+              >
+                <X size={15} />
+                取消导入
+              </button>
+              <p className="m-site-import-hint">可关闭弹窗在后台继续导入</p>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="m-btn m-btn-primary"
+              disabled={!pasteDraft.trim()}
+              onClick={() => void submitPasteUrl()}
+            >
+              <Plus size={15} />
+              导入
+            </button>
+          )}
+        </div>
+      </MobileBottomSheet>
+
       <MobileBottomSheet
-        open={assignDoc !== null}
-        title="加入分组"
-        onClose={() => setAssignDoc(null)}
+        open={siteMenuSite !== null}
+        title={siteMenuSite?.title ?? ''}
+        onClose={() => setSiteMenuId(null)}
       >
-        {assignDoc && (
+        {siteMenuSite && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
+                const site = siteMenuSite
+                setSiteMenuId(null)
+                onSyncSite(site)
+              }}
+            >
+              <RefreshCw size={17} />
+              <span>{syncingSites.has(siteMenuSite.id) ? '取消同步' : '同步更新'}</span>
+            </button>
+            {(siteMenuSite.pendingAssetCount > 0 || cachingSites.has(siteMenuSite.id)) && (
+              <button
+                type="button"
+                className="m-btn m-btn-secondary"
+                style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+                onClick={() => {
+                  const site = siteMenuSite
+                  setSiteMenuId(null)
+                  onCacheSiteAssets(site)
+                }}
+              >
+                {cachingSites.has(siteMenuSite.id) ? <Pause size={17} /> : <Download size={17} />}
+                <span>
+                  {cachingSites.has(siteMenuSite.id)
+                    ? '暂停缓存'
+                    : `缓存离线图片（待缓存 ${siteMenuSite.pendingAssetCount} 张）`}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
+                const target = { id: siteMenuSite.id, title: siteMenuSite.title, owner: 'site' as ShelfOwner }
+                setSiteMenuId(null)
+                openAssign(target)
+              }}
+            >
+              <Folder size={18} />
+              <span>管理分组</span>
+            </button>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
+                const site = siteMenuSite
+                setSiteMenuId(null)
+                onToggleFavorite(site.id, !site.isFavorite, 'site')
+              }}
+            >
+              <Heart size={18} fill={siteMenuSite.isFavorite ? 'currentColor' : 'none'} />
+              <span>{siteMenuSite.isFavorite ? '取消收藏' : '收藏'}</span>
+            </button>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
+                const target = { id: siteMenuSite.id, title: siteMenuSite.title, owner: 'site' as ShelfOwner }
+                setSiteMenuId(null)
+                openRenameSheet(target)
+              }}
+            >
+              <Pencil size={17} />
+              <span>重命名</span>
+            </button>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
+                const targetId = siteMenuSite.id
+                setSiteMenuId(null)
+                void onChooseCover(targetId, 'site')
+              }}
+            >
+              <ImagePlus size={17} />
+              <span>更换封面</span>
+            </button>
+            {siteMenuSite.coverId && (
+              <button
+                type="button"
+                className="m-btn m-btn-secondary"
+                style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+                onClick={() => {
+                  const targetId = siteMenuSite.id
+                  setSiteMenuId(null)
+                  void onResetCover(targetId, 'site')
+                }}
+              >
+                <RotateCcw size={17} />
+                <span>恢复默认封面</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="m-btn m-btn-danger"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => openSiteDelete(siteMenuSite)}
+            >
+              <Trash2 size={17} />
+              <span>删除文档站</span>
+            </button>
+          </div>
+        )}
+      </MobileBottomSheet>
+
+      <MobileBottomSheet
+        open={siteDeleteTarget !== null}
+        title="删除文档站"
+        onClose={() => setSiteDeleteTarget(null)}
+      >
+        {siteDeleteTarget && (
+          <div className="m-site-delete">
+            <p>从书架移除「{siteDeleteTarget.title}」。</p>
+            <p className="m-site-delete-summary">
+              {siteDeleteSummary
+                ? `将删除 ${siteDeleteSummary.pages} 个页面、${siteDeleteSummary.notes} 条笔记和 ${siteDeleteSummary.sessions} 个 AI 对话`
+                : '正在统计将删除的内容…'}
+            </p>
+            <button
+              type="button"
+              className="m-btn m-btn-danger"
+              disabled={!siteDeleteSummary}
+              onClick={() => {
+                const siteId = siteDeleteTarget.id
+                setSiteDeleteTarget(null)
+                onDeleteSite(siteId)
+              }}
+            >
+              <Trash2 size={16} />
+              确认删除
+            </button>
+          </div>
+        )}
+      </MobileBottomSheet>
+
+      <MobileBottomSheet
+        open={assignTarget !== null}
+        title="加入分组"
+        onClose={() => setAssignTarget(null)}
+      >
+        {assignTarget && (
           <div className="m-group-sheet">
-            <p className="m-group-sheet-sub">{assignDoc.title}</p>
+            <p className="m-group-sheet-sub">{assignTarget.title}</p>
             {groups.length ? (
               <div className="m-group-check-list">
                 {groups.map((group) => (
