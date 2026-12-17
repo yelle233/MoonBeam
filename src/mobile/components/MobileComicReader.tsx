@@ -149,6 +149,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
   const frameRefs = useRef<Map<number, HTMLDivElement>>(new Map())
   const prevFrameHeightsRef = useRef<Map<number, number>>(new Map())
   const lastObservedStageWidthRef = useRef<number>(0)
+  const lastObservedZoomRef = useRef<number>(1)
   const suppressCompensationRef = useRef(false)
   const preloadedUrlsRef = useRef<Set<string>>(new Set())
   const currentPageRef = useRef(Math.max(1, initialPage || 1))
@@ -372,6 +373,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
     }
     updateSize()
     lastObservedStageWidthRef.current = stage.clientWidth
+    lastObservedZoomRef.current = zoomRef.current
     const ro = new ResizeObserver(updateSize)
     ro.observe(stage)
     return () => ro.disconnect()
@@ -557,9 +559,14 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
     const stage = stageRef.current
     if (!stage) return
 
+    lastObservedStageWidthRef.current = stage.clientWidth
+    lastObservedZoomRef.current = zoomRef.current
+
     const ro = new ResizeObserver((entries) => {
       const currentWidth = stage.clientWidth
       const widthChanged = Math.abs(currentWidth - lastObservedStageWidthRef.current) > 1
+      const currentZoom = zoomRef.current
+      const zoomChanged = Math.abs(currentZoom - lastObservedZoomRef.current) > 0.005
 
       for (const entry of entries) {
         const el = entry.target as HTMLDivElement
@@ -572,6 +579,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
 
         if (
           widthChanged ||
+          zoomChanged ||
           suppressCompensationRef.current ||
           stage.scrollTop <= 2 ||
           prevHeight === undefined ||
@@ -586,6 +594,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
       }
 
       lastObservedStageWidthRef.current = currentWidth
+      lastObservedZoomRef.current = currentZoom
     })
 
     stripResizeObserverRef.current = ro
@@ -882,7 +891,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
       if (now - lastSwipeTurnAtRef.current < 280) return
 
       const prevTap = lastTapRef.current
-      if (prevTap && now - prevTap.at < 260 && Math.hypot(t.clientX - prevTap.x, t.clientY - prevTap.y) < 40) {
+      if (prevTap && now - prevTap.at < 230 && Math.hypot(t.clientX - prevTap.x, t.clientY - prevTap.y) < 40) {
         lastTapRef.current = null
         if (tapTimerRef.current !== null) {
           window.clearTimeout(tapTimerRef.current)
@@ -924,7 +933,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
         } else {
           callbacksRef.current.onCenterTap()
         }
-      }, 240)
+      }, 260)
     }
   }
 
