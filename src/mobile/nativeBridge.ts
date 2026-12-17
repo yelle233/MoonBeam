@@ -360,7 +360,10 @@ export function installMobileApi(): void {
       }
       return new Uint8Array(await resp.arrayBuffer())
     },
-    readComicManifest: (docId: string) => invokeNative<ComicManifest>('doc:read-comic-manifest', [docId]),
+    readComicManifest: (docId: string) =>
+      nativeAvailable
+        ? invokeNative<ComicManifest>('doc:read-comic-manifest', [docId])
+        : Promise.resolve({ v: 1, sourceKind: 'folder', chapters: [], pages: [] }),
     readDocumentCover: (docId, coverId) =>
       nativeAvailable
         ? invokeNative('doc:read-cover', [docId, coverId])

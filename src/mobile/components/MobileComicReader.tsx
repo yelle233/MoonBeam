@@ -899,6 +899,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
         }
         const stage = stageRef.current
         if (zoomRef.current > 1.05) {
+          if (stage && effectiveMode === 'strip') captureFocalPoint(stage, t.clientX, t.clientY)
           setZoom(1)
           if (stage && effectiveMode !== 'strip') {
             stage.scrollTo({ left: 0, top: 0, behavior: 'instant' })
