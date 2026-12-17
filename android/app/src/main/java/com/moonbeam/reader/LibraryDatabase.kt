@@ -1229,6 +1229,54 @@ class LibraryDatabase(
         if (img != null) removeUnreferencedCaptures(listOf(img!!))
     }
 
+    /**
+     * Transactionally updates `anchor.pageNumber` for comic notes belonging to `docId`
+     * whenever `remap[anchor.pageNumber]` maps to a different 1-based page number.
+     */
+    fun remapComicNotePages(docId: String, remap: Map<Int, Int>): Int {
+        if (docId.isBlank() || remap.isEmpty()) return 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val updates = mutableListOf<Pair<String, String>>()
+            db.rawQuery(
+                "SELECT id, anchor_json FROM notes WHERE doc_id = ? AND anchor_json IS NOT NULL",
+                arrayOf(docId)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val noteId = c.getString(0)
+                    val rawAnchor = c.getString(1) ?: continue
+                    val anchor = try {
+                        JSONObject(rawAnchor)
+                    } catch (_: Exception) {
+                        continue
+                    }
+                    if (anchor.optString("kind", "") != "comic") continue
+                    val pageNum = anchor.opt("pageNumber") as? Number ?: continue
+                    val oldPage = pageNum.toInt()
+                    if (pageNum.toDouble() != oldPage.toDouble()) continue
+                    val nextPage = remap[oldPage] ?: continue
+                    if (nextPage >= 1 && nextPage != oldPage) {
+                        anchor.put("pageNumber", nextPage)
+                        updates.add(noteId to anchor.toString())
+                    }
+                }
+            }
+            val now = System.currentTimeMillis()
+            for ((noteId, newAnchorJson) in updates) {
+                val cv = ContentValues().apply {
+                    put("anchor_json", newAnchorJson)
+                    put("updated_at", now)
+                }
+                db.update("notes", cv, "id = ?", arrayOf(noteId))
+            }
+            db.setTransactionSuccessful()
+            return updates.size
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     private fun mapChat(c: Cursor): JSONObject {
         val qIdx = c.getColumnIndexOrThrow("quote_text")
         val imgIdx = c.getColumnIndexOrThrow("image_path")

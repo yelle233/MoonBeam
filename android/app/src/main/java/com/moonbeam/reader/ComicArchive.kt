@@ -13,11 +13,16 @@ import java.io.FileNotFoundException
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.net.URL
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.Collator
 import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import kotlin.math.min
@@ -48,6 +53,30 @@ object ComicArchive {
         ".avif" to "image/avif",
         ".bmp" to "image/bmp"
     )
+
+    private val COMIC_MIME_TO_EXT = mapOf(
+        "image/jpeg" to ".jpg",
+        "image/png" to ".png",
+        "image/webp" to ".webp",
+        "image/gif" to ".gif",
+        "image/avif" to ".avif",
+        "image/bmp" to ".bmp"
+    )
+
+    data class DetectedComicImage(
+        val mime: String,
+        val ext: String
+    )
+
+    data class CachedRemotePage(
+        val file: File,
+        val relCachedFile: String,
+        val mime: String,
+        val byteSize: Long
+    )
+
+    private val manifestLocks = ConcurrentHashMap<String, Any>()
+    private val remotePageInflight = ConcurrentHashMap<String, CompletableFuture<CachedRemotePage>>()
 
     private val DRIVE_PREFIX_RE = Regex("^[a-zA-Z]:")
 
@@ -1006,6 +1035,470 @@ object ComicArchive {
                 bitmap?.recycle()
             } catch (_: Exception) {
             }
+        }
+    }
+
+    // ---------- Stage 2 remote comic helpers & read-through page cache ----------
+
+    private fun isAvifBrandAt(bytes: ByteArray, offset: Int): Boolean {
+        return offset + 4 <= bytes.size &&
+            bytes[offset] == 0x61.toByte() && // a
+            bytes[offset + 1] == 0x76.toByte() && // v
+            bytes[offset + 2] == 0x69.toByte() && // i
+            (bytes[offset + 3] == 0x66.toByte() || bytes[offset + 3] == 0x73.toByte()) // f or s
+    }
+
+    private fun isAvifBytes(bytes: ByteArray): Boolean {
+        if (bytes.size < 12) return false
+        if (bytes[4] != 0x66.toByte() || // f
+            bytes[5] != 0x74.toByte() || // t
+            bytes[6] != 0x79.toByte() || // y
+            bytes[7] != 0x70.toByte()    // p
+        ) {
+            return false
+        }
+        val declaredSize =
+            ((bytes[0].toLong() and 0xFFL) shl 24) or
+                ((bytes[1].toLong() and 0xFFL) shl 16) or
+                ((bytes[2].toLong() and 0xFFL) shl 8) or
+                (bytes[3].toLong() and 0xFFL)
+        if (declaredSize in 1L..11L) return false
+        val boxEnd = min(
+            bytes.size.toLong(),
+            if (declaredSize == 0L) 64L else min(64L, declaredSize)
+        ).toInt()
+        if (isAvifBrandAt(bytes, 8)) return true
+        var offset = 16
+        while (offset + 4 <= boxEnd) {
+            if (isAvifBrandAt(bytes, offset)) return true
+            offset += 4
+        }
+        return false
+    }
+
+    /**
+     * Verifies real image magic bytes restricted strictly to the 7 supported comic image formats
+     * (`.jpg`/`.jpeg`, `.png`, `.webp`, `.gif`, `.avif`, `.bmp`). Rejects SVG, HTML, and unknown payloads.
+     */
+    fun detectComicImage(bytes: ByteArray): DetectedComicImage? {
+        val detected = SiteHttpClient.detectImageMime(bytes)
+        if (detected != null) {
+            val ext = COMIC_MIME_TO_EXT[detected]
+            if (ext != null) return DetectedComicImage(detected, ext)
+        }
+        if (isAvifBytes(bytes)) {
+            return DetectedComicImage("image/avif", ".avif")
+        }
+        return null
+    }
+
+    fun <T> withManifestLock(docId: String, block: () -> T): T {
+        val lock = manifestLocks.computeIfAbsent(docId) { Any() }
+        return synchronized(lock) { block() }
+    }
+
+    fun writeManifestAtomic(docId: String, filesDir: File, manifest: JSONObject) {
+        val assetsDir = File(filesDir, "$docId-assets").apply { mkdirs() }
+        val dest = File(assetsDir, "comic.json")
+        val tmp = File(assetsDir, "comic.json.${UUID.randomUUID()}.tmp")
+        val serialized = manifest.toString()
+        var moved = false
+        try {
+            tmp.writeText(serialized, Charsets.UTF_8)
+            if (tmp.renameTo(dest)) {
+                moved = true
+            } else {
+                tmp.copyTo(dest, overwrite = true)
+                moved = true
+                tmp.delete()
+            }
+        } finally {
+            if (!moved) {
+                runCatching { tmp.delete() }
+            }
+        }
+        // Cache a detached copy so subsequent in-place edits elsewhere never race with cached readers.
+        cacheManifest(docId, JSONObject(serialized))
+    }
+
+    fun getOriginSafe(rawUrl: String?): String? {
+        if (rawUrl.isNullOrBlank()) return null
+        return try {
+            SiteHttpClient.originKey(URL(rawUrl))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun computeRemoteComicStats(docId: String, manifest: JSONObject): JSONObject {
+        val pages = manifest.optJSONArray("pages") ?: JSONArray()
+        val chapters = manifest.optJSONArray("chapters") ?: JSONArray()
+        val loadedPages = pages.length()
+        var declaredTotal = 0
+        for (i in 0 until chapters.length()) {
+            val ch = chapters.optJSONObject(i) ?: continue
+            val pc = ch.optInt("pageCount", 0)
+            if (pc > 0) declaredTotal += pc
+        }
+        val totalPages = maxOf(loadedPages, declaredTotal)
+        var cachedPages = 0
+        var cachedBytes = 0L
+        for (i in 0 until pages.length()) {
+            val page = pages.optJSONObject(i) ?: continue
+            val locator = page.optJSONObject("locator") ?: continue
+            if (locator.optString("kind", "") == "remote") {
+                val cachedFile = if (locator.isNull("cachedFile")) "" else locator.optString("cachedFile", "")
+                if (cachedFile.isNotBlank()) {
+                    cachedPages += 1
+                    val bs = locator.optLong("byteSize", 0L)
+                    if (bs > 0L) cachedBytes += bs
+                }
+            } else {
+                cachedPages += 1
+            }
+        }
+        return JSONObject().apply {
+            put("docId", docId)
+            put("totalPages", totalPages)
+            put("loadedPages", loadedPages)
+            put("cachedPages", cachedPages)
+            put("cachedBytes", cachedBytes)
+        }
+    }
+
+    fun recomputeChapterCacheCounts(manifest: JSONObject) {
+        val pages = manifest.optJSONArray("pages") ?: return
+        val chapters = manifest.optJSONArray("chapters") ?: return
+        val loadedByChapter = HashMap<String, Int>()
+        val cachedByChapter = HashMap<String, Int>()
+        for (i in 0 until pages.length()) {
+            val page = pages.optJSONObject(i) ?: continue
+            val chapterId = page.optString("chapterId", "")
+            if (chapterId.isEmpty()) continue
+            loadedByChapter[chapterId] = (loadedByChapter[chapterId] ?: 0) + 1
+            val locator = page.optJSONObject("locator")
+            val isCached = locator == null ||
+                locator.optString("kind", "") != "remote" ||
+                (!locator.isNull("cachedFile") && locator.optString("cachedFile", "").isNotBlank())
+            if (isCached) {
+                cachedByChapter[chapterId] = (cachedByChapter[chapterId] ?: 0) + 1
+            }
+        }
+        for (i in 0 until chapters.length()) {
+            val ch = chapters.optJSONObject(i) ?: continue
+            val id = ch.optString("id", "")
+            val loaded = loadedByChapter[id] ?: 0
+            val cachedCount = cachedByChapter[id] ?: 0
+            ch.put("cachedCount", cachedCount)
+            ch.put("cached", loaded > 0 && cachedCount == loaded)
+        }
+    }
+
+    /**
+     * Builds outgoing headers for remote comic image/cover fetches.
+     * Injects saved credentials from `authStore` ONLY when `targetUrl` matches `sourceMeta.sourceUrl`'s origin,
+     * and strips `Authorization` / `Cookie` from manifest/page headers for cross-origin targets.
+     */
+    fun buildRemoteAssetHeaders(
+        targetUrl: String,
+        manifest: JSONObject,
+        authStore: ComicAuthStore,
+        pageHeaders: JSONObject? = null
+    ): Map<String, String> {
+        val sourceMeta = manifest.optJSONObject("sourceMeta")
+        val sourceUrl = sourceMeta?.let { SiteHttpClient.optNonBlankString(it, "sourceUrl") }
+        val sourceId = sourceMeta?.let { SiteHttpClient.optNonBlankString(it, "sourcePluginId") }
+        val sourceOrigin = getOriginSafe(sourceUrl)
+        val targetOrigin = getOriginSafe(targetUrl)
+        val sameOrigin = sourceOrigin != null && targetOrigin != null && sourceOrigin == targetOrigin
+
+        val merged = LinkedHashMap<String, String>()
+        val metaHeaders = sourceMeta?.optJSONObject("headers")
+        if (metaHeaders != null) {
+            val keys = metaHeaders.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (metaHeaders.isNull(k)) continue
+                val v = metaHeaders.opt(k) as? String ?: continue
+                val lower = k.lowercase(Locale.ROOT)
+                if (!sameOrigin && (lower == "authorization" || lower == "cookie")) continue
+                merged[k] = v
+            }
+        }
+        if (sameOrigin && !sourceId.isNullOrBlank()) {
+            val authHeaders = ComicAuthStore.buildAuthHeaders(authStore.getAuth(sourceId))
+            for ((k, v) in authHeaders) {
+                merged[k] = v
+            }
+        }
+        if (pageHeaders != null) {
+            val keys = pageHeaders.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (pageHeaders.isNull(k)) continue
+                val v = pageHeaders.opt(k) as? String ?: continue
+                val lower = k.lowercase(Locale.ROOT)
+                if (!sameOrigin && (lower == "authorization" || lower == "cookie")) continue
+                merged[k] = v
+            }
+        }
+        return merged
+    }
+
+    private fun isInsideDirCanonical(target: File, base: File): Boolean {
+        val basePath = base.canonicalFile.toPath()
+        val targetPath = target.canonicalFile.toPath()
+        return targetPath != basePath && targetPath.startsWith(basePath)
+    }
+
+    private fun findPageInManifest(manifest: JSONObject, pageIndex: Int): JSONObject? {
+        val pages = manifest.optJSONArray("pages") ?: return null
+        val fast = pages.optJSONObject(pageIndex - 1)
+        if (fast != null && fast.optInt("index", -1) == pageIndex) return fast
+        for (i in 0 until pages.length()) {
+            val p = pages.optJSONObject(i) ?: continue
+            if (p.optInt("index", -1) == pageIndex) return p
+        }
+        return null
+    }
+
+    /**
+     * Read-through cache for a remote comic page (`locator.kind == "remote"`):
+     * deduplicates concurrent downloads per `(docId, remoteUrl)`, verifies image magic bytes,
+     * enforces 30MB/page & 2GB/total caps, writes atomically to `files/<docId>-assets/remote/<sha256>.<ext>`,
+     * and updates `comic.json` under a per-document lock.
+     */
+    fun cacheRemotePage(
+        docId: String,
+        pageIndex: Int,
+        rootDir: File,
+        filesDir: File,
+        db: LibraryDatabase,
+        httpClient: SiteHttpClient,
+        authStore: ComicAuthStore,
+        taskId: String? = null
+    ): CachedRemotePage {
+        if (docId.isBlank() || docId.contains("..") || docId.contains('/') || docId.contains('\\') || pageIndex <= 0) {
+            throw IllegalArgumentException("无效的漫画页码")
+        }
+        val doc = db.getDocument(docId)
+            ?: throw IllegalArgumentException("漫画不存在")
+        if (doc.optString("format", "") != "comic") {
+            throw IllegalArgumentException("目标文档不是漫画")
+        }
+        val relFilePath = doc.optString("filePath", "").ifBlank { null }
+        val manifest = readOrRebuildManifest(docId, relFilePath, rootDir, filesDir)
+        val page = findPageInManifest(manifest, pageIndex)
+            ?: throw FileNotFoundException("远程漫画页面不存在")
+        val locator = page.optJSONObject("locator")
+            ?: throw FileNotFoundException("远程漫画页面定位信息缺失")
+        if (locator.optString("kind", "") != "remote") {
+            throw IllegalArgumentException("该页面不是远程图源页面")
+        }
+
+        val assetsDir = File(filesDir, "$docId-assets")
+        val remoteDir = File(assetsDir, "remote")
+
+        val existingCachedRel = SiteHttpClient.optNonBlankString(locator, "cachedFile")
+        if (existingCachedRel != null && !existingCachedRel.contains("..")) {
+            val existingFile = File(assetsDir, existingCachedRel).canonicalFile
+            if (isInsideDirCanonical(existingFile, remoteDir) && existingFile.exists() && existingFile.isFile) {
+                val cachedMime = SiteHttpClient.optNonBlankString(locator, "mime")
+                    ?: SiteHttpClient.optNonBlankString(page, "mime")
+                    ?: "image/jpeg"
+                return CachedRemotePage(
+                    file = existingFile,
+                    relCachedFile = existingCachedRel,
+                    mime = cachedMime,
+                    byteSize = existingFile.length()
+                )
+            }
+        }
+
+        val remoteUrl = SiteHttpClient.optNonBlankString(locator, "url")
+            ?: throw IllegalArgumentException("远程漫画页面缺少 URL")
+        val pageHeaders = locator.optJSONObject("headers")
+        val inflightKey = "$docId\u0000$remoteUrl"
+
+        val createdFuture = CompletableFuture<CachedRemotePage>()
+        val existingFuture = remotePageInflight.putIfAbsent(inflightKey, createdFuture)
+        if (existingFuture != null) {
+            return try {
+                existingFuture.get()
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            }
+        }
+
+        try {
+            val preStats = computeRemoteComicStats(docId, manifest)
+            if (preStats.optLong("cachedBytes", 0L) >= MAX_COMIC_TOTAL_BYTES) {
+                throw IllegalStateException("漫画缓存总体积超出安全上限（2GB）")
+            }
+
+            val sourceOrigin = getOriginSafe(
+                manifest.optJSONObject("sourceMeta")?.let { SiteHttpClient.optNonBlankString(it, "sourceUrl") }
+            )
+            val headers = buildRemoteAssetHeaders(remoteUrl, manifest, authStore, pageHeaders)
+            val res = httpClient.fetchBytesWithHeaders(
+                url = remoteUrl,
+                method = "GET",
+                headers = headers,
+                maxBytes = MAX_COMIC_PAGE_BYTES.toInt(),
+                explicitLanOrigin = sourceOrigin,
+                taskId = taskId,
+                allowErrorBody = false
+            )
+            if (res.status !in 200..299) {
+                throw IllegalStateException("下载漫画页面失败（HTTP ${res.status}）")
+            }
+            if (res.bytes.isEmpty()) {
+                throw IllegalStateException("远程漫画图片为空")
+            }
+            if (res.bytes.size.toLong() > MAX_COMIC_PAGE_BYTES) {
+                throw IllegalStateException("单页图片体积超过限制（30MB）")
+            }
+            val detected = detectComicImage(res.bytes)
+                ?: throw IllegalStateException("远程漫画页面不是受支持的图片格式")
+
+            if (db.getDocument(docId) == null) {
+                throw IllegalStateException("漫画已删除")
+            }
+
+            val urlHash = SiteHttpClient.sha256Hex(remoteUrl.toByteArray(Charsets.UTF_8))
+            val relCachedFile = "remote/$urlHash${detected.ext}"
+            val absDest = File(assetsDir, relCachedFile)
+            remoteDir.mkdirs()
+            if (!isInsideDirCanonical(absDest, remoteDir)) {
+                throw IllegalStateException("非法的远程缓存文件路径")
+            }
+
+            val tmpFile = File(remoteDir, "$urlHash${detected.ext}.${UUID.randomUUID()}.tmp")
+            var moved = false
+            try {
+                tmpFile.writeBytes(res.bytes)
+                if (db.getDocument(docId) == null) {
+                    throw IllegalStateException("漫画已删除")
+                }
+                if (tmpFile.renameTo(absDest)) {
+                    moved = true
+                } else {
+                    tmpFile.copyTo(absDest, overwrite = true)
+                    moved = true
+                    tmpFile.delete()
+                }
+            } finally {
+                if (!moved) {
+                    runCatching { tmpFile.delete() }
+                }
+            }
+
+            withManifestLock(docId) {
+                if (db.getDocument(docId) == null) {
+                    runCatching { absDest.delete() }
+                    throw IllegalStateException("漫画已删除")
+                }
+                val manifestFile = File(assetsDir, "comic.json")
+                val latest = if (manifestFile.exists() && manifestFile.isFile) {
+                    JSONObject(manifestFile.readText(Charsets.UTF_8))
+                } else {
+                    readOrRebuildManifest(docId, relFilePath, rootDir, filesDir)
+                }
+                val lockedBytes = computeRemoteComicStats(docId, latest).optLong("cachedBytes", 0L)
+                if (lockedBytes + res.bytes.size.toLong() > MAX_COMIC_TOTAL_BYTES) {
+                    runCatching { absDest.delete() }
+                    throw IllegalStateException("漫画缓存总体积超出安全上限（2GB）")
+                }
+                val latestPages = latest.optJSONArray("pages")
+                var changed = false
+                if (latestPages != null) {
+                    for (i in 0 until latestPages.length()) {
+                        val p = latestPages.optJSONObject(i) ?: continue
+                        val loc = p.optJSONObject("locator") ?: continue
+                        if (loc.optString("kind", "") == "remote" &&
+                            SiteHttpClient.optNonBlankString(loc, "url") == remoteUrl
+                        ) {
+                            p.put("mime", detected.mime)
+                            loc.put("cachedFile", relCachedFile)
+                            loc.put("mime", detected.mime)
+                            loc.put("byteSize", res.bytes.size)
+                            changed = true
+                        }
+                    }
+                }
+                if (changed) {
+                    recomputeChapterCacheCounts(latest)
+                    writeManifestAtomic(docId, filesDir, latest)
+                }
+            }
+
+            if (pageIndex == 1) {
+                val freshDoc = db.getDocument(docId)
+                if (freshDoc != null && freshDoc.isNull("coverId")) {
+                    val coverPng = convertCoverToPng(res.bytes)
+                    if (coverPng != null) {
+                        runCatching { db.setDocumentCover(docId, coverPng) }
+                    }
+                }
+            }
+
+            val result = CachedRemotePage(
+                file = absDest,
+                relCachedFile = relCachedFile,
+                mime = detected.mime,
+                byteSize = res.bytes.size.toLong()
+            )
+            createdFuture.complete(result)
+            return result
+        } catch (t: Throwable) {
+            createdFuture.completeExceptionally(t)
+            throw t
+        } finally {
+            remotePageInflight.remove(inflightKey, createdFuture)
+        }
+    }
+
+    /**
+     * Deletes all cached remote page images for `docId`, resets `cachedFile`/`byteSize`/chapter cache counters
+     * in `comic.json` atomically, and returns updated cache stats.
+     */
+    fun clearRemoteCache(docId: String, rootDir: File, filesDir: File, relFilePath: String?): JSONObject {
+        return withManifestLock(docId) {
+            val assetsDir = File(filesDir, "$docId-assets")
+            val remoteDir = File(assetsDir, "remote")
+            if (remoteDir.exists()) {
+                remoteDir.deleteRecursively()
+            }
+            val manifestFile = File(assetsDir, "comic.json")
+            val manifest = if (manifestFile.exists() && manifestFile.isFile) {
+                JSONObject(manifestFile.readText(Charsets.UTF_8))
+            } else {
+                readOrRebuildManifest(docId, relFilePath, rootDir, filesDir)
+            }
+            if (manifest.optString("sourceKind", "") != "site") {
+                return@withManifestLock computeRemoteComicStats(docId, manifest)
+            }
+            val pages = manifest.optJSONArray("pages")
+            if (pages != null) {
+                for (i in 0 until pages.length()) {
+                    val page = pages.optJSONObject(i) ?: continue
+                    val loc = page.optJSONObject("locator") ?: continue
+                    if (loc.optString("kind", "") == "remote") {
+                        loc.remove("cachedFile")
+                        loc.remove("byteSize")
+                    }
+                }
+            }
+            val chapters = manifest.optJSONArray("chapters")
+            if (chapters != null) {
+                for (i in 0 until chapters.length()) {
+                    val ch = chapters.optJSONObject(i) ?: continue
+                    ch.put("cached", false)
+                    ch.put("cachedCount", 0)
+                }
+            }
+            writeManifestAtomic(docId, filesDir, manifest)
+            computeRemoteComicStats(docId, manifest)
         }
     }
 }
