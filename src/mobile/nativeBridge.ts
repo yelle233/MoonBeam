@@ -4,7 +4,9 @@ import { BUILTIN_MODEL_PROVIDERS } from '../shared/modelProviders'
 import type {
   AppSettings,
   BanduApi,
+  ComicManifest,
   DocumentRecord,
+  ImportResult,
   LlmStreamEvent,
   PluginAiStreamEvent,
   ShelfGroup,
@@ -338,6 +340,10 @@ export function installMobileApi(): void {
       nativeAvailable
         ? invokeNative('doc:open-dialog')
         : Promise.resolve({ imported: [], skipped: [] }),
+    importComicFolder: () =>
+      nativeAvailable
+        ? invokeNative<ImportResult>('doc:import-comic-folder')
+        : Promise.resolve({ imported: [], skipped: [] }),
     importPaths: (paths) =>
       nativeAvailable
         ? invokeNative('doc:import-paths', [paths])
@@ -354,6 +360,7 @@ export function installMobileApi(): void {
       }
       return new Uint8Array(await resp.arrayBuffer())
     },
+    readComicManifest: (docId: string) => invokeNative<ComicManifest>('doc:read-comic-manifest', [docId]),
     readDocumentCover: (docId, coverId) =>
       nativeAvailable
         ? invokeNative('doc:read-cover', [docId, coverId])

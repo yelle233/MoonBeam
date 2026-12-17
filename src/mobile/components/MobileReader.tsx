@@ -45,6 +45,8 @@ import type {
   AppSettingsUpdate,
   ChatMessage,
   ChatSession,
+  ComicManifest,
+  ComicViewPrefs,
   DocChunk,
   DocChunkInput,
   DocumentAnchor,
@@ -59,6 +61,7 @@ import type {
 } from '../../shared/types'
 import { TEXT_ENCODING_OPTIONS, type TextEncodingOption } from '../../shared/textEncoding'
 import { MarkdownView } from '../../renderer/src/components/MarkdownView'
+import { saveComicPrefs } from '../../renderer/src/engine/comicPrefs'
 import { extractSurroundingContext, type MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
 import { PluginPanel } from '../../renderer/src/components/PluginPanel'
 import type {
@@ -78,6 +81,7 @@ import {
 import { useReadingHistory } from '../../renderer/src/engine/useReadingHistory'
 import { dismissNativeTextSelection, registerMobileBackHandler, resolveMobileAssetUrl, saveMobileTextFile, setMobileCaptureMode, type MobileFontItem } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileComicReader } from './MobileComicReader'
 import { MobileFlowReader } from './MobileFlowReader'
 import { MobileFontPicker } from './MobileFontPicker'
 import { MobilePdfReader } from './MobilePdfReader'
@@ -283,6 +287,12 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   } | null>(null)
   const [tocJumpTarget, setTocJumpTarget] = useState<{ headingId: string; nonce: number } | null>(null)
   const [pdfPageJump, setPdfPageJump] = useState<{ page: number; nonce: number } | null>(null)
+  const [comicPrefs, setComicPrefs] = useState<ComicViewPrefs | null>(null)
+  const [comicPrefsNonce, setComicPrefsNonce] = useState(0)
+  const [comicManifest, setComicManifest] = useState<ComicManifest | null>(null)
+  const [comicPage, setComicPage] = useState(doc.lastPdfPage || 1)
+  const [comicTotalPages, setComicTotalPages] = useState(0)
+  const [comicPageJump, setComicPageJump] = useState<{ page: number; nonce: number } | null>(null)
 
   // Outline generation state
   const [outlineGenerating, setOutlineGenerating] = useState(false)
@@ -338,17 +348,36 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   pdfPageRef.current = pdfPage
   const pdfTotalPagesRef = useRef(pdfTotalPages)
   pdfTotalPagesRef.current = pdfTotalPages
+  const comicPageRef = useRef(comicPage)
+  comicPageRef.current = comicPage
+  const comicTotalPagesRef = useRef(comicTotalPages)
+  comicTotalPagesRef.current = comicTotalPages
   const notesListRef = useRef(notes)
   notesListRef.current = notes
+
+  const handleChangeComicPrefs = useCallback(
+    (patch: Partial<ComicViewPrefs>) => {
+      setComicPrefs((prev) => {
+        if (!prev) return prev
+        const next = { ...prev, ...patch }
+        saveComicPrefs(doc.id, next)
+        return next
+      })
+      setComicPrefsNonce((n) => n + 1)
+    },
+    [doc.id]
+  )
 
   useEffect(() => {
     if (!pluginReaderControlRef) return
     pluginReaderControlRef.current = {
-      getCurrentPage: () => pdfPageRef.current,
-      getTotalPages: () => pdfTotalPagesRef.current,
+      getCurrentPage: () => (doc.format === 'comic' ? comicPageRef.current : pdfPageRef.current),
+      getTotalPages: () => (doc.format === 'comic' ? comicTotalPagesRef.current : pdfTotalPagesRef.current),
       jumpToPage: (page: number) => {
         if (doc.format === 'pdf') {
           setPdfPageJump({ page, nonce: Date.now() })
+        } else if (doc.format === 'comic') {
+          setComicPageJump({ page, nonce: Date.now() })
         }
       },
       jumpToNote: (noteId: string) => {
@@ -358,6 +387,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         return true
       },
       scrollToText: (query: string) => {
+        if (doc.format === 'comic') return false
         setFindOpen(true)
         setFindQuery(query)
         setFindActiveIndex(0)
@@ -371,9 +401,12 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
   }, [doc.format, pluginReaderControlRef])
 
   useEffect(() => {
-    if (doc.format !== 'pdf') return
-    onPluginPageChange?.(pdfPage, pdfTotalPages)
-  }, [doc.format, onPluginPageChange, pdfPage, pdfTotalPages])
+    if (doc.format === 'pdf') {
+      onPluginPageChange?.(pdfPage, pdfTotalPages)
+    } else if (doc.format === 'comic') {
+      onPluginPageChange?.(comicPage, comicTotalPages)
+    }
+  }, [comicPage, comicTotalPages, doc.format, onPluginPageChange, pdfPage, pdfTotalPages])
 
   useEffect(() => {
     if (!selection) {
@@ -386,7 +419,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       docId: doc.id,
       docTitle: doc.title,
       surroundingText: selection.surroundingExplain || selection.surroundingTranslate || '',
-      pageNumber: selection.anchor?.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+      pageNumber:
+        selection.anchor?.kind === 'pdf' || selection.anchor?.kind === 'comic'
+          ? selection.anchor.pageNumber
+          : undefined,
       imageDataUrl: selection.imageDataUrl
     })
   }, [doc.id, doc.title, onPluginSelectionChange, selection])
@@ -609,8 +645,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         quoteText: quote,
         priorExplanation: prior,
         imagePath: imgPath,
-        currentPage: doc.format === 'pdf' ? pdfPage : undefined,
-        includeFullText,
+        currentPage: doc.format === 'pdf' ? pdfPage : doc.format === 'comic' ? comicPage : undefined,
+        includeFullText: doc.format === 'comic' ? false : includeFullText,
         enableWebSearch
       })
     } catch (err) {
@@ -963,7 +999,18 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
     }
   }, [outlineTab, pluginPanels, pluginCommands])
 
-  const outlineTree = useMemo(() => buildOutlineTree(toc), [toc])
+  const comicTocItems = useMemo<TocItem[]>(() => {
+    if (!comicManifest || comicManifest.chapters.length <= 1) return []
+    return comicManifest.chapters.map((chapter) => ({
+      id: `comic-chapter-${chapter.id}`,
+      title: chapter.title,
+      level: 1,
+      pageNumber: chapter.startPage
+    }))
+  }, [comicManifest])
+
+  const activeToc = doc.format === 'comic' ? comicTocItems : toc
+  const outlineTree = useMemo(() => buildOutlineTree(activeToc), [activeToc])
 
   const inspectedNote = useMemo(
     () => notes.find((n) => n.id === inspectNoteId) ?? null,
@@ -985,6 +1032,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             setActiveSheet(null)
             if (doc.format === 'pdf' && node.item.pageNumber) {
               setPdfPageJump({ page: node.item.pageNumber, nonce: Date.now() })
+            } else if (doc.format === 'comic' && node.item.pageNumber) {
+              setComicPageJump({ page: node.item.pageNumber, nonce: Date.now() })
             } else {
               setTocJumpTarget({ headingId: node.item.id, nonce: Date.now() })
             }
@@ -1019,12 +1068,19 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
     jumpNonce: findJumpNonce
   }
 
+  const activeTotalPages = doc.format === 'comic' ? comicTotalPages : pdfTotalPages
+  const activeCurrentPage = doc.format === 'comic' ? comicPage : pdfPage
+
   const subtitleText =
     doc.format === 'pdf'
       ? pdfTotalPages > 0
         ? `第 ${pdfPage} / ${pdfTotalPages} 页 · ${doc.readingPercent ?? 0}%`
         : 'PDF'
-      : `阅读进度 ${doc.readingPercent ?? 0}%`
+      : doc.format === 'comic'
+        ? comicTotalPages > 0
+          ? `第 ${comicPage} / ${comicTotalPages} 页 · ${doc.readingPercent ?? 0}%`
+          : '漫画'
+        : `阅读进度 ${doc.readingPercent ?? 0}%`
 
   return (
     <div className="m-reader-shell">
@@ -1037,8 +1093,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           <div
             className="m-reader-title-wrap"
             onClick={() => {
-              if (doc.format === 'pdf' && pdfTotalPages > 1) {
-                setPdfPageInput(String(pdfPage))
+              if ((doc.format === 'pdf' || doc.format === 'comic') && activeTotalPages > 1) {
+                setPdfPageInput(String(activeCurrentPage))
                 setPageJumpOpen(true)
               }
             }}
@@ -1057,18 +1113,20 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
               <Sparkles size={19} />
             </button>
           )}
-          <button
-            type="button"
-            className={`m-icon-btn ${findOpen ? 'active' : ''}`}
-            onClick={() => {
-              dismissNativeTextSelection()
-              setActiveSheet(null)
-              setFindOpen((v) => !v)
-            }}
-            aria-label="文档内搜索"
-          >
-            <Search size={19} />
-          </button>
+          {doc.format !== 'comic' && (
+            <button
+              type="button"
+              className={`m-icon-btn ${findOpen ? 'active' : ''}`}
+              onClick={() => {
+                dismissNativeTextSelection()
+                setActiveSheet(null)
+                setFindOpen((v) => !v)
+              }}
+              aria-label="文档内搜索"
+            >
+              <Search size={19} />
+            </button>
+          )}
           <button
             type="button"
             className={`m-icon-btn ${captureMode ? 'active' : ''}`}
@@ -1175,7 +1233,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       )}
 
       {/* Touch Capture Overlay for Formulas / Diagrams — 2-stage draw/adjust marquee */}
-      {captureMode && !capturingShot && (
+      {doc.format !== 'comic' && captureMode && !capturingShot && (
         <>
           <div className="m-capture-hint">
             <span>
@@ -1324,6 +1382,38 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           onCenterTap={() => setChromeVisible((v) => !v)}
           onScrollSave={onSavePosition}
         />
+      ) : doc.format === 'comic' ? (
+        <MobileComicReader
+          key={doc.id}
+          docId={doc.id}
+          initialPage={doc.lastPdfPage}
+          initialScrollPos={doc.lastScrollPos}
+          notes={notes}
+          captureMode={captureMode}
+          chromeVisible={chromeVisible}
+          prefsNonce={comicPrefsNonce}
+          prefs={comicPrefs}
+          onPrefsInit={setComicPrefs}
+          onManifestLoaded={setComicManifest}
+          onPageChange={(page, total) => {
+            setComicPage(page)
+            setComicTotalPages(total)
+          }}
+          onSaveScroll={onSavePosition}
+          onCancelCapture={() => setCaptureMode(false)}
+          onSelection={(payload) => {
+            setCaptureMode(false)
+            handleReaderSelectText(payload)
+          }}
+          onNoteTap={(id) => {
+            dismissNativeTextSelection()
+            setInspectNoteId(id)
+          }}
+          onCenterTap={() => setChromeVisible((v) => !v)}
+          jumpTarget={jumpTarget}
+          pageJumpRequest={comicPageJump}
+          onNotice={onNotice}
+        />
       ) : (
         <MobileFlowReader
           key={doc.id}
@@ -1407,6 +1497,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         <MobileSelectionBar
           docId={doc.id}
           docTitle={doc.title}
+          docFormat={doc.format}
           pluginActions={pluginActions}
           outlineMd={doc.outlineMd}
           customPrompts={settings.customPrompts}
@@ -1531,37 +1622,43 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
           </div>
         ) : (
           <>
-            <div className="m-card-elevated" style={{ marginBottom: 14 }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <strong style={{ fontSize: 14 }}>AI 全文架构导读</strong>
-                <button
-                  type="button"
-                  className="m-btn m-btn-primary m-btn-sm"
-                  disabled={outlineGenerating}
-                  onClick={() => void handleGenerateOutline()}
-                >
-                  <Sparkles size={14} />
-                  <span>{outlineGenerating ? '生成中…' : doc.outlineMd ? '重新生成' : '生成导读'}</span>
-                </button>
-              </div>
-              {outlineProgress && (
-                <div style={{ fontSize: 12.5, color: 'var(--accent)', marginBottom: 6 }}>{outlineProgress}</div>
-              )}
-              {outlineError && (
-                <div style={{ fontSize: 12.5, color: 'var(--danger)', marginBottom: 6 }}>{outlineError}</div>
-              )}
-              {outlineStream || doc.outlineMd ? (
-                <MarkdownView content={outlineStream || doc.outlineMd || ''} />
-              ) : (
-                <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                  点击上方按钮可基于全文生成核心脉络导读，并同步增强 AI 问答理解。
+            {doc.format !== 'comic' && (
+              <div className="m-card-elevated" style={{ marginBottom: 14 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <strong style={{ fontSize: 14 }}>AI 全文架构导读</strong>
+                  <button
+                    type="button"
+                    className="m-btn m-btn-primary m-btn-sm"
+                    disabled={outlineGenerating}
+                    onClick={() => void handleGenerateOutline()}
+                  >
+                    <Sparkles size={14} />
+                    <span>{outlineGenerating ? '生成中…' : doc.outlineMd ? '重新生成' : '生成导读'}</span>
+                  </button>
                 </div>
-              )}
-            </div>
+                {outlineProgress && (
+                  <div style={{ fontSize: 12.5, color: 'var(--accent)', marginBottom: 6 }}>{outlineProgress}</div>
+                )}
+                {outlineError && (
+                  <div style={{ fontSize: 12.5, color: 'var(--danger)', marginBottom: 6 }}>{outlineError}</div>
+                )}
+                {outlineStream || doc.outlineMd ? (
+                  <MarkdownView content={outlineStream || doc.outlineMd || ''} />
+                ) : (
+                  <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                    点击上方按钮可基于全文生成核心脉络导读，并同步增强 AI 问答理解。
+                  </div>
+                )}
+              </div>
+            )}
 
-            <div className="m-section-label">文档目录 ({toc.length})</div>
+            <div className="m-section-label">
+              {doc.format === 'comic' ? `章节目录 (${activeToc.length})` : `文档目录 (${activeToc.length})`}
+            </div>
             {outlineTree.length === 0 ? (
-              <div style={{ fontSize: 13.5, color: 'var(--text-muted)' }}>本文档未检测到章节标题</div>
+              <div style={{ fontSize: 13.5, color: 'var(--text-muted)' }}>
+                {doc.format === 'comic' ? '本漫画为单章节，无分话目录' : '本文档未检测到章节标题'}
+              </div>
             ) : (
               <div>{renderTocNodes(outlineTree)}</div>
             )}
@@ -1678,14 +1775,16 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             )}
           </div>
           <div className="m-chat-toolbar">
-            <button
-              type="button"
-              className={`m-pill ${includeFullText ? 'active' : ''}`}
-              onClick={() => setIncludeFullText((v) => !v)}
-            >
-              <BookOpen size={13} />
-              {includeFullText ? '自动上下文' : '仅检索'}
-            </button>
+            {doc.format !== 'comic' && (
+              <button
+                type="button"
+                className={`m-pill ${includeFullText ? 'active' : ''}`}
+                onClick={() => setIncludeFullText((v) => !v)}
+              >
+                <BookOpen size={13} />
+                {includeFullText ? '自动上下文' : '仅检索'}
+              </button>
+            )}
             <button
               type="button"
               className={`m-pill ${enableWebSearch ? 'active' : ''}`}
@@ -1807,7 +1906,11 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
                                   type="button"
                                   onClick={() => {
                                     setActiveSheet(null)
-                                    setPdfPageJump({ page: item.pageNumber!, nonce: Date.now() })
+                                    if (doc.format === 'comic') {
+                                      setComicPageJump({ page: item.pageNumber!, nonce: Date.now() })
+                                    } else {
+                                      setPdfPageJump({ page: item.pageNumber!, nonce: Date.now() })
+                                    }
                                   }}
                                 >
                                   跳转
@@ -2196,6 +2299,126 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
               onImportFont={onImportFont}
             />
           </>
+        ) : doc.format === 'comic' ? (
+          <>
+            {comicPrefs && (
+              <>
+                <div className="m-field">
+                  <label className="m-label">阅读模式</label>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    {(
+                      [
+                        { mode: 'strip', label: '条漫' },
+                        { mode: 'single', label: '单页' },
+                        { mode: 'double', label: '双页' }
+                      ] as const
+                    ).map(({ mode, label }) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`m-btn m-btn-sm ${comicPrefs.mode === mode ? 'm-btn-primary' : 'm-btn-secondary'}`}
+                        style={{ flex: 1 }}
+                        onClick={() => handleChangeComicPrefs({ mode })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="m-field">
+                  <label className="m-label">翻页方向</label>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className={`m-btn m-btn-sm ${comicPrefs.direction === 'rtl' ? 'm-btn-primary' : 'm-btn-secondary'}`}
+                      style={{ flex: 1 }}
+                      onClick={() => handleChangeComicPrefs({ direction: 'rtl' })}
+                    >
+                      日漫 RTL
+                    </button>
+                    <button
+                      type="button"
+                      className={`m-btn m-btn-sm ${comicPrefs.direction === 'ltr' ? 'm-btn-primary' : 'm-btn-secondary'}`}
+                      style={{ flex: 1 }}
+                      onClick={() => handleChangeComicPrefs({ direction: 'ltr' })}
+                    >
+                      从左往右 LTR
+                    </button>
+                  </div>
+                </div>
+
+                <div className="m-field">
+                  <label className="m-label">适应方式与排版</label>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button
+                      type="button"
+                      className={`m-btn m-btn-sm ${comicPrefs.fitMode === 'contain' ? 'm-btn-primary' : 'm-btn-secondary'}`}
+                      style={{ flex: 1 }}
+                      onClick={() => handleChangeComicPrefs({ fitMode: 'contain' })}
+                    >
+                      适窗
+                    </button>
+                    <button
+                      type="button"
+                      className={`m-btn m-btn-sm ${comicPrefs.fitMode === 'width' ? 'm-btn-primary' : 'm-btn-secondary'}`}
+                      style={{ flex: 1 }}
+                      onClick={() => handleChangeComicPrefs({ fitMode: 'width' })}
+                    >
+                      适宽
+                    </button>
+                    <button
+                      type="button"
+                      className={`m-btn m-btn-sm ${comicPrefs.singleCover ? 'm-btn-primary' : 'm-btn-secondary'}`}
+                      style={{ flex: 1 }}
+                      onClick={() => handleChangeComicPrefs({ singleCover: !comicPrefs.singleCover })}
+                    >
+                      单页封面
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <div className="m-field">
+              <label className="m-label">图像工具</label>
+              <button
+                type="button"
+                className={`m-btn m-btn-sm ${captureMode ? 'm-btn-primary' : 'm-btn-secondary'}`}
+                style={{ width: '100%' }}
+                onClick={() => {
+                  setSelection(null)
+                  setActiveSheet(null)
+                  setCaptureMode((v) => !v)
+                }}
+              >
+                <ScanSearch size={16} />
+                <span>{captureMode ? '关闭框选识图' : '框选识图'}</span>
+              </button>
+            </div>
+
+            {comicTotalPages > 1 && (
+              <div className="m-field">
+                <label className="m-label">快速跳页：第 {comicPage} / {comicTotalPages} 页</label>
+                <input
+                  type="range"
+                  min={1}
+                  max={comicTotalPages}
+                  value={comicPage}
+                  onChange={(e) => setComicPageJump({ page: Number(e.target.value), nonce: Date.now() })}
+                />
+              </div>
+            )}
+
+            <MobileFontPicker
+              role="ui"
+              label="界面字体"
+              value={settings.uiFontFamily}
+              fonts={availableFonts}
+              onChange={(font) => onQuickAppearance({ uiFontFamily: font })}
+              onImportFont={onImportFont}
+            />
+          </>
         ) : (
           <>
             {(doc.format === 'txt' || doc.format === 'md') && (
@@ -2301,18 +2524,18 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         </div>
       </MobileBottomSheet>
 
-      {/* PDF Quick Jump-To-Page Sheet */}
+      {/* PDF / Comic Quick Jump-To-Page Sheet */}
       <MobileBottomSheet
-        open={pageJumpOpen && doc.format === 'pdf' && pdfTotalPages > 1}
-        title={`跳转页码（共 ${pdfTotalPages} 页）`}
+        open={pageJumpOpen && (doc.format === 'pdf' || doc.format === 'comic') && activeTotalPages > 1}
+        title={`跳转页码（共 ${activeTotalPages} 页）`}
         onClose={() => setPageJumpOpen(false)}
       >
         <div className="m-field">
           <input
             type="range"
             min={1}
-            max={pdfTotalPages}
-            value={Math.min(pdfTotalPages, Math.max(1, Number(pdfPageInput) || pdfPage))}
+            max={activeTotalPages}
+            value={Math.min(activeTotalPages, Math.max(1, Number(pdfPageInput) || activeCurrentPage))}
             onChange={(e) => setPdfPageInput(e.target.value)}
           />
         </div>
@@ -2321,18 +2544,22 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             className="m-input"
             type="number"
             min={1}
-            max={pdfTotalPages}
+            max={activeTotalPages}
             value={pdfPageInput}
             onChange={(e) => setPdfPageInput(e.target.value)}
-            placeholder={`1 - ${pdfTotalPages}`}
+            placeholder={`1 - ${activeTotalPages}`}
           />
           <button
             type="button"
             className="m-btn m-btn-primary"
             onClick={() => {
-              const target = Math.min(pdfTotalPages, Math.max(1, Number(pdfPageInput) || pdfPage))
+              const target = Math.min(activeTotalPages, Math.max(1, Number(pdfPageInput) || activeCurrentPage))
               setPageJumpOpen(false)
-              setPdfPageJump({ page: target, nonce: Date.now() })
+              if (doc.format === 'comic') {
+                setComicPageJump({ page: target, nonce: Date.now() })
+              } else {
+                setPdfPageJump({ page: target, nonce: Date.now() })
+              }
             }}
           >
             跳转

@@ -14,6 +14,7 @@ import {
   FilePlus,
   FileText,
   Heart,
+  Image as ImageIcon,
   ImagePlus,
   Inbox,
   Moon,
@@ -55,7 +56,8 @@ const FORMAT_CHOICES: Array<{ value: FormatFilter; label: string }> = [
   { value: 'md', label: 'Markdown' },
   { value: 'docx', label: 'Word' },
   { value: 'epub', label: 'EPUB' },
-  { value: 'txt', label: 'TXT' }
+  { value: 'txt', label: 'TXT' },
+  { value: 'comic', label: '漫画' }
 ]
 
 const FORMAT_LABELS: Record<DocFormat, string> = {
@@ -64,7 +66,8 @@ const FORMAT_LABELS: Record<DocFormat, string> = {
   docx: 'Word',
   txt: 'TXT',
   epub: 'EPUB',
-  html: 'DocSite'
+  html: 'DocSite',
+  comic: '漫画'
 }
 
 const titleCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
@@ -113,7 +116,7 @@ function MobileFolderMiniTile({ doc }: { doc: DocumentRecord }) {
   const src = useItemCoverSrc({ id: doc.id, coverId: doc.coverId, owner: 'document' })
   return (
     <span className="m-folder-mini" data-format={doc.format} aria-hidden="true">
-      {src ? <img draggable={false} src={src} alt="" /> : doc.format === 'epub' ? <BookOpen size={10} strokeWidth={1.5} /> : <FileText size={10} strokeWidth={1.5} />}
+      {src ? <img draggable={false} src={src} alt="" /> : doc.format === 'epub' ? <BookOpen size={10} strokeWidth={1.5} /> : doc.format === 'comic' ? <ImageIcon size={10} strokeWidth={1.5} /> : <FileText size={10} strokeWidth={1.5} />}
     </span>
   )
 }
@@ -148,7 +151,8 @@ const COVER_TINTS: Record<string, string> = {
   md: 'linear-gradient(155deg, rgba(47,94,78,0.13), rgba(47,94,78,0.03))',
   docx: 'linear-gradient(155deg, rgba(47,109,184,0.13), rgba(47,109,184,0.03))',
   txt: 'linear-gradient(155deg, rgba(164,132,74,0.13), rgba(164,132,74,0.03))',
-  epub: 'linear-gradient(155deg, rgba(185,106,69,0.16), rgba(125,63,34,0.05))'
+  epub: 'linear-gradient(155deg, rgba(185,106,69,0.16), rgba(125,63,34,0.05))',
+  comic: 'linear-gradient(155deg, rgba(147,51,234,0.13), rgba(147,51,234,0.03))'
 }
 
 function MobileFolderCard({ group, members, dropActive, onOpen, onMore }: {
@@ -242,6 +246,9 @@ const MobileBookCard: React.FC<{
         {!coverUrl && doc.format === 'epub' && (
           <BookOpen className="m-book-cover-mark" size={26} strokeWidth={1.35} />
         )}
+        {!coverUrl && doc.format === 'comic' && (
+          <ImageIcon className="m-book-cover-mark" size={26} strokeWidth={1.35} />
+        )}
         {!coverUrl && (doc.format === 'docx' || doc.format === 'pdf') && (
           <FileText className="m-book-cover-mark" size={26} strokeWidth={1.35} />
         )}
@@ -284,7 +291,7 @@ const MobileBookCard: React.FC<{
         </div>
         <div className="m-book-sub">
           <span>已阅读 {pct}%</span>
-          <span>{doc.format === 'pdf' && doc.lastPdfPage > 1 ? `P${doc.lastPdfPage}` : ''}</span>
+          <span>{(doc.format === 'pdf' || doc.format === 'comic') && doc.lastPdfPage > 1 ? `P${doc.lastPdfPage}` : ''}</span>
         </div>
       </div>
     </div>
@@ -319,7 +326,7 @@ const MobileContinueCard: React.FC<{ doc: DocumentRecord; onOpen: () => void }> 
   return (
     <button type="button" className="m-continue-card" onClick={onOpen}>
       <div className="m-continue-cover" data-format={doc.format} style={{ background: COVER_TINTS[doc.format] ?? COVER_TINTS.md }}>
-        {coverUrl ? <img draggable={false} src={coverUrl} alt="" loading="lazy" /> : doc.format === 'epub' ? <BookOpen size={24} strokeWidth={1.4} /> : <FileText size={24} strokeWidth={1.4} />}
+        {coverUrl ? <img draggable={false} src={coverUrl} alt="" loading="lazy" /> : doc.format === 'epub' ? <BookOpen size={24} strokeWidth={1.4} /> : doc.format === 'comic' ? <ImageIcon size={24} strokeWidth={1.4} /> : <FileText size={24} strokeWidth={1.4} />}
       </div>
       <div className="m-continue-main">
         <div className="m-continue-label">继续阅读</div>
@@ -520,6 +527,29 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   const [renameInput, setRenameInput] = useState('')
   const [renameError, setRenameError] = useState<string | null>(null)
   const [renameSaving, setRenameSaving] = useState(false)
+  const [importingComicFolder, setImportingComicFolder] = useState(false)
+
+  const handleImportComicFolder = async (): Promise<void> => {
+    if (importingComicFolder) return
+    setImportingComicFolder(true)
+    try {
+      const result = await window.api.importComicFolder()
+      if (result.imported.length > 0) {
+        onNotice?.(
+          result.imported.length === 1
+            ? `已导入《${result.imported[0].title}》`
+            : `已导入 ${result.imported.length} 份漫画`
+        )
+        onOpenDoc(result.imported[0])
+      } else if (result.skipped.length > 0) {
+        onNotice?.(result.skipped[0].reason)
+      }
+    } catch {
+      onNotice?.('无法导入漫画文件夹')
+    } finally {
+      setImportingComicFolder(false)
+    }
+  }
 
   const openRenameSheet = (doc: DocumentRecord): void => {
     setRenameDoc(doc)
@@ -780,6 +810,15 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
                 <FilePlus size={17} />
                 导入文档
               </button>
+              <button
+                type="button"
+                className="m-btn m-btn-secondary"
+                disabled={importingComicFolder}
+                onClick={() => void handleImportComicFolder()}
+              >
+                <FolderOpen size={17} />
+                导入漫画文件夹
+              </button>
               <button type="button" className="m-btn m-btn-secondary" onClick={onOpenSample}>
                 <Sparkles size={17} />
                 打开示例文档
@@ -819,10 +858,21 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
         </div>
       )}
 
-      <button type="button" className="m-fab" onClick={onImport}>
-        <FilePlus size={19} />
-        <span>导入文档</span>
-      </button>
+      <div className="m-fab-group" aria-label="导入操作栏">
+        <button
+          type="button"
+          className="m-fab m-fab-secondary"
+          disabled={importingComicFolder}
+          onClick={() => void handleImportComicFolder()}
+        >
+          <FolderOpen size={18} />
+          <span>导入漫画文件夹</span>
+        </button>
+        <button type="button" className="m-fab" onClick={onImport}>
+          <FilePlus size={19} />
+          <span>导入文档</span>
+        </button>
+      </div>
 
       <MobileBottomSheet
         open={menuDoc !== null}
@@ -970,7 +1020,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
           style={{ transform: `translate3d(${dragging.x}px, ${dragging.y}px, 0) translate(-50%, -50%) rotate(-2deg)` }}
         >
           <span className="m-drag-ghost-cover" data-format={dragging.payload.doc.format}>
-            {dragging.coverSrc ? <img src={dragging.coverSrc} alt="" draggable={false} /> : dragging.payload.doc.format === 'epub' ? <BookOpen size={14} strokeWidth={1.5} /> : <FileText size={14} strokeWidth={1.5} />}
+            {dragging.coverSrc ? <img src={dragging.coverSrc} alt="" draggable={false} /> : dragging.payload.doc.format === 'epub' ? <BookOpen size={14} strokeWidth={1.5} /> : dragging.payload.doc.format === 'comic' ? <ImageIcon size={14} strokeWidth={1.5} /> : <FileText size={14} strokeWidth={1.5} />}
           </span>
           <span className="m-drag-ghost-title">{dragging.payload.doc.title}</span>
         </div>
