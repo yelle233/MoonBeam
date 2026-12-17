@@ -6347,12 +6347,13 @@ test('Android SQLite v6 DocSite schema, FTS4 full-site search, and PluginStore s
 
 test('Android native DocSite host: SSRF HTTP, on-demand/batch image cache, sandboxed WebView renderer, cross-page AI tutor, and MainActivity channels', () => {
   const dir = 'android/app/src/main/java/com/moonbeam/reader/'
-  const http = fs.readFileSync(path.resolve(dir + 'SiteHttpClient.kt'), 'utf8')
-  const cache = fs.readFileSync(path.resolve(dir + 'SiteAssetCache.kt'), 'utf8')
-  const render = fs.readFileSync(path.resolve(dir + 'SiteRenderHost.kt'), 'utf8')
-  const llm = fs.readFileSync(path.resolve(dir + 'LlmClient.kt'), 'utf8')
-  const main = fs.readFileSync(path.resolve(dir + 'MainActivity.kt'), 'utf8')
-  const db = fs.readFileSync(path.resolve(dir + 'LibraryDatabase.kt'), 'utf8')
+  const readLf = (f) => fs.readFileSync(path.resolve(f), 'utf8').replace(/\r\n/g, '\n')
+  const http = readLf(dir + 'SiteHttpClient.kt')
+  const cache = readLf(dir + 'SiteAssetCache.kt')
+  const render = readLf(dir + 'SiteRenderHost.kt')
+  const llm = readLf(dir + 'LlmClient.kt')
+  const main = readLf(dir + 'MainActivity.kt')
+  const db = readLf(dir + 'LibraryDatabase.kt')
 
   // SiteHttpClient: SSRF blocklist, scheme and credential checks, manual redirects, caps, cancellation.
   for (const range of ['0.0.0.0', '10.0.0.0', '100.64.0.0', '127.0.0.0', '169.254.0.0', '172.16.0.0', '192.0.0.0', '192.0.2.0', '192.88.99.0', '192.168.0.0', '198.18.0.0', '198.51.100.0', '203.0.113.0', '224.0.0.0', '240.0.0.0']) {
@@ -6507,8 +6508,8 @@ test('Mobile DocSite bridge, shared-engine Android adapters, and bookshelf align
 })
 
 test('Mobile DocSite source keeps Desktop origin and entry rules, and folders show site covers', () => {
-  const sourceSrc = fs.readFileSync(path.resolve('src/mobile/sites/androidSiteSource.ts'), 'utf8')
-  const bookshelfSrc = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8')
+  const sourceSrc = fs.readFileSync(path.resolve('src/mobile/sites/androidSiteSource.ts'), 'utf8').replace(/\r\n/g, '\n')
+  const bookshelfSrc = fs.readFileSync(path.resolve('src/mobile/components/MobileBookshelf.tsx'), 'utf8').replace(/\r\n/g, '\n')
 
   assert.ok(sourceSrc.includes('const originImageAllowed = (url: URL) =>\n    url.origin === root.origin && !url.username && !url.password && safePath(url)'), 'origin images stay on the scope origin with safe paths')
   assert.ok(sourceSrc.includes("const sameOriginKind = kind !== 'external-image'"), 'origin images are same-origin only on the native fetch')
@@ -6522,7 +6523,7 @@ test('Mobile DocSite source keeps Desktop origin and entry rules, and folders sh
 })
 
 test('Mobile DocSite reader: site nav drawer, full-site search, internal links, site-scoped AI continuity, cross-page evidence jump, and plugin sites:profile UI', () => {
-  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8')
+  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8').replace(/\r\n/g, '\n')
   const app = mobile('MobileApp.tsx')
   const reader = mobile('components/MobileReader.tsx')
   const flow = mobile('components/MobileFlowReader.tsx')
@@ -6588,7 +6589,7 @@ test('Mobile DocSite reader: site nav drawer, full-site search, internal links, 
 })
 
 test('Mobile DocSite reader 5B fixes: site session read-only, per-page notes, site-scoped session refresh, fragment readiness, navigation CSS, and single evidence strip', () => {
-  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8')
+  const mobile = (p) => fs.readFileSync(path.resolve('src/mobile/' + p), 'utf8').replace(/\r\n/g, '\n')
   const app = mobile('MobileApp.tsx')
   const reader = mobile('components/MobileReader.tsx')
   const flow = mobile('components/MobileFlowReader.tsx')
@@ -6663,7 +6664,7 @@ test('Mobile DocSite reader 5B fixes: site session read-only, per-page notes, si
 })
 
 test('Mobile DocSite import: no silent failure, error surfacing, native Fake-IP VPN verification, noDowngrade, and JSON-null-safe parsing', () => {
-  const read = (p) => fs.readFileSync(path.resolve(p), 'utf8')
+  const read = (p) => fs.readFileSync(path.resolve(p), 'utf8').replace(/\r\n/g, '\n')
   const app = read('src/mobile/MobileApp.tsx')
   const sheet = read('src/mobile/components/MobileBookshelf.tsx')
   const hook = read('src/renderer/src/hooks/useDocSite.ts')
