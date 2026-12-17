@@ -24,6 +24,7 @@ interface MobileSelectProps {
   variant?: 'input' | 'pill'
   searchable?: boolean
   searchPlaceholder?: string
+  disabled?: boolean
   onChange: (value: string) => void
 }
 
@@ -36,6 +37,7 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
   variant = 'input',
   searchable,
   searchPlaceholder = '搜索选项…',
+  disabled = false,
   onChange
 }) => {
   const [open, setOpen] = useState(false)
@@ -89,7 +91,8 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
         className={`m-select-trigger ${variant === 'pill' ? 'is-pill' : ''}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={() => setOpen(true)}
+        disabled={disabled}
+        onClick={() => { if (!disabled) setOpen(true) }}
       >
         <span
           className="m-select-trigger-label"

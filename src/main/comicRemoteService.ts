@@ -685,6 +685,7 @@ export class ComicRemoteService {
             this.deps.paths.filesDir
           )
           if (
+            options !== undefined &&
             manifest.sourceMeta &&
             (manifest.sourceMeta.authScopeId !== authScopeId || manifest.sourceMeta.opdsLibraryId !== opdsLibraryId)
           ) {

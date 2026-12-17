@@ -1193,12 +1193,30 @@ class MainActivity : AppCompatActivity() {
             db.touchDocument(existingId)
             val freshDoc = db.getDocument(existingId) ?: existing
             val effectiveManifest = try {
-                ComicArchive.readOrRebuildManifest(
+                val loaded = ComicArchive.readOrRebuildManifest(
                     existingId,
                     freshDoc.optString("filePath", "").ifBlank { null },
                     dataRootDir,
                     db.filesDir
                 )
+                val incomingMeta = manifest.optJSONObject("sourceMeta")
+                val inAuthScope = incomingMeta?.let { SiteHttpClient.optNonBlankString(it, "authScopeId") }
+                val inLibraryId = incomingMeta?.let { SiteHttpClient.optNonBlankString(it, "opdsLibraryId") }
+                val loadedMeta = loaded.optJSONObject("sourceMeta")
+                if (loadedMeta != null && (inAuthScope != null || inLibraryId != null)) {
+                    val curAuthScope = SiteHttpClient.optNonBlankString(loadedMeta, "authScopeId")
+                    val curLibraryId = SiteHttpClient.optNonBlankString(loadedMeta, "opdsLibraryId")
+                    if ((inAuthScope != null && inAuthScope != curAuthScope) ||
+                        (inLibraryId != null && inLibraryId != curLibraryId)
+                    ) {
+                        if (inAuthScope != null) loadedMeta.put("authScopeId", inAuthScope)
+                        if (inLibraryId != null) loadedMeta.put("opdsLibraryId", inLibraryId)
+                        ComicArchive.withManifestLock(existingId) {
+                            ComicArchive.writeManifestAtomic(existingId, db.filesDir, loaded)
+                        }
+                    }
+                }
+                loaded
             } catch (_: Exception) {
                 ComicArchive.withManifestLock(existingId) {
                     ComicArchive.writeManifestAtomic(existingId, db.filesDir, manifest)

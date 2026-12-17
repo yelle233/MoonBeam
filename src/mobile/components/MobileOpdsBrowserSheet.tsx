@@ -8,13 +8,16 @@ import type {
   OpdsLibraryRecord
 } from '../../shared/types'
 import { expandOpenSearchTemplate, getOpdsLibraryAuthScopeId } from '../../shared/comics/opdsCatalog'
+import { registerMobileBackHandler } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileSelect } from './MobileSelect'
 
 export interface MobileOpdsBrowserSheetProps {
   open: boolean
   onClose: () => void
   onImported: (result: ComicImportUrlResult) => void | Promise<void>
   onOpenDoc: (doc: DocumentRecord) => void
+  onManageCache?: (doc: DocumentRecord) => void
 }
 
 type ImportPhase = 'idle' | 'importing' | 'downloading' | 'done' | 'error'
@@ -46,7 +49,7 @@ function buildFormAuth(form: LibraryForm, configuredKeys: string[]): Record<stri
   return auth
 }
 
-export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ open, onClose, onImported, onOpenDoc }) => {
+export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ open, onClose, onImported, onOpenDoc, onManageCache }) => {
   const [libraries, setLibraries] = useState<OpdsLibraryRecord[]>([])
   const [libraryId, setLibraryId] = useState<string | null>(null)
   const [form, setForm] = useState<LibraryForm | null>(null)
@@ -76,6 +79,9 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
       const req = ++requestRef.current
       setLoading(true)
       setErrorMsg(null)
+      setPhase('idle')
+      setImported(null)
+      setProgress(null)
       try {
         const next = await window.api.browseOpdsCatalog(libraryId, url)
         if (req !== requestRef.current) return
@@ -153,6 +159,10 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
       })
       setForm(null)
       await reloadLibraries(saved.id)
+      if (saved.id === libraryId) {
+        setHistory([])
+        void browse(undefined)
+      }
     } catch (err) {
       setErrorMsg(errorText(err))
     }
@@ -202,17 +212,40 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
 
   const busy = loading || phase === 'importing' || phase === 'downloading'
   const entryThumb = (url?: string) => (url ? thumbs[url] : undefined)
+  const backStateRef = useRef({ busy, hasForm: Boolean(form), canGoBack: history.length > 0, goBack })
+  backStateRef.current = { busy, hasForm: Boolean(form), canGoBack: history.length > 0, goBack }
+
+  useEffect(() => {
+    if (!open) return
+    return registerMobileBackHandler(() => {
+      const state = backStateRef.current
+      if (state.busy) return true
+      if (state.hasForm) {
+        setForm(null)
+        return true
+      }
+      if (state.canGoBack) {
+        state.goBack()
+        return true
+      }
+      return false
+    }, 40)
+  }, [open])
 
   return (
     <MobileBottomSheet open={open} title="浏览 OPDS 书库" tall onClose={() => { if (!busy) onClose() }}>
       <div className="m-opds-sheet">
         <div className="m-opds-toolbar">
-          <select className="m-input m-opds-library-select" aria-label="选择书库" value={libraryId ?? ''} disabled={busy || libraries.length === 0} onChange={(e) => setLibraryId(e.target.value || null)}>
-            {libraries.length === 0 && <option value="">暂无书库</option>}
-            {libraries.map((lib) => (
-              <option key={lib.id} value={lib.id}>{lib.name}</option>
-            ))}
-          </select>
+          <div className="m-opds-library-select">
+            <MobileSelect
+              title="选择 OPDS 书库"
+              placeholder="暂无书库"
+              value={libraryId ?? ''}
+              disabled={busy || libraries.length === 0}
+              options={libraries.map((lib) => ({ value: lib.id, label: lib.name }))}
+              onChange={(val) => setLibraryId(val || null)}
+            />
+          </div>
           <button type="button" className="m-btn m-btn-secondary" onClick={() => setForm({ ...EMPTY_FORM })}><Plus size={14} aria-hidden="true" /> 添加</button>
           {library && (
             <>
@@ -226,10 +259,10 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
           <div className="m-opds-form">
             <label className="m-field">名称<input className="m-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
             <label className="m-field">OPDS 根地址<input className="m-input" type="url" placeholder="例如 https://demo.komga.org/opds/v1.2/catalog" value={form.catalogUrl} onChange={(e) => setForm({ ...form, catalogUrl: e.target.value })} /></label>
-            <label className="m-field">用户名（Basic）<input className="m-input" autoComplete="off" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
-            <label className="m-field">密码（Basic）<input className="m-input" type="password" autoComplete="off" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
-            <label className="m-field">X-API-Key<input className="m-input" type="password" autoComplete="off" value={form.xApiKey} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
-            <label className="m-field">Bearer Token<input className="m-input" type="password" autoComplete="off" value={form.apiKey} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">用户名（Basic）<input className="m-input" autoComplete="off" value={form.username} placeholder={form.id && library?.configuredAuthKeys.includes('username') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">密码（Basic）<input className="m-input" type="password" autoComplete="off" value={form.password} placeholder={form.id && library?.configuredAuthKeys.includes('password') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">X-API-Key<input className="m-input" type="password" autoComplete="off" value={form.xApiKey} placeholder={form.id && library?.configuredAuthKeys.includes('xApiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">Bearer Token<input className="m-input" type="password" autoComplete="off" value={form.apiKey} placeholder={form.id && library?.configuredAuthKeys.includes('apiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
             <div className="m-opds-form-actions">
               {form.id && library && library.configuredAuthKeys.length > 0 && (
                 <button type="button" className="m-btn m-btn-secondary" onClick={() => setForm({ ...form, clearAuth: true })}>清空凭据{form.clearAuth ? '（保存后生效）' : ''}</button>
@@ -241,7 +274,14 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
           </div>
         )}
 
-        {errorMsg && <div className="m-comic-error" role="alert">{errorMsg}</div>}
+        {errorMsg && (
+          <div className="m-comic-error m-opds-error-row" role="alert">
+            <span>{errorMsg}</span>
+            {!loading && libraryId && (
+              <button type="button" className="m-btn m-btn-secondary m-btn-sm" onClick={() => void browse(feed?.url)}>重试</button>
+            )}
+          </div>
+        )}
 
         {libraries.length === 0 && !form && (
           <p className="m-comic-sheet-note">添加一个 OPDS 1.2 书库（Komga、Kavita、LANraragi、Suwayomi 等）即可在此浏览并加入书架。</p>
@@ -265,27 +305,37 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
             )}
 
             {feed.canImportFeed && (
-              <div className="m-opds-import">
-                <div className="m-opds-import-cover">{entryThumb(feed.coverUrl) ? <img src={entryThumb(feed.coverUrl)} alt="" /> : <BookOpen size={18} aria-hidden="true" />}</div>
-                <div className="m-opds-import-meta">
-                  <strong>{feed.title}</strong>
-                  <span>共 {feed.importableChapterCount} 话 · {feed.importablePageCount} 页</span>
-                  {phase === 'downloading' && progress && <span className="m-opds-status">离线下载中 {progress.completedPages} / {progress.totalPages} 页…</span>}
-                  {phase === 'done' && <span className="m-opds-status">{imported ? '已加入书架' : '已完成'}</span>}
+              <>
+                <div className="m-opds-import">
+                  <div className="m-opds-import-cover">{entryThumb(feed.coverUrl) ? <img src={entryThumb(feed.coverUrl)} alt="" /> : <BookOpen size={18} aria-hidden="true" />}</div>
+                  <div className="m-opds-import-meta">
+                    <strong>{feed.title}</strong>
+                    <span>共 {feed.importableChapterCount} 话 · {feed.importablePageCount} 页</span>
+                    {phase === 'downloading' && progress && <span className="m-opds-status">离线下载中 {progress.completedPages} / {progress.totalPages} 页…</span>}
+                    {phase === 'done' && <span className="m-opds-status">{imported ? '已加入书架' : '已完成'}</span>}
+                  </div>
+                  <div className="m-opds-import-actions">
+                    {phase === 'downloading' ? (
+                      <button type="button" className="m-btn m-btn-secondary" onClick={() => imported && void window.api.cancelComicDownload(imported.doc.id)}>取消下载</button>
+                    ) : phase === 'done' && imported ? (
+                      <>
+                        {onManageCache && (
+                          <button type="button" className="m-btn m-btn-secondary" onClick={() => onManageCache(imported.doc)}>按话缓存</button>
+                        )}
+                        <button type="button" className="m-btn m-btn-primary" onClick={() => onOpenDoc(imported.doc)}><BookOpen size={14} aria-hidden="true" /> 立即阅读</button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" className="m-btn m-btn-secondary" disabled={busy} onClick={() => void addToShelf(false)}>加入书架</button>
+                        <button type="button" className="m-btn m-btn-primary" disabled={busy} onClick={() => void addToShelf(true)}>加入并离线下载</button>
+                      </>
+                    )}
+                  </div>
                 </div>
-                <div className="m-opds-import-actions">
-                  {phase === 'downloading' ? (
-                    <button type="button" className="m-btn m-btn-secondary" onClick={() => imported && void window.api.cancelComicDownload(imported.doc.id)}>取消下载</button>
-                  ) : phase === 'done' && imported ? (
-                    <button type="button" className="m-btn m-btn-primary" onClick={() => onOpenDoc(imported.doc)}><BookOpen size={14} aria-hidden="true" /> 立即阅读</button>
-                  ) : (
-                    <>
-                      <button type="button" className="m-btn m-btn-secondary" disabled={busy} onClick={() => void addToShelf(false)}>加入书架</button>
-                      <button type="button" className="m-btn m-btn-primary" disabled={busy} onClick={() => void addToShelf(true)}>加入并离线下载</button>
-                    </>
-                  )}
-                </div>
-              </div>
+                {feed.isMixedBookFeed && (
+                  <p className="m-opds-mixed-hint">跨系列汇总目录：建议先进入「All series」选定单部作品，再加入书架。</p>
+                )}
+              </>
             )}
 
             <div className={`m-opds-body ${feed.canImportFeed ? 'is-list' : 'is-grid'}`}>

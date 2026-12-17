@@ -1429,7 +1429,7 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts (disabled while modals are open except Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (comicUrlImportOpen || comicCacheModalDoc) {
+      if (comicUrlImportOpen || comicCacheModalDoc || opdsBrowserOpen) {
         return
       }
       if (settingsOpen) {
@@ -1472,7 +1472,7 @@ export const App: React.FC = () => {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activeDoc, captureMode, closeSettings, comicCacheModalDoc, comicUrlImportOpen, findOpen, handleImportDialog, hoveredNote, isMac, selection, settingsOpen])
+  }, [activeDoc, captureMode, closeSettings, comicCacheModalDoc, comicUrlImportOpen, findOpen, handleImportDialog, hoveredNote, isMac, opdsBrowserOpen, selection, settingsOpen])
 
   // Drag & drop files or folders from Finder / Windows Explorer
   const handleDragEnter = (e: React.DragEvent): void => {
@@ -2193,6 +2193,10 @@ export const App: React.FC = () => {
         onOpenDoc={(doc) => {
           setOpdsBrowserOpen(false)
           void openDoc(doc)
+        }}
+        onManageCache={(doc) => {
+          setOpdsBrowserOpen(false)
+          setComicCacheModalDoc({ id: doc.id, title: doc.title })
         }}
       />
 

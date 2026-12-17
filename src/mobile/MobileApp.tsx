@@ -1435,6 +1435,10 @@ export const MobileApp: React.FC = () => {
           setOpdsBrowserOpen(false)
           void openDoc(doc)
         }}
+        onManageCache={(doc) => {
+          setOpdsBrowserOpen(false)
+          setComicCacheSheetDoc({ id: doc.id, title: doc.title })
+        }}
       />
       <MobileComicUrlImportSheet
         open={comicUrlImportOpen}

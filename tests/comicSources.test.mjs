@@ -3923,6 +3923,12 @@ ${body}
     assert.equal(imported.manifest.sourceMeta.authScopeId, scopeA)
     assert.equal(imported.manifest.sourceMeta.opdsLibraryId, libA.id)
     assert.equal(imported.manifest.pages.length, 2)
+
+    // Plain URL re-import without options must preserve existing OPDS auth scope and library binding
+    const reimportedPlain = await service.importComicUrl(`${srvA.origin}/opds/book/1`, 'builtin:opds-pse')
+    assert.equal(reimportedPlain.manifest.sourceMeta.authScopeId, scopeA)
+    assert.equal(reimportedPlain.manifest.sourceMeta.opdsLibraryId, libA.id)
+
     const page1 = await service.serveRemotePage(imported.doc.id, 1)
     assert.deepEqual(Buffer.from(page1.bytes), TINY_PNG)
 
@@ -4008,4 +4014,47 @@ test('OPDS browser wiring: desktop and Android entry points, IPC/preload/bridge 
     }
   }
   assert.ok(mobileSheet.includes('m-opds-sheet') && mobileCss.includes('.m-opds-sheet') && desktopCss.includes('.opds-browser-panel'), 'OPDS browser styles exist on both platforms')
+})
+
+test('OPDS Stage 2 polish: mixed book feed detection, cache shortcut, MobileSelect, back stack, and Android scope preservation', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { isLikelyMixedBookFeed } = await server.ssrLoadModule('/src/shared/comics/opdsCatalog.ts')
+
+    const streamBook = { id: 'b1', title: 'Ep 1', kind: 'book', streamable: true, pageCount: 8 }
+    const navNode = { id: 'n1', title: 'All series', kind: 'navigation', streamable: false, href: 'https://k.test/opds/v1.2/series' }
+
+    assert.equal(
+      isLikelyMixedBookFeed('https://k.test/opds/v1.2/books/latest', 'Latest books', [streamBook]),
+      true,
+      'Latest books feed must be flagged as mixed book feed'
+    )
+    assert.equal(
+      isLikelyMixedBookFeed('https://k.test/opds/v1.2/catalog', 'Root', [navNode, streamBook]),
+      true,
+      'Mixed navigation + book entries must be flagged'
+    )
+    assert.equal(
+      isLikelyMixedBookFeed('https://k.test/opds/v1.2/series/123', 'Pepper & Carrot', [streamBook]),
+      false,
+      'Single series feed must not trigger mixed-feed warning'
+    )
+  } finally {
+    await server.close()
+  }
+
+  const readRel = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const desktopModal = readRel('src/renderer/src/components/OpdsBrowserModal.tsx')
+  const mobileSheet = readRel('src/mobile/components/MobileOpdsBrowserSheet.tsx')
+  const mobileSelect = readRel('src/mobile/components/MobileSelect.tsx')
+  const mainActivityKt = readRel('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+  const app = readRel('src/renderer/src/App.tsx')
+  const mobileApp = readRel('src/mobile/MobileApp.tsx')
+
+  assert.ok(desktopModal.includes('onManageCache') && desktopModal.includes('按话缓存') && desktopModal.includes('isMixedBookFeed') && desktopModal.includes('重试'), 'desktop OPDS modal exposes cache management, mixed feed hint, and retry')
+  assert.ok(app.includes('opdsBrowserOpen') && app.includes('onManageCache={(doc) =>'), 'App threads cache shortcut and modal shortcut guard')
+  assert.ok(!mobileSheet.includes('<select') && mobileSheet.includes('MobileSelect') && mobileSelect.includes('disabled = false'), 'mobile OPDS sheet replaces native select with themed MobileSelect')
+  assert.ok(mobileSheet.includes('registerMobileBackHandler') && mobileSheet.includes('onManageCache') && mobileSheet.includes('isMixedBookFeed') && mobileSheet.includes('重试'), 'mobile OPDS sheet registers hardware back handler, cache shortcut, mixed hint, and retry')
+  assert.ok(mobileApp.includes('setComicCacheSheetDoc({ id: doc.id, title: doc.title })'), 'MobileApp wires cache management from OPDS browser')
+  assert.ok(mainActivityKt.includes('inAuthScope') && mainActivityKt.includes('inLibraryId'), 'Android handleSaveRemoteComic preserves and merges OPDS scope bindings')
 })

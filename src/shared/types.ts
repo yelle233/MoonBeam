@@ -241,6 +241,7 @@ export interface OpdsCatalogFeed {
   prevUrl?: string
   searchTemplate?: string
   canImportFeed: boolean
+  isMixedBookFeed?: boolean
   importableChapterCount: number
   importablePageCount: number
   coverUrl?: string

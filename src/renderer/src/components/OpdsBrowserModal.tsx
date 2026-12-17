@@ -16,6 +16,7 @@ export interface OpdsBrowserModalProps {
   onClose: () => void
   onImported: (result: ComicImportUrlResult) => void | Promise<void>
   onOpenDoc: (doc: DocumentRecord) => void
+  onManageCache?: (doc: DocumentRecord) => void
 }
 
 type ImportPhase = 'idle' | 'importing' | 'downloading' | 'done' | 'error'
@@ -43,7 +44,7 @@ function buildFormAuth(form: LibraryForm, configuredKeys: string[]): Record<stri
   return auth
 }
 
-export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc }: OpdsBrowserModalProps) {
+export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc, onManageCache }: OpdsBrowserModalProps) {
   const [libraries, setLibraries] = useState<OpdsLibraryRecord[]>([])
   const [libraryId, setLibraryId] = useState<string | null>(null)
   const [form, setForm] = useState<LibraryForm | null>(null)
@@ -73,6 +74,9 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc }: OpdsB
       const req = ++requestRef.current
       setLoading(true)
       setErrorMsg(null)
+      setPhase('idle')
+      setImported(null)
+      setProgress(null)
       try {
         const next = await window.api.browseOpdsCatalog(libraryId, url)
         if (req !== requestRef.current) return
@@ -151,6 +155,10 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc }: OpdsB
       })
       setForm(null)
       await reloadLibraries(saved.id)
+      if (saved.id === libraryId) {
+        setHistory([])
+        void browse(undefined)
+      }
     } catch (err) {
       setErrorMsg(stripComicIpcErrorPrefix(err))
     }
@@ -265,7 +273,14 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc }: OpdsB
           </div>
         )}
 
-        {errorMsg && <div className="comic-error-banner is-error" role="alert"><p className="comic-error-banner-msg">{errorMsg}</p></div>}
+        {errorMsg && (
+          <div className="comic-error-banner is-error opds-error-row" role="alert">
+            <p className="comic-error-banner-msg">{errorMsg}</p>
+            {!loading && libraryId && (
+              <button type="button" className="btn-secondary btn-sm" onClick={() => void browse(feed?.url)}>重试</button>
+            )}
+          </div>
+        )}
 
         {libraries.length === 0 && !form && (
           <div className="opds-empty">添加一个 OPDS 1.2 书库（Komga、Kavita、LANraragi、Suwayomi 等）即可在此浏览并加入书架。</div>
@@ -288,28 +303,38 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc }: OpdsB
             </div>
 
             {feed.canImportFeed && (
-              <div className="opds-import-bar">
-                <div className="opds-import-cover">{coverSrc ? <img src={coverSrc} alt="" /> : <BookOpen size={20} aria-hidden="true" />}</div>
-                <div className="opds-import-meta">
-                  <strong>{feed.title}</strong>
-                  <span>共 {feed.importableChapterCount} 话 · {feed.importablePageCount} 页</span>
-                  {phase === 'downloading' && progress && <span className="opds-import-status">离线下载中 {progress.completedPages} / {progress.totalPages} 页…</span>}
-                  {phase === 'done' && <span className="opds-import-status">{imported ? '已加入书架' : '已完成'}</span>}
-                  {phase === 'error' && <span className="opds-import-status is-error">加入失败</span>}
+              <>
+                <div className="opds-import-bar">
+                  <div className="opds-import-cover">{coverSrc ? <img src={coverSrc} alt="" /> : <BookOpen size={20} aria-hidden="true" />}</div>
+                  <div className="opds-import-meta">
+                    <strong>{feed.title}</strong>
+                    <span>共 {feed.importableChapterCount} 话 · {feed.importablePageCount} 页</span>
+                    {phase === 'downloading' && progress && <span className="opds-import-status">离线下载中 {progress.completedPages} / {progress.totalPages} 页…</span>}
+                    {phase === 'done' && <span className="opds-import-status">{imported ? '已加入书架' : '已完成'}</span>}
+                    {phase === 'error' && <span className="opds-import-status is-error">加入失败</span>}
+                  </div>
+                  <div className="opds-import-actions">
+                    {phase === 'downloading' ? (
+                      <button type="button" className="btn-secondary btn-sm" onClick={cancelDownload}>取消下载</button>
+                    ) : phase === 'done' && imported ? (
+                      <>
+                        {onManageCache && (
+                          <button type="button" className="btn-secondary btn-sm" onClick={() => onManageCache(imported.doc)}>按话缓存</button>
+                        )}
+                        <button type="button" className="btn-primary btn-sm" onClick={() => onOpenDoc(imported.doc)}><BookOpen size={13} aria-hidden="true" /> 立即阅读</button>
+                      </>
+                    ) : (
+                      <>
+                        <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void addToShelf(false)}>加入书架</button>
+                        <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => void addToShelf(true)}>加入并离线下载</button>
+                      </>
+                    )}
+                  </div>
                 </div>
-                <div className="opds-import-actions">
-                  {phase === 'downloading' ? (
-                    <button type="button" className="btn-secondary btn-sm" onClick={cancelDownload}>取消下载</button>
-                  ) : phase === 'done' && imported ? (
-                    <button type="button" className="btn-primary btn-sm" onClick={() => onOpenDoc(imported.doc)}><BookOpen size={13} aria-hidden="true" /> 立即阅读</button>
-                  ) : (
-                    <>
-                      <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void addToShelf(false)}>加入书架</button>
-                      <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => void addToShelf(true)}>加入并离线下载</button>
-                    </>
-                  )}
-                </div>
-              </div>
+                {feed.isMixedBookFeed && (
+                  <p className="opds-mixed-hint">跨系列汇总目录：建议先进入「All series」选定单部作品，再加入书架。</p>
+                )}
+              </>
             )}
 
             <div className={`opds-body ${feed.canImportFeed ? 'is-list' : 'is-grid'}`}>

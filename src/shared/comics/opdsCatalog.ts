@@ -147,6 +147,27 @@ function parseEntry(entry: Element, baseUrl: string, index: number): OpdsCatalog
   }
 }
 
+const MIXED_FEED_PATH_RE = /\/books\/(latest|keep-reading|on-deck|new|recent)\b|\/readlists?\b/i
+const MIXED_FEED_TITLE_RE = /^(latest books|keep reading|on deck|recently added|new books|最新书籍|继续阅读|最近更新)/i
+
+export function isLikelyMixedBookFeed(
+  url: string,
+  title: string,
+  entries: OpdsCatalogEntry[]
+): boolean {
+  const hasStreamable = entries.some((entry) => entry.streamable)
+  if (!hasStreamable) return false
+  const hasNavigation = entries.some((entry) => entry.kind === 'navigation')
+  if (hasNavigation) return true
+  if (MIXED_FEED_TITLE_RE.test(title.trim())) return true
+  try {
+    const pathname = new URL(url).pathname
+    return MIXED_FEED_PATH_RE.test(pathname)
+  } catch {
+    return MIXED_FEED_PATH_RE.test(url)
+  }
+}
+
 export function parseOpdsCatalogFeed(
   doc: Document,
   baseUrl: string
@@ -185,10 +206,12 @@ export function parseOpdsCatalogFeed(
   const importable = entries.filter((entry) => entry.streamable)
   const coverUrl = resolveLink(baseUrl, feedCoverLink?.getAttribute('href') ?? null) ?? entries.find((entry) => entry.thumbnailUrl)?.thumbnailUrl
 
+  const title = firstDirectText(root, 'title') || 'OPDS'
   const subtitle = stripHtmlText(firstDirectText(root, 'subtitle') ?? firstDirectText(root, 'summary'))
+  const isMixedBookFeed = isLikelyMixedBookFeed(baseUrl, title, entries)
   const feed: OpdsCatalogFeed = {
     url: baseUrl,
-    title: firstDirectText(root, 'title') || 'OPDS',
+    title,
     ...(subtitle ? { subtitle } : {}),
     ...(findHref('start') ? { startUrl: findHref('start') } : {}),
     ...(findHref('up') ? { upUrl: findHref('up') } : {}),
@@ -196,6 +219,7 @@ export function parseOpdsCatalogFeed(
     ...(findHref('previous', 'prev') ? { prevUrl: findHref('previous', 'prev') } : {}),
     ...(searchTemplate ? { searchTemplate } : {}),
     canImportFeed: importable.length > 0,
+    ...(isMixedBookFeed ? { isMixedBookFeed: true } : {}),
     importableChapterCount: importable.length,
     importablePageCount: importable.reduce((sum, entry) => sum + (entry.pageCount || 0), 0),
     ...(coverUrl ? { coverUrl } : {}),
