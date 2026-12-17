@@ -45,6 +45,7 @@ import { inspectDataDirTarget, migrateOrSwitchDataDir } from './dataDirMigration
 import { PluginManager } from './pluginManager'
 import type {
   ComicImportUrlOptions,
+  CustomComicSourceInput,
   DataDirChangeMode,
   DataDirChangeOptions,
   DataDirChangeResult,
@@ -628,6 +629,34 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   )
   ipcMain.handle('opds:fetch-thumbnail', (_e, libraryId: string, thumbnailUrl: string) =>
     comicRemoteService.fetchOpdsThumbnail(libraryId, thumbnailUrl)
+  )
+  ipcMain.handle('comic:list-custom-sources', () => comicRemoteService.listCustomComicSources())
+  ipcMain.handle('comic:save-custom-source', (_e, input: CustomComicSourceInput) =>
+    comicRemoteService.saveCustomComicSource(input)
+  )
+  ipcMain.handle('comic:toggle-custom-source', (_e, sourceId: string, enabled: boolean) =>
+    comicRemoteService.toggleCustomComicSource(sourceId, enabled)
+  )
+  ipcMain.handle('comic:delete-custom-source', (_e, sourceId: string) =>
+    comicRemoteService.deleteCustomComicSource(sourceId)
+  )
+  ipcMain.handle('comic:import-custom-sources-url', (_e, url: string) =>
+    comicRemoteService.importCustomComicSourcesFromUrl(url)
+  )
+  ipcMain.handle('comic:import-custom-sources-json', (_e, rawText: string) =>
+    comicRemoteService.importCustomComicSourcesFromJson(rawText)
+  )
+  ipcMain.handle('comic:browse-source', (_e, sourceId: string, tabId: string, page?: number) =>
+    comicRemoteService.browseComicSource(sourceId, tabId, page)
+  )
+  ipcMain.handle('comic:search-sources', (_e, query: string, sourceId?: string | null, page?: number) =>
+    comicRemoteService.searchComicSources(query, sourceId, page)
+  )
+  ipcMain.handle('comic:preview-series', (_e, url: string, sourceId?: string) =>
+    comicRemoteService.previewComicSeries(url, sourceId)
+  )
+  ipcMain.handle('comic:fetch-source-thumbnail', (_e, sourceId: string, imageUrl: string) =>
+    comicRemoteService.fetchComicSourceThumbnail(sourceId, imageUrl)
   )
   ipcMain.handle('comic:sync', (_e, docId: string) => comicRemoteService.syncComicSource(docId))
   ipcMain.handle('comic:ensure-chapter-pages', (_e, docId: string, chapterId: string) =>

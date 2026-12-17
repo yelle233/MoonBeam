@@ -253,6 +253,121 @@ export interface ComicImportUrlOptions {
   opdsLibraryId?: string
 }
 
+export interface ComicDiscoveryTab {
+  id: string
+  label: string
+}
+
+export interface ComicDiscoveryItem {
+  id: string
+  sourceId: string
+  sourceName: string
+  title: string
+  url: string
+  coverUrl?: string
+  subtitle?: string
+  author?: string
+}
+
+export interface ComicDiscoveryPage {
+  sourceId: string
+  sourceName: string
+  items: ComicDiscoveryItem[]
+  page: number
+  hasNextPage: boolean
+  tabId?: string
+  query?: string
+}
+
+export interface ComicDiscoverySearchResult {
+  pages: ComicDiscoveryPage[]
+  errors: Array<{ sourceId: string; sourceName: string; message: string }>
+}
+
+export interface ComicSeriesPreview {
+  sourceId: string
+  sourceName: string
+  url: string
+  title: string
+  author?: string
+  description?: string
+  coverUrl?: string
+  chapterCount: number
+  chapters: Array<{ id: string; title: string; updatedAt?: number }>
+}
+
+export interface ComicJsonRuleConfig {
+  baseUrl: string
+  searchUrl?: string
+  browseTabs?: Array<{ id: string; label: string; url: string }>
+  listSelector?: string
+  itemTitleSelector?: string
+  itemUrlSelector?: string
+  itemUrlAttr?: string
+  itemCoverSelector?: string
+  itemCoverAttr?: string
+  itemSubtitleSelector?: string
+  nextPageSelector?: string
+  seriesTitleSelector?: string
+  seriesAuthorSelector?: string
+  seriesDescriptionSelector?: string
+  seriesCoverSelector?: string
+  seriesCoverAttr?: string
+  chapterListSelector: string
+  chapterTitleSelector?: string
+  chapterUrlSelector?: string
+  chapterUrlAttr?: string
+  reverseChapters?: boolean
+  pageImageSelector: string
+  pageImageAttr?: string
+}
+
+export interface CustomComicSourceRecord {
+  id: string
+  name: string
+  kind: 'json' | 'js'
+  enabled: boolean
+  lang?: string
+  description?: string
+  homepage?: string
+  urlPatterns: string[]
+  headers?: Record<string, string>
+  rateLimitMs?: number
+  defaultDirection?: ComicReadDirection
+  browseTabs?: ComicDiscoveryTab[]
+  supportsSearch?: boolean
+  jsonRule?: ComicJsonRuleConfig
+  adapterCode?: string
+  subscriptionUrl?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface CustomComicSourceInput {
+  id?: string
+  name: string
+  kind: 'json' | 'js'
+  enabled?: boolean
+  lang?: string
+  description?: string
+  homepage?: string
+  urlPatterns: string[]
+  headers?: Record<string, string>
+  rateLimitMs?: number
+  defaultDirection?: ComicReadDirection
+  browseTabs?: ComicDiscoveryTab[]
+  supportsSearch?: boolean
+  jsonRule?: ComicJsonRuleConfig
+  adapterCode?: string
+  subscriptionUrl?: string
+}
+
+export interface ComicSourceImportResult {
+  imported: CustomComicSourceRecord[]
+  updated: CustomComicSourceRecord[]
+  skipped: Array<{ id?: string; name?: string; reason: string }>
+}
+
 export interface ComicSourceSummary {
   id: string
   name: string
@@ -260,6 +375,12 @@ export interface ComicSourceSummary {
   pluginId?: string
   authFields: ComicSourceAuthField[]
   urlPatterns: string[]
+  supportsSearch?: boolean
+  browseTabs?: ComicDiscoveryTab[]
+  lang?: string
+  customKind?: 'json' | 'js'
+  homepage?: string
+  subscriptionUrl?: string
 }
 
 export interface ComicSourceAuthMeta {
@@ -875,6 +996,16 @@ export interface BanduApi {
   deleteOpdsLibrary: (libraryId: string) => Promise<void>
   browseOpdsCatalog: (libraryId: string, feedUrl?: string) => Promise<OpdsCatalogFeed>
   fetchOpdsThumbnail: (libraryId: string, thumbnailUrl: string) => Promise<string | null>
+  listCustomComicSources: () => Promise<CustomComicSourceRecord[]>
+  saveCustomComicSource: (input: CustomComicSourceInput) => Promise<CustomComicSourceRecord>
+  toggleCustomComicSource: (sourceId: string, enabled: boolean) => Promise<CustomComicSourceRecord>
+  deleteCustomComicSource: (sourceId: string) => Promise<void>
+  importCustomComicSourcesFromUrl: (url: string) => Promise<ComicSourceImportResult>
+  importCustomComicSourcesFromJson: (rawText: string) => Promise<ComicSourceImportResult>
+  browseComicSource: (sourceId: string, tabId: string, page?: number) => Promise<ComicDiscoveryPage>
+  searchComicSources: (query: string, sourceId?: string | null, page?: number) => Promise<ComicDiscoverySearchResult>
+  previewComicSeries: (url: string, sourceId?: string) => Promise<ComicSeriesPreview>
+  fetchComicSourceThumbnail: (sourceId: string, imageUrl: string) => Promise<string | null>
   syncComicSource: (docId: string) => Promise<ComicSyncResult>
   ensureComicChapterPages: (docId: string, chapterId: string) => Promise<ComicChapterPagesResult>
   downloadComicChapters: (docId: string, chapterIds?: string[]) => Promise<ComicCacheResult>

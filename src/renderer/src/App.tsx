@@ -26,12 +26,12 @@ import type {
   TocItem,
   UpdateCheckResult
 } from '../../shared/types'
-import type { ShelfGroup, ShelfOwner } from '../../shared/types'
+import type { OpdsLibraryRecord, ShelfGroup, ShelfOwner } from '../../shared/types'
 import type { AppearanceSettings } from './components/AppearanceControls'
 import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
 import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
-import { OpdsBrowserModal } from './components/OpdsBrowserModal'
+import { OpdsBrowserModal, type OpdsBrowserMode } from './components/OpdsBrowserModal'
 import type { BookshelfFilters } from './components/BookshelfControls'
 import { ComicReader, type ComicReaderHandle } from './components/ComicReader'
 import {
@@ -236,7 +236,14 @@ export const App: React.FC = () => {
   } | null>(null)
   const [comicLoadingChapterId, setComicLoadingChapterId] = useState<string | null>(null)
   const [comicUrlImportOpen, setComicUrlImportOpen] = useState(false)
-  const [opdsBrowserOpen, setOpdsBrowserOpen] = useState(false)
+  const [opdsLibraries, setOpdsLibraries] = useState<OpdsLibraryRecord[]>([])
+  const [opdsModalState, setOpdsModalState] = useState<{ open: boolean; mode: OpdsBrowserMode; libraryId: string | null }>({
+    open: false,
+    mode: 'browse',
+    libraryId: null
+  })
+  const opdsBrowserOpen = opdsModalState.open
+  const closeOpdsBrowser = useCallback(() => setOpdsModalState((prev) => ({ ...prev, open: false })), [])
   const [comicCacheModalDoc, setComicCacheModalDoc] = useState<{ id: string; title: string } | null>(
     null
   )
@@ -621,16 +628,28 @@ export const App: React.FC = () => {
   }, [getDocumentById, openDoc, showToast])
 
   const refreshLibrary = useCallback(async (): Promise<DocumentRecord[]> => {
-    const [list, sites, groups] = await Promise.all([
+    const [list, sites, groups, libs] = await Promise.all([
       window.api.listDocuments(),
       window.api.listDocSites(),
-      window.api.listShelfGroups()
+      window.api.listShelfGroups(),
+      window.api.listOpdsLibraries().catch(() => [] as OpdsLibraryRecord[])
     ])
     setDocs(list)
     setSites(sites)
     setShelfGroups(groups)
+    setOpdsLibraries(libs)
     return list
   }, [])
+
+  const handleDeleteOpdsLibrary = useCallback(
+    async (libraryId: string): Promise<void> => {
+      const target = opdsLibraries.find((lib) => lib.id === libraryId)
+      await window.api.deleteOpdsLibrary(libraryId)
+      setOpdsLibraries(await window.api.listOpdsLibraries().catch(() => [] as OpdsLibraryRecord[]))
+      showToast(target ? `已删除书库「${target.name}」` : '已删除 OPDS 书库')
+    },
+    [opdsLibraries, showToast]
+  )
 
   const createShelfGroup = useCallback(async (name: string): Promise<ShelfGroup> => {
     const group = await window.api.createShelfGroup(name)
@@ -1001,18 +1020,20 @@ export const App: React.FC = () => {
     let cancelled = false
     void (async () => {
       try {
-        const [loadedSettings, list, maximized, sites, groups] = await Promise.all([
+        const [loadedSettings, list, maximized, sites, groups, libs] = await Promise.all([
           window.api.getSettings(),
           window.api.listDocuments(),
           window.api.isWindowMaximized(),
           window.api.listDocSites(),
-          window.api.listShelfGroups()
+          window.api.listShelfGroups(),
+          window.api.listOpdsLibraries().catch(() => [] as OpdsLibraryRecord[])
         ])
         if (cancelled) return
         setSites(sites)
         setSettings(loadedSettings)
         setDocs(list)
         setShelfGroups(groups)
+        setOpdsLibraries(libs)
         setIsMaximized(maximized)
       } catch {
         if (!cancelled) showToast('无法加载书架')
@@ -1729,7 +1750,12 @@ export const App: React.FC = () => {
           onImport={() => void handleImportDialog()}
           onImportComicFolder={() => void handleImportComicFolder()}
           onImportComicUrl={() => setComicUrlImportOpen(true)}
-          onBrowseOpds={() => setOpdsBrowserOpen(true)}
+          onBrowseOpds={() => setOpdsModalState({ open: true, mode: 'add', libraryId: null })}
+          opdsLibraries={opdsLibraries}
+          onOpenOpdsLibrary={(libraryId) => setOpdsModalState({ open: true, mode: 'browse', libraryId })}
+          onEditOpdsLibrary={(libraryId) => setOpdsModalState({ open: true, mode: 'edit', libraryId })}
+          onDeleteOpdsLibrary={handleDeleteOpdsLibrary}
+          onComicDiscoverImported={handleOpdsLibraryImported}
           onOpenSample={() => void handleImportSample()}
           onOpen={(doc) => void openDoc(doc)}
           onNotice={showToast}
@@ -2188,14 +2214,17 @@ export const App: React.FC = () => {
       />
       <OpdsBrowserModal
         open={opdsBrowserOpen}
-        onClose={() => setOpdsBrowserOpen(false)}
+        initialLibraryId={opdsModalState.libraryId}
+        initialMode={opdsModalState.mode}
+        onLibrariesChanged={setOpdsLibraries}
+        onClose={closeOpdsBrowser}
         onImported={handleOpdsLibraryImported}
         onOpenDoc={(doc) => {
-          setOpdsBrowserOpen(false)
+          closeOpdsBrowser()
           void openDoc(doc)
         }}
         onManageCache={(doc) => {
-          setOpdsBrowserOpen(false)
+          closeOpdsBrowser()
           setComicCacheModalDoc({ id: doc.id, title: doc.title })
         }}
       />

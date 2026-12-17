@@ -22,17 +22,27 @@ import type {
   UpdateDownloadState
 } from '../shared/types'
 import {
+  browseAndroidComicSource,
   cancelAndroidComicDownload,
   clearAndroidComicCache,
+  deleteAndroidCustomComicSourceEntry,
   downloadAndroidComicChapters,
   ensureAndroidComicChapterPages,
+  fetchAndroidComicSourceThumbnail,
   getAndroidComicCacheStats,
   getAndroidComicSourceAuthMeta,
   importAndroidComicUrl,
+  importAndroidCustomComicSourcesFromJson,
+  importAndroidCustomComicSourcesFromUrl,
   listAndroidComicSources,
+  previewAndroidComicSeries,
   saveAndroidComicSourceAuth,
-  syncAndroidComicSource
+  saveAndroidCustomComicSourceEntry,
+  searchAndroidComicSources,
+  syncAndroidComicSource,
+  toggleAndroidCustomComicSourceEntry
 } from './comics/androidComicService'
+import { listAndroidCustomComicSources } from './comics/androidCustomComicSourceStore'
 import {
   browseAndroidOpdsCatalog,
   deleteAndroidOpdsLibrary,
@@ -478,6 +488,26 @@ export function installMobileApi(): void {
       nativeAvailable ? browseAndroidOpdsCatalog(libraryId, feedUrl, invokeNative) : unsupportedComicOnline(),
     fetchOpdsThumbnail: (libraryId, thumbnailUrl) =>
       nativeAvailable ? fetchAndroidOpdsThumbnail(libraryId, thumbnailUrl, invokeNative) : Promise.resolve(null),
+    listCustomComicSources: () => Promise.resolve(listAndroidCustomComicSources()),
+    saveCustomComicSource: (input) => Promise.resolve(saveAndroidCustomComicSourceEntry(input)),
+    toggleCustomComicSource: (sourceId, enabled) =>
+      Promise.resolve(toggleAndroidCustomComicSourceEntry(sourceId, enabled)),
+    deleteCustomComicSource: (sourceId) =>
+      nativeAvailable
+        ? deleteAndroidCustomComicSourceEntry(sourceId, invokeNative)
+        : (deleteAndroidCustomComicSourceEntry(sourceId, invokeNative).catch(() => undefined)),
+    importCustomComicSourcesFromUrl: (url) =>
+      nativeAvailable ? importAndroidCustomComicSourcesFromUrl(url, invokeNative) : unsupportedComicOnline(),
+    importCustomComicSourcesFromJson: (rawText) =>
+      Promise.resolve(importAndroidCustomComicSourcesFromJson(rawText)),
+    browseComicSource: (sourceId, tabId, page) =>
+      nativeAvailable ? browseAndroidComicSource(sourceId, tabId, page, invokeNative) : unsupportedComicOnline(),
+    searchComicSources: (query, sourceId, page) =>
+      nativeAvailable ? searchAndroidComicSources(query, sourceId, page, invokeNative) : unsupportedComicOnline(),
+    previewComicSeries: (url, sourceId) =>
+      nativeAvailable ? previewAndroidComicSeries(url, sourceId, invokeNative) : unsupportedComicOnline(),
+    fetchComicSourceThumbnail: (sourceId, imageUrl) =>
+      nativeAvailable ? fetchAndroidComicSourceThumbnail(sourceId, imageUrl, invokeNative) : Promise.resolve(null),
     syncComicSource: (docId) =>
       nativeAvailable
         ? syncAndroidComicSource(docId, invokeNative)

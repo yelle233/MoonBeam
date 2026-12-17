@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
-import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Clock, Download, FileText, Folder, FolderInput, FolderOpen, FolderOutput, Heart, Image as ImageIcon, ImagePlus, LibraryBig, MoreHorizontal, RefreshCw, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
-import type { DocSite, DocumentRecord, ShelfGroup, SiteDeleteSummary, ShelfOwner } from '../../../shared/types'
+import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Clock, Compass, Download, FileText, Folder, FolderInput, FolderOpen, FolderOutput, Heart, Image as ImageIcon, ImagePlus, Library, LibraryBig, MoreHorizontal, RefreshCw, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
+import type { ComicImportUrlResult, DocSite, DocumentRecord, OpdsLibraryRecord, ShelfGroup, SiteDeleteSummary, ShelfOwner } from '../../../shared/types'
 import type { AppearanceSettings } from './AppearanceControls'
 import { getPdfCover } from '../engine/bookCover'
 import { formatLabels } from '../engine/formatLabels'
 import { BookshelfControls } from './BookshelfControls'
 import type { BookshelfFilters, ShelfLinkImport } from './BookshelfControls'
 import { ReadingCalendar } from './ReadingCalendar'
+import { ComicDiscoverView } from './ComicDiscoverView'
 import { DeleteSiteDialog } from './DeleteSiteDialog'
 import { RenameDocumentDialog } from './RenameDocumentDialog'
-import { buildGroupMembership, computeAddItemToGroup, computeRemoveItemFromGroup, filterShelfFoldersAndItems, getItemGroupIds } from '../engine/shelfFolders'
+import { buildGroupMembership, computeAddItemToGroup, computeRemoveItemFromGroup, filterShelfFoldersAndItems, filterVisibleOpdsLibraries, formatOpdsLibraryHost, getItemGroupIds } from '../engine/shelfFolders'
 import { useShelfPointerDrag } from './useShelfPointerDrag'
 import type { ShelfDropTarget } from './useShelfPointerDrag'
 import {
@@ -27,6 +28,7 @@ const shelfViews = [
   { id: 'all', label: '全部文档', icon: BookOpen },
   { id: 'reading', label: '最近阅读', icon: Clock },
   { id: 'favorites', label: '收藏', icon: Heart },
+  { id: 'discover', label: '漫画源', icon: Compass },
   { id: 'calendar', label: '阅读日历', icon: CalendarDays }
 ] as const
 
@@ -450,6 +452,11 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing
   onReorderGroups: (groupIds: string[]) => Promise<void>
   onChooseGroupCover: (groupId: string) => Promise<void>
   onResetGroupCover: (groupId: string) => Promise<void>
+  opdsLibraries?: OpdsLibraryRecord[]
+  onOpenOpdsLibrary?: (libraryId: string) => void
+  onEditOpdsLibrary?: (libraryId: string) => void
+  onDeleteOpdsLibrary?: (libraryId: string) => Promise<void>
+  onComicDiscoverImported?: (result: ComicImportUrlResult) => void | Promise<void>
 }
 
 function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpen'>) {
@@ -650,6 +657,98 @@ function GroupFolderCard({
   )
 }
 
+function OpdsFolderCard({
+  library,
+  onOpen,
+  onEdit,
+  onDelete,
+  onError
+}: {
+  library: OpdsLibraryRecord
+  onOpen: () => void
+  onEdit: () => void
+  onDelete: () => Promise<void>
+  onError: (error: unknown) => void
+}) {
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const menu = useRef<HTMLDivElement>(null)
+  const hostLabel = formatOpdsLibraryHost(library.catalogUrl)
+
+  useEffect(() => {
+    if (!menuOpen) return
+    const dismiss = (event: PointerEvent): void => {
+      if (event.target instanceof Node && !menu.current?.contains(event.target)) {
+        setMenuOpen(false)
+        setConfirmDelete(false)
+      }
+    }
+    window.addEventListener('pointerdown', dismiss)
+    return () => window.removeEventListener('pointerdown', dismiss)
+  }, [menuOpen])
+
+  return (
+    <article className={`folder-card is-opds${menuOpen ? ' is-menu-open' : ''}`}>
+      <button type="button" className="folder-card-open" onClick={onOpen} aria-label={`打开 OPDS 书库 ${library.name}`}>
+        <span className="folder-tab" aria-hidden="true" />
+        <span className="folder-cover">
+          <span className="folder-opds-glyph" aria-hidden="true">
+            <Library size={28} strokeWidth={1.35} />
+          </span>
+          <span className="folder-cover-count is-opds">OPDS</span>
+        </span>
+      </button>
+      <div className="folder-card-details">
+        <div className="folder-card-title-row">
+          <span className="folder-card-name" title={library.name}>{library.name}</span>
+          <div className="folder-card-menu" ref={menu}>
+            <button
+              type="button"
+              className="book-actions-trigger"
+              aria-label={`《${library.name}》的更多选项`}
+              aria-expanded={menuOpen}
+              title="更多选项"
+              onClick={() => {
+                setMenuOpen((open) => !open)
+                setConfirmDelete(false)
+              }}
+            >
+              <MoreHorizontal size={17} />
+            </button>
+            {menuOpen && (
+              <div className="book-actions-panel">
+                <button type="button" onClick={() => { setMenuOpen(false); onOpen() }}>
+                  <Library size={15} aria-hidden="true" /> 浏览书库
+                </button>
+                <button type="button" onClick={() => { setMenuOpen(false); onEdit() }}>
+                  <Pencil size={15} aria-hidden="true" /> 编辑书库
+                </button>
+                <div className="book-actions-divider" role="separator" />
+                <button
+                  type="button"
+                  className={confirmDelete ? 'book-actions-danger is-confirming' : 'book-actions-danger'}
+                  onClick={() => {
+                    if (!confirmDelete) {
+                      setConfirmDelete(true)
+                      return
+                    }
+                    setMenuOpen(false)
+                    setConfirmDelete(false)
+                    onDelete().catch(onError)
+                  }}
+                >
+                  <Trash2 size={15} aria-hidden="true" /> {confirmDelete ? '确认删除' : '删除书库'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+        <span className="folder-card-sub" title={library.catalogUrl}>{hostLabel}</span>
+      </div>
+    </article>
+  )
+}
+
 export function Bookshelf({
   sites = [], syncingSites, onSync, cachingSites, onCacheAssets, remoteComicIds, remoteComicNewCounts, syncingComics, onSyncComic, onManageComicCache, onImportUrl, onCancelImport, siteImport,
   docs,
@@ -682,13 +781,19 @@ export function Bookshelf({
   onReorderGroups,
   onSetItemGroups,
   onChooseGroupCover,
-  onResetGroupCover
+  onResetGroupCover,
+  opdsLibraries = [],
+  onOpenOpdsLibrary,
+  onEditOpdsLibrary,
+  onDeleteOpdsLibrary,
+  onComicDiscoverImported
 }: BookshelfProps) {
   const [query, setQuery] = useState('')
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
   const [managerOpen, setManagerOpen] = useState(false)
   const content = useRef<HTMLDivElement>(null)
   const isCalendar = view === 'calendar'
+  const isDiscover = view === 'discover'
   const titleQuery = query.trim().toLowerCase()
   const activeGroup = selectedGroup !== null && !groups.some((group) => group.id === selectedGroup) ? null : selectedGroup
   const currentGroup = activeGroup !== null ? groups.find((group) => group.id === activeGroup) ?? null : null
@@ -707,12 +812,19 @@ export function Bookshelf({
     item
   }))
   const itemByKey = new Map(entries.map((entry) => [`${entry.owner}:${entry.id}`, entry.item] as const))
-  const viewEntries = isCalendar ? [] : entries.filter((entry) =>
+  const viewEntries = (isCalendar || isDiscover) ? [] : entries.filter((entry) =>
     view === 'all' || (view === 'reading' ? hasBeenOpened(entry.item) : entry.item.isFavorite))
   const { visibleFolders, visibleItems } = filterShelfFoldersAndItems({
     items: viewEntries,
     groups,
     membership,
+    inAllView: view === 'all',
+    activeGroupId: activeGroup,
+    format: filters.format,
+    query
+  })
+  const visibleOpdsLibraries = (isCalendar || isDiscover) ? [] : filterVisibleOpdsLibraries({
+    libraries: opdsLibraries,
     inAllView: view === 'all',
     activeGroupId: activeGroup,
     format: filters.format,
@@ -746,7 +858,7 @@ export function Bookshelf({
 
   const selectGroup = (groupId: string | null): void => {
     setSelectedGroup(groupId)
-    if (view === 'calendar') onViewChange('all')
+    if (view === 'calendar' || view === 'discover') onViewChange('all')
     content.current?.scrollTo({ top: 0, behavior: 'instant' })
   }
 
@@ -805,10 +917,10 @@ export function Bookshelf({
   const dropTarget = dragging?.target ?? null
 
   return (
-    <main
+      <main
       className={`bookshelf${sidebarExpanded ? ' is-sidebar-expanded' : ''}${dragging ? ' is-dragging-item' : ''}`}
       aria-labelledby="bookshelf-title"
-      aria-busy={!isCalendar && loading}
+      aria-busy={!isCalendar && !isDiscover && loading}
     >
       <aside className="shelf-sidebar" id="bookshelf-navigation">
         <nav className="shelf-nav" aria-label="书架视图">
@@ -818,7 +930,7 @@ export function Bookshelf({
               type="button"
               key={id}
               aria-label={label}
-              aria-current={view === id && (id === 'calendar' || activeGroup === null) ? 'page' : undefined}
+              aria-current={view === id && (id === 'calendar' || id === 'discover' || activeGroup === null) ? 'page' : undefined}
               title={!sidebarExpanded ? label : undefined}
               onClick={() => changeView(id)}
             >
@@ -841,8 +953,8 @@ export function Bookshelf({
 
       <div className="bookshelf-content" ref={content}>
         <div className="bookshelf-heading">
-          <h1 id="bookshelf-title" tabIndex={-1}>{isCalendar ? viewTitle : '书架'}</h1>
-          {!isCalendar && (
+          <h1 id="bookshelf-title" tabIndex={-1}>{(isCalendar || isDiscover) ? viewTitle : '书架'}</h1>
+          {!isCalendar && !isDiscover && (
             <BookshelfControls
               query={query}
               filters={filters}
@@ -851,6 +963,7 @@ export function Bookshelf({
               onFiltersChange={onFiltersChange}
               onAppearanceChange={onAppearanceChange}
               onImport={onImport}
+              onOpenComicDiscover={() => changeView('discover')}
               onImportComicFolder={onImportComicFolder}
               onImportComicUrl={onImportComicUrl}
               onBrowseOpds={onBrowseOpds}
@@ -868,7 +981,17 @@ export function Bookshelf({
           <div className="shelf-calendar">
             <ReadingCalendar visible revision={readingRevision} onOpenDocument={onOpenReadingHistoryDocument} showMonthSummary />
           </div>
-        ) : loading ? <p className="shelf-status" role="status">正在加载书架…</p> : !docs.length && !sites.length && !groups.length ? (
+        ) : isDiscover ? (
+          <ComicDiscoverView
+            onImported={onComicDiscoverImported ?? (() => undefined)}
+            onOpenDoc={onOpen}
+            onManageCache={onManageComicCache}
+            onImportComicFolder={onImportComicFolder}
+            onImportComicUrl={onImportComicUrl}
+            onBrowseOpds={onBrowseOpds}
+            onNotice={onNotice}
+          />
+        ) : loading ? <p className="shelf-status" role="status">正在加载书架…</p> : !docs.length && !sites.length && !groups.length && !opdsLibraries.length ? (
           <section className="shelf-empty" aria-labelledby="shelf-empty-title">
             <div className="shelf-empty-icon" aria-hidden="true"><LibraryBig size={32} strokeWidth={1.4} /></div>
             <h2 id="shelf-empty-title">书架还是空的</h2>
@@ -911,7 +1034,7 @@ export function Bookshelf({
                 )}
               </div>
 
-              {visibleFolders.length || matches.length ? (
+              {visibleFolders.length || visibleOpdsLibraries.length || matches.length ? (
                 <div className="book-grid" key={view}>
                   {visibleFolders.map((group) => {
                     const index = groups.indexOf(group)
@@ -936,6 +1059,16 @@ export function Bookshelf({
                       />
                     )
                   })}
+                  {visibleOpdsLibraries.map((library) => (
+                    <OpdsFolderCard
+                      key={`opds:${library.id}`}
+                      library={library}
+                      onOpen={() => onOpenOpdsLibrary?.(library.id)}
+                      onEdit={() => onEditOpdsLibrary?.(library.id)}
+                      onDelete={() => onDeleteOpdsLibrary ? onDeleteOpdsLibrary(library.id) : Promise.resolve()}
+                      onError={reportError}
+                    />
+                  ))}
                   {matches.map((doc) => (
                     <BookCard
                       key={doc.id}

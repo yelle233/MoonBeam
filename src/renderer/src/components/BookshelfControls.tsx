@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { AlertCircle, BookOpen, Check, ChevronLeft, FileText, FolderOpen, FolderPlus, Globe, Home, Library, Link2, Paintbrush, Palette, Plus, Puzzle, Search, SlidersHorizontal, X } from 'lucide-react'
+import { AlertCircle, BookOpen, Check, ChevronLeft, ChevronRight, Compass, FileText, FolderOpen, FolderPlus, Globe, Home, Library, Link2, Paintbrush, Palette, Plus, Puzzle, Search, SlidersHorizontal, X } from 'lucide-react'
 import type { DocFormat, SiteImportActivity } from '../../../shared/types'
 import { formatLabels } from '../engine/formatLabels'
 import { AppearanceControls } from './AppearanceControls'
@@ -102,6 +102,7 @@ interface BookshelfControlsProps {
   onFiltersChange: (filters: BookshelfFilters) => void
   onAppearanceChange: (patch: Partial<AppearanceSettings>) => void
   onImport: () => void
+  onOpenComicDiscover?: () => void
   onImportComicFolder?: () => void
   onImportComicUrl?: () => void
   onBrowseOpds?: () => void
@@ -120,7 +121,7 @@ export function BookshelfControls({
   onQueryChange,
   onFiltersChange,
   onAppearanceChange,
-  onImport, onImportComicFolder, onImportComicUrl, onBrowseOpds, onImportUrl, onCancelImport, siteImport, onNotice, onOpenGroupManager, groupManagerOpen
+  onImport, onOpenComicDiscover, onImportComicFolder, onImportComicUrl, onBrowseOpds, onImportUrl, onCancelImport, siteImport, onNotice, onOpenGroupManager, groupManagerOpen
 }: BookshelfControlsProps) {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [searchOpen, setSearchOpen] = useState(false)
@@ -131,9 +132,10 @@ export function BookshelfControls({
   const detailTrigger = useRef<HTMLButtonElement>(null)
   const addPanel = useRef<HTMLDivElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
-  const [enteringLink, setEnteringLink] = useState(false)
+  const [addPanelMode, setAddPanelMode] = useState<'menu' | 'link' | 'comic'>('menu')
   const [link, setLink] = useState('')
   const [linkError, setLinkError] = useState('')
+  const hasComicActions = Boolean(onOpenComicDiscover || onImportComicFolder || onImportComicUrl || onBrowseOpds)
   async function submitLink() {
     if (siteImport) return
     const url = link.trim()
@@ -271,12 +273,12 @@ export function BookshelfControls({
       </div>
 
       <div id="bookshelf-add-panel" className="shelf-add-panel" popover="auto" role="group" aria-label="添加到书架" ref={addPanel}
-        onBeforeToggle={event => { if (event.newState === 'open') setEnteringLink(false) }}>
-        {enteringLink ? (
+        onBeforeToggle={event => { if (event.newState === 'open') setAddPanelMode('menu') }}>
+        {addPanelMode === 'link' ? (
           <form noValidate onSubmit={event => { event.preventDefault(); void submitLink() }}>
             <div className="shelf-add-header">
               <button type="button" className="shelf-add-back" aria-label="返回" title="返回" disabled={Boolean(siteImport)}
-                onClick={() => { setEnteringLink(false); setLinkError('') }}>
+                onClick={() => { setAddPanelMode('menu'); setLinkError('') }}>
                 <ChevronLeft size={15} aria-hidden="true" />
               </button>
               <Globe size={15} aria-hidden="true" />
@@ -311,19 +313,37 @@ export function BookshelfControls({
               </>
             )}
           </form>
+        ) : addPanelMode === 'comic' ? (
+          <>
+            <div className="shelf-add-header shelf-add-sub-header">
+              <button type="button" className="shelf-add-back" aria-label="返回" title="返回" onClick={() => setAddPanelMode('menu')}>
+                <ChevronLeft size={15} aria-hidden="true" />
+              </button>
+              <Compass size={15} aria-hidden="true" />
+              <span className="shelf-add-sub-title">添加漫画</span>
+            </div>
+            {onOpenComicDiscover && (
+              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onOpenComicDiscover() }}><Compass /><span>浏览漫画源</span></button>
+            )}
+            {onImportComicFolder && (
+              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportComicFolder() }}><FolderOpen /><span>本地漫画目录…</span></button>
+            )}
+            {onImportComicUrl && (
+              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportComicUrl() }}><Link2 /><span>漫画网址…</span></button>
+            )}
+            {onBrowseOpds && (
+              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onBrowseOpds() }}><Library /><span>OPDS 书库…</span></button>
+            )}
+          </>
         ) : (
           <>
             <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImport() }}><FileText /><span>选择文件…</span><kbd>{isMac ? '⌘O' : 'Ctrl+O'}</kbd></button>
-            {onImportComicFolder && (
-              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportComicFolder() }}><FolderOpen /><span>导入漫画目录…</span></button>
+            {hasComicActions && (
+              <button type="button" className="shelf-add-choice" onClick={() => setAddPanelMode('comic')}>
+                <Compass /><span>添加漫画…</span><ChevronRight className="shelf-add-chevron" aria-hidden="true" />
+              </button>
             )}
-            {onImportComicUrl && (
-              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportComicUrl() }}><Globe /><span>导入漫画网址…</span></button>
-            )}
-            {onBrowseOpds && (
-              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onBrowseOpds() }}><Library /><span>浏览 OPDS 书库…</span></button>
-            )}
-            <button type="button" className="shelf-add-choice" onClick={() => setEnteringLink(true)}><Link2 /><span>{siteImport ? '查看链接导入进度…' : '粘贴链接…'}</span></button>
+            <button type="button" className="shelf-add-choice" onClick={() => setAddPanelMode('link')}><Link2 /><span>{siteImport ? '查看链接导入进度…' : '粘贴链接…'}</span></button>
           </>
         )}
       </div>

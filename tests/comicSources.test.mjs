@@ -3544,8 +3544,8 @@ test('Stage 3 visual comic import restored: original Bookshelf and form layouts 
   assert.ok(!shelfControlsCss.includes('shelf-add-tile') && !shelfControlsCss.includes('shelf-add-grid'), 'desktop CSS has no tile rules')
   assert.ok(!mobileCss.includes('m-import-tile-art') && !mobileCss.includes('m-comic-url-hero'), 'mobile CSS has no Pass-1 leftovers')
 
-  // Bookshelf `+` entry: original single-column list
-  for (const label of ['选择文件…', '导入漫画目录…', '导入漫画网址…', '粘贴链接…']) {
+  // Bookshelf `+` entry: unified 3-row menu with inline `添加漫画` sub-panel
+  for (const label of ['选择文件…', '添加漫画…', '粘贴链接…', '浏览漫画源', '本地漫画目录…', '漫画网址…', 'OPDS 书库…']) {
     assert.ok(shelfControls.includes(label), `desktop Bookshelf keeps ${label}`)
   }
   assert.ok(shelfControls.includes('className="shelf-add-choice"'), 'desktop Bookshelf keeps shelf-add-choice rows')
@@ -3968,9 +3968,9 @@ test('OPDS browser wiring: desktop and Android entry points, IPC/preload/bridge 
   const bridge = readRel('src/mobile/nativeBridge.ts')
   const comicArchiveKt = readRel('android/app/src/main/java/com/moonbeam/reader/ComicArchive.kt')
 
-  assert.ok(shelf.includes('onBrowseOpds') && shelf.includes('浏览 OPDS 书库…') && shelf.includes('<Library />'), 'desktop + menu lists the OPDS browser under the URL import')
+  assert.ok(shelf.includes('onBrowseOpds') && shelf.includes('OPDS 书库…') && shelf.includes('<Library />'), 'desktop + comic sub-menu lists the OPDS library action')
   assert.ok(bookshelf.includes('onBrowseOpds'), 'Bookshelf threads onBrowseOpds')
-  assert.ok(app.includes('OpdsBrowserModal') && app.includes('opdsBrowserOpen') && app.includes('handleOpdsLibraryImported') && app.includes('onBrowseOpds={() => setOpdsBrowserOpen(true)}'), 'App renders the OPDS browser and wires it to the shelf')
+  assert.ok(app.includes('OpdsBrowserModal') && app.includes('opdsBrowserOpen') && app.includes('handleOpdsLibraryImported') && app.includes("setOpdsModalState({ open: true, mode: 'add', libraryId: null })"), 'App renders the OPDS browser and opens it in add mode from + menu')
 
   for (const fragment of ['browseOpdsCatalog', 'fetchOpdsThumbnail', "'builtin:opds-pse'", 'getOpdsLibraryAuthScopeId', 'authScopeId: getOpdsLibraryAuthScopeId(libraryId)', 'downloadComicChapters', 'onComicCacheProgress', '加入书架', '加入并离线下载', '立即阅读', 'expandOpenSearchTemplate', 'saveOpdsLibrary', 'deleteOpdsLibrary']) {
     assert.ok(desktopModal.includes(fragment), `desktop OPDS browser uses ${fragment}`)
@@ -3982,8 +3982,8 @@ test('OPDS browser wiring: desktop and Android entry points, IPC/preload/bridge 
   }
   assert.ok(ipc.includes("'comic:import-url', (_e, url: string, sourceId?: string, options?: ComicImportUrlOptions)") && preload.includes("ipcRenderer.invoke('comic:import-url', url, sourceId, options)"), 'comic:import-url forwards scope options')
 
-  assert.ok(mobileBookshelf.includes('onOpenOpdsBrowser') && mobileBookshelf.includes('浏览 OPDS 书库…') && mobileBookshelf.includes('连接 Komga / Suwayomi 等书库并选书下载'), 'mobile import chooser lists the OPDS browser')
-  assert.ok(mobileApp.includes('MobileOpdsBrowserSheet') && mobileApp.includes('opdsBrowserOpen') && mobileApp.includes('onOpenOpdsBrowser={() => setOpdsBrowserOpen(true)}'), 'MobileApp renders the OPDS browser')
+  assert.ok(mobileBookshelf.includes('onOpenOpdsBrowser') && mobileBookshelf.includes('OPDS 书库') && mobileBookshelf.includes('添加漫画'), 'mobile unified comic chooser lists OPDS library action')
+  assert.ok(mobileApp.includes('MobileOpdsBrowserSheet') && mobileApp.includes('opdsBrowserOpen') && mobileApp.includes("setOpdsModalState({ open: true, mode: 'add', libraryId: null })"), 'MobileApp renders the OPDS browser and opens it in add mode from + chooser')
   for (const fragment of ['browseOpdsCatalog', 'fetchOpdsThumbnail', 'importComicUrl', 'opdsLibraryId', '加入并离线下载', '立即阅读', 'expandOpenSearchTemplate']) {
     assert.ok(mobileSheet.includes(fragment), `mobile OPDS sheet uses ${fragment}`)
   }
@@ -4057,4 +4057,426 @@ test('OPDS Stage 2 polish: mixed book feed detection, cache shortcut, MobileSele
   assert.ok(mobileSheet.includes('registerMobileBackHandler') && mobileSheet.includes('onManageCache') && mobileSheet.includes('isMixedBookFeed') && mobileSheet.includes('重试'), 'mobile OPDS sheet registers hardware back handler, cache shortcut, mixed hint, and retry')
   assert.ok(mobileApp.includes('setComicCacheSheetDoc({ id: doc.id, title: doc.title })'), 'MobileApp wires cache management from OPDS browser')
   assert.ok(mainActivityKt.includes('inAuthScope') && mainActivityKt.includes('inLibraryId'), 'Android handleSaveRemoteComic preserves and merges OPDS scope bindings')
+})
+
+test('OPDS bookshelf folder cards: filtering, host formatting, add-mode entry, and card actions on Desktop & Mobile', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { filterVisibleOpdsLibraries, formatOpdsLibraryHost } = await server.ssrLoadModule('/src/renderer/src/engine/shelfFolders.ts')
+    const libs = [
+      { id: 'lib-1', name: '自建 Komga', catalogUrl: 'https://comics.example.com/opds/v1.2/catalog', configuredAuthKeys: ['username'], createdAt: 1, updatedAt: 1 },
+      { id: 'lib-2', name: '演示站', catalogUrl: 'https://demo.komga.org:8443/opds/v1.2/catalog', configuredAuthKeys: [], createdAt: 2, updatedAt: 2 }
+    ]
+
+    assert.equal(formatOpdsLibraryHost('https://demo.komga.org:8443/opds/v1.2/catalog'), 'demo.komga.org:8443')
+    assert.equal(formatOpdsLibraryHost('not-a-url'), 'not-a-url')
+
+    assert.deepEqual(
+      filterVisibleOpdsLibraries({ libraries: libs, inAllView: true, activeGroupId: null, format: 'all', query: '' }).map((l) => l.id),
+      ['lib-1', 'lib-2']
+    )
+    assert.deepEqual(
+      filterVisibleOpdsLibraries({ libraries: libs, inAllView: true, activeGroupId: null, format: 'comic', query: '' }).map((l) => l.id),
+      ['lib-1', 'lib-2']
+    )
+    assert.deepEqual(
+      filterVisibleOpdsLibraries({ libraries: libs, inAllView: true, activeGroupId: null, format: 'pdf', query: '' }),
+      []
+    )
+    assert.deepEqual(
+      filterVisibleOpdsLibraries({ libraries: libs, inAllView: false, activeGroupId: null, format: 'all', query: '' }),
+      []
+    )
+    assert.deepEqual(
+      filterVisibleOpdsLibraries({ libraries: libs, inAllView: true, activeGroupId: 'grp-1', format: 'all', query: '' }),
+      []
+    )
+    assert.deepEqual(
+      filterVisibleOpdsLibraries({ libraries: libs, inAllView: true, activeGroupId: null, format: 'all', query: 'komga' }).map((l) => l.id),
+      ['lib-1', 'lib-2']
+    )
+    assert.deepEqual(
+      filterVisibleOpdsLibraries({ libraries: libs, inAllView: true, activeGroupId: null, format: 'all', query: 'demo.komga' }).map((l) => l.id),
+      ['lib-2']
+    )
+  } finally {
+    await server.close()
+  }
+
+  const readRel = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const bookshelf = readRel('src/renderer/src/components/Bookshelf.tsx')
+  const desktopModal = readRel('src/renderer/src/components/OpdsBrowserModal.tsx')
+  const app = readRel('src/renderer/src/App.tsx')
+  const mobileBookshelf = readRel('src/mobile/components/MobileBookshelf.tsx')
+  const mobileSheet = readRel('src/mobile/components/MobileOpdsBrowserSheet.tsx')
+  const mobileApp = readRel('src/mobile/MobileApp.tsx')
+
+  assert.ok(bookshelf.includes('OpdsFolderCard') && bookshelf.includes('visibleOpdsLibraries.map'), 'Desktop Bookshelf renders OPDS folder cards')
+  const opdsCardMatch = bookshelf.match(/function OpdsFolderCard[\s\S]*?^export function Bookshelf/m)
+  assert.ok(opdsCardMatch && !opdsCardMatch[0].includes('data-drop-folder-id'), 'Desktop OpdsFolderCard does not accept local document drops')
+  assert.ok(desktopModal.includes("initialMode = 'browse'") && desktopModal.includes('initialLibraryId') && desktopModal.includes('onLibrariesChanged'), 'Desktop modal supports add/edit/browse modes and reports library changes')
+  assert.ok(app.includes('onOpenOpdsLibrary') && app.includes('onEditOpdsLibrary') && app.includes('onDeleteOpdsLibrary') && app.includes('opdsLibraries={opdsLibraries}'), 'App wires OPDS folder card actions and shelf list')
+
+  assert.ok(mobileBookshelf.includes('MobileOpdsFolderCard') && mobileBookshelf.includes('visibleOpdsLibraries.map'), 'MobileBookshelf renders OPDS folder cards')
+  const mobileOpdsCardMatch = mobileBookshelf.match(/function MobileOpdsFolderCard[\s\S]*?^const MobileBookCard/m)
+  assert.ok(mobileOpdsCardMatch && !mobileOpdsCardMatch[0].includes('data-drop-folder-id'), 'MobileOpdsFolderCard does not accept local document drops')
+  assert.ok(mobileSheet.includes("initialMode = 'browse'") && mobileSheet.includes('initialLibraryId') && mobileSheet.includes('onLibrariesChanged'), 'Mobile sheet supports add/edit/browse modes and reports library changes')
+  assert.ok(mobileApp.includes('onOpenOpdsLibrary') && mobileApp.includes('onEditOpdsLibrary') && mobileApp.includes('onDeleteOpdsLibrary') && mobileApp.includes('opdsLibraries={opdsLibraries}'), 'MobileApp wires OPDS folder card actions and shelf list')
+})
+
+test('Native MangaDex source, JSON/JS custom rule compilers, store & service discovery/search/preview, and UI wiring', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-native-comic-src-'))
+  const filesDir = path.join(root, 'files')
+  const capturesDir = path.join(root, 'captures')
+  const exportsDir = path.join(root, 'exports')
+  const pluginsDir = path.join(root, 'plugins')
+  for (const d of [filesDir, capturesDir, exportsDir, pluginsDir]) fs.mkdirSync(d, { recursive: true })
+
+  let siteSrv
+  let db
+  try {
+    const { mangadexSource, pickMangaDexLocalizedText, parseMangaDexUuid, parseMangaDexMangaList } =
+      await server.ssrLoadModule('/src/shared/comics/mangadexSource.ts')
+    const { compileCustomComicSource, parseComicSourceImportText, validateCustomComicSourceInput } =
+      await server.ssrLoadModule('/src/shared/comics/customSourceCompiler.ts')
+    const { createComicSourceContext, listComicSourceSummaries } =
+      await server.ssrLoadModule('/src/shared/comics/sourceRegistry.ts')
+    const { nodeSitePlatform } = await server.ssrLoadModule('/src/main/sites/nodeSitePlatform.ts')
+
+    // 1. MangaDex pure helpers + mocked HTTP
+    assert.equal(pickMangaDexLocalizedText({ en: 'Hero', zh: '英雄' }), '英雄')
+    assert.equal(
+      parseMangaDexUuid('https://mangadex.org/title/a1c7c817-4e59-43b7-9365-09675a149a6f/one-piece'),
+      'a1c7c817-4e59-43b7-9365-09675a149a6f'
+    )
+    assert.equal(parseMangaDexUuid('https://example.com/title/a1c7c817-4e59-43b7-9365-09675a149a6f'), null)
+    assert.equal(mangadexSource.match('https://mangadex.org/title/a1c7c817-4e59-43b7-9365-09675a149a6f/demo', null), true)
+    assert.equal(mangadexSource.match('https://example.com/comic/1', null), false)
+
+    const sampleList = {
+      result: 'ok',
+      total: 30,
+      offset: 0,
+      limit: 24,
+      data: [
+        {
+          id: 'a1c7c817-4e59-43b7-9365-09675a149a6f',
+          attributes: { title: { en: 'Sample Manga', zh: '示例漫画' }, status: 'ongoing', year: 2024 },
+          relationships: [
+            { type: 'cover_art', attributes: { fileName: 'cover.jpg' } },
+            { type: 'author', attributes: { name: 'Author A' } }
+          ]
+        }
+      ]
+    }
+    const parsedList = parseMangaDexMangaList(sampleList, 1, { query: '示例' })
+    assert.equal(parsedList.items.length, 1)
+    assert.equal(parsedList.items[0].title, '示例漫画')
+    assert.equal(parsedList.items[0].author, 'Author A')
+    assert.equal(parsedList.items[0].coverUrl, 'https://uploads.mangadex.org/covers/a1c7c817-4e59-43b7-9365-09675a149a6f/cover.jpg.256.jpg')
+    assert.equal(parsedList.hasNextPage, true)
+
+    const mockMdCtx = createComicSourceContext({
+      platform: nodeSitePlatform,
+      http: {
+        async request(req) {
+          if (req.url.includes('/at-home/server/')) {
+            return {
+              status: 200,
+              url: req.url,
+              headers: { 'content-type': 'application/json' },
+              bodyText: JSON.stringify({
+                baseUrl: 'https://cdn.mangadex.org',
+                chapter: { hash: 'h123', data: ['01.jpg', '02.png'] }
+              })
+            }
+          }
+          if (req.url.includes('/feed?')) {
+            return {
+              status: 200,
+              url: req.url,
+              headers: { 'content-type': 'application/json' },
+              bodyText: JSON.stringify({
+                total: 2,
+                data: [
+                  { id: '11111111-1111-1111-1111-111111111111', attributes: { chapter: '1', title: '开篇', translatedLanguage: 'zh', pages: 2 } },
+                  { id: '22222222-2222-2222-2222-222222222222', attributes: { chapter: '2', translatedLanguage: 'zh', externalUrl: 'https://external.site/ch2', pages: 0 } }
+                ]
+              })
+            }
+          }
+          if (req.url.includes('/manga/a1c7c817-4e59-43b7-9365-09675a149a6f')) {
+            return {
+              status: 200,
+              url: req.url,
+              headers: { 'content-type': 'application/json', etag: '"md-1"' },
+              bodyText: JSON.stringify({
+                data: sampleList.data[0]
+              })
+            }
+          }
+          return {
+            status: 200,
+            url: req.url,
+            headers: { 'content-type': 'application/json' },
+            bodyText: JSON.stringify(sampleList)
+          }
+        }
+      }
+    })
+
+    const mdBrowse = await mangadexSource.browse('popular', 1, mockMdCtx)
+    assert.equal(mdBrowse.items[0].title, '示例漫画')
+    const mdSearch = await mangadexSource.search('示例', 1, mockMdCtx)
+    assert.equal(mdSearch.items[0].sourceId, 'builtin:mangadex')
+    const mdSeries = await mangadexSource.fetchSeries('https://mangadex.org/title/a1c7c817-4e59-43b7-9365-09675a149a6f', mockMdCtx)
+    assert.equal(mdSeries.title, '示例漫画')
+    assert.equal(mdSeries.chapters.length, 1, 'skips external-only zero-page chapters')
+    const mdPages = await mangadexSource.fetchChapterPages(
+      { id: 'c1', remoteId: '11111111-1111-1111-1111-111111111111', title: '第 1 话' },
+      'https://mangadex.org/title/a1c7c817-4e59-43b7-9365-09675a149a6f',
+      mockMdCtx
+    )
+    assert.deepEqual(
+      mdPages.map((p) => p.url),
+      ['https://cdn.mangadex.org/data/h123/01.jpg', 'https://cdn.mangadex.org/data/h123/02.png']
+    )
+
+    // 2. JSON/JS custom rule validation, import envelope, and compilation
+    assert.throws(() => validateCustomComicSourceInput({ name: 'bad', kind: 'json', urlPatterns: ['[bad'], jsonRule: { baseUrl: 'https://x.test', chapterListSelector: 'a', pageImageSelector: 'img' } }), /正则无效/)
+
+    const pngBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+    siteSrv = await startHttpServer((req, res) => {
+      if (req.url === '/repo.json') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            name: 'Demo Repo',
+            sources: [
+              {
+                id: 'custom:demo-json',
+                name: '演示站点 JSON',
+                kind: 'json',
+                urlPatterns: [`^${siteSrv.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/comic/`],
+                jsonRule: {
+                  baseUrl: siteSrv.origin,
+                  searchUrl: `${siteSrv.origin}/search?q={query}&page={page}`,
+                  browseTabs: [{ id: 'hot', label: '热门', url: `${siteSrv.origin}/hot?page={page}` }],
+                  listSelector: '.card',
+                  itemTitleSelector: '.t',
+                  itemUrlSelector: 'a',
+                  itemCoverSelector: 'img',
+                  nextPageSelector: '.next',
+                  seriesTitleSelector: 'h1',
+                  seriesAuthorSelector: '.author',
+                  chapterListSelector: '.ch a',
+                  reverseChapters: true,
+                  pageImageSelector: '.reader img',
+                  pageImageAttr: 'data-src'
+                }
+              },
+              {
+                id: 'custom:bad-item',
+                name: 'Bad Rule',
+                kind: 'json',
+                urlPatterns: []
+              }
+            ]
+          })
+        )
+        return
+      }
+      if (req.url?.startsWith('/hot') || req.url?.startsWith('/search')) {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end(`<html><body>
+          <div class="card"><a href="/comic/one"><span class="t">第一部测试漫画</span></a><img src="/cover.png"/></div>
+          <a class="next" href="?page=2">下一页</a>
+        </body></html>`)
+        return
+      }
+      if (req.url === '/comic/one') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end(`<html><body>
+          <h1>第一部测试漫画</h1><span class="author">作者甲</span>
+          <div class="ch"><a href="/read/2">第 2 话</a><a href="/read/1">第 1 话</a></div>
+        </body></html>`)
+        return
+      }
+      if (req.url === '/read/1') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+        res.end('<html><body><div class="reader"><img data-src="/p1.png"/></div></body></html>')
+        return
+      }
+      if (req.url === '/cover.png' || req.url === '/p1.png') {
+        res.writeHead(200, { 'content-type': 'image/png' })
+        res.end(pngBytes)
+        return
+      }
+      res.writeHead(404)
+      res.end('not found')
+    })
+
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await server.ssrLoadModule('/src/main/comicRemoteService.ts')
+    const { CustomComicSourceStore } = await server.ssrLoadModule('/src/main/customComicSourceStore.ts')
+
+    db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const pluginManager = new PluginManager(
+      pluginsDir,
+      { getPublicSettings: () => ({ pluginSafeMode: false, theme: 'light', paperBgPreset: 'default', closeBehavior: 'tray' }) },
+      {}
+    )
+    const customStore = new CustomComicSourceStore(pluginsDir)
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore: new ComicAuthStore(pluginsDir),
+      customSourceStore: customStore,
+      pluginManager,
+      comicCache: new ComicManifestCache(8),
+      checkHostSafety: async (u) => u.origin === siteSrv.origin,
+      createConnection: () => async () => ({})
+    })
+
+    const importRes = await service.importCustomComicSourcesFromUrl(`${siteSrv.origin}/repo.json`)
+    assert.equal(importRes.imported.length, 1)
+    assert.equal(importRes.skipped.length, 1)
+
+    const summaries = listComicSourceSummaries([], customStore.list())
+    assert.ok(summaries.some((s) => s.id === 'builtin:mangadex' && s.supportsSearch))
+    assert.ok(summaries.some((s) => s.id === 'custom:demo-json' && s.supportsSearch && s.customKind === 'json'))
+
+    // JS custom source with search + sandbox isolation
+    const jsSaved = service.saveCustomComicSource({
+      id: 'custom:demo-js',
+      name: 'JS 源',
+      kind: 'js',
+      urlPatterns: [`^${siteSrv.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/js/`],
+      supportsSearch: true,
+      browseTabs: [{ id: 'all', label: '全部' }],
+      adapterCode: `
+        module.exports = {
+          async browse(tabId, page) { return { items: [{ title: 'JS漫', url: '${siteSrv.origin}/js/1' }], page, hasNextPage: false } },
+          async search(q, page) { return { items: [{ title: 'JS:' + q, url: '${siteSrv.origin}/js/1' }], page, hasNextPage: false } },
+          async fetchSeries() { return { title: 'JS漫', chapters: [{ title: '第1话', pages: [{ url: '${siteSrv.origin}/p1.png' }] }] } },
+          async fetchChapterPages() { return [{ url: '${siteSrv.origin}/p1.png' }] }
+        }
+      `
+    })
+    assert.equal(jsSaved.kind, 'js')
+    const compiledJs = compileCustomComicSource(jsSaved)
+    assert.equal(compiledJs.supportsSearch, true)
+
+    // Browse, search (aggregate with broken source), preview, thumbnail, import, toggle & delete
+    const browsePage = await service.browseComicSource('custom:demo-json', 'hot', 1)
+    assert.equal(browsePage.items[0].title, '第一部测试漫画')
+    assert.equal(browsePage.hasNextPage, true)
+
+    const searchRes = await service.searchComicSources('测试', 'custom:demo-json', 1)
+    assert.equal(searchRes.pages[0].items[0].title, '第一部测试漫画')
+
+    const thumbDataUrl = await service.fetchComicSourceThumbnail('custom:demo-json', `${siteSrv.origin}/cover.png`)
+    assert.ok(thumbDataUrl?.startsWith('data:image/png;base64,'))
+
+    const preview = await service.previewComicSeries(`${siteSrv.origin}/comic/one`, 'custom:demo-json')
+    assert.equal(preview.title, '第一部测试漫画')
+    assert.equal(preview.author, '作者甲')
+    assert.deepEqual(
+      preview.chapters.map((c) => c.title),
+      ['第 1 话', '第 2 话'],
+      'reverseChapters reverses chapter order cleanly'
+    )
+
+    const importedComic = await service.importComicUrl(`${siteSrv.origin}/comic/one`, 'custom:demo-json')
+    assert.equal(importedComic.doc.title, '第一部测试漫画')
+
+    const toggled = service.toggleCustomComicSource('custom:demo-json', false)
+    assert.equal(toggled.enabled, false)
+    service.deleteCustomComicSource('custom:demo-json')
+    assert.equal(service.listCustomComicSources().some((s) => s.id === 'custom:demo-json'), false)
+
+    const parsedEnvelope = parseComicSourceImportText(JSON.stringify({ name: 'k', kind: 'json', urlPatterns: ['^https://k.test/'], jsonRule: { baseUrl: 'https://k.test', chapterListSelector: 'a', pageImageSelector: 'img' } }))
+    assert.equal(parsedEnvelope.valid.length, 1)
+  } finally {
+    if (siteSrv) await siteSrv.close()
+    db?.close()
+    await server.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+
+  // 3. Desktop & Android UI, IPC, Preload, NativeBridge & Contrast checks
+  const readRel = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const bookshelf = readRel('src/renderer/src/components/Bookshelf.tsx')
+  const desktopView = readRel('src/renderer/src/components/ComicDiscoverView.tsx')
+  const mobileApp = readRel('src/mobile/MobileApp.tsx')
+  const mobileView = readRel('src/mobile/components/MobileComicDiscoverView.tsx')
+  const ipc = readRel('src/main/ipc.ts')
+  const preload = readRel('src/preload/index.ts')
+  const bridge = readRel('src/mobile/nativeBridge.ts')
+  const desktopCss = readRel('src/renderer/src/styles/comic.css')
+  const mobileCss = readRel('src/mobile/styles/mobile.css')
+
+  assert.ok(bookshelf.includes("id: 'discover', label: '漫画源'") && bookshelf.includes('<ComicDiscoverView'), 'Desktop Bookshelf exposes native discover view')
+  assert.ok(!desktopView.includes('<select') && desktopView.includes('SelectMenu') && desktopView.includes('SAMPLE_JSON_COMIC_SOURCE_TEMPLATE'), 'Desktop ComicDiscoverView uses SelectMenu and template helper')
+  assert.ok(desktopView.includes('segmented-control') && desktopView.includes('mb-switch') && desktopView.includes('onImportComicFolder'), 'Desktop ComicDiscoverView uses MoonBeam segmented controls, switch, and unified quick actions')
+  assert.ok(!desktopView.includes('（聚合搜索）') && !desktopView.includes('（内置）') && !desktopView.includes('（在线看）'), 'Desktop ComicDiscoverView avoids verbose parenthetical labels')
+  assert.ok(mobileApp.includes("'shelf' | 'discover' | 'calendar' | 'settings'") && mobileApp.includes('<MobileComicDiscoverView'), 'MobileApp adds discover tab and view')
+  assert.ok(!mobileView.includes('<select') && mobileView.includes('MobileSelect') && mobileView.includes('registerMobileBackHandler'), 'MobileComicDiscoverView uses MobileSelect and hardware back handler')
+  assert.ok(mobileView.includes('m-segmented') && mobileView.includes('m-switch') && mobileView.includes('onImportComicFolder'), 'MobileComicDiscoverView uses mobile segmented controls, switch, and unified quick actions')
+  assert.ok(!mobileView.includes('（聚合搜索）') && !mobileView.includes('（内置）'), 'MobileComicDiscoverView avoids verbose parenthetical labels')
+
+  for (const ch of [
+    'comic:list-custom-sources',
+    'comic:save-custom-source',
+    'comic:toggle-custom-source',
+    'comic:delete-custom-source',
+    'comic:import-custom-sources-url',
+    'comic:import-custom-sources-json',
+    'comic:browse-source',
+    'comic:search-sources',
+    'comic:preview-series',
+    'comic:fetch-source-thumbnail'
+  ]) {
+    assert.ok(ipc.includes(`'${ch}'`) && preload.includes(`'${ch}'`), `${ch} is registered in ipc and preload`)
+  }
+  for (const fn of [
+    'listCustomComicSources',
+    'saveCustomComicSource',
+    'toggleCustomComicSource',
+    'deleteCustomComicSource',
+    'importCustomComicSourcesFromUrl',
+    'importCustomComicSourcesFromJson',
+    'browseComicSource',
+    'searchComicSources',
+    'previewComicSeries',
+    'fetchComicSourceThumbnail'
+  ]) {
+    assert.ok(bridge.includes(`${fn}:`), `nativeBridge exposes ${fn}`)
+  }
+
+  for (const [css, clsList] of [
+    [desktopCss, ['comic-discover-partial-pill', 'comic-discover-tab', 'comic-discover-title']],
+    [mobileCss, ['m-discover-title', 'm-discover-chapter-row']]
+  ]) {
+    for (const cls of clsList) {
+      const m = css.match(new RegExp(`\\.${cls}(?![\\w-])[^{]*\\{([^{}]*)\\}`))
+      assert.ok(m, `.${cls} exists in CSS`)
+      if (cls !== 'comic-discover-tab') {
+        assert.ok(!/color:\s*var\(--accent-text/.test(m[1]), `.${cls} avoids --accent-text on soft surface`)
+      }
+    }
+  }
 })

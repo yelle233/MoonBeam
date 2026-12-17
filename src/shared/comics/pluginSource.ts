@@ -8,6 +8,7 @@ import {
   normalizeHeaderRecord,
   resolveComicHttpUrl
 } from './builtinSources'
+import type { ComicDiscoveryItem, ComicDiscoveryPage, ComicDiscoveryTab } from '../types'
 import {
   ComicSourceError,
   MAX_COMIC_PAGES,
@@ -58,8 +59,12 @@ export interface PluginControlledContext {
   ): ComicSourceError | null
 }
 
+const MAX_DISCOVERY_ITEMS = 100
+
 interface RawPluginAdapterModule {
   match?: (url: string, ctx: PluginControlledContext) => boolean | Promise<boolean>
+  search?: (query: string, page: number, ctx: PluginControlledContext) => Promise<unknown>
+  browse?: (tabId: string, page: number, ctx: PluginControlledContext) => Promise<unknown>
   fetchSeries?: (
     url: string,
     ctx: PluginControlledContext,
@@ -318,10 +323,67 @@ function compileAdapterModule(profile: ComicSourceProfile): RawPluginAdapterModu
   return exported
 }
 
+function normalizeDiscoveryResult(
+  raw: unknown,
+  sourceId: string,
+  sourceName: string,
+  page: number,
+  extra?: { tabId?: string; query?: string }
+): ComicDiscoveryPage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ComicSourceError('ERR_NOT_SUPPORTED', `图源「${sourceName}」发现/搜索返回值格式无效`)
+  }
+  const rec = raw as Record<string, unknown>
+  const rawItems = Array.isArray(rec.items) ? rec.items : []
+  const items: ComicDiscoveryItem[] = []
+  for (let i = 0; i < rawItems.length && items.length < MAX_DISCOVERY_ITEMS; i++) {
+    const entry = rawItems[i]
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const item = entry as Record<string, unknown>
+    const title = typeof item.title === 'string' ? item.title.trim() : ''
+    const rawUrl = typeof item.url === 'string' ? item.url.trim() : ''
+    if (!title || !rawUrl) continue
+    let url: string
+    try {
+      url = assertHttpComicUrl(rawUrl)
+    } catch {
+      continue
+    }
+    let coverUrl: string | undefined
+    if (typeof item.coverUrl === 'string' && item.coverUrl.trim()) {
+      coverUrl = resolveComicHttpUrl(url, item.coverUrl.trim()) ?? undefined
+    }
+    const id =
+      typeof item.id === 'string' && item.id.trim()
+        ? item.id.trim()
+        : `${sourceId}:${url}`
+    items.push({
+      id,
+      sourceId,
+      sourceName,
+      title,
+      url,
+      ...(coverUrl ? { coverUrl } : {}),
+      ...(typeof item.subtitle === 'string' && item.subtitle.trim() ? { subtitle: item.subtitle.trim() } : {}),
+      ...(typeof item.author === 'string' && item.author.trim() ? { author: item.author.trim() } : {})
+    })
+  }
+  return {
+    sourceId,
+    sourceName,
+    items,
+    page: typeof rec.page === 'number' && Number.isFinite(rec.page) && rec.page > 0 ? Math.floor(rec.page) : page,
+    hasNextPage: Boolean(rec.hasNextPage),
+    ...(extra?.tabId ? { tabId: extra.tabId } : {}),
+    ...(extra?.query ? { query: extra.query } : {})
+  }
+}
+
 /** Compiles a validated plugin `ComicSourceProfile` into a sandboxed `ComicSourceAdapter`. */
 export function compilePluginComicAdapter(
   profile: ComicSourceProfile,
-  pluginId?: string
+  pluginId?: string,
+  extraMeta?: { supportsSearch?: boolean; browseTabs?: ComicDiscoveryTab[]; lang?: string; homepage?: string }
 ): ComicSourceAdapter {
   const compiled = compileAdapterModule(profile)
   let patterns: RegExp[]
@@ -335,10 +397,13 @@ export function compilePluginComicAdapter(
     )
   }
   const safeProfileHeaders = normalizeHeaderRecord(profile.headers)
+  const displayName = profile.name?.trim() || profile.id
+  const supportsSearch = extraMeta?.supportsSearch ?? typeof compiled.search === 'function'
+  const browseTabs = extraMeta?.browseTabs?.length ? [...extraMeta.browseTabs] : undefined
 
-  return {
+  const adapter: ComicSourceAdapter = {
     id: profile.id,
-    name: profile.name?.trim() || profile.id,
+    name: displayName,
     builtin: false,
     ...(pluginId ? { pluginId } : {}),
     authFields: profile.authFields ? [...profile.authFields] : [],
@@ -346,6 +411,10 @@ export function compilePluginComicAdapter(
     ...(profile.defaultDirection ? { defaultDirection: profile.defaultDirection } : {}),
     ...(profile.rateLimitMs !== undefined ? { rateLimitMs: profile.rateLimitMs } : {}),
     ...(safeProfileHeaders ? { headers: safeProfileHeaders } : {}),
+    ...(extraMeta?.lang ? { lang: extraMeta.lang } : {}),
+    ...(extraMeta?.homepage ? { homepage: extraMeta.homepage } : {}),
+    ...(supportsSearch ? { supportsSearch: true } : {}),
+    ...(browseTabs ? { browseTabs } : {}),
     async match(url, ctx) {
       if (!patterns.some((re) => re.test(url))) return false
       if (typeof compiled.match !== 'function') return true
@@ -356,6 +425,24 @@ export function compilePluginComicAdapter(
         return false
       }
     },
+    ...(typeof compiled.search === 'function'
+      ? {
+          async search(query: string, page: number, ctx: ComicSourceContext) {
+            const controlled = buildControlledContext(profile, ctx)
+            const raw = await compiled.search!(query, page, controlled)
+            return normalizeDiscoveryResult(raw, profile.id, displayName, page, { query })
+          }
+        }
+      : {}),
+    ...(typeof compiled.browse === 'function'
+      ? {
+          async browse(tabId: string, page: number, ctx: ComicSourceContext) {
+            const controlled = buildControlledContext(profile, ctx)
+            const raw = await compiled.browse!(tabId, page, controlled)
+            return normalizeDiscoveryResult(raw, profile.id, displayName, page, { tabId })
+          }
+        }
+      : {}),
     async fetchSeries(url, ctx, options) {
       const controlled = buildControlledContext(profile, ctx)
       const res = await compiled.fetchSeries!(url, controlled, options)
@@ -373,6 +460,7 @@ export function compilePluginComicAdapter(
       return rawPages.map((p, idx) => normalizePluginPage(p, seriesUrl, idx))
     }
   }
+  return adapter
 }
 
 export function createPluginComicSource(entry: PluginComicSourceEntry): ComicSourceAdapter {

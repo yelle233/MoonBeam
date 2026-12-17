@@ -23,6 +23,7 @@ import type {
   DataDirChangeMode,
   DataDirChangeOptions,
   ComicImportUrlOptions,
+  CustomComicSourceInput,
   OpdsLibraryInput
 } from '../shared/types'
 
@@ -86,6 +87,25 @@ const api: BanduApi = {
     ipcRenderer.invoke('opds:browse-catalog', libraryId, feedUrl),
   fetchOpdsThumbnail: (libraryId: string, thumbnailUrl: string) =>
     ipcRenderer.invoke('opds:fetch-thumbnail', libraryId, thumbnailUrl),
+  listCustomComicSources: () => ipcRenderer.invoke('comic:list-custom-sources'),
+  saveCustomComicSource: (input: CustomComicSourceInput) =>
+    ipcRenderer.invoke('comic:save-custom-source', input),
+  toggleCustomComicSource: (sourceId: string, enabled: boolean) =>
+    ipcRenderer.invoke('comic:toggle-custom-source', sourceId, enabled),
+  deleteCustomComicSource: (sourceId: string) =>
+    ipcRenderer.invoke('comic:delete-custom-source', sourceId),
+  importCustomComicSourcesFromUrl: (url: string) =>
+    ipcRenderer.invoke('comic:import-custom-sources-url', url),
+  importCustomComicSourcesFromJson: (rawText: string) =>
+    ipcRenderer.invoke('comic:import-custom-sources-json', rawText),
+  browseComicSource: (sourceId: string, tabId: string, page?: number) =>
+    ipcRenderer.invoke('comic:browse-source', sourceId, tabId, page),
+  searchComicSources: (query: string, sourceId?: string | null, page?: number) =>
+    ipcRenderer.invoke('comic:search-sources', query, sourceId, page),
+  previewComicSeries: (url: string, sourceId?: string) =>
+    ipcRenderer.invoke('comic:preview-series', url, sourceId),
+  fetchComicSourceThumbnail: (sourceId: string, imageUrl: string) =>
+    ipcRenderer.invoke('comic:fetch-source-thumbnail', sourceId, imageUrl),
   syncComicSource: (docId: string) => ipcRenderer.invoke('comic:sync', docId),
   ensureComicChapterPages: (docId: string, chapterId: string) =>
     ipcRenderer.invoke('comic:ensure-chapter-pages', docId, chapterId),

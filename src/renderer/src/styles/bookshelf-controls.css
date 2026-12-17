@@ -351,6 +351,9 @@
 .shelf-add-choice:hover, .shelf-add-choice:focus-visible { background: var(--shelf-highlight); }
 .shelf-add-choice svg { width: 17px; height: 17px; flex: none; color: var(--text-secondary); }
 .shelf-add-choice kbd { margin-inline-start: auto; font: inherit; font-size: var(--ui-text-11); color: var(--text-secondary); }
+.shelf-add-choice .shelf-add-chevron { margin-inline-start: auto; width: 15px; height: 15px; color: var(--text-muted); }
+.shelf-add-sub-header { padding: 4px 4px 6px; margin-bottom: 2px; border-bottom: 1px solid var(--border-subtle); }
+.shelf-add-sub-title { font-size: var(--ui-text-13); font-weight: 600; color: var(--text-primary); }
 .shelf-add-panel:has(form) { width: min(340px, calc(100vw - 24px)); }
 .shelf-add-panel form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 6px 8px; }
 .shelf-add-panel label { font-size: var(--ui-text-15); font-weight: 600; }

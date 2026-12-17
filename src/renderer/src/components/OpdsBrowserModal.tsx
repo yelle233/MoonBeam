@@ -11,8 +11,13 @@ import { expandOpenSearchTemplate, getOpdsLibraryAuthScopeId } from '../../../sh
 import { stripComicIpcErrorPrefix } from './ComicOnlineModals'
 import { SelectMenu } from './SelectMenu'
 
+export type OpdsBrowserMode = 'browse' | 'add' | 'edit'
+
 export interface OpdsBrowserModalProps {
   open: boolean
+  initialLibraryId?: string | null
+  initialMode?: OpdsBrowserMode
+  onLibrariesChanged?: (libraries: OpdsLibraryRecord[]) => void
   onClose: () => void
   onImported: (result: ComicImportUrlResult) => void | Promise<void>
   onOpenDoc: (doc: DocumentRecord) => void
@@ -44,7 +49,16 @@ function buildFormAuth(form: LibraryForm, configuredKeys: string[]): Record<stri
   return auth
 }
 
-export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc, onManageCache }: OpdsBrowserModalProps) {
+export function OpdsBrowserModal({
+  open,
+  initialLibraryId = null,
+  initialMode = 'browse',
+  onLibrariesChanged,
+  onClose,
+  onImported,
+  onOpenDoc,
+  onManageCache
+}: OpdsBrowserModalProps) {
   const [libraries, setLibraries] = useState<OpdsLibraryRecord[]>([])
   const [libraryId, setLibraryId] = useState<string | null>(null)
   const [form, setForm] = useState<LibraryForm | null>(null)
@@ -61,12 +75,20 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc, onManag
 
   const library = useMemo(() => libraries.find((lib) => lib.id === libraryId) ?? null, [libraries, libraryId])
 
-  const reloadLibraries = useCallback(async (selectId?: string) => {
-    const list = await window.api.listOpdsLibraries()
-    setLibraries(list)
-    setLibraryId((prev) => selectId ?? (prev && list.some((lib) => lib.id === prev) ? prev : (list[0]?.id ?? null)))
-    return list
-  }, [])
+  const reloadLibraries = useCallback(
+    async (selectId?: string | null) => {
+      const list = await window.api.listOpdsLibraries()
+      setLibraries(list)
+      onLibrariesChanged?.(list)
+      if (selectId === null) {
+        setLibraryId(null)
+      } else {
+        setLibraryId((prev) => selectId ?? (prev && list.some((lib) => lib.id === prev) ? prev : (list[0]?.id ?? null)))
+      }
+      return list
+    },
+    [onLibrariesChanged]
+  )
 
   const browse = useCallback(
     async (url?: string) => {
@@ -97,8 +119,39 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc, onManag
     setPhase('idle')
     setImported(null)
     setProgress(null)
-    void reloadLibraries().catch((err) => setErrorMsg(stripComicIpcErrorPrefix(err)))
-  }, [open, reloadLibraries])
+    setHistory([])
+    setSearch('')
+    setFeed(null)
+    if (initialMode === 'add') {
+      setLibraryId(null)
+      setForm({ ...EMPTY_FORM })
+      void reloadLibraries(null).catch((err) => setErrorMsg(stripComicIpcErrorPrefix(err)))
+      return
+    }
+    if (initialMode === 'edit') {
+      setForm(null)
+      void reloadLibraries(initialLibraryId ?? undefined)
+        .then((list) => {
+          const target = list.find((lib) => lib.id === initialLibraryId) ?? list[0]
+          if (target) {
+            setForm({
+              id: target.id,
+              name: target.name,
+              catalogUrl: target.catalogUrl,
+              username: '',
+              password: '',
+              xApiKey: '',
+              apiKey: '',
+              clearAuth: false
+            })
+          }
+        })
+        .catch((err) => setErrorMsg(stripComicIpcErrorPrefix(err)))
+      return
+    }
+    setForm(null)
+    void reloadLibraries(initialLibraryId ?? undefined).catch((err) => setErrorMsg(stripComicIpcErrorPrefix(err)))
+  }, [open, initialLibraryId, initialMode, reloadLibraries])
 
   useEffect(() => {
     if (!open || !libraryId) return
@@ -169,7 +222,8 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc, onManag
     if (!window.confirm(`删除书库「${library.name}」及其保存的凭据？已加入书架的漫画不受影响。`)) return
     try {
       await window.api.deleteOpdsLibrary(library.id)
-      await reloadLibraries()
+      const list = await reloadLibraries()
+      if (list.length === 0) setFeed(null)
     } catch (err) {
       setErrorMsg(stripComicIpcErrorPrefix(err))
     }
@@ -212,6 +266,7 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc, onManag
 
   if (!open) return null
 
+  const editingLibrary = form?.id ? libraries.find((lib) => lib.id === form.id) ?? null : null
   const entryThumb = (url?: string) => (url ? thumbs[url] : undefined)
   const coverSrc = entryThumb(feed?.coverUrl)
   const busy = loading || phase === 'importing' || phase === 'downloading'
@@ -222,7 +277,9 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc, onManag
         <div className="modal-header">
           <div className="comic-modal-title-row">
             <Library size={17} aria-hidden="true" />
-            <h2 id="opds-browser-title" className="comic-modal-title">浏览 OPDS 书库</h2>
+            <h2 id="opds-browser-title" className="comic-modal-title">
+              {form ? (form.id ? '编辑 OPDS 书库' : '添加 OPDS 书库') : (library?.name || 'OPDS 书库')}
+            </h2>
           </div>
           <button type="button" className="icon-btn" disabled={busy} onClick={onClose} aria-label="关闭" title="关闭">
             <X size={16} />
@@ -254,20 +311,20 @@ export function OpdsBrowserModal({ open, onClose, onImported, onOpenDoc, onManag
             <label className="opds-field">名称<input className="form-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
             <label className="opds-field">OPDS 根地址<input className="form-input" type="url" placeholder="例如 https://demo.komga.org/opds/v1.2/catalog" value={form.catalogUrl} onChange={(e) => setForm({ ...form, catalogUrl: e.target.value })} /></label>
             <div className="opds-auth-grid">
-              <label className="opds-field">用户名（Basic）<input className="form-input" autoComplete="off" value={form.username} placeholder={form.id && library?.configuredAuthKeys.includes('username') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
-              <label className="opds-field">密码（Basic）<input className="form-input" type="password" autoComplete="off" value={form.password} placeholder={form.id && library?.configuredAuthKeys.includes('password') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
-              <label className="opds-field">X-API-Key<input className="form-input" type="password" autoComplete="off" value={form.xApiKey} placeholder={form.id && library?.configuredAuthKeys.includes('xApiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
-              <label className="opds-field">Bearer Token<input className="form-input" type="password" autoComplete="off" value={form.apiKey} placeholder={form.id && library?.configuredAuthKeys.includes('apiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
+              <label className="opds-field">用户名（Basic）<input className="form-input" autoComplete="off" value={form.username} placeholder={editingLibrary?.configuredAuthKeys.includes('username') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
+              <label className="opds-field">密码（Basic）<input className="form-input" type="password" autoComplete="off" value={form.password} placeholder={editingLibrary?.configuredAuthKeys.includes('password') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
+              <label className="opds-field">X-API-Key<input className="form-input" type="password" autoComplete="off" value={form.xApiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('xApiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
+              <label className="opds-field">Bearer Token<input className="form-input" type="password" autoComplete="off" value={form.apiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('apiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
             </div>
             <div className="opds-form-actions">
-              {form.id && library && library.configuredAuthKeys.length > 0 && (
+              {editingLibrary && editingLibrary.configuredAuthKeys.length > 0 && (
                 <button type="button" className="comic-link-btn is-danger" onClick={() => setForm({ ...form, clearAuth: true })}>清空凭据</button>
               )}
               {form.clearAuth && <span className="comic-auth-badge">保存后清空</span>}
               <span className="comic-caps">
-                {library && library.configuredAuthKeys.length > 0 && <span className="comic-cap is-native"><Check size={12} aria-hidden="true" /><span>已保存 {library.configuredAuthKeys.length} 项</span></span>}
+                {editingLibrary && editingLibrary.configuredAuthKeys.length > 0 && <span className="comic-cap is-native"><Check size={12} aria-hidden="true" /><span>已保存 {editingLibrary.configuredAuthKeys.length} 项</span></span>}
               </span>
-              <button type="button" className="btn-secondary btn-sm" onClick={() => setForm(null)}>取消</button>
+              <button type="button" className="btn-secondary btn-sm" onClick={() => { setForm(null); if (!feed && (!libraryId || initialMode !== 'browse')) onClose() }}>取消</button>
               <button type="button" className="btn-primary btn-sm" disabled={!form.name.trim() || !form.catalogUrl.trim()} onClick={() => void saveForm()}>保存书库</button>
             </div>
           </div>

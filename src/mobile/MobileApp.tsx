@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { BookOpen, Calendar, Settings } from 'lucide-react'
+import { BookOpen, Calendar, Compass, Settings } from 'lucide-react'
 import {
   clampUiFontScale,
   computeAccentTokens,
@@ -22,6 +22,7 @@ import type {
   HighlightColor,
   NoteMarkStyle,
   NoteRecord,
+  OpdsLibraryRecord,
   ReadingPosition,
   DocSite,
   ShelfGroup,
@@ -33,8 +34,9 @@ import { stripComicIpcErrorPrefix } from '../renderer/src/components/ComicOnline
 import { PluginRuntimeManager } from '../renderer/src/engine/pluginRuntime'
 import { MobileBookshelf } from './components/MobileBookshelf'
 import { MobileCalendar } from './components/MobileCalendar'
+import { MobileComicDiscoverView } from './components/MobileComicDiscoverView'
 import { MobileComicCacheSyncSheet, MobileComicUrlImportSheet } from './components/MobileComicOnlineSheets'
-import { MobileOpdsBrowserSheet } from './components/MobileOpdsBrowserSheet'
+import { MobileOpdsBrowserSheet, type OpdsBrowserMode } from './components/MobileOpdsBrowserSheet'
 import { MobileReader } from './components/MobileReader'
 import { MobileSettings } from './components/MobileSettings'
 import {
@@ -45,7 +47,7 @@ import {
   type MobileFontInventory
 } from './nativeBridge'
 
-type HomeTab = 'shelf' | 'calendar' | 'settings'
+type HomeTab = 'shelf' | 'discover' | 'calendar' | 'settings'
 
 const DEFAULT_SETTINGS: AppSettings = {
   activeProviderId: 'openai',
@@ -141,7 +143,14 @@ export const MobileApp: React.FC = () => {
   const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null)
   const [updateNoticeNonce, setUpdateNoticeNonce] = useState(0)
   const [comicUrlImportOpen, setComicUrlImportOpen] = useState(false)
-  const [opdsBrowserOpen, setOpdsBrowserOpen] = useState(false)
+  const [opdsLibraries, setOpdsLibraries] = useState<OpdsLibraryRecord[]>([])
+  const [opdsModalState, setOpdsModalState] = useState<{ open: boolean; mode: OpdsBrowserMode; libraryId: string | null }>({
+    open: false,
+    mode: 'browse',
+    libraryId: null
+  })
+  const opdsBrowserOpen = opdsModalState.open
+  const closeOpdsBrowser = useCallback(() => setOpdsModalState((prev) => ({ ...prev, open: false })), [])
   const [comicCacheSheetDoc, setComicCacheSheetDoc] = useState<{ id: string; title: string } | null>(null)
   const [activeComicManifest, setActiveComicManifest] = useState<ComicManifest | null>(null)
   const [remoteComicIds, setRemoteComicIds] = useState<Set<string>>(() => new Set())
@@ -390,16 +399,28 @@ export const MobileApp: React.FC = () => {
   }, [activeDoc])
 
   const refreshLibrary = useCallback(async () => {
-    const [list, siteList, groups] = await Promise.all([
+    const [list, siteList, groups, libs] = await Promise.all([
       window.api.listDocuments(),
       window.api.listDocSites(),
-      window.api.listShelfGroups()
+      window.api.listShelfGroups(),
+      window.api.listOpdsLibraries().catch(() => [] as OpdsLibraryRecord[])
     ])
     setDocs(list)
     setSites(siteList)
     setShelfGroups(groups)
+    setOpdsLibraries(libs)
     return list
   }, [setSites])
+
+  const handleDeleteOpdsLibrary = useCallback(
+    async (libraryId: string): Promise<void> => {
+      const target = opdsLibraries.find((lib) => lib.id === libraryId)
+      await window.api.deleteOpdsLibrary(libraryId)
+      setOpdsLibraries(await window.api.listOpdsLibraries().catch(() => [] as OpdsLibraryRecord[]))
+      showToast(target ? `已删除书库「${target.name}」` : '已删除 OPDS 书库')
+    },
+    [opdsLibraries, showToast]
+  )
 
   const createShelfGroup = useCallback(async (name: string): Promise<ShelfGroup> => {
     const group = await window.api.createShelfGroup(name)
@@ -544,18 +565,21 @@ export const MobileApp: React.FC = () => {
     let cancelled = false
     void (async () => {
       try {
+        const opdsPromise = window.api.listOpdsLibraries().catch(() => [] as OpdsLibraryRecord[])
         const [loadedSettings, list, siteList, groups] = await Promise.all([
           window.api.getSettings(),
           window.api.listDocuments(),
           window.api.listDocSites(),
           window.api.listShelfGroups()
         ])
+        const libs = await opdsPromise
         void refreshFonts()
         if (cancelled) return
         setSettings(loadedSettings)
         setDocs(list)
         setSites(siteList)
         setShelfGroups(groups)
+        setOpdsLibraries(libs)
       } catch {
         if (!cancelled) showToast('加载本地数据失败')
       } finally {
@@ -1340,9 +1364,14 @@ export const MobileApp: React.FC = () => {
                 }
                 onOpenDoc={(doc) => void openDoc(doc)}
                 onImport={() => void handleImport()}
+                onOpenComicDiscover={() => setHomeTab('discover')}
                 onImportComicFolder={handleImportComicFolder}
                 onOpenComicUrlImport={() => setComicUrlImportOpen(true)}
-                onOpenOpdsBrowser={() => setOpdsBrowserOpen(true)}
+                onOpenOpdsBrowser={() => setOpdsModalState({ open: true, mode: 'add', libraryId: null })}
+                opdsLibraries={opdsLibraries}
+                onOpenOpdsLibrary={(libraryId) => setOpdsModalState({ open: true, mode: 'browse', libraryId })}
+                onEditOpdsLibrary={(libraryId) => setOpdsModalState({ open: true, mode: 'edit', libraryId })}
+                onDeleteOpdsLibrary={handleDeleteOpdsLibrary}
                 remoteComicIds={remoteComicIds}
                 remoteComicNewCounts={remoteComicNewCounts}
                 syncingComics={syncingComics}
@@ -1376,6 +1405,16 @@ export const MobileApp: React.FC = () => {
                 onCacheSiteAssets={(site) => void cacheSiteAssets(site)}
                 onDeleteSite={(siteId) => void handleDeleteSite(siteId)}
               />
+            ) : homeTab === 'discover' ? (
+              <MobileComicDiscoverView
+                onImported={handleOpdsLibraryImported}
+                onOpenDoc={(doc) => void openDoc(doc)}
+                onManageCache={(doc) => setComicCacheSheetDoc({ id: doc.id, title: doc.title })}
+                onImportComicFolder={() => void handleImportComicFolder()}
+                onOpenComicUrlImport={() => setComicUrlImportOpen(true)}
+                onOpenOpdsBrowser={() => setOpdsModalState({ open: true, mode: 'add', libraryId: null })}
+                onNotice={showToast}
+              />
             ) : homeTab === 'calendar' ? (
               <MobileCalendar docs={docs} onOpenDoc={(doc) => void openDoc(doc)} />
             ) : (
@@ -1408,6 +1447,14 @@ export const MobileApp: React.FC = () => {
             </button>
             <button
               type="button"
+              className={`m-tab-btn ${homeTab === 'discover' ? 'active' : ''}`}
+              onClick={() => setHomeTab('discover')}
+            >
+              <Compass size={21} />
+              <span>漫画</span>
+            </button>
+            <button
+              type="button"
               className={`m-tab-btn ${homeTab === 'calendar' ? 'active' : ''}`}
               onClick={() => setHomeTab('calendar')}
             >
@@ -1429,14 +1476,17 @@ export const MobileApp: React.FC = () => {
 
       <MobileOpdsBrowserSheet
         open={opdsBrowserOpen}
-        onClose={() => setOpdsBrowserOpen(false)}
+        initialLibraryId={opdsModalState.libraryId}
+        initialMode={opdsModalState.mode}
+        onLibrariesChanged={setOpdsLibraries}
+        onClose={closeOpdsBrowser}
         onImported={handleOpdsLibraryImported}
         onOpenDoc={(doc) => {
-          setOpdsBrowserOpen(false)
+          closeOpdsBrowser()
           void openDoc(doc)
         }}
         onManageCache={(doc) => {
-          setOpdsBrowserOpen(false)
+          closeOpdsBrowser()
           setComicCacheSheetDoc({ id: doc.id, title: doc.title })
         }}
       />

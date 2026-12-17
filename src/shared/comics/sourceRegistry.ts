@@ -1,5 +1,5 @@
 import type { SiteRenderFn } from '../sites/platform'
-import type { ComicSourceSummary } from '../types'
+import type { ComicSourceSummary, CustomComicSourceRecord } from '../types'
 import {
   BUILTIN_COMIC_SOURCES,
   assertHttpComicUrl,
@@ -7,6 +7,7 @@ import {
   encodeBase64Utf8,
   resolveComicHttpUrl
 } from './builtinSources'
+import { compileCustomComicSource } from './customSourceCompiler'
 import { compilePluginComicAdapter } from './pluginSource'
 import {
   ComicSourceError,
@@ -202,38 +203,49 @@ function compileExplicitPluginEntry(entry: PluginComicSourceEntry, normalizedUrl
   }
 }
 
-function toSummary(source: {
-  id: string
-  name: string
-  builtin: boolean
-  pluginId?: string
-  authFields: ComicSourceSummary['authFields']
-  urlPatterns: string[]
-}): ComicSourceSummary {
+function toSummary(
+  source: Pick<
+    ComicSourceAdapter,
+    'id' | 'name' | 'builtin' | 'pluginId' | 'authFields' | 'urlPatterns' | 'supportsSearch' | 'browseTabs' | 'lang' | 'homepage'
+  >,
+  extra?: { customKind?: 'json' | 'js'; subscriptionUrl?: string }
+): ComicSourceSummary {
   return {
     id: source.id,
     name: source.name,
     builtin: source.builtin,
     ...(source.pluginId ? { pluginId: source.pluginId } : {}),
     authFields: source.authFields.map((f) => ({ ...f })),
-    urlPatterns: [...source.urlPatterns]
+    urlPatterns: [...source.urlPatterns],
+    ...(source.supportsSearch ? { supportsSearch: true } : {}),
+    ...(source.browseTabs?.length ? { browseTabs: source.browseTabs.map((t) => ({ ...t })) } : {}),
+    ...(source.lang ? { lang: source.lang } : {}),
+    ...(extra?.customKind ? { customKind: extra.customKind } : {}),
+    ...(source.homepage ? { homepage: source.homepage } : {}),
+    ...(extra?.subscriptionUrl ? { subscriptionUrl: extra.subscriptionUrl } : {})
   }
 }
 
 /**
  * Resolves the matching `ComicSourceAdapter` for a comic URL.
- * Priority: explicit `explicitSourceId` -> enabled `comics:source` plugin sources -> built-in adapters.
+ * Priority: explicit `explicitSourceId` -> enabled native custom sources -> enabled `comics:source` plugin sources -> built-in adapters.
  */
 export async function resolveComicSource(params: {
   url: string
   explicitSourceId?: string
+  customSources?: CustomComicSourceRecord[]
   pluginSources: PluginComicSourceEntry[]
   ctx: ComicSourceContext
 }): Promise<ComicSourceAdapter> {
   const normalizedUrl = assertValidComicUrl(params.url)
   const explicitId = params.explicitSourceId?.trim()
+  const customSources = params.customSources ?? []
 
   if (explicitId) {
+    const explicitCustom = customSources.find((entry) => entry.enabled && entry.id === explicitId)
+    if (explicitCustom) {
+      return compileCustomComicSource(explicitCustom)
+    }
     const explicitPlugin = params.pluginSources.find(
       (entry) => entry.enabled && entry.profile.id === explicitId
     )
@@ -264,6 +276,25 @@ export async function resolveComicSource(params: {
       return true
     }
     return false
+  }
+
+  for (const entry of customSources) {
+    if (!entry.enabled) continue
+    let adapter: ComicSourceAdapter
+    try {
+      adapter = compileCustomComicSource(entry)
+    } catch (error) {
+      console.warn(`[comic-source] skipping broken custom source "${entry.id}":`, error)
+      continue
+    }
+    try {
+      if (await adapter.match(normalizedUrl, params.ctx)) {
+        return adapter
+      }
+    } catch (error) {
+      if (captureDeferredError(error)) continue
+      throw error
+    }
   }
 
   for (const entry of params.pluginSources) {
@@ -305,9 +336,27 @@ export async function resolveComicSource(params: {
   })
 }
 
-/** Lists summaries of all built-in comic sources and enabled plugin comic sources. */
+/** Resolve an enabled comic source adapter directly by ID for browse/search/thumbnail operations. */
+export function resolveComicSourceById(params: {
+  sourceId: string
+  customSources?: CustomComicSourceRecord[]
+  pluginSources?: PluginComicSourceEntry[]
+}): ComicSourceAdapter | null {
+  const id = params.sourceId.trim()
+  if (!id) return null
+  const custom = (params.customSources ?? []).find((entry) => entry.enabled && entry.id === id)
+  if (custom) return compileCustomComicSource(custom)
+  const plugin = (params.pluginSources ?? []).find(
+    (entry) => entry.enabled && entry.profile.id === id && entry.profile.adapterCode
+  )
+  if (plugin) return compilePluginComicAdapter(plugin.profile, plugin.pluginId)
+  return BUILTIN_COMIC_SOURCES.find((adapter) => adapter.id === id) ?? null
+}
+
+/** Lists summaries of all built-in comic sources, enabled native custom sources, and enabled plugin comic sources. */
 export function listComicSourceSummaries(
-  pluginSources: PluginComicSourceEntry[] = []
+  pluginSources: PluginComicSourceEntry[] = [],
+  customSources: CustomComicSourceRecord[] = []
 ): ComicSourceSummary[] {
   const seen = new Set<string>()
   const summaries: ComicSourceSummary[] = []
@@ -317,10 +366,34 @@ export function listComicSourceSummaries(
     summaries.push(toSummary(builtin))
   }
 
+  for (const entry of customSources) {
+    if (!entry.enabled || seen.has(entry.id)) continue
+    try {
+      const adapter = compileCustomComicSource(entry)
+      seen.add(entry.id)
+      summaries.push(
+        toSummary(adapter, {
+          customKind: entry.kind,
+          subscriptionUrl: entry.subscriptionUrl
+        })
+      )
+    } catch (error) {
+      console.warn(`[comic-source] skipping broken custom source "${entry.id}" in summary:`, error)
+    }
+  }
+
   for (const entry of pluginSources) {
     if (!entry.enabled) continue
     if (seen.has(entry.profile.id)) continue
     seen.add(entry.profile.id)
+    if (entry.profile.adapterCode) {
+      try {
+        summaries.push(toSummary(compilePluginComicAdapter(entry.profile, entry.pluginId)))
+        continue
+      } catch {
+        // Fall through to metadata-only summary below.
+      }
+    }
     summaries.push(
       toSummary({
         id: entry.profile.id,

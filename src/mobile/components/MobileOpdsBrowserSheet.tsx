@@ -12,8 +12,13 @@ import { registerMobileBackHandler } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileSelect } from './MobileSelect'
 
+export type OpdsBrowserMode = 'browse' | 'add' | 'edit'
+
 export interface MobileOpdsBrowserSheetProps {
   open: boolean
+  initialLibraryId?: string | null
+  initialMode?: OpdsBrowserMode
+  onLibrariesChanged?: (libraries: OpdsLibraryRecord[]) => void
   onClose: () => void
   onImported: (result: ComicImportUrlResult) => void | Promise<void>
   onOpenDoc: (doc: DocumentRecord) => void
@@ -49,7 +54,16 @@ function buildFormAuth(form: LibraryForm, configuredKeys: string[]): Record<stri
   return auth
 }
 
-export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ open, onClose, onImported, onOpenDoc, onManageCache }) => {
+export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({
+  open,
+  initialLibraryId = null,
+  initialMode = 'browse',
+  onLibrariesChanged,
+  onClose,
+  onImported,
+  onOpenDoc,
+  onManageCache
+}) => {
   const [libraries, setLibraries] = useState<OpdsLibraryRecord[]>([])
   const [libraryId, setLibraryId] = useState<string | null>(null)
   const [form, setForm] = useState<LibraryForm | null>(null)
@@ -66,12 +80,20 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
 
   const library = useMemo(() => libraries.find((lib) => lib.id === libraryId) ?? null, [libraries, libraryId])
 
-  const reloadLibraries = useCallback(async (selectId?: string) => {
-    const list = await window.api.listOpdsLibraries()
-    setLibraries(list)
-    setLibraryId((prev) => selectId ?? (prev && list.some((lib) => lib.id === prev) ? prev : (list[0]?.id ?? null)))
-    return list
-  }, [])
+  const reloadLibraries = useCallback(
+    async (selectId?: string | null) => {
+      const list = await window.api.listOpdsLibraries()
+      setLibraries(list)
+      onLibrariesChanged?.(list)
+      if (selectId === null) {
+        setLibraryId(null)
+      } else {
+        setLibraryId((prev) => selectId ?? (prev && list.some((lib) => lib.id === prev) ? prev : (list[0]?.id ?? null)))
+      }
+      return list
+    },
+    [onLibrariesChanged]
+  )
 
   const browse = useCallback(
     async (url?: string) => {
@@ -102,8 +124,39 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
     setPhase('idle')
     setImported(null)
     setProgress(null)
-    void reloadLibraries().catch((err) => setErrorMsg(errorText(err)))
-  }, [open, reloadLibraries])
+    setHistory([])
+    setSearch('')
+    setFeed(null)
+    if (initialMode === 'add') {
+      setLibraryId(null)
+      setForm({ ...EMPTY_FORM })
+      void reloadLibraries(null).catch((err) => setErrorMsg(errorText(err)))
+      return
+    }
+    if (initialMode === 'edit') {
+      setForm(null)
+      void reloadLibraries(initialLibraryId ?? undefined)
+        .then((list) => {
+          const target = list.find((lib) => lib.id === initialLibraryId) ?? list[0]
+          if (target) {
+            setForm({
+              id: target.id,
+              name: target.name,
+              catalogUrl: target.catalogUrl,
+              username: '',
+              password: '',
+              xApiKey: '',
+              apiKey: '',
+              clearAuth: false
+            })
+          }
+        })
+        .catch((err) => setErrorMsg(errorText(err)))
+      return
+    }
+    setForm(null)
+    void reloadLibraries(initialLibraryId ?? undefined).catch((err) => setErrorMsg(errorText(err)))
+  }, [open, initialLibraryId, initialMode, reloadLibraries])
 
   useEffect(() => {
     if (!open || !libraryId) return
@@ -173,7 +226,8 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
     if (!window.confirm(`删除书库「${library.name}」及其保存的凭据？已加入书架的漫画不受影响。`)) return
     try {
       await window.api.deleteOpdsLibrary(library.id)
-      await reloadLibraries()
+      const list = await reloadLibraries()
+      if (list.length === 0) setFeed(null)
     } catch (err) {
       setErrorMsg(errorText(err))
     }
@@ -210,10 +264,12 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
     }
   }
 
+  const editingLibrary = form?.id ? libraries.find((lib) => lib.id === form.id) ?? null : null
   const busy = loading || phase === 'importing' || phase === 'downloading'
   const entryThumb = (url?: string) => (url ? thumbs[url] : undefined)
-  const backStateRef = useRef({ busy, hasForm: Boolean(form), canGoBack: history.length > 0, goBack })
-  backStateRef.current = { busy, hasForm: Boolean(form), canGoBack: history.length > 0, goBack }
+  const shouldCloseOnFormDismiss = !feed && (!libraryId || initialMode !== 'browse')
+  const backStateRef = useRef({ busy, hasForm: Boolean(form), shouldCloseOnFormDismiss, canGoBack: history.length > 0, goBack })
+  backStateRef.current = { busy, hasForm: Boolean(form), shouldCloseOnFormDismiss, canGoBack: history.length > 0, goBack }
 
   useEffect(() => {
     if (!open) return
@@ -222,7 +278,7 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
       if (state.busy) return true
       if (state.hasForm) {
         setForm(null)
-        return true
+        return !state.shouldCloseOnFormDismiss
       }
       if (state.canGoBack) {
         state.goBack()
@@ -232,8 +288,10 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
     }, 40)
   }, [open])
 
+  const sheetTitle = form ? (form.id ? '编辑 OPDS 书库' : '添加 OPDS 书库') : (library?.name || 'OPDS 书库')
+
   return (
-    <MobileBottomSheet open={open} title="浏览 OPDS 书库" tall onClose={() => { if (!busy) onClose() }}>
+    <MobileBottomSheet open={open} title={sheetTitle} tall onClose={() => { if (!busy) onClose() }}>
       <div className="m-opds-sheet">
         <div className="m-opds-toolbar">
           <div className="m-opds-library-select">
@@ -259,16 +317,16 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({ 
           <div className="m-opds-form">
             <label className="m-field">名称<input className="m-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
             <label className="m-field">OPDS 根地址<input className="m-input" type="url" placeholder="例如 https://demo.komga.org/opds/v1.2/catalog" value={form.catalogUrl} onChange={(e) => setForm({ ...form, catalogUrl: e.target.value })} /></label>
-            <label className="m-field">用户名（Basic）<input className="m-input" autoComplete="off" value={form.username} placeholder={form.id && library?.configuredAuthKeys.includes('username') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
-            <label className="m-field">密码（Basic）<input className="m-input" type="password" autoComplete="off" value={form.password} placeholder={form.id && library?.configuredAuthKeys.includes('password') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
-            <label className="m-field">X-API-Key<input className="m-input" type="password" autoComplete="off" value={form.xApiKey} placeholder={form.id && library?.configuredAuthKeys.includes('xApiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
-            <label className="m-field">Bearer Token<input className="m-input" type="password" autoComplete="off" value={form.apiKey} placeholder={form.id && library?.configuredAuthKeys.includes('apiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">用户名（Basic）<input className="m-input" autoComplete="off" value={form.username} placeholder={editingLibrary?.configuredAuthKeys.includes('username') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">密码（Basic）<input className="m-input" type="password" autoComplete="off" value={form.password} placeholder={editingLibrary?.configuredAuthKeys.includes('password') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">X-API-Key<input className="m-input" type="password" autoComplete="off" value={form.xApiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('xApiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">Bearer Token<input className="m-input" type="password" autoComplete="off" value={form.apiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('apiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
             <div className="m-opds-form-actions">
-              {form.id && library && library.configuredAuthKeys.length > 0 && (
+              {editingLibrary && editingLibrary.configuredAuthKeys.length > 0 && (
                 <button type="button" className="m-btn m-btn-secondary" onClick={() => setForm({ ...form, clearAuth: true })}>清空凭据{form.clearAuth ? '（保存后生效）' : ''}</button>
               )}
-              {library && library.configuredAuthKeys.length > 0 && <span className="m-link-cap is-native"><Check size={12} aria-hidden="true" /><span>已保存 {library.configuredAuthKeys.length} 项</span></span>}
-              <button type="button" className="m-btn m-btn-secondary" onClick={() => setForm(null)}>取消</button>
+              {editingLibrary && editingLibrary.configuredAuthKeys.length > 0 && <span className="m-link-cap is-native"><Check size={12} aria-hidden="true" /><span>已保存 {editingLibrary.configuredAuthKeys.length} 项</span></span>}
+              <button type="button" className="m-btn m-btn-secondary" onClick={() => { setForm(null); if (shouldCloseOnFormDismiss) onClose() }}>取消</button>
               <button type="button" className="m-btn m-btn-primary" disabled={!form.name.trim() || !form.catalogUrl.trim()} onClick={() => void saveForm()}>保存书库</button>
             </div>
           </div>

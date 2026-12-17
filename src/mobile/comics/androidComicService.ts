@@ -3,14 +3,23 @@ import {
   buildRemoteComicManifest,
   mergeSyncedComicManifest
 } from '../../shared/comics/manifestMerge'
+import { compileCustomComicSource, parseComicSourceImportText } from '../../shared/comics/customSourceCompiler'
 import {
   assertValidComicUrl,
   createComicRateLimiter,
   createComicSourceContext,
   listComicSourceSummaries,
   resolveComicSource,
+  resolveComicSourceById,
   wrapContextWithRateLimit
 } from '../../shared/comics/sourceRegistry'
+import {
+  listAndroidCustomComicSources,
+  saveAndroidCustomComicSource,
+  toggleAndroidCustomComicSource,
+  deleteAndroidCustomComicSource,
+  upsertAndroidCustomComicSources
+} from './androidCustomComicSourceStore'
 import {
   ComicSourceError,
   type ComicHttpClient,
@@ -23,12 +32,17 @@ import type {
   ComicCacheResult,
   ComicCacheStats,
   ComicChapterPagesResult,
+  ComicDiscoveryPage,
+  ComicDiscoverySearchResult,
   ComicImportUrlResult,
   ComicManifest,
   ComicPage,
+  ComicSeriesPreview,
   ComicSourceAuthMeta,
+  ComicSourceImportResult,
   ComicSourceSummary,
   ComicSyncResult,
+  CustomComicSourceInput,
   DocumentRecord
 } from '../../shared/types'
 import type { NativeInvoke } from '../sites/androidSiteSource'
@@ -311,11 +325,267 @@ async function listPluginSources(invokeNative: NativeInvoke): Promise<PluginComi
   }
 }
 
+const ANDROID_THUMB_CACHE_LIMIT = 80
+const androidSourceThumbCache = new Map<string, string>()
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i]
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0
+    const triple = (b0 << 16) | (b1 << 8) | b2
+    out += chars[(triple >> 18) & 0x3f]
+    out += chars[(triple >> 12) & 0x3f]
+    out += i + 1 < bytes.length ? chars[(triple >> 6) & 0x3f] : '='
+    out += i + 2 < bytes.length ? chars[triple & 0x3f] : '='
+  }
+  return out
+}
+
+function sniffAndroidComicImageMime(bytes: Uint8Array, contentType?: string | null): string | null {
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'image/png'
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg'
+  }
+  if (bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38) {
+    return 'image/gif'
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+  ) {
+    return 'image/webp'
+  }
+  if (contentType && contentType.toLowerCase().startsWith('image/')) {
+    return contentType.split(';')[0].trim().toLowerCase()
+  }
+  return null
+}
+
 export async function listAndroidComicSources(
   invokeNative: NativeInvoke
 ): Promise<ComicSourceSummary[]> {
   const pluginSources = await listPluginSources(invokeNative)
-  return listComicSourceSummaries(pluginSources)
+  return listComicSourceSummaries(pluginSources, listAndroidCustomComicSources())
+}
+
+export function saveAndroidCustomComicSourceEntry(input: CustomComicSourceInput) {
+  const saved = saveAndroidCustomComicSource(input)
+  compileCustomComicSource(saved)
+  return saved
+}
+
+export function toggleAndroidCustomComicSourceEntry(sourceId: string, enabled: boolean) {
+  return toggleAndroidCustomComicSource(sourceId, enabled)
+}
+
+export async function deleteAndroidCustomComicSourceEntry(
+  sourceId: string,
+  invokeNative: NativeInvoke
+): Promise<void> {
+  const cleanId = sourceId.trim()
+  const meta = await getAndroidComicSourceAuthMeta(cleanId, invokeNative).catch(() => null)
+  const keys = meta?.configuredKeys ?? []
+  if (keys.length > 0) {
+    await saveAndroidComicSourceAuth(cleanId, Object.fromEntries(keys.map((key) => [key, ''])), invokeNative).catch(() => undefined)
+  }
+  deleteAndroidCustomComicSource(cleanId)
+}
+
+export function importAndroidCustomComicSourcesFromJson(rawText: string): ComicSourceImportResult {
+  const { valid, skipped } = parseComicSourceImportText(rawText)
+  return upsertAndroidCustomComicSources(valid, skipped)
+}
+
+export async function importAndroidCustomComicSourcesFromUrl(
+  rawUrl: string,
+  invokeNative: NativeInvoke
+): Promise<ComicSourceImportResult> {
+  const url = assertValidComicUrl(rawUrl)
+  const { ctx } = createAndroidComicContext({ sourceUrl: url, invokeNative })
+  const res = await ctx.fetchText(url, { headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8' } })
+  const { valid, skipped } = parseComicSourceImportText(res.text, url)
+  return upsertAndroidCustomComicSources(valid, skipped)
+}
+
+export async function browseAndroidComicSource(
+  sourceId: string,
+  tabId: string,
+  page: number | undefined,
+  invokeNative: NativeInvoke
+): Promise<ComicDiscoveryPage> {
+  const pluginSources = await listPluginSources(invokeNative)
+  const source = resolveComicSourceById({
+    sourceId,
+    customSources: listAndroidCustomComicSources(),
+    pluginSources
+  })
+  if (!source || typeof source.browse !== 'function') {
+    throw new ComicSourceError('ERR_NOT_SUPPORTED', `图源「${sourceId}」不支持分类浏览`)
+  }
+  const { ctx } = createAndroidComicContext({
+    sourceUrl: source.homepage || 'https://api.mangadex.org',
+    invokeNative,
+    pinnedSourceId: source.id
+  })
+  return source.browse(tabId, page ?? 1, wrapContextWithRateLimit(ctx, source.rateLimitMs))
+}
+
+export async function searchAndroidComicSources(
+  query: string,
+  sourceId: string | null | undefined,
+  page: number | undefined,
+  invokeNative: NativeInvoke
+): Promise<ComicDiscoverySearchResult> {
+  const trimmed = query.trim()
+  if (!trimmed) return { pages: [], errors: [] }
+  const customSources = listAndroidCustomComicSources()
+  const pluginSources = await listPluginSources(invokeNative)
+
+  if (sourceId && sourceId.trim()) {
+    const source = resolveComicSourceById({ sourceId, customSources, pluginSources })
+    if (!source || typeof source.search !== 'function') {
+      throw new ComicSourceError('ERR_NOT_SUPPORTED', `图源「${sourceId}」不支持关键词搜索`)
+    }
+    const { ctx } = createAndroidComicContext({
+      sourceUrl: source.homepage || 'https://api.mangadex.org',
+      invokeNative,
+      pinnedSourceId: source.id
+    })
+    const resultPage = await source.search(trimmed, page ?? 1, wrapContextWithRateLimit(ctx, source.rateLimitMs))
+    return { pages: [resultPage], errors: [] }
+  }
+
+  const targets = listComicSourceSummaries(pluginSources, customSources)
+    .filter((summary) => summary.supportsSearch)
+    .map((summary) => resolveComicSourceById({ sourceId: summary.id, customSources, pluginSources }))
+    .filter((adapter): adapter is NonNullable<typeof adapter> => Boolean(adapter && typeof adapter.search === 'function'))
+
+  const settled = await Promise.allSettled(
+    targets.map(async (source) => {
+      const { ctx } = createAndroidComicContext({
+        sourceUrl: source.homepage || 'https://api.mangadex.org',
+        invokeNative,
+        pinnedSourceId: source.id
+      })
+      return source.search!(trimmed, page ?? 1, wrapContextWithRateLimit(ctx, source.rateLimitMs))
+    })
+  )
+
+  const pages: ComicDiscoveryPage[] = []
+  const errors: Array<{ sourceId: string; sourceName: string; message: string }> = []
+  settled.forEach((entry, index) => {
+    const target = targets[index]
+    if (entry.status === 'fulfilled') {
+      pages.push(entry.value)
+    } else {
+      const reason = entry.reason
+      errors.push({
+        sourceId: target.id,
+        sourceName: target.name,
+        message: reason instanceof Error ? reason.message : String(reason)
+      })
+    }
+  })
+  return { pages, errors }
+}
+
+export async function previewAndroidComicSeries(
+  rawUrl: string,
+  explicitSourceId: string | undefined,
+  invokeNative: NativeInvoke
+): Promise<ComicSeriesPreview> {
+  const normalizedUrl = assertValidComicUrl(rawUrl)
+  const pluginSources = await listPluginSources(invokeNative)
+  const { ctx, setPinnedSourceId } = createAndroidComicContext({
+    sourceUrl: normalizedUrl,
+    invokeNative,
+    pinnedSourceId: explicitSourceId?.trim() || undefined
+  })
+  const source = await resolveComicSource({
+    url: normalizedUrl,
+    explicitSourceId,
+    customSources: listAndroidCustomComicSources(),
+    pluginSources,
+    ctx
+  })
+  setPinnedSourceId(source.id)
+  const series = await source.fetchSeries(normalizedUrl, wrapContextWithRateLimit(ctx, source.rateLimitMs))
+  return {
+    sourceId: source.id,
+    sourceName: source.name,
+    url: normalizedUrl,
+    title: series.title.trim() || '未命名漫画',
+    ...(series.author ? { author: series.author } : {}),
+    ...(series.description ? { description: series.description } : {}),
+    ...(series.coverUrl ? { coverUrl: series.coverUrl } : {}),
+    chapterCount: series.chapters.length,
+    chapters: series.chapters.map((ch, idx) => ({
+      id: ch.remoteId || ch.sourceUrl || `ch-${idx + 1}`,
+      title: ch.title,
+      ...(ch.updatedAt ? { updatedAt: ch.updatedAt } : {})
+    }))
+  }
+}
+
+export async function fetchAndroidComicSourceThumbnail(
+  sourceId: string,
+  imageUrl: string,
+  invokeNative: NativeInvoke
+): Promise<string | null> {
+  let url: string
+  try {
+    url = assertValidComicUrl(imageUrl)
+  } catch {
+    return null
+  }
+  const cacheKey = `${sourceId}\0${url}`
+  const cached = androidSourceThumbCache.get(cacheKey)
+  if (cached) {
+    androidSourceThumbCache.delete(cacheKey)
+    androidSourceThumbCache.set(cacheKey, cached)
+    return cached
+  }
+  const pluginSources = await listPluginSources(invokeNative)
+  const source = resolveComicSourceById({
+    sourceId,
+    customSources: listAndroidCustomComicSources(),
+    pluginSources
+  })
+  const { ctx } = createAndroidComicContext({
+    sourceUrl: source?.homepage || url,
+    invokeNative,
+    pinnedSourceId: sourceId
+  })
+  const headers: Record<string, string> = { ...(source?.headers ?? {}) }
+  if (!headers.Referer && !headers.referer && source?.homepage) {
+    headers.Referer = source.homepage
+  }
+  try {
+    const res = await ctx.http.request({
+      url,
+      method: 'GET',
+      headers,
+      responseType: 'bytes'
+    })
+    if (res.status < 200 || res.status >= 300 || !res.bodyBytes?.length) return null
+    const mime = sniffAndroidComicImageMime(res.bodyBytes, res.headers['content-type'])
+    if (!mime) return null
+    const dataUrl = `data:${mime};base64,${encodeBytesToBase64(res.bodyBytes)}`
+    androidSourceThumbCache.set(cacheKey, dataUrl)
+    if (androidSourceThumbCache.size > ANDROID_THUMB_CACHE_LIMIT) {
+      const oldest = androidSourceThumbCache.keys().next().value
+      if (oldest !== undefined) androidSourceThumbCache.delete(oldest)
+    }
+    return dataUrl
+  } catch {
+    return null
+  }
 }
 
 export function getAndroidComicSourceAuthMeta(
@@ -353,6 +623,7 @@ export async function importAndroidComicUrl(
   const source = await resolveComicSource({
     url: normalizedUrl,
     explicitSourceId,
+    customSources: listAndroidCustomComicSources(),
     pluginSources,
     ctx
   })
@@ -415,6 +686,7 @@ export async function syncAndroidComicSource(
   const source = await resolveComicSource({
     url: sourceUrl,
     explicitSourceId: sourcePluginId,
+    customSources: listAndroidCustomComicSources(),
     pluginSources,
     ctx
   })
@@ -492,6 +764,7 @@ export function ensureAndroidComicChapterPages(
       const source = await resolveComicSource({
         url: sourceUrl,
         explicitSourceId: sourcePluginId,
+        customSources: listAndroidCustomComicSources(),
         pluginSources,
         ctx
       })

@@ -28,9 +28,13 @@ function resolveAndroidSdk() {
   throw new Error('Android SDK not found. Set ANDROID_HOME or configure android/local.properties.')
 }
 
+function needsBatchShell(bin) {
+  return isWin && /\.(bat|cmd)$/i.test(bin)
+}
+
 function canExecute(bin, args = ['--version']) {
   try {
-    execFileSync(bin, args, { stdio: 'ignore' })
+    execFileSync(bin, args, { stdio: 'ignore', shell: needsBatchShell(bin) })
     return true
   } catch {
     return false
@@ -87,6 +91,7 @@ function main() {
   execFileSync(gradleBin, gradleArgs, {
     cwd: rootDir,
     stdio: 'inherit',
+    shell: needsBatchShell(gradleBin),
     env: {
       ...process.env,
       ANDROID_HOME: sdkDir,

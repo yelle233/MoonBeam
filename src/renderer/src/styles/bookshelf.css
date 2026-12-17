@@ -1177,6 +1177,33 @@
   font-variant-numeric: tabular-nums;
 }
 
+.folder-card.is-opds .folder-tab {
+  background: var(--bg-paper);
+}
+
+.folder-card.is-opds .folder-cover {
+  background: linear-gradient(155deg, rgba(168, 85, 247, 0.14), var(--bg-muted));
+}
+
+.folder-opds-glyph {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  color: var(--text-secondary);
+}
+
+.folder-cover-count.is-opds {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.folder-card.is-opds .folder-card-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 
 
 .folder-card-menu {

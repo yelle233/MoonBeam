@@ -2,7 +2,7 @@
 /// <reference lib="dom.iterable" />
 import type { ComicSourceAuthField, ComicSourceProfile } from '../plugins'
 import type { SitePlatform, SiteRenderFn } from '../sites/platform'
-import type { ComicChapter, ComicReadDirection, ComicLayoutMode } from '../types'
+import type { ComicChapter, ComicDiscoveryPage, ComicDiscoveryTab, ComicLayoutMode, ComicReadDirection } from '../types'
 
 export const MAX_COMIC_PAGES = 5000
 
@@ -151,7 +151,13 @@ export interface ComicSourceAdapter {
   readonly defaultDirection?: ComicReadDirection
   readonly rateLimitMs?: number
   readonly headers?: Record<string, string>
+  readonly lang?: string
+  readonly homepage?: string
+  readonly supportsSearch?: boolean
+  readonly browseTabs?: ComicDiscoveryTab[]
   match(url: string, ctx: ComicSourceContext): boolean | Promise<boolean>
+  search?(query: string, page: number, ctx: ComicSourceContext): Promise<ComicDiscoveryPage>
+  browse?(tabId: string, page: number, ctx: ComicSourceContext): Promise<ComicDiscoveryPage>
   fetchSeries(
     url: string,
     ctx: ComicSourceContext,

@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { nativeImage } from 'electron'
 import { buildAuthHeaders, detectChallengeResponse } from '../shared/comics/builtinSources'
+import { compileCustomComicSource, parseComicSourceImportText } from '../shared/comics/customSourceCompiler'
 import {
   getOpdsLibraryAuthScopeId,
   normalizeOpdsCatalogUrl,
@@ -21,6 +22,7 @@ import {
   createComicSourceContext,
   listComicSourceSummaries,
   resolveComicSource,
+  resolveComicSourceById,
   wrapContextWithRateLimit
 } from '../shared/comics/sourceRegistry'
 import {
@@ -34,13 +36,19 @@ import type {
   ComicCacheResult,
   ComicCacheStats,
   ComicChapterPagesResult,
+  ComicDiscoveryPage,
+  ComicDiscoverySearchResult,
   ComicImportUrlResult,
   ComicManifest,
   ComicPage,
+  ComicSeriesPreview,
   ComicSourceAuthMeta,
+  ComicSourceImportResult,
   ComicSourceSummary,
   ComicSyncResult,
   ComicImportUrlOptions,
+  CustomComicSourceInput,
+  CustomComicSourceRecord,
   OpdsCatalogFeed,
   OpdsLibraryInput,
   OpdsLibraryRecord
@@ -52,6 +60,7 @@ import {
 } from './comicArchive'
 import type { ComicAuthStore } from './comicAuthStore'
 import type { LibraryDatabase } from './db'
+import { CustomComicSourceStore } from './customComicSourceStore'
 import { OpdsLibraryStore } from './opdsLibraryStore'
 import { isPathInsideDir } from './markdownAssets'
 import type { AppPaths } from './paths'
@@ -87,6 +96,7 @@ export interface ComicRemoteServiceDeps {
   paths: AppPaths
   authStore: ComicAuthStore
   opdsLibraryStore?: OpdsLibraryStore
+  customSourceStore?: CustomComicSourceStore
   pluginManager: PluginManager
   comicCache: ComicManifestCache
   resolveProxy?: ProxyResolver
@@ -260,10 +270,12 @@ export class ComicRemoteService {
   >()
 
   private readonly libraryStore: OpdsLibraryStore
+  private readonly customSourceStore: CustomComicSourceStore
   private readonly opdsThumbCache = new Map<string, string>()
 
   constructor(private readonly deps: ComicRemoteServiceDeps) {
     this.libraryStore = deps.opdsLibraryStore ?? new OpdsLibraryStore(deps.paths.pluginsDir)
+    this.customSourceStore = deps.customSourceStore ?? new CustomComicSourceStore(deps.paths.pluginsDir)
   }
 
   private getDocRateLimiter(docId: string, manifest: ComicManifest): ReturnType<typeof createComicRateLimiter> | null {
@@ -280,7 +292,211 @@ export class ComicRemoteService {
   }
 
   listSources(): ComicSourceSummary[] {
-    return listComicSourceSummaries(this.deps.pluginManager.listEnabledComicSources())
+    return listComicSourceSummaries(
+      this.deps.pluginManager.listEnabledComicSources(),
+      this.customSourceStore.list()
+    )
+  }
+
+  listCustomComicSources(): CustomComicSourceRecord[] {
+    return this.customSourceStore.list()
+  }
+
+  saveCustomComicSource(input: CustomComicSourceInput): CustomComicSourceRecord {
+    const saved = this.customSourceStore.save(input)
+    compileCustomComicSource(saved)
+    return saved
+  }
+
+  toggleCustomComicSource(sourceId: string, enabled: boolean): CustomComicSourceRecord {
+    return this.customSourceStore.toggle(sourceId, enabled)
+  }
+
+  deleteCustomComicSource(sourceId: string): void {
+    const scopeId = sourceId.trim()
+    const keys = this.deps.authStore.getAuthMeta(scopeId).configuredKeys
+    if (keys.length > 0) {
+      this.deps.authStore.saveAuth(scopeId, Object.fromEntries(keys.map((key) => [key, ''])))
+    }
+    this.customSourceStore.delete(scopeId)
+  }
+
+  importCustomComicSourcesFromJson(rawText: string): ComicSourceImportResult {
+    const { valid, skipped } = parseComicSourceImportText(rawText)
+    return this.customSourceStore.upsertMany(valid, skipped)
+  }
+
+  async importCustomComicSourcesFromUrl(rawUrl: string): Promise<ComicSourceImportResult> {
+    const url = assertValidComicUrl(rawUrl)
+    const res = await fetchSafeHttpResponse({
+      url,
+      method: 'GET',
+      headers: { Accept: 'application/json, text/plain;q=0.9, */*;q=0.8' },
+      maxBytes: 4 * 1024 * 1024,
+      resolveProxy: this.deps.resolveProxy,
+      checkHostSafety: this.deps.checkHostSafety,
+      createConnection: this.deps.createConnection
+    })
+    if (res.status < 200 || res.status >= 300) {
+      throw new ComicSourceError('ERR_HTTP', `拉取图源订阅失败（HTTP ${res.status}）`, { status: res.status, url })
+    }
+    const text = res.bytes.toString('utf8')
+    const { valid, skipped } = parseComicSourceImportText(text, url)
+    return this.customSourceStore.upsertMany(valid, skipped)
+  }
+
+  async browseComicSource(sourceId: string, tabId: string, page = 1): Promise<ComicDiscoveryPage> {
+    const source = resolveComicSourceById({
+      sourceId,
+      customSources: this.customSourceStore.list(),
+      pluginSources: this.deps.pluginManager.listEnabledComicSources()
+    })
+    if (!source || typeof source.browse !== 'function') {
+      throw new ComicSourceError('ERR_NOT_SUPPORTED', `图源「${sourceId}」不支持分类浏览`)
+    }
+    const baseUrl = source.homepage || 'https://moonbeam.local'
+    return this.withSourceContext(baseUrl, (ctx) => source.browse!(tabId, page, wrapContextWithRateLimit(ctx, source.rateLimitMs)))
+  }
+
+  async searchComicSources(
+    query: string,
+    sourceId?: string | null,
+    page = 1
+  ): Promise<ComicDiscoverySearchResult> {
+    const trimmed = query.trim()
+    if (!trimmed) return { pages: [], errors: [] }
+    const customSources = this.customSourceStore.list()
+    const pluginSources = this.deps.pluginManager.listEnabledComicSources()
+
+    if (sourceId && sourceId.trim()) {
+      const source = resolveComicSourceById({ sourceId, customSources, pluginSources })
+      if (!source || typeof source.search !== 'function') {
+        throw new ComicSourceError('ERR_NOT_SUPPORTED', `图源「${sourceId}」不支持关键词搜索`)
+      }
+      const baseUrl = source.homepage || 'https://moonbeam.local'
+      const resultPage = await this.withSourceContext(baseUrl, (ctx) =>
+        source.search!(trimmed, page, wrapContextWithRateLimit(ctx, source.rateLimitMs))
+      )
+      return { pages: [resultPage], errors: [] }
+    }
+
+    const targets = listComicSourceSummaries(pluginSources, customSources)
+      .filter((summary) => summary.supportsSearch)
+      .map((summary) => resolveComicSourceById({ sourceId: summary.id, customSources, pluginSources }))
+      .filter((adapter): adapter is NonNullable<typeof adapter> => Boolean(adapter && typeof adapter.search === 'function'))
+
+    const settled = await Promise.allSettled(
+      targets.map(async (source) => {
+        const baseUrl = source.homepage || 'https://moonbeam.local'
+        return this.withSourceContext(baseUrl, (ctx) =>
+          source.search!(trimmed, page, wrapContextWithRateLimit(ctx, source.rateLimitMs))
+        )
+      })
+    )
+
+    const pages: ComicDiscoveryPage[] = []
+    const errors: Array<{ sourceId: string; sourceName: string; message: string }> = []
+    settled.forEach((entry, index) => {
+      const target = targets[index]
+      if (entry.status === 'fulfilled') {
+        pages.push(entry.value)
+      } else {
+        const reason = entry.reason
+        errors.push({
+          sourceId: target.id,
+          sourceName: target.name,
+          message: reason instanceof Error ? reason.message : String(reason)
+        })
+      }
+    })
+    return { pages, errors }
+  }
+
+  async previewComicSeries(rawUrl: string, explicitSourceId?: string): Promise<ComicSeriesPreview> {
+    const normalizedUrl = assertValidComicUrl(rawUrl)
+    return this.withSourceContext(normalizedUrl, async (ctx) => {
+      const source = await resolveComicSource({
+        url: normalizedUrl,
+        explicitSourceId,
+        customSources: this.customSourceStore.list(),
+        pluginSources: this.deps.pluginManager.listEnabledComicSources(),
+        ctx
+      })
+      const series = await source.fetchSeries(normalizedUrl, wrapContextWithRateLimit(ctx, source.rateLimitMs))
+      return {
+        sourceId: source.id,
+        sourceName: source.name,
+        url: normalizedUrl,
+        title: series.title.trim() || '未命名漫画',
+        ...(series.author ? { author: series.author } : {}),
+        ...(series.description ? { description: series.description } : {}),
+        ...(series.coverUrl ? { coverUrl: series.coverUrl } : {}),
+        chapterCount: series.chapters.length,
+        chapters: series.chapters.map((ch, idx) => ({
+          id: ch.remoteId || ch.sourceUrl || `ch-${idx + 1}`,
+          title: ch.title,
+          ...(ch.updatedAt ? { updatedAt: ch.updatedAt } : {})
+        }))
+      }
+    })
+  }
+
+  async fetchComicSourceThumbnail(sourceId: string, imageUrl: string): Promise<string | null> {
+    let url: string
+    try {
+      url = assertValidComicUrl(imageUrl)
+    } catch {
+      return null
+    }
+    const cacheKey = `src:${sourceId}\0${url}`
+    const cached = this.opdsThumbCache.get(cacheKey)
+    if (cached) {
+      this.opdsThumbCache.delete(cacheKey)
+      this.opdsThumbCache.set(cacheKey, cached)
+      return cached
+    }
+    const source = resolveComicSourceById({
+      sourceId,
+      customSources: this.customSourceStore.list(),
+      pluginSources: this.deps.pluginManager.listEnabledComicSources()
+    })
+    const sourceOrigin = source?.homepage ? getOriginSafe(source.homepage) : undefined
+    const targetOrigin = getOriginSafe(url)
+    const authHeaders =
+      sourceOrigin && targetOrigin && sourceOrigin === targetOrigin
+        ? buildAuthHeaders(this.deps.authStore.getAuth(sourceId))
+        : {}
+    const headers: Record<string, string> = {
+      ...(source?.headers ?? {}),
+      ...authHeaders
+    }
+    if (!headers.Referer && !headers.referer && source?.homepage) {
+      headers.Referer = source.homepage
+    }
+    try {
+      const res = await fetchSafeHttpResponse({
+        url,
+        method: 'GET',
+        headers,
+        maxBytes: 2 * 1024 * 1024,
+        resolveProxy: this.deps.resolveProxy,
+        explicitLanOrigin: sourceOrigin,
+        checkHostSafety: this.deps.checkHostSafety,
+        createConnection: this.deps.createConnection
+      })
+      if (res.status < 200 || res.status >= 300 || res.bytes.length === 0) return null
+      const detected = detectComicImage(res.bytes)
+      if (!detected) return null
+      const dataUrl = `data:${detected.mime};base64,${res.bytes.toString('base64')}`
+      this.opdsThumbCache.set(cacheKey, dataUrl)
+      if (this.opdsThumbCache.size > 80) {
+        const oldest = this.opdsThumbCache.keys().next().value
+        if (oldest !== undefined) this.opdsThumbCache.delete(oldest)
+      }
+      return dataUrl
+    } catch {
+      return null
+    }
   }
 
   getAuthMeta(sourceId: string): ComicSourceAuthMeta {
@@ -659,9 +875,11 @@ export class ComicRemoteService {
     const opdsLibraryId = options?.opdsLibraryId?.trim() || undefined
     return this.withSourceContext(normalizedUrl, async (ctx) => {
       const pluginSources = this.deps.pluginManager.listEnabledComicSources()
+      const customSources = this.customSourceStore.list()
       const source = await resolveComicSource({
         url: normalizedUrl,
         explicitSourceId,
+        customSources,
         pluginSources,
         ctx
       })
@@ -778,9 +996,11 @@ export class ComicRemoteService {
 
     const { series, source } = await this.withSourceContext(sourceUrl, async (ctx) => {
       const pluginSources = this.deps.pluginManager.listEnabledComicSources()
+      const customSources = this.customSourceStore.list()
       const source = await resolveComicSource({
         url: sourceUrl,
         explicitSourceId: sourcePluginId,
+        customSources,
         pluginSources,
         ctx
       })
@@ -857,9 +1077,11 @@ export class ComicRemoteService {
           sourceUrl,
           async (ctx) => {
             const pluginSources = this.deps.pluginManager.listEnabledComicSources()
+            const customSources = this.customSourceStore.list()
             const source = await resolveComicSource({
               url: sourceUrl,
               explicitSourceId: sourcePluginId,
+              customSources,
               pluginSources,
               ctx
             })

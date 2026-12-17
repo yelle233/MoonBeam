@@ -2,6 +2,7 @@
 /// <reference lib="dom.iterable" />
 import { guessComicMime } from '../comicSort'
 import type { ComicLayoutMode, ComicReadDirection } from '../types'
+import { mangadexSource } from './mangadexSource'
 import {
   ComicSourceError,
   MAX_COMIC_PAGES,
@@ -656,4 +657,4 @@ export const opdsPseSource: ComicSourceAdapter = {
   }
 }
 
-export const BUILTIN_COMIC_SOURCES: ComicSourceAdapter[] = [comicFeedSource, opdsPseSource]
+export const BUILTIN_COMIC_SOURCES: ComicSourceAdapter[] = [mangadexSource, comicFeedSource, opdsPseSource]
