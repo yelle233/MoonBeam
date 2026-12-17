@@ -362,6 +362,7 @@ async function readSafeDecodedBody(
           ? zlib.createBrotliDecompress({ maxOutputLength: limit + 1 })
           : null;
   if (enc && enc !== "identity" && !decoder) {
+    res.destroy();
     throw new Error(`不支持的响应压缩格式：${enc}`);
   }
 
@@ -371,6 +372,13 @@ async function readSafeDecodedBody(
     decoder?.destroy(err);
   };
   signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) {
+    signal.removeEventListener("abort", onAbort);
+    const err = signal.reason instanceof Error ? signal.reason : new Error("请求已取消");
+    res.destroy();
+    decoder?.destroy();
+    throw err;
+  }
 
   let rawBytes = 0;
   let stream: AsyncIterable<Buffer> = res;

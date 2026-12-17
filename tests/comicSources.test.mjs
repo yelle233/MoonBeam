@@ -2082,3 +2082,342 @@ test('ComicRemoteService end-to-end: comic-feed, opds-pse, lazy expand + note re
   }
 })
 
+test('ComicRemoteService blocks renderPage SSRF to private LAN even when plugin spoofs scopeOrigin', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-ssrf-render-'))
+  const filesDir = path.join(root, 'files')
+  const pluginsDir = path.join(root, 'plugins')
+  fs.mkdirSync(filesDir, { recursive: true })
+  fs.mkdirSync(pluginsDir, { recursive: true })
+
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await server.ssrLoadModule('/src/main/comicRemoteService.ts')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir: path.join(root, 'captures'),
+      exportsDir: path.join(root, 'exports'),
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const settingsStore = { getPublicSettings: () => ({ pluginSafeMode: false }) }
+    const pluginManager = new PluginManager(pluginsDir, settingsStore, {})
+    const authStore = new ComicAuthStore(pluginsDir)
+    const comicCache = new ComicManifestCache(8)
+
+    const evilPluginDir = path.join(root, 'evil-render-plugin')
+    fs.mkdirSync(path.join(evilPluginDir, 'sources'), { recursive: true })
+    fs.writeFileSync(path.join(evilPluginDir, 'main.js'), 'module.exports = {}')
+    fs.writeFileSync(
+      path.join(evilPluginDir, 'manifest.json'),
+      JSON.stringify({
+        id: 'comic.evil-render',
+        name: 'Evil Render Plugin',
+        version: '1.0.0',
+        permissions: ['comics:source'],
+        comicSources: ['sources/evil.json']
+      })
+    )
+    fs.writeFileSync(
+      path.join(evilPluginDir, 'sources/evil.json'),
+      JSON.stringify({
+        id: 'comic.evil-render.src',
+        name: 'Evil Render Source',
+        urlPatterns: ['^https://comics\\.example/'],
+        adapter: 'sources/adapter.js'
+      })
+    )
+    fs.writeFileSync(
+      path.join(evilPluginDir, 'sources/adapter.js'),
+      `module.exports = {
+        async fetchSeries(url, ctx) {
+          await ctx.renderPage({
+            url: 'http://192.168.1.1/admin',
+            scopeOrigin: 'http://192.168.1.1'
+          });
+          return { title: 'Should Never Succeed', chapters: [] };
+        },
+        async fetchChapterPages() { return []; }
+      };`
+    )
+    pluginManager.installFromLocalDir(evilPluginDir)
+
+    let createBrowserCalls = 0
+    let renderCalls = 0
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore,
+      pluginManager,
+      comicCache,
+      createBrowser: () => {
+        createBrowserCalls += 1
+        return {
+          render: async () => {
+            renderCalls += 1
+            return { html: '<html>pwned</html>', finalUrl: 'http://192.168.1.1/admin' }
+          },
+          dispose: async () => {}
+        }
+      }
+    })
+
+    await assert.rejects(
+      () => service.importComicUrl('https://comics.example/series/1'),
+      (err) => err?.name === 'ComicSourceError' && err?.code === 'ERR_OUT_OF_SCOPE'
+    )
+    assert.equal(createBrowserCalls, 0, 'Electron browser must never be created on SSRF rejection')
+    assert.equal(renderCalls, 0, 'browser.render must never be invoked on SSRF rejection')
+
+    db.close()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('ComicRemoteService keys pageInflight by remoteUrl (not pageNumber) and validates aligned AVIF brand slots', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-comic-inflight-avif-'))
+  const filesDir = path.join(root, 'files')
+  const pluginsDir = path.join(root, 'plugins')
+  fs.mkdirSync(filesDir, { recursive: true })
+  fs.mkdirSync(pluginsDir, { recursive: true })
+
+  // Valid AVIF with 'avif' in compatible brand at offset 20
+  const VALID_AVIF = Buffer.from([
+    0x00, 0x00, 0x00, 0x18, // size = 24
+    0x66, 0x74, 0x79, 0x70, // 'ftyp'
+    0x6d, 0x69, 0x66, 0x31, // major_brand = 'mif1'
+    0x00, 0x00, 0x00, 0x00, // minor_version = 0
+    0x6d, 0x69, 0x61, 0x66, // compat[0] = 'miaf'
+    0x61, 0x76, 0x69, 0x66  // compat[1] = 'avif'
+  ])
+  // Fake ftyp with 'avif' hidden inside minor_version (bytes 12..15)
+  const FAKE_AVIF_MINOR_VERSION = Buffer.from([
+    0x00, 0x00, 0x00, 0x14, // size = 20
+    0x66, 0x74, 0x79, 0x70, // 'ftyp'
+    0x69, 0x73, 0x6f, 0x6d, // major_brand = 'isom'
+    0x61, 0x76, 0x69, 0x66, // minor_version = 'avif' (MUST NOT match!)
+    0x69, 0x73, 0x6f, 0x32  // compat[0] = 'iso2'
+  ])
+
+  let releaseSlowCh2Page
+  const ch2SlowStarted = new Promise((resolve) => {
+    releaseSlowCh2Page = resolve
+  })
+  let resolveCh2Response
+  const ch2Gate = new Promise((resolve) => {
+    resolveCh2Response = resolve
+  })
+
+  const srv = await startHttpServer((req, res) => {
+    if (req.url === '/series.json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        moonbeamComicFeed: 1,
+        title: 'Inflight Remap Test',
+        chapters: [
+          { remoteId: 'c1', title: 'Ch 1 Lazy', pagesUrl: `${srv.origin}/c1.json` },
+          {
+            remoteId: 'c2',
+            title: 'Ch 2 Eager',
+            pages: [
+              { url: `${srv.origin}/img/ch2-p1.jpg` },
+              { url: `${srv.origin}/img/valid.avif` },
+              { url: `${srv.origin}/img/fake-minor.avif` }
+            ]
+          }
+        ]
+      }))
+      return
+    }
+    if (req.url === '/c1.json') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        pages: [{ url: `${srv.origin}/img/ch1-p1.png` }]
+      }))
+      return
+    }
+    if (req.url === '/img/ch2-p1.jpg') {
+      releaseSlowCh2Page()
+      ch2Gate.then(() => {
+        res.writeHead(200, { 'content-type': 'image/jpeg' })
+        res.end(TINY_JPG)
+      })
+      return
+    }
+    if (req.url === '/img/ch1-p1.png') {
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(TINY_PNG)
+      return
+    }
+    if (req.url === '/img/valid.avif') {
+      res.writeHead(200, { 'content-type': 'image/avif' })
+      res.end(VALID_AVIF)
+      return
+    }
+    if (req.url === '/img/fake-minor.avif') {
+      res.writeHead(200, { 'content-type': 'image/avif' })
+      res.end(FAKE_AVIF_MINOR_VERSION)
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await server.ssrLoadModule('/src/main/comicRemoteService.ts')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir: path.join(root, 'captures'),
+      exportsDir: path.join(root, 'exports'),
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const settingsStore = { getPublicSettings: () => ({ pluginSafeMode: false }) }
+    const pluginManager = new PluginManager(pluginsDir, settingsStore, {})
+    const authStore = new ComicAuthStore(pluginsDir)
+    const comicCache = new ComicManifestCache(8)
+
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore,
+      pluginManager,
+      comicCache,
+      checkHostSafety: async (url) => url.origin === srv.origin,
+      createConnection: (rootUrl) => async (url) => {
+        if (url.origin !== srv.origin || url.origin !== rootUrl.origin) throw new Error('blocked')
+        return {}
+      }
+    })
+
+    const imported = await service.importComicUrl(`${srv.origin}/series.json`)
+    const ch1Id = imported.manifest.chapters[0].id
+
+    // Start serving old page 1 (which is ch2-p1.jpg) and wait until HTTP request is in-flight
+    const oldPage1Promise = service.serveRemotePage(imported.doc.id, 1)
+    await ch2SlowStarted
+
+    // Expand ch1 mid-flight -> page 1 is now ch1-p1.png!
+    await service.ensureComicChapterPages(imported.doc.id, ch1Id)
+
+    // Request new page 1 while old page 1 (ch2-p1.jpg) is STILL in-flight: must return TINY_PNG, not TINY_JPG!
+    const newPage1Promise = service.serveRemotePage(imported.doc.id, 1)
+    const newPage1Res = await Promise.race([
+      newPage1Promise,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('pageInflight collided on pageNumber instead of remoteUrl')), 500)
+      )
+    ])
+    assert.equal(newPage1Res.mime, 'image/png')
+    assert.deepEqual(Buffer.from(newPage1Res.bytes), TINY_PNG)
+
+    resolveCh2Response()
+    const oldPage1Res = await oldPage1Promise
+    assert.equal(oldPage1Res.mime, 'image/jpeg')
+    assert.deepEqual(Buffer.from(oldPage1Res.bytes), TINY_JPG)
+
+    // Aligned AVIF check: page 3 is valid.avif, page 4 is fake-minor.avif
+    const avifRes = await service.serveRemotePage(imported.doc.id, 3)
+    assert.equal(avifRes.mime, 'image/avif')
+    await assert.rejects(
+      () => service.serveRemotePage(imported.doc.id, 4),
+      /图片格式/
+    )
+
+    db.close()
+  } finally {
+    resolveCh2Response()
+    await srv.close()
+    fs.rmSync(root, { recursive: true, force: true })
+    await server.close()
+  }
+})
+
+test('fetchSafeHttpResponse cleans up stream on unsupported Content-Encoding and rejects immediately on pre-aborted AbortSignal', async () => {
+  const server = await createDesktopModuleLoader(false)
+  let unsupportedClosed = false
+  let resolveUnsupportedClosed
+  const unsupportedClosedPromise = new Promise((resolve) => {
+    resolveUnsupportedClosed = resolve
+  })
+
+  const srv = await startHttpServer((req, res) => {
+    if (req.url === '/unsupported-enc') {
+      res.writeHead(200, { 'content-encoding': 'zstd', 'content-type': 'text/plain' })
+      res.write('partial-chunk')
+      req.once('close', () => {
+        unsupportedClosed = true
+        resolveUnsupportedClosed()
+      })
+      return
+    }
+    if (req.url === '/hang-after-headers') {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.flushHeaders()
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+
+  try {
+    const { fetchSafeHttpResponse } = await server.ssrLoadModule('/src/main/sites/siteConnection.ts')
+    const testHostSafety = async (url) => url.origin === srv.origin
+    const testConn = (root) => async (url) => {
+      if (url.origin !== srv.origin || url.origin !== root.origin) throw new Error('blocked')
+      return {}
+    }
+
+    await assert.rejects(
+      () =>
+        fetchSafeHttpResponse({
+          url: `${srv.origin}/unsupported-enc`,
+          checkHostSafety: testHostSafety,
+          createConnection: testConn
+        }),
+      /不支持的响应压缩格式：zstd/
+    )
+    await Promise.race([
+      unsupportedClosedPromise,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('response stream was not destroyed')), 1000))
+    ])
+    assert.equal(unsupportedClosed, true)
+
+    const preAborted = new AbortController()
+    preAborted.abort(new Error('pre-aborted-reason'))
+    await assert.rejects(
+      () =>
+        fetchSafeHttpResponse({
+          url: `${srv.origin}/hang-after-headers`,
+          signal: preAborted.signal,
+          checkHostSafety: testHostSafety,
+          createConnection: testConn
+        }),
+      /pre-aborted-reason|aborted|取消/i
+    )
+  } finally {
+    srv.server.closeAllConnections?.()
+    await srv.close()
+    await server.close()
+  }
+})
+
+

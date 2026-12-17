@@ -79,6 +79,16 @@ export interface ComicRemoteServiceDeps {
   onProgress?: (event: ComicCacheProgressEvent) => void
   checkHostSafety?: typeof checkSiteHostSafety
   createConnection?: typeof createSiteConnection
+  createBrowser?: typeof createElectronSiteBrowser
+}
+
+function isAvifBrandAt(bytes: Uint8Array, offset: number): boolean {
+  return (
+    bytes[offset] === 0x61 && // a
+    bytes[offset + 1] === 0x76 && // v
+    bytes[offset + 2] === 0x69 && // i
+    (bytes[offset + 3] === 0x66 || bytes[offset + 3] === 0x73) // f or s
+  )
 }
 
 function isAvifBytes(bytes: Uint8Array): boolean {
@@ -93,9 +103,13 @@ function isAvifBytes(bytes: Uint8Array): boolean {
   }
   const declaredSize =
     ((bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3]) >>> 0
-  const boxEnd = Math.min(bytes.length, Math.max(12, Math.min(64, declaredSize || 64)))
-  const brands = Buffer.from(bytes.subarray(8, boxEnd)).toString('latin1')
-  return brands.includes('avif') || brands.includes('avis')
+  if (declaredSize > 0 && declaredSize < 12) return false
+  const boxEnd = Math.min(bytes.length, declaredSize === 0 ? 64 : Math.min(64, declaredSize))
+  if (isAvifBrandAt(bytes, 8)) return true
+  for (let offset = 16; offset + 4 <= boxEnd; offset += 4) {
+    if (isAvifBrandAt(bytes, offset)) return true
+  }
+  return false
 }
 
 function detectComicImage(bytes: Uint8Array): { mime: string; ext: string } | null {
@@ -324,10 +338,48 @@ export class ComicRemoteService {
     signal?: AbortSignal
   ): Promise<T> {
     const explicitLanOrigin = getOriginSafe(sourceUrl)
+    const hostSafety = this.deps.checkHostSafety ?? checkSiteHostSafety
+    const browserFactory = this.deps.createBrowser ?? createElectronSiteBrowser
     let browser: IsolatedSiteBrowser | null = null
-    const renderPage: SiteRenderFn = (req) => {
+    const renderPage: SiteRenderFn = async (req) => {
+      if (!req || typeof req.url !== 'string' || typeof req.scopeOrigin !== 'string') {
+        throw new ComicSourceError('ERR_OUT_OF_SCOPE', 'renderPage 目标地址无效')
+      }
+      let targetUrl: URL
+      let scopeUrl: URL
+      try {
+        targetUrl = new URL(req.url)
+        scopeUrl = new URL(req.scopeOrigin)
+      } catch {
+        throw new ComicSourceError('ERR_OUT_OF_SCOPE', 'renderPage 目标地址无效', {
+          url: req.url
+        })
+      }
+      if (
+        (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') ||
+        (scopeUrl.protocol !== 'http:' && scopeUrl.protocol !== 'https:') ||
+        targetUrl.username ||
+        targetUrl.password ||
+        scopeUrl.username ||
+        scopeUrl.password
+      ) {
+        throw new ComicSourceError(
+          'ERR_OUT_OF_SCOPE',
+          'renderPage 仅支持 HTTP/HTTPS 且不允许嵌入凭据',
+          { url: req.url }
+        )
+      }
+      const [targetSafe, scopeSafe] = await Promise.all([
+        hostSafety(targetUrl, this.deps.resolveProxy, signal, explicitLanOrigin),
+        hostSafety(scopeUrl, this.deps.resolveProxy, signal, explicitLanOrigin)
+      ])
+      if (!targetSafe || !scopeSafe) {
+        throw new ComicSourceError('ERR_OUT_OF_SCOPE', 'renderPage 目标地址不在允许访问范围内', {
+          url: req.url
+        })
+      }
       if (!browser) {
-        browser = createElectronSiteBrowser(this.deps.resolveProxy, signal)
+        browser = browserFactory(this.deps.resolveProxy, signal)
       }
       return browser.render(req)
     }
@@ -606,38 +658,39 @@ export class ComicRemoteService {
           const assetsDir = path.join(this.deps.paths.filesDir, `${docId}-assets`)
           writeManifestAtomic(assetsDir, res.manifest)
           this.deps.comicCache.invalidate(docId)
-          return res
-        })
 
-        const hasRemap = Object.keys(applied.pageRemap).length > 0
-        if (hasRemap) {
-          this.deps.db.remapComicNotePages(docId, applied.pageRemap)
-        }
+          if (Object.keys(res.pageRemap).length > 0) {
+            this.deps.db.remapComicNotePages(docId, res.pageRemap)
+          }
 
-        const freshDoc = this.deps.db.getDocument(docId)
-        if (freshDoc) {
-          const totalPages = applied.manifest.pages.length
-          if (freshDoc.lastPdfPage > 0 && totalPages > 0) {
-            const remapped = applied.pageRemap[freshDoc.lastPdfPage]
-            if (remapped !== undefined) {
-              const nextPercent = Math.max(0, Math.min(100, Math.round((remapped / totalPages) * 100)))
-              this.deps.db.updateScrollPos(docId, freshDoc.lastScrollPos, remapped, nextPercent)
-            } else if (freshDoc.readingPercent !== null) {
-              const clampedPage = Math.min(freshDoc.lastPdfPage, totalPages)
-              const nextPercent = Math.max(0, Math.min(100, Math.round((clampedPage / totalPages) * 100)))
-              this.deps.db.updateScrollPos(docId, freshDoc.lastScrollPos, freshDoc.lastPdfPage, nextPercent)
+          const freshDoc = this.deps.db.getDocument(docId)
+          if (freshDoc) {
+            const totalPages = res.manifest.pages.length
+            if (freshDoc.lastPdfPage > 0 && totalPages > 0) {
+              const remapped = res.pageRemap[freshDoc.lastPdfPage]
+              if (remapped !== undefined) {
+                const nextPercent = Math.max(0, Math.min(100, Math.round((remapped / totalPages) * 100)))
+                this.deps.db.updateScrollPos(docId, freshDoc.lastScrollPos, remapped, nextPercent)
+              } else if (freshDoc.readingPercent !== null) {
+                const clampedPage = Math.min(freshDoc.lastPdfPage, totalPages)
+                const nextPercent = Math.max(0, Math.min(100, Math.round((clampedPage / totalPages) * 100)))
+                this.deps.db.updateScrollPos(docId, freshDoc.lastScrollPos, freshDoc.lastPdfPage, nextPercent)
+              }
             }
           }
 
-          if (!freshDoc.coverId && applied.manifest.pages.length > 0) {
-            const coverTarget =
-              applied.manifest.sourceMeta?.coverUrl ||
-              (applied.manifest.pages[0].locator.kind === 'remote'
-                ? applied.manifest.pages[0].locator.url
-                : undefined)
-            const coverBytes = await this.fetchRemoteCoverBestEffort(coverTarget, applied.manifest)
-            saveBestEffortCover(this.deps.db, docId, coverBytes)
-          }
+          return res
+        })
+
+        const freshDoc = this.deps.db.getDocument(docId)
+        if (freshDoc && !freshDoc.coverId && applied.manifest.pages.length > 0) {
+          const coverTarget =
+            applied.manifest.sourceMeta?.coverUrl ||
+            (applied.manifest.pages[0].locator.kind === 'remote'
+              ? applied.manifest.pages[0].locator.url
+              : undefined)
+          const coverBytes = await this.fetchRemoteCoverBestEffort(coverTarget, applied.manifest)
+          saveBestEffortCover(this.deps.db, docId, coverBytes)
         }
 
         return applied
@@ -685,12 +738,11 @@ export class ComicRemoteService {
       }
     }
 
-    const inflightKey = `${docId}\0${pageNumber}`
-    const existing = this.pageInflight.get(inflightKey)
-    if (existing) return existing
-
     const remoteUrl = page.locator.url
     const pageHeaders = page.locator.headers
+    const inflightKey = `${docId}\0${remoteUrl}`
+    const existing = this.pageInflight.get(inflightKey)
+    if (existing) return existing
 
     const work = this.trackInflight(
       docId,
@@ -764,9 +816,14 @@ export class ComicRemoteService {
           }
         }
 
-        await this.withManifestLock(docId, () => {
+        await this.withManifestLock(docId, async () => {
           if (!this.deps.db.getDocument(docId)) return
           const latest = this.loadRemoteComic(docId).manifest
+          const lockedBytes = computeRemoteComicStats(latest).cachedBytes
+          if (lockedBytes + res.bytes.length > MAX_COMIC_TOTAL_BYTES) {
+            await fs.promises.unlink(absDest).catch(() => {})
+            throw new Error('漫画缓存总体积超出安全上限（2GB）')
+          }
           let changed = false
           const nextPages: ComicPage[] = latest.pages.map((p) => {
             if (p.locator.kind === 'remote' && p.locator.url === remoteUrl) {
