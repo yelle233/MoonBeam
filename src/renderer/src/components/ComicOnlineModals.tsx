@@ -281,7 +281,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault()
-    if (importing) return
+    if (importing || savingAuth) return
 
     const trimmed = url.trim()
     if (!isValidHttpUrl(trimmed)) {
@@ -345,7 +345,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
       }}
     >
       <div
-        className="modal-panel comic-modal-panel"
+        className="modal-panel comic-modal-panel comic-url-modal-panel"
         role="dialog"
         aria-modal="true"
         aria-labelledby="comic-url-import-title"
@@ -371,7 +371,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
         </div>
 
         <form className="comic-modal-form" noValidate onSubmit={(e) => void handleSubmit(e)}>
-          <div className="modal-body comic-modal-body">
+          <div className="modal-body comic-modal-body comic-url-modal-body">
             <div className="comic-field">
               <label htmlFor="comic-import-url-input">漫画地址（URL）</label>
               <input
@@ -595,7 +595,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
               <button
                 type="submit"
                 className="btn-primary"
-                disabled={importing || !trimmedUrl}
+                disabled={importing || savingAuth || !trimmedUrl}
               >
                 {importing ? (
                   <>
@@ -635,6 +635,10 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
 }) => {
   const initialManifestRef = useRef<ComicManifest | null>(initialManifest ?? null)
   initialManifestRef.current = initialManifest ?? null
+  const isMountedRef = useRef(true)
+  const activeDocIdRef = useRef(docId)
+  activeDocIdRef.current = docId
+  const refreshEpochRef = useRef(0)
   const [manifest, setManifest] = useState<ComicManifest | null>(initialManifest ?? null)
   const [stats, setStats] = useState<ComicCacheStats | null>(null)
   const [loading, setLoading] = useState(false)
@@ -648,20 +652,45 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
 
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+      refreshEpochRef.current += 1
+    }
+  }, [])
+
   const refreshState = useCallback(async () => {
+    const targetDocId = docId
+    const epoch = ++refreshEpochRef.current
     const [freshManifest, freshStats] = await Promise.all([
-      window.api.readComicManifest(docId),
-      window.api.getComicCacheStats(docId)
+      window.api.readComicManifest(targetDocId),
+      window.api.getComicCacheStats(targetDocId)
     ])
+    if (
+      !isMountedRef.current ||
+      activeDocIdRef.current !== targetDocId ||
+      refreshEpochRef.current !== epoch
+    ) {
+      return null
+    }
     setManifest(freshManifest)
     setStats(freshStats)
     return { freshManifest, freshStats }
   }, [docId])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      refreshEpochRef.current += 1
+      return
+    }
     let cancelled = false
     setManifest(initialManifestRef.current)
+    setStats(null)
+    setSyncing(false)
+    setDownloading(false)
+    setCancelling(false)
+    setClearing(false)
     setStatusMessage(null)
     setErrorMessage(null)
     setConfirmClear(false)
@@ -671,14 +700,19 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
 
     void refreshState()
       .catch((err) => {
-        if (!cancelled) setErrorMessage(stripComicIpcErrorPrefix(err))
+        if (!cancelled && isMountedRef.current && activeDocIdRef.current === docId) {
+          setErrorMessage(stripComicIpcErrorPrefix(err))
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (!cancelled && isMountedRef.current && activeDocIdRef.current === docId) {
+          setLoading(false)
+        }
       })
 
     return () => {
       cancelled = true
+      refreshEpochRef.current += 1
     }
   }, [docId, open, refreshState])
 
@@ -693,8 +727,10 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
         setDownloading(false)
         setCancelling(false)
         void refreshState()
-          .then(({ freshManifest }) => {
-            onManifestUpdated?.(docId, freshManifest)
+          .then((res) => {
+            if (res && isMountedRef.current && activeDocIdRef.current === docId) {
+              onManifestUpdated?.(docId, res.freshManifest)
+            }
           })
           .catch(() => undefined)
       }
@@ -719,65 +755,67 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
 
   const handleSyncCatalog = async (): Promise<void> => {
     if (syncing || downloading || clearing) return
+    const targetDocId = docId
     setSyncing(true)
     setErrorMessage(null)
     setStatusMessage(null)
     try {
-      const res = await window.api.syncComicSource(docId)
-      setManifest(res.manifest)
-      const freshStats = await window.api.getComicCacheStats(docId)
-      setStats(freshStats)
-      onManifestUpdated?.(docId, res.manifest)
+      const res = await window.api.syncComicSource(targetDocId)
+      const freshStats = await window.api.getComicCacheStats(targetDocId)
+      onManifestUpdated?.(targetDocId, res.manifest)
       const msg =
         res.addedChapters > 0
           ? `同步完成：新增 ${res.addedChapters} 话（共 ${res.totalChapters} 话）`
           : `目录已是最新（共 ${res.totalChapters} 话）`
-      setStatusMessage(msg)
       onNotice?.(msg)
+      if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
+      setManifest(res.manifest)
+      setStats(freshStats)
+      setStatusMessage(msg)
     } catch (err) {
+      if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       setErrorMessage(`同步目录失败：${stripComicIpcErrorPrefix(err)}`)
     } finally {
-      setSyncing(false)
+      if (isMountedRef.current && activeDocIdRef.current === targetDocId) setSyncing(false)
     }
   }
 
   const handleDownload = async (chapterIds?: string[]): Promise<void> => {
     if (downloading || syncing || clearing) return
+    const targetDocId = docId
     setDownloading(true)
     setCancelling(false)
     setErrorMessage(null)
     setStatusMessage(null)
     setProgress({
-      docId,
+      docId: targetDocId,
       phase: 'expanding',
       completedPages: 0,
       totalPages: 0,
       failedPages: 0
     })
     try {
-      const res = await window.api.downloadComicChapters(docId, chapterIds)
+      const res = await window.api.downloadComicChapters(targetDocId, chapterIds)
+      const freshStats = await window.api.getComicCacheStats(targetDocId)
+      onManifestUpdated?.(targetDocId, res.manifest)
+      const msg = res.cancelled
+        ? `已取消缓存（本次已缓存 ${res.cached} 页）`
+        : res.failed > 0
+          ? `缓存完成：成功 ${res.cached} 页，失败 ${res.failed} 页`
+          : `离线缓存完成（本次写入 ${res.cached} 页）`
+      onNotice?.(msg)
+      if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       setManifest(res.manifest)
-      const freshStats = await window.api.getComicCacheStats(docId)
       setStats(freshStats)
-      onManifestUpdated?.(docId, res.manifest)
-      if (res.cancelled) {
-        const msg = `已取消缓存（本次已缓存 ${res.cached} 页）`
-        setStatusMessage(msg)
-        onNotice?.(msg)
-      } else if (res.failed > 0) {
-        const msg = `缓存完成：成功 ${res.cached} 页，失败 ${res.failed} 页`
-        setStatusMessage(msg)
-        onNotice?.(msg)
-      } else {
-        const msg = `离线缓存完成（本次写入 ${res.cached} 页）`
-        setStatusMessage(msg)
-        onNotice?.(msg)
-      }
+      setStatusMessage(msg)
     } catch (err) {
+      if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       setErrorMessage(`离线缓存失败：${stripComicIpcErrorPrefix(err)}`)
     } finally {
-      setDownloading(false)
-      setCancelling(false)
+      if (isMountedRef.current && activeDocIdRef.current === targetDocId) {
+        setDownloading(false)
+        setCancelling(false)
+      }
     }
   }
 
@@ -797,24 +835,27 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
       return
     }
     if (clearing || downloading || syncing) return
+    const targetDocId = docId
     setClearing(true)
     setErrorMessage(null)
     setStatusMessage(null)
     try {
-      const clearedStats = await window.api.clearComicCache(docId)
-      const freshManifest = await window.api.readComicManifest(docId)
+      const clearedStats = await window.api.clearComicCache(targetDocId)
+      const freshManifest = await window.api.readComicManifest(targetDocId)
+      onManifestUpdated?.(targetDocId, freshManifest)
+      const msg = '已清理离线缓存（保留目录与笔记）'
+      onNotice?.(msg)
+      if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       setStats(clearedStats)
       setManifest(freshManifest)
       setConfirmClear(false)
       setProgress(null)
-      onManifestUpdated?.(docId, freshManifest)
-      const msg = '已清理离线缓存（保留目录与笔记）'
       setStatusMessage(msg)
-      onNotice?.(msg)
     } catch (err) {
+      if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       setErrorMessage(`清理缓存失败：${stripComicIpcErrorPrefix(err)}`)
     } finally {
-      setClearing(false)
+      if (isMountedRef.current && activeDocIdRef.current === targetDocId) setClearing(false)
     }
   }
 

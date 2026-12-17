@@ -927,6 +927,19 @@ export const App: React.FC = () => {
       try {
         const res = await window.api.syncComicSource(docId)
         handleComicManifestUpdated(docId, res.manifest)
+        void refreshLibrary()
+          .then((list) => {
+            if (!isMountedRef.current) return
+            const updatedDoc = list.find((d) => d.id === docId)
+            if (updatedDoc && activeDocIdRef.current === docId) {
+              setActiveDoc((cur) =>
+                cur && cur.id === docId && cur.title !== updatedDoc.title
+                  ? { ...cur, title: updatedDoc.title }
+                  : cur
+              )
+            }
+          })
+          .catch(() => undefined)
         showToast(
           res.addedChapters > 0
             ? `已同步目录，新增 ${res.addedChapters} 话（共 ${res.totalChapters} 话）`
@@ -941,7 +954,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [handleComicManifestUpdated, showToast]
+    [handleComicManifestUpdated, refreshLibrary, showToast]
   )
 
   // Initial boot

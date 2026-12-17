@@ -317,6 +317,10 @@
   max-width: 580px;
 }
 
+.comic-url-modal-panel {
+  overflow: visible;
+}
+
 .comic-cache-modal-panel {
   max-width: 640px;
 }
@@ -344,6 +348,20 @@
 
 .comic-modal-body {
   gap: 14px;
+}
+
+.comic-url-modal-body {
+  overflow: visible;
+}
+
+.comic-url-modal-panel .comic-auth-panel {
+  max-height: min(36vh, 260px);
+  overflow-y: auto;
+}
+
+.comic-url-modal-panel .comic-error-banner {
+  max-height: min(26vh, 180px);
+  overflow-y: auto;
 }
 
 .comic-field {

@@ -93,9 +93,22 @@ function remapPageRecord<T>(
   return next
 }
 
-function getComicPageUrl(docId: string, pageNumber: number, retryToken = 0): string {
+function getRemotePageCacheKey(page?: ComicPage): string | undefined {
+  if (!page || page.locator.kind !== 'remote') return undefined
+  return page.locator.cacheKey || `${page.chapterId}:${page.name}`
+}
+
+function getComicPageUrl(
+  docId: string,
+  pageNumber: number,
+  retryToken = 0,
+  cacheKey?: string
+): string {
   const base = `moonbeam-asset://files/comic/${encodeURIComponent(docId)}/${pageNumber}`
-  return retryToken > 0 ? `${base}?retry=${retryToken}` : base
+  const params: string[] = []
+  if (cacheKey) params.push(`k=${encodeURIComponent(cacheKey)}`)
+  if (retryToken > 0) params.push(`retry=${retryToken}`)
+  return params.length > 0 ? `${base}?${params.join('&')}` : base
 }
 
 function hasValidDimensions(w?: number, h?: number): boolean {
@@ -138,7 +151,7 @@ function probePageDimensions(docId: string, pages: ComicPage[]): Promise<Array<{
         doneOne()
       }
       img.onerror = doneOne
-      img.src = getComicPageUrl(docId, page.index)
+      img.src = getComicPageUrl(docId, page.index, 0, getRemotePageCacheKey(page))
     })
 
     if (remaining === 0) {
@@ -205,6 +218,8 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
   const [manifest, setManifest] = useState<ComicManifest | null>(null)
   const manifestRef = useRef<ComicManifest | null>(null)
   manifestRef.current = manifest
+  const prefsRef = useRef<ComicViewPrefs | null>(prefs)
+  prefsRef.current = prefs
   const docEpochRef = useRef(0)
   const loadingChapterRef = useRef<string | null>(null)
   const failedAutoChaptersRef = useRef<Set<string>>(new Set())
@@ -405,18 +420,25 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     const prev = manifestRef.current
     if (!prev || prev === externalManifest) return
 
+    const prevPage = prev.pages.find((p) => p.index === currentPageRef.current)
+
     // Preserve page caches for unchanged page identities; drop only shifted/replaced indices
     const changedIndices = new Set<number>()
     const maxLen = Math.max(prev.pages.length, externalManifest.pages.length)
     for (let i = 0; i < maxLen; i += 1) {
       const oldPage = prev.pages[i]
       const newPage = externalManifest.pages[i]
+      const sameLocator =
+        oldPage?.locator.kind === 'remote' && newPage?.locator.kind === 'remote'
+          ? (oldPage.locator.cacheKey || oldPage.locator.url) === (newPage.locator.cacheKey || newPage.locator.url)
+          : oldPage?.locator.kind === newPage?.locator.kind
       if (
         !oldPage ||
         !newPage ||
         oldPage.index !== newPage.index ||
         oldPage.chapterId !== newPage.chapterId ||
-        oldPage.name !== newPage.name
+        oldPage.name !== newPage.name ||
+        !sameLocator
       ) {
         if (oldPage) changedIndices.add(oldPage.index)
         if (newPage) changedIndices.add(newPage.index)
@@ -424,6 +446,9 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     }
 
     if (changedIndices.size > 0) {
+      for (const idx of changedIndices) {
+        prevFrameHeightsRef.current.delete(idx)
+      }
       preloadedUrlsRef.current.clear()
       const pruneChanged = <T,>(rec: Record<number, T>): Record<number, T> => {
         let mutated = false
@@ -440,6 +465,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       }
       setLoadedPages(pruneChanged)
       setFailedPages(pruneChanged)
+      setRetryTokens(pruneChanged)
       setDimensionsMap((cur) => {
         const pruned = pruneChanged(cur)
         let next: Record<number, PageDimensions> | null = null
@@ -464,14 +490,33 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       })
     }
 
-    setManifest(externalManifest)
+    const matchedNextPage = prevPage
+      ? externalManifest.pages.find(
+          (p) =>
+            p.chapterId === prevPage.chapterId &&
+            (prevPage.locator.kind === 'remote' && p.locator.kind === 'remote'
+              ? (p.locator.cacheKey || p.locator.url) === (prevPage.locator.cacheKey || prevPage.locator.url)
+              : p.name === prevPage.name)
+        )
+      : undefined
+
     const total = externalManifest.pages.length
-    const clampedPage = total > 0 ? clamp(currentPageRef.current, 1, total) : 1
-    if (clampedPage !== currentPageRef.current) {
-      currentPageRef.current = clampedPage
-      setCurrentPage(clampedPage)
+    const targetPage = matchedNextPage
+      ? matchedNextPage.index
+      : total > 0
+        ? clamp(currentPageRef.current, 1, total)
+        : 1
+
+    if (targetPage !== currentPageRef.current) {
+      currentPageRef.current = targetPage
+      setCurrentPage(targetPage)
+      if (prefsRef.current?.mode === 'strip') {
+        pendingChapterJumpRef.current = { page: targetPage }
+      }
     }
-    callbacksRef.current.onPageChange(clampedPage, total)
+
+    setManifest(externalManifest)
+    callbacksRef.current.onPageChange(targetPage, total)
   }, [externalManifest])
 
   // Track stage viewport dimensions
@@ -625,11 +670,15 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
 
   const activeUnloadedNextChapter = useMemo<ComicChapter | null>(() => {
     if (!manifest || totalPages === 0) return null
-    const spreadMaxPage =
-      prefs?.mode !== 'strip' && activeSpread && activeSpread.pageNumbers.length > 0
-        ? Math.max(...activeSpread.pageNumbers)
-        : currentPage
-    return unloadedNextAfterPage.get(spreadMaxPage) ?? null
+    if (prefs?.mode !== 'strip' && activeSpread && activeSpread.pageNumbers.length > 0) {
+      const sortedPages = [...activeSpread.pageNumbers].sort((a, b) => a - b)
+      for (const pageNum of sortedPages) {
+        const nextUnloaded = unloadedNextAfterPage.get(pageNum)
+        if (nextUnloaded) return nextUnloaded
+      }
+      return null
+    }
+    return unloadedNextAfterPage.get(currentPage) ?? null
   }, [activeSpread, currentPage, manifest, prefs?.mode, totalPages, unloadedNextAfterPage])
 
   const ensureChapterLoaded = useCallback(
@@ -892,7 +941,16 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       const nextPage = anchorPage + offset
       if (nextPage > totalPages) break
       if (failedPages[nextPage]) continue
-      const url = getComicPageUrl(docId, nextPage, retryTokens[nextPage] ?? 0)
+      const pageObj =
+        manifest.pages[nextPage - 1]?.index === nextPage
+          ? manifest.pages[nextPage - 1]
+          : manifest.pages.find((p) => p.index === nextPage)
+      const url = getComicPageUrl(
+        docId,
+        nextPage,
+        retryTokens[nextPage] ?? 0,
+        getRemotePageCacheKey(pageObj)
+      )
       if (preloadedUrlsRef.current.has(url)) continue
       preloadedUrlsRef.current.add(url)
       const img = new Image()
@@ -1614,7 +1672,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
                       key={`${page.chapterId}:${page.index}-${retryToken}`}
                       data-comic-page={page.index}
                       data-comic-chapter-id={page.chapterId}
-                      src={getComicPageUrl(docId, page.index, retryToken)}
+                      src={getComicPageUrl(docId, page.index, retryToken, getRemotePageCacheKey(page))}
                       crossOrigin="anonymous"
                       alt={page.name}
                       draggable={false}
@@ -1692,7 +1750,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
                           key={`${page.chapterId}:${page.index}-${retryToken}`}
                           data-comic-page={page.index}
                           data-comic-chapter-id={page.chapterId}
-                          src={getComicPageUrl(docId, page.index, retryToken)}
+                          src={getComicPageUrl(docId, page.index, retryToken, getRemotePageCacheKey(page))}
                           crossOrigin="anonymous"
                           alt={page.name}
                           draggable={false}
