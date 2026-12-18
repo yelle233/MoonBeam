@@ -44,6 +44,16 @@ import {
 } from './comics/androidComicService'
 import { listAndroidCustomComicSources } from './comics/androidCustomComicSourceStore'
 import {
+  browseAndroidSuwayomiServer,
+  deleteAndroidSuwayomiServer,
+  fetchAndroidSuwayomiThumbnail,
+  listAndroidSuwayomiServerSources,
+  listAndroidSuwayomiServers,
+  saveAndroidSuwayomiServer,
+  searchAndroidSuwayomiServer,
+  testAndroidSuwayomiServer
+} from './comics/androidSuwayomiService'
+import {
   browseAndroidOpdsCatalog,
   deleteAndroidOpdsLibrary,
   fetchAndroidOpdsThumbnail,
@@ -488,6 +498,26 @@ export function installMobileApi(): void {
       nativeAvailable ? browseAndroidOpdsCatalog(libraryId, feedUrl, invokeNative) : unsupportedComicOnline(),
     fetchOpdsThumbnail: (libraryId, thumbnailUrl) =>
       nativeAvailable ? fetchAndroidOpdsThumbnail(libraryId, thumbnailUrl, invokeNative) : Promise.resolve(null),
+    listSuwayomiServers: () =>
+      nativeAvailable ? listAndroidSuwayomiServers(invokeNative) : Promise.resolve([]),
+    saveSuwayomiServer: (input) =>
+      nativeAvailable ? saveAndroidSuwayomiServer(input, invokeNative) : unsupportedComicOnline(),
+    deleteSuwayomiServer: (serverId) =>
+      nativeAvailable ? deleteAndroidSuwayomiServer(serverId, invokeNative) : unsupportedComicOnline(),
+    testSuwayomiServer: (input) =>
+      nativeAvailable ? testAndroidSuwayomiServer(input, invokeNative) : unsupportedComicOnline(),
+    listSuwayomiServerSources: (serverId) =>
+      nativeAvailable ? listAndroidSuwayomiServerSources(serverId, invokeNative) : Promise.resolve([]),
+    browseSuwayomiServer: (serverId, sourceId, tabId, page) =>
+      nativeAvailable
+        ? browseAndroidSuwayomiServer(serverId, sourceId, tabId, page ?? 1, invokeNative)
+        : unsupportedComicOnline(),
+    searchSuwayomiServer: (serverId, query, sourceId, page) =>
+      nativeAvailable
+        ? searchAndroidSuwayomiServer(serverId, query, sourceId, page ?? 1, invokeNative)
+        : unsupportedComicOnline(),
+    fetchSuwayomiThumbnail: (serverId, imageUrl) =>
+      nativeAvailable ? fetchAndroidSuwayomiThumbnail(serverId, imageUrl, invokeNative) : Promise.resolve(null),
     listCustomComicSources: () => Promise.resolve(listAndroidCustomComicSources()),
     saveCustomComicSource: (input) => Promise.resolve(saveAndroidCustomComicSourceEntry(input)),
     toggleCustomComicSource: (sourceId, enabled) =>
@@ -504,8 +534,8 @@ export function installMobileApi(): void {
       nativeAvailable ? browseAndroidComicSource(sourceId, tabId, page, invokeNative) : unsupportedComicOnline(),
     searchComicSources: (query, sourceId, page) =>
       nativeAvailable ? searchAndroidComicSources(query, sourceId, page, invokeNative) : unsupportedComicOnline(),
-    previewComicSeries: (url, sourceId) =>
-      nativeAvailable ? previewAndroidComicSeries(url, sourceId, invokeNative) : unsupportedComicOnline(),
+    previewComicSeries: (url, sourceId, options) =>
+      nativeAvailable ? previewAndroidComicSeries(url, sourceId, invokeNative, options) : unsupportedComicOnline(),
     fetchComicSourceThumbnail: (sourceId, imageUrl) =>
       nativeAvailable ? fetchAndroidComicSourceThumbnail(sourceId, imageUrl, invokeNative) : Promise.resolve(null),
     syncComicSource: (docId) =>

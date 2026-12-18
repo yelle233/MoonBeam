@@ -1353,9 +1353,10 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       {doc.format !== 'comic' && captureMode && !capturingShot && (
         <>
           <div className="m-capture-hint">
-            <span>
-              {captureStage === 'draw' ? '拖拽框选区域，松手后可微调边框' : '拖动四角、四边或框内微调选区'}
+            <span className="m-capture-hint-text">
+              {captureStage === 'draw' ? '拖拽框选，松手可微调' : '拖动边角或框内微调选区'}
             </span>
+            <span className="m-capture-hint-actions">
             {captureStage === 'draw' && (
               <button
                 type="button"
@@ -1372,6 +1373,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
             >
               取消
             </button>
+          </span>
           </div>
           <div
             className="m-capture-overlay"

@@ -27,6 +27,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  AlertCircle,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -41,7 +42,8 @@ import {
   RefreshCw,
   Library
 } from 'lucide-react'
-import type { DocFormat, DocSite, DocumentRecord, OpdsLibraryRecord, ShelfGroup, ShelfOwner, SiteDeleteSummary, SiteImportActivity } from '../../shared/types'
+import type { ComicImportUrlResult, DocFormat, DocSite, DocumentRecord, OpdsLibraryRecord, ShelfGroup, ShelfOwner, SiteDeleteSummary, SiteImportActivity } from '../../shared/types'
+import { detectUrlImportKind } from '../../shared/comics/suwayomiClient'
 import type { ShelfLinkImport } from '../../renderer/src/components/BookshelfControls'
 import { buildGroupMembership, computeAddItemToGroup, computeRemoveItemFromGroup, filterShelfFoldersAndItems, filterVisibleOpdsLibraries, formatOpdsLibraryHost, getItemGroupIds } from '../../renderer/src/engine/shelfFolders'
 import { useShelfPointerDrag } from '../../renderer/src/components/useShelfPointerDrag'
@@ -102,6 +104,13 @@ const SORT_CHOICES: Array<{ value: SortOption; label: string }> = [
   { value: 'title', label: '标题顺序' }
 ]
 
+type PasteMode = 'auto' | 'site' | 'comic'
+const pasteModeChoices: Array<{ value: PasteMode; label: string }> = [
+  { value: 'auto', label: '自动' },
+  { value: 'site', label: '文档站' },
+  { value: 'comic', label: '漫画' }
+]
+
 interface MobileBookshelfProps {
   docs: DocumentRecord[]
   loading: boolean
@@ -111,8 +120,7 @@ interface MobileBookshelfProps {
   onImport: () => void
   onOpenComicDiscover?: () => void
   onImportComicFolder?: () => Promise<void>
-  onOpenComicUrlImport?: () => void
-  onOpenOpdsBrowser?: () => void
+  onComicImported?: (result: ComicImportUrlResult) => void
   remoteComicIds?: Set<string>
   remoteComicNewCounts?: Record<string, number>
   syncingComics?: Set<string>
@@ -562,8 +570,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onImport,
   onOpenComicDiscover,
   onImportComicFolder,
-  onOpenComicUrlImport,
-  onOpenOpdsBrowser,
+  onComicImported,
   remoteComicIds,
   remoteComicNewCounts,
   syncingComics,
@@ -605,10 +612,20 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
   const [assignTarget, setAssignTarget] = useState<{ id: string; title: string; owner: ShelfOwner } | null>(null)
   const [importChooserOpen, setImportChooserOpen] = useState(false)
-  const [importSheetPage, setImportSheetPage] = useState<'root' | 'comic'>('root')
   const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteDraft, setPasteDraft] = useState('')
+  const pasteInputRef = useRef<HTMLInputElement>(null)
   const [pasteError, setPasteError] = useState<string | null>(null)
+  const [pasteMode, setPasteMode] = useState<PasteMode>('auto')
+  const [pasteNeedsAuth, setPasteNeedsAuth] = useState(false)
+  const [comicBusy, setComicBusy] = useState(false)
+  const [customRules, setCustomRules] = useState<Array<{ urlPatterns: string[]; enabled?: boolean }>>([])
+  useEffect(() => {
+    if (!pasteOpen) return
+    setPasteMode('auto')
+    setPasteNeedsAuth(false)
+    void window.api.listCustomComicSources().then(setCustomRules).catch(() => undefined)
+  }, [pasteOpen])
   const pasteOpenRef = useRef(false)
   pasteOpenRef.current = pasteOpen
   const [siteMenuId, setSiteMenuId] = useState<string | null>(null)
@@ -908,9 +925,47 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     if (currentMobileGroup) moveOutOfFolder(payload, currentMobileGroup)
   }
 
+  const pasteLinkKind: 'comic' | 'site' | null = pasteDraft.trim()
+    ? pasteMode === 'auto'
+      ? detectUrlImportKind(pasteDraft.trim(), customRules)
+      : pasteMode
+    : null
+
+  const submitComicPaste = async (url: string): Promise<void> => {
+    if (!/^https?:\/\//i.test(url)) {
+      setPasteError('请输入 HTTP(S) 漫画地址')
+      return
+    }
+    setPasteError(null)
+    setPasteNeedsAuth(false)
+    setComicBusy(true)
+    try {
+      const result = await window.api.importComicUrl(url)
+      setPasteDraft('')
+      setPasteOpen(false)
+      onComicImported?.(result)
+    } catch (err) {
+      const message = (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '').trim()
+      const needsAuth = /认证|凭据|401|403/.test(message)
+      setPasteNeedsAuth(needsAuth)
+      setPasteError(needsAuth ? `${message}。请先在「漫画源」中添加该服务器或书库并保存凭据。` : message || '导入漫画失败')
+    } finally {
+      setComicBusy(false)
+    }
+  }
+
   const submitPasteUrl = async (): Promise<void> => {
-    if (siteImport) return
+    if (siteImport || comicBusy) return
     const url = pasteDraft.trim()
+    if (!url) {
+      setPasteError('请先粘贴网址')
+      pasteInputRef.current?.focus()
+      return
+    }
+    if (pasteLinkKind === 'comic') {
+      await submitComicPaste(url)
+      return
+    }
     let valid = /^https?:\/\//i.test(url)
     if (valid) {
       try {
@@ -1131,13 +1186,10 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               <button
                 type="button"
                 className="m-btn m-btn-secondary"
-                onClick={() => {
-                  setImportSheetPage('comic')
-                  setImportChooserOpen(true)
-                }}
+                onClick={() => onOpenComicDiscover?.()}
               >
                 <Compass size={17} />
-                添加漫画
+                浏览漫画源
               </button>
               <button type="button" className="m-btn m-btn-secondary" onClick={onOpenSample}>
                 <Sparkles size={17} />
@@ -1411,162 +1463,111 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
 
       <MobileBottomSheet
         open={importChooserOpen}
-        title={importSheetPage === 'comic' ? '添加漫画' : '导入内容'}
-        onClose={() => {
-          setImportChooserOpen(false)
-          setImportSheetPage('root')
-        }}
+        title="导入内容"
+        onClose={() => setImportChooserOpen(false)}
       >
-        {importSheetPage === 'comic' ? (
-          <div className="m-import-options">
-            <button
-              type="button"
-              className="m-import-back-btn"
-              onClick={() => setImportSheetPage('root')}
-            >
-              <ChevronLeft size={16} />
-              <span>返回</span>
-            </button>
-            {onOpenComicDiscover && (
-              <button
-                type="button"
-                className="m-import-option"
-                onClick={() => {
-                  setImportChooserOpen(false)
-                  setImportSheetPage('root')
-                  onOpenComicDiscover()
-                }}
-              >
-                <span className="m-import-option-icon"><Compass size={18} /></span>
-                <span className="m-import-option-text">
-                  <strong>浏览漫画源</strong>
-                  <small>直连搜索与浏览图源</small>
-                </span>
-              </button>
-            )}
-            <button
-              type="button"
-              className="m-import-option"
-              disabled={importingComicFolder}
-              onClick={() => {
-                setImportChooserOpen(false)
-                setImportSheetPage('root')
-                void handleImportComicFolder()
-              }}
-            >
-              <span className="m-import-option-icon"><FolderOpen size={18} /></span>
-              <span className="m-import-option-text">
-                <strong>本地漫画目录</strong>
-                <small>含图片的本地文件夹</small>
-              </span>
-            </button>
-            {onOpenComicUrlImport && (
-              <button
-                type="button"
-                className="m-import-option"
-                onClick={() => {
-                  setImportChooserOpen(false)
-                  setImportSheetPage('root')
-                  onOpenComicUrlImport()
-                }}
-              >
-                <span className="m-import-option-icon"><Link2 size={18} /></span>
-                <span className="m-import-option-text">
-                  <strong>漫画网址</strong>
-                  <small>粘贴单部漫画链接</small>
-                </span>
-              </button>
-            )}
-            {onOpenOpdsBrowser && (
-              <button
-                type="button"
-                className="m-import-option"
-                onClick={() => {
-                  setImportChooserOpen(false)
-                  setImportSheetPage('root')
-                  onOpenOpdsBrowser()
-                }}
-              >
-                <span className="m-import-option-icon"><Library size={18} /></span>
-                <span className="m-import-option-text">
-                  <strong>OPDS 书库</strong>
-                  <small>Komga / Suwayomi 书库</small>
-                </span>
-              </button>
-            )}
-          </div>
-        ) : (
-          <div className="m-import-options">
+        <div className="m-import-options">
+          <button
+            type="button"
+            className="m-import-option"
+            onClick={() => {
+              setImportChooserOpen(false)
+              onImport()
+            }}
+          >
+            <span className="m-import-option-icon"><FilePlus size={18} /></span>
+            <span className="m-import-option-text">
+              <strong>导入本地文件</strong>
+              <small>PDF / MD / EPUB / DOCX / TXT / CBZ</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="m-import-option"
+            disabled={importingComicFolder}
+            onClick={() => {
+              setImportChooserOpen(false)
+              void handleImportComicFolder()
+            }}
+          >
+            <span className="m-import-option-icon"><FolderOpen size={18} /></span>
+            <span className="m-import-option-text">
+              <strong>本地漫画目录</strong>
+              <small>含图片的本地文件夹</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="m-import-option"
+            onClick={() => {
+              setImportChooserOpen(false)
+              setPasteError(null)
+              setPasteOpen(true)
+            }}
+          >
+            <span className="m-import-option-icon"><Globe size={18} /></span>
+            <span className="m-import-option-text">
+              <strong>粘贴链接</strong>
+              <small>文档站 · 漫画网址</small>
+            </span>
+          </button>
+          {onOpenComicDiscover && (
             <button
               type="button"
               className="m-import-option"
               onClick={() => {
                 setImportChooserOpen(false)
-                onImport()
+                onOpenComicDiscover()
               }}
-            >
-              <span className="m-import-option-icon"><FilePlus size={18} /></span>
-              <span className="m-import-option-text">
-                <strong>导入本地文件</strong>
-                <small>PDF / MD / EPUB / DOCX / TXT / CBZ</small>
-              </span>
-            </button>
-            <button
-              type="button"
-              className="m-import-option"
-              onClick={() => setImportSheetPage('comic')}
             >
               <span className="m-import-option-icon"><Compass size={18} /></span>
               <span className="m-import-option-text">
-                <strong>添加漫画</strong>
-                <small>漫画源 · 目录 · 网址 · OPDS</small>
-              </span>
-              <ChevronRight size={17} className="m-import-option-chevron" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              className="m-import-option"
-              onClick={() => {
-                setImportChooserOpen(false)
-                setPasteError(null)
-                setPasteOpen(true)
-              }}
-            >
-              <span className="m-import-option-icon"><Globe size={18} /></span>
-              <span className="m-import-option-text">
-                <strong>粘贴文档站链接…</strong>
-                <small>Sphinx 与插件支持的文档站</small>
+                <strong>浏览漫画源</strong>
+                <small>Suwayomi · OPDS · 自定义图源</small>
               </span>
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </MobileBottomSheet>
 
-      <MobileBottomSheet open={pasteOpen} title="粘贴文档站链接" onClose={() => setPasteOpen(false)}>
+      <MobileBottomSheet open={pasteOpen} title="粘贴链接" onClose={() => setPasteOpen(false)}>
         <div className="m-site-paste">
-          <div className="m-link-caps">
-            <span className="m-link-cap is-native" title="原生内置支持 Sphinx 文档站">
-              <BookOpen size={12} aria-hidden="true" />
-              <span>Sphinx</span>
-            </span>
-            <span className="m-link-cap" title="其他文档站框架可通过插件扩展">
-              <Puzzle size={12} aria-hidden="true" />
-              <span>插件扩展</span>
-            </span>
-            <span className="m-link-cap" title="请粘贴文档站首页网址">
-              <Home size={12} aria-hidden="true" />
-              <span>首页 URL</span>
-            </span>
+          <div className="m-paste-modes" role="group" aria-label="链接类型">
+            {pasteModeChoices.map((choice) => (
+              <button
+                key={choice.value}
+                type="button"
+                aria-pressed={pasteMode === choice.value}
+                disabled={Boolean(siteImport) || comicBusy}
+                className={`m-paste-mode${pasteMode === choice.value ? ' is-active' : ''}`}
+                onClick={() => {
+                  setPasteMode(choice.value)
+                  setPasteError(null)
+                }}
+              >
+                {choice.label}
+              </button>
+            ))}
           </div>
+          {pasteLinkKind && (
+            <div className="m-link-caps">
+              <span className="m-link-cap is-native">
+                {pasteLinkKind === 'comic' ? <Library size={12} aria-hidden="true" /> : <Globe size={12} aria-hidden="true" />}
+                <span>{pasteLinkKind === 'comic' ? '漫画' : '文档站'}</span>
+              </span>
+            </div>
+          )}
           <div className="m-link-input-row">
             <Link2 size={15} aria-hidden="true" />
             <input
-              className="m-input"
+              ref={pasteInputRef}
+              className={`m-input${pasteError ? ' is-invalid' : ''}`}
               type="url"
               inputMode="url"
-              placeholder="https://docs.example.com/"
+              aria-invalid={Boolean(pasteError) || undefined}
+              placeholder="文档站或漫画网址"
               value={pasteDraft}
-              disabled={Boolean(siteImport)}
+              disabled={Boolean(siteImport) || comicBusy}
               onChange={(event) => {
                 setPasteDraft(event.target.value)
                 setPasteError(null)
@@ -1584,7 +1585,24 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               </button>
             )}
           </div>
-          {pasteError && <p className="m-form-error" role="alert">{pasteError}</p>}
+          {pasteError && (
+            <p className="m-form-error" role="alert">
+              <AlertCircle size={13} aria-hidden="true" />
+              <span>{pasteError}</span>
+            </p>
+          )}
+          {pasteNeedsAuth && onOpenComicDiscover && (
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              onClick={() => {
+                setPasteOpen(false)
+                onOpenComicDiscover()
+              }}
+            >
+              前往漫画源
+            </button>
+          )}
           {siteImport ? (
             <div className="m-site-import-progress">
               <div className="m-site-import-head">
@@ -1614,11 +1632,11 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             <button
               type="button"
               className="m-btn m-btn-primary"
-              disabled={!pasteDraft.trim()}
+              disabled={comicBusy}
               onClick={() => void submitPasteUrl()}
             >
               <Plus size={15} />
-              导入
+              {comicBusy ? '正在导入漫画…' : pasteLinkKind === 'comic' ? '导入漫画' : '导入'}
             </button>
           )}
         </div>
@@ -2100,7 +2118,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             ) : (
               <div className="m-card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ fontSize: 13.5, color: 'var(--danger)', fontWeight: 600 }}>
-                  确认删除书库「{opdsMenuLibrary.name}」？（已导入的漫画不受影响）
+                  确认删除书库「{opdsMenuLibrary.name}」？已导入的漫画不受影响
                 </div>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button

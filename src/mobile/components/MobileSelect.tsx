@@ -103,7 +103,7 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
         <ChevronDown size={variant === 'pill' ? 14 : 17} className="m-select-trigger-chevron" />
       </button>
 
-      <MobileBottomSheet open={open} title={title} tall={totalCount > 10} onClose={handleClose}>
+      <MobileBottomSheet open={open} title={title} tall={totalCount > 10} backPriority={60} onClose={handleClose}>
         {shouldSearch && (
           <div className="m-search-box" style={{ marginBottom: 12 }}>
             <Search size={15} />

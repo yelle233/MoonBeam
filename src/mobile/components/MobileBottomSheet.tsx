@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import { registerMobileBackHandler } from '../nativeBridge'
 import { X } from 'lucide-react'
 
@@ -9,6 +10,7 @@ interface MobileBottomSheetProps {
   headerExtra?: React.ReactNode
   noPadding?: boolean
   onClose: () => void
+  backPriority?: number
   children: React.ReactNode
 }
 
@@ -19,6 +21,7 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
   headerExtra,
   noPadding = false,
   onClose,
+  backPriority = 30,
   children
 }) => {
   const onCloseRef = useRef(onClose)
@@ -29,19 +32,22 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
     return registerMobileBackHandler(() => {
       onCloseRef.current()
       return true
-    }, 30)
-  }, [open])
+    }, backPriority)
+  }, [open, backPriority])
 
   if (!open) return null
 
-  return (
+  const sheet = (
     <div
       className="m-sheet-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={title}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget) {
+          e.stopPropagation()
+          onClose()
+        }
       }}
     >
       <div className={`m-sheet-panel ${tall ? 'is-tall' : ''}`}>
@@ -70,4 +76,6 @@ export const MobileBottomSheet: React.FC<MobileBottomSheetProps> = ({
       </div>
     </div>
   )
+
+  return typeof document === 'undefined' ? sheet : createPortal(sheet, document.body)
 }

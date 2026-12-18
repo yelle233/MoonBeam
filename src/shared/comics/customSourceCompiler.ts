@@ -521,6 +521,11 @@ export function compileCustomComicSource(record: CustomComicSourceRecord): Comic
  * - an array of sources, or
  * - a subscription repository object `{ name?, sources: [...] }`.
  */
+const VENERA_INDEX_REASON =
+  '该链接为 Venera 图源索引格式，暂不兼容 MoonBeam（MoonBeam 图源需包含 kind: "json"|"js"、urlPatterns 与 jsonRule/adapterCode，或通过 Suwayomi + OPDS 书库接入）'
+const MIHON_INDEX_REASON =
+  '该链接为 Mihon / Tachiyomi 扩展索引（Android APK），无法直接导入 MoonBeam，请通过 Suwayomi + OPDS 书库接入'
+
 export function parseComicSourceImportText(
   rawText: string,
   subscriptionUrl?: string
@@ -552,6 +557,14 @@ export function parseComicSourceImportText(
     const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : {}
     const id = typeof rec.id === 'string' ? rec.id : undefined
     const name = typeof rec.name === 'string' ? rec.name : undefined
+    if (rec.kind === undefined && typeof rec.fileName === 'string' && typeof rec.key === 'string') {
+      skipped.push({ ...(id ? { id } : {}), ...(name ? { name } : {}), reason: VENERA_INDEX_REASON })
+      continue
+    }
+    if (rec.kind === undefined && typeof rec.apk === 'string' && typeof rec.pkg === 'string') {
+      skipped.push({ ...(id ? { id } : {}), ...(name ? { name } : {}), reason: MIHON_INDEX_REASON })
+      continue
+    }
     try {
       const candidate: CustomComicSourceInput = {
         ...(item as CustomComicSourceInput),

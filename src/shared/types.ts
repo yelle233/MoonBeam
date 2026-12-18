@@ -197,6 +197,7 @@ export interface ComicManifest {
     rateLimitMs?: number
     authScopeId?: string
     opdsLibraryId?: string
+    suwayomiServerId?: string
   }
 }
 
@@ -248,9 +249,48 @@ export interface OpdsCatalogFeed {
   entries: OpdsCatalogEntry[]
 }
 
+export type SuwayomiAuthMode = 'none' | 'basic' | 'bearer' | 'ui_login'
+
+export interface SuwayomiServerRecord {
+  id: string
+  name: string
+  serverUrl: string
+  authMode: SuwayomiAuthMode
+  defaultLangs?: string[]
+  configuredAuthKeys: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface SuwayomiServerInput {
+  id?: string
+  name: string
+  serverUrl: string
+  authMode?: SuwayomiAuthMode
+  defaultLangs?: string[]
+  auth?: Record<string, string>
+}
+
+export interface SuwayomiTestResult {
+  ok: boolean
+  version: string
+  buildType?: string
+  sourceCount: number
+}
+
+export interface SuwayomiSourceInfo {
+  id: string
+  name: string
+  displayName: string
+  lang: string
+  supportsLatest: boolean
+  iconUrl?: string
+}
+
 export interface ComicImportUrlOptions {
   authScopeId?: string
   opdsLibraryId?: string
+  suwayomiServerId?: string
   coverUrl?: string
   coverDataUrl?: string
 }
@@ -998,6 +1038,24 @@ export interface BanduApi {
   deleteOpdsLibrary: (libraryId: string) => Promise<void>
   browseOpdsCatalog: (libraryId: string, feedUrl?: string) => Promise<OpdsCatalogFeed>
   fetchOpdsThumbnail: (libraryId: string, thumbnailUrl: string) => Promise<string | null>
+  listSuwayomiServers: () => Promise<SuwayomiServerRecord[]>
+  saveSuwayomiServer: (input: SuwayomiServerInput) => Promise<SuwayomiServerRecord>
+  deleteSuwayomiServer: (serverId: string) => Promise<void>
+  testSuwayomiServer: (input: SuwayomiServerInput) => Promise<SuwayomiTestResult>
+  listSuwayomiServerSources: (serverId: string) => Promise<SuwayomiSourceInfo[]>
+  browseSuwayomiServer: (
+    serverId: string,
+    sourceId: string,
+    tabId: 'popular' | 'latest',
+    page?: number
+  ) => Promise<ComicDiscoveryPage>
+  searchSuwayomiServer: (
+    serverId: string,
+    query: string,
+    sourceId?: string | null,
+    page?: number
+  ) => Promise<ComicDiscoverySearchResult>
+  fetchSuwayomiThumbnail: (serverId: string, imageUrl: string) => Promise<string | null>
   listCustomComicSources: () => Promise<CustomComicSourceRecord[]>
   saveCustomComicSource: (input: CustomComicSourceInput) => Promise<CustomComicSourceRecord>
   toggleCustomComicSource: (sourceId: string, enabled: boolean) => Promise<CustomComicSourceRecord>
@@ -1006,7 +1064,7 @@ export interface BanduApi {
   importCustomComicSourcesFromJson: (rawText: string) => Promise<ComicSourceImportResult>
   browseComicSource: (sourceId: string, tabId: string, page?: number) => Promise<ComicDiscoveryPage>
   searchComicSources: (query: string, sourceId?: string | null, page?: number) => Promise<ComicDiscoverySearchResult>
-  previewComicSeries: (url: string, sourceId?: string) => Promise<ComicSeriesPreview>
+  previewComicSeries: (url: string, sourceId?: string, options?: { authScopeId?: string }) => Promise<ComicSeriesPreview>
   fetchComicSourceThumbnail: (sourceId: string, imageUrl: string) => Promise<string | null>
   syncComicSource: (docId: string) => Promise<ComicSyncResult>
   ensureComicChapterPages: (docId: string, chapterId: string) => Promise<ComicChapterPagesResult>

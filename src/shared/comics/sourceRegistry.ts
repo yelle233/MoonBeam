@@ -92,10 +92,11 @@ export function createComicSourceContext(options: {
   platform: ComicSourcePlatform
   http: ComicHttpClient
   getAuth?: (sourceId?: string) => Record<string, string>
+  onAuthTokenRefreshed?: (accessToken: string) => void
   renderPage?: SiteRenderFn
   signal?: AbortSignal
 }): ComicSourceContext {
-  const { platform, http, renderPage, signal } = options
+  const { platform, http, renderPage, signal, onAuthTokenRefreshed } = options
   const getAuth = options.getAuth ?? (() => ({}))
 
   const fetchText: ComicSourceContext['fetchText'] = async (url, init) => {
@@ -174,6 +175,7 @@ export function createComicSourceContext(options: {
     ...(renderPage ? { renderPage } : {}),
     ...(signal ? { signal } : {}),
     getAuth: (sourceId?: string) => ({ ...getAuth(sourceId) }),
+    ...(onAuthTokenRefreshed ? { onAuthTokenRefreshed } : {}),
     fetchText,
     fetchJson,
     parseHtml: (html: string) => platform.parseHtml(html),

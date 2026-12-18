@@ -30,6 +30,18 @@ import {
   type ComicHttpClient,
   type ComicSourceContext
 } from '../shared/comics/types'
+import {
+  SUWAYOMI_SOURCE_ID,
+  browseSuwayomiSource,
+  buildSuwayomiAuthHeaders,
+  fetchSuwayomiSources,
+  getSuwayomiServerAuthScopeId,
+  normalizeSuwayomiServerUrl,
+  searchSuwayomiSource,
+  searchSuwayomiSources,
+  suwayomiGraphqlRequest,
+  testSuwayomiConnection
+} from '../shared/comics/suwayomiClient'
 import type { SiteRenderFn } from '../shared/sites/platform'
 import type {
   ComicCacheProgressEvent,
@@ -51,7 +63,12 @@ import type {
   CustomComicSourceRecord,
   OpdsCatalogFeed,
   OpdsLibraryInput,
-  OpdsLibraryRecord
+  OpdsLibraryRecord,
+  SuwayomiAuthMode,
+  SuwayomiServerInput,
+  SuwayomiServerRecord,
+  SuwayomiSourceInfo,
+  SuwayomiTestResult
 } from '../shared/types'
 import {
   ComicManifestCache,
@@ -62,6 +79,7 @@ import type { ComicAuthStore } from './comicAuthStore'
 import type { LibraryDatabase } from './db'
 import { CustomComicSourceStore } from './customComicSourceStore'
 import { OpdsLibraryStore } from './opdsLibraryStore'
+import { SuwayomiServerStore, type StoredSuwayomiServer } from './suwayomiServerStore'
 import { isPathInsideDir } from './markdownAssets'
 import type { AppPaths } from './paths'
 import type { PluginManager } from './pluginManager'
@@ -96,6 +114,7 @@ export interface ComicRemoteServiceDeps {
   paths: AppPaths
   authStore: ComicAuthStore
   opdsLibraryStore?: OpdsLibraryStore
+  suwayomiServerStore?: SuwayomiServerStore
   customSourceStore?: CustomComicSourceStore
   pluginManager: PluginManager
   comicCache: ComicManifestCache
@@ -220,6 +239,15 @@ function writeManifestAtomic(assetsDir: string, manifest: ComicManifest): void {
 
 const CROSS_ORIGIN_STRIPPED_HEADERS = ['authorization', 'cookie', 'x-api-key']
 
+const SUWAYOMI_AUTH_KEYS_BY_MODE: Record<SuwayomiAuthMode, string[]> = {
+  none: ['username', 'password', 'apiKey', 'authorization'],
+  basic: ['apiKey', 'authorization'],
+  bearer: ['username', 'password', 'authorization'],
+  ui_login: ['authorization']
+}
+const SUWAYOMI_SOURCES_TTL_MS = 10 * 60 * 1000
+const SUWAYOMI_THUMB_CACHE_LIMIT = 80
+
 function getOriginSafe(rawUrl?: string): string | undefined {
   if (!rawUrl) return undefined
   try {
@@ -277,11 +305,15 @@ export class ComicRemoteService {
   >()
 
   private readonly libraryStore: OpdsLibraryStore
+  private readonly suwayomiStore: SuwayomiServerStore
   private readonly customSourceStore: CustomComicSourceStore
   private readonly opdsThumbCache = new Map<string, string>()
+  private readonly suwayomiThumbCache = new Map<string, string>()
+  private readonly suwayomiSourcesCache = new Map<string, { at: number; sources: SuwayomiSourceInfo[] }>()
 
   constructor(private readonly deps: ComicRemoteServiceDeps) {
     this.libraryStore = deps.opdsLibraryStore ?? new OpdsLibraryStore(deps.paths.pluginsDir)
+    this.suwayomiStore = deps.suwayomiServerStore ?? new SuwayomiServerStore(deps.paths.pluginsDir)
     this.customSourceStore = deps.customSourceStore ?? new CustomComicSourceStore(deps.paths.pluginsDir)
   }
 
@@ -419,8 +451,13 @@ export class ComicRemoteService {
     return { pages, errors }
   }
 
-  async previewComicSeries(rawUrl: string, explicitSourceId?: string): Promise<ComicSeriesPreview> {
+  async previewComicSeries(
+    rawUrl: string,
+    explicitSourceId?: string,
+    options?: { authScopeId?: string }
+  ): Promise<ComicSeriesPreview> {
     const normalizedUrl = assertValidComicUrl(rawUrl)
+    const { authScopeId } = this.resolveUrlAuthBinding(normalizedUrl, options)
     return this.withSourceContext(normalizedUrl, async (ctx) => {
       const source = await resolveComicSource({
         url: normalizedUrl,
@@ -445,7 +482,7 @@ export class ComicRemoteService {
           ...(ch.updatedAt ? { updatedAt: ch.updatedAt } : {})
         }))
       }
-    })
+    }, undefined, authScopeId)
   }
 
   async fetchComicSourceThumbnail(sourceId: string, imageUrl: string): Promise<string | null> {
@@ -483,6 +520,7 @@ export class ComicRemoteService {
     try {
       const res = await fetchSafeHttpResponse({
         url,
+        allowCustomHeaders: true,
         method: 'GET',
         headers,
         maxBytes: 2 * 1024 * 1024,
@@ -538,6 +576,218 @@ export class ComicRemoteService {
     this.clearOpdsThumbnails(cleanId)
   }
 
+  listSuwayomiServers(): SuwayomiServerRecord[] {
+    return this.suwayomiStore.list().map((srv) => this.enrichSuwayomiServer(srv))
+  }
+
+  saveSuwayomiServer(input: SuwayomiServerInput): SuwayomiServerRecord {
+    const existing = input.id ? this.suwayomiStore.get(input.id) : null
+    const authMode = input.authMode ?? existing?.authMode ?? 'none'
+    const srv = this.suwayomiStore.save({
+      id: input.id,
+      name: input.name,
+      serverUrl: input.serverUrl,
+      authMode,
+      defaultLangs: input.defaultLangs
+    })
+    const clearing = Object.fromEntries(SUWAYOMI_AUTH_KEYS_BY_MODE[authMode].map((key) => [key, '']))
+    this.deps.authStore.saveAuth(getSuwayomiServerAuthScopeId(srv.id), { ...(input.auth ?? {}), ...clearing, authMode })
+    this.clearSuwayomiCaches(srv.id)
+    return this.enrichSuwayomiServer(srv)
+  }
+
+  deleteSuwayomiServer(serverId: string): void {
+    const cleanId = typeof serverId === 'string' ? serverId.trim() : ''
+    const scopeId = getSuwayomiServerAuthScopeId(cleanId)
+    const keys = this.deps.authStore.getAuthMeta(scopeId).configuredKeys
+    if (keys.length > 0) {
+      this.deps.authStore.saveAuth(scopeId, Object.fromEntries(keys.map((key) => [key, ''])))
+    }
+    this.suwayomiStore.delete(cleanId)
+    this.clearSuwayomiCaches(cleanId)
+  }
+
+  async testSuwayomiServer(input: SuwayomiServerInput): Promise<SuwayomiTestResult> {
+    const serverUrl = normalizeSuwayomiServerUrl(input.serverUrl)
+    const auth = this.resolveSuwayomiAuth(input)
+    const scopeId = input.id ? getSuwayomiServerAuthScopeId(input.id) : null
+    const result = await this.withSourceContext(serverUrl, (ctx) =>
+      testSuwayomiConnection(ctx, serverUrl, auth, (token) => {
+        if (scopeId) this.deps.authStore.saveAuth(scopeId, { apiKey: token })
+      })
+    )
+    return {
+      ok: result.ok,
+      version: result.version,
+      ...(result.buildType ? { buildType: result.buildType } : {}),
+      sourceCount: result.sourceCount
+    }
+  }
+
+  async listSuwayomiServerSources(serverId: string): Promise<SuwayomiSourceInfo[]> {
+    return this.loadSuwayomiSources(this.requireSuwayomiServer(serverId))
+  }
+
+  async browseSuwayomiServer(
+    serverId: string,
+    sourceId: string,
+    tabId: 'popular' | 'latest',
+    page = 1
+  ): Promise<ComicDiscoveryPage> {
+    const srv = this.requireSuwayomiServer(serverId)
+    const source = (await this.loadSuwayomiSources(srv)).find((src) => src.id === sourceId)
+    if (!source) throw new Error('未找到该 Suwayomi 子源')
+    return this.withSuwayomiContext(srv, (ctx, auth, onTokenRefreshed) =>
+      browseSuwayomiSource(
+        ctx,
+        srv.serverUrl,
+        auth,
+        { sourceId: source.id, sourceName: source.displayName },
+        tabId,
+        page,
+        onTokenRefreshed
+      )
+    )
+  }
+
+  async searchSuwayomiServer(
+    serverId: string,
+    query: string,
+    sourceId?: string | null,
+    page = 1
+  ): Promise<ComicDiscoverySearchResult> {
+    const srv = this.requireSuwayomiServer(serverId)
+    const trimmed = typeof query === 'string' ? query.trim() : ''
+    if (!trimmed) return { pages: [], errors: [] }
+    const sources = await this.loadSuwayomiSources(srv)
+    let targets = sourceId ? sources.filter((src) => src.id === sourceId) : sources
+    const langs = srv.defaultLangs ?? []
+    if (!sourceId && langs.length > 0) {
+      const preferred = targets.filter((src) => langs.includes(src.lang))
+      if (preferred.length > 0) targets = preferred
+    }
+    return this.withSuwayomiContext(srv, (ctx, auth, onTokenRefreshed) =>
+      searchSuwayomiSources(
+        targets.map((src) => ({ sourceId: src.id, sourceName: src.displayName })),
+        (source) => searchSuwayomiSource(ctx, srv.serverUrl, auth, source, trimmed, page, onTokenRefreshed)
+      )
+    )
+  }
+
+  async fetchSuwayomiThumbnail(serverId: string, imageUrl: string): Promise<string | null> {
+    const srv = this.suwayomiStore.get(serverId)
+    if (!srv) return null
+    let target: URL
+    try {
+      target = new URL(imageUrl, srv.serverUrl)
+    } catch {
+      return null
+    }
+    if (
+      !['http:', 'https:'].includes(target.protocol) ||
+      target.username ||
+      target.password ||
+      target.origin !== new URL(srv.serverUrl).origin
+    ) {
+      return null
+    }
+    const cacheKey = `${srv.id}\0${target.toString()}`
+    const cached = this.suwayomiThumbCache.get(cacheKey)
+    if (cached) {
+      this.suwayomiThumbCache.delete(cacheKey)
+      this.suwayomiThumbCache.set(cacheKey, cached)
+      return cached
+    }
+    const scopeId = getSuwayomiServerAuthScopeId(srv.id)
+    const dataUrl = await this.withSuwayomiContext(srv, async (ctx, auth, onTokenRefreshed) => {
+      const fetchOnce = (current: Record<string, string>) =>
+        ctx.http.request({
+          url: target.toString(),
+          method: 'GET',
+          headers: buildSuwayomiAuthHeaders(ctx, current),
+          responseType: 'bytes'
+        })
+      let res = await fetchOnce(auth)
+      if (res.status === 401 && auth.authMode === 'ui_login') {
+        await suwayomiGraphqlRequest(ctx, srv.serverUrl, auth, 'query { aboutServer { version } }', {}, onTokenRefreshed)
+        res = await fetchOnce(this.deps.authStore.getAuth(scopeId))
+      }
+      if (res.status < 200 || res.status >= 300 || !res.bodyBytes?.length) return null
+      const bytes = Buffer.from(res.bodyBytes)
+      const detected = detectComicImage(bytes)
+      return detected ? `data:${detected.mime};base64,${bytes.toString('base64')}` : null
+    })
+    if (dataUrl) {
+      this.suwayomiThumbCache.set(cacheKey, dataUrl)
+      if (this.suwayomiThumbCache.size > SUWAYOMI_THUMB_CACHE_LIMIT) {
+        const oldest = this.suwayomiThumbCache.keys().next().value
+        if (oldest !== undefined) this.suwayomiThumbCache.delete(oldest)
+      }
+    }
+    return dataUrl
+  }
+
+  private enrichSuwayomiServer(srv: StoredSuwayomiServer): SuwayomiServerRecord {
+    const configuredAuthKeys = this.deps.authStore
+      .getAuthMeta(getSuwayomiServerAuthScopeId(srv.id))
+      .configuredKeys.filter((key) => key !== 'authMode')
+    return { ...srv, configuredAuthKeys }
+  }
+
+  private requireSuwayomiServer(serverId: string): StoredSuwayomiServer {
+    const srv = this.suwayomiStore.get(typeof serverId === 'string' ? serverId : '')
+    if (!srv) throw new Error('Suwayomi 服务器不存在或已删除')
+    return srv
+  }
+
+  private resolveSuwayomiAuth(input: {
+    id?: string
+    authMode?: SuwayomiAuthMode
+    auth?: Record<string, string>
+  }): Record<string, string> {
+    const stored = input.id ? this.deps.authStore.getAuth(getSuwayomiServerAuthScopeId(input.id)) : {}
+    const authMode: SuwayomiAuthMode =
+      input.authMode ?? (input.id ? this.suwayomiStore.get(input.id)?.authMode : undefined) ?? 'none'
+    const merged: Record<string, string> = { ...stored, ...(input.auth ?? {}), authMode }
+    for (const key of SUWAYOMI_AUTH_KEYS_BY_MODE[authMode]) delete merged[key]
+    return merged
+  }
+
+  private async loadSuwayomiSources(srv: StoredSuwayomiServer): Promise<SuwayomiSourceInfo[]> {
+    const cached = this.suwayomiSourcesCache.get(srv.id)
+    if (cached && Date.now() - cached.at < SUWAYOMI_SOURCES_TTL_MS) return cached.sources
+    const sources = await this.withSuwayomiContext(srv, (ctx, auth, onTokenRefreshed) =>
+      fetchSuwayomiSources(ctx, srv.serverUrl, auth, onTokenRefreshed)
+    )
+    this.suwayomiSourcesCache.set(srv.id, { at: Date.now(), sources })
+    return sources
+  }
+
+  private async withSuwayomiContext<T>(
+    srv: StoredSuwayomiServer,
+    fn: (
+      ctx: ComicSourceContext,
+      auth: Record<string, string>,
+      onTokenRefreshed: (token: string) => void
+    ) => Promise<T>
+  ): Promise<T> {
+    const scopeId = getSuwayomiServerAuthScopeId(srv.id)
+    const onTokenRefreshed = (token: string) => this.deps.authStore.saveAuth(scopeId, { apiKey: token })
+    return this.withSourceContext(
+      srv.serverUrl,
+      (ctx) => fn(ctx, this.deps.authStore.getAuth(scopeId), onTokenRefreshed),
+      undefined,
+      scopeId
+    )
+  }
+
+  private clearSuwayomiCaches(serverId: string): void {
+    this.suwayomiSourcesCache.delete(serverId)
+    for (const key of Array.from(this.suwayomiThumbCache.keys())) {
+      if (key.startsWith(`${serverId}\0`)) this.suwayomiThumbCache.delete(key)
+    }
+  }
+
   async browseOpdsCatalog(libraryId: string, feedUrl?: string): Promise<OpdsCatalogFeed> {
     const lib = this.requireOpdsLibrary(libraryId)
     const targetUrl = normalizeOpdsCatalogUrl(feedUrl || lib.catalogUrl)
@@ -580,6 +830,7 @@ export class ComicRemoteService {
     try {
       const res = await fetchSafeHttpResponse({
         url,
+        allowCustomHeaders: true,
         method: 'GET',
         headers: this.opdsRequestHeaders(lib.id, lib.catalogUrl, url),
         maxBytes: 2 * 1024 * 1024,
@@ -635,6 +886,7 @@ export class ComicRemoteService {
   ): Promise<{ text: string; url: string }> {
     const res = await fetchSafeHttpResponse({
       url,
+      allowCustomHeaders: true,
       method: 'GET',
       headers,
       maxBytes: MAX_COMIC_TEXT_BYTES,
@@ -715,7 +967,9 @@ export class ComicRemoteService {
       request: async (req) => {
         const res = await fetchSafeHttpResponse({
           url: req.url,
+          allowCustomHeaders: true,
           method: req.method,
+          body: req.body,
           headers: req.headers,
           etag: req.etag,
           maxBytes: req.responseType === 'bytes' ? MAX_COMIC_PAGE_BYTES : MAX_COMIC_TEXT_BYTES,
@@ -799,6 +1053,9 @@ export class ComicRemoteService {
           : sourceId
             ? this.deps.authStore.getAuth(sourceId)
             : {},
+      ...(authScopeId
+        ? { onAuthTokenRefreshed: (token: string) => this.deps.authStore.saveAuth(authScopeId, { apiKey: token }) }
+        : {}),
       renderPage,
       signal
     })
@@ -860,6 +1117,7 @@ export class ComicRemoteService {
       }
       const res = await fetchSafeHttpResponse({
         url: coverUrl,
+        allowCustomHeaders: true,
         method: 'GET',
         headers,
         maxBytes: MAX_COVER_DOWNLOAD_BYTES,
@@ -899,14 +1157,35 @@ export class ComicRemoteService {
     return decodeCoverDataUrl(options?.coverDataUrl)
   }
 
+  private resolveUrlAuthBinding(
+    normalizedUrl: string,
+    options?: ComicImportUrlOptions
+  ): { authScopeId?: string; opdsLibraryId?: string; suwayomiServerId?: string } {
+    const explicitScope = options?.authScopeId?.trim() || undefined
+    if (explicitScope) {
+      const opdsLibraryId = options?.opdsLibraryId?.trim() || undefined
+      const suwayomiServerId = options?.suwayomiServerId?.trim() || undefined
+      return {
+        authScopeId: explicitScope,
+        ...(opdsLibraryId ? { opdsLibraryId } : {}),
+        ...(suwayomiServerId ? { suwayomiServerId } : {})
+      }
+    }
+    const server = this.suwayomiStore.findByUrl(normalizedUrl)
+    if (server) return { authScopeId: getSuwayomiServerAuthScopeId(server.id), suwayomiServerId: server.id }
+    const origin = getOriginSafe(normalizedUrl)
+    const library = this.libraryStore.list().find((lib) => getOriginSafe(lib.catalogUrl) === origin)
+    if (library) return { authScopeId: getOpdsLibraryAuthScopeId(library.id), opdsLibraryId: library.id }
+    return {}
+  }
+
   async importComicUrl(
     rawUrl: string,
     explicitSourceId?: string,
     options?: ComicImportUrlOptions
   ): Promise<ComicImportUrlResult> {
     const normalizedUrl = assertValidComicUrl(rawUrl)
-    const authScopeId = options?.authScopeId?.trim() || undefined
-    const opdsLibraryId = options?.opdsLibraryId?.trim() || undefined
+    const { authScopeId, opdsLibraryId, suwayomiServerId } = this.resolveUrlAuthBinding(normalizedUrl, options)
     return this.withSourceContext(normalizedUrl, async (ctx) => {
       const pluginSources = this.deps.pluginManager.listEnabledComicSources()
       const customSources = this.customSourceStore.list()
@@ -937,13 +1216,16 @@ export class ComicRemoteService {
             this.deps.paths.filesDir
           )
           if (
-            options !== undefined &&
+            (options !== undefined || authScopeId) &&
             manifest.sourceMeta &&
-            (manifest.sourceMeta.authScopeId !== authScopeId || manifest.sourceMeta.opdsLibraryId !== opdsLibraryId)
+            (manifest.sourceMeta.authScopeId !== authScopeId ||
+              manifest.sourceMeta.opdsLibraryId !== opdsLibraryId ||
+              manifest.sourceMeta.suwayomiServerId !== suwayomiServerId)
           ) {
-            const nextSourceMeta = { ...manifest.sourceMeta, authScopeId, opdsLibraryId }
+            const nextSourceMeta = { ...manifest.sourceMeta, authScopeId, opdsLibraryId, suwayomiServerId }
             if (!authScopeId) delete nextSourceMeta.authScopeId
             if (!opdsLibraryId) delete nextSourceMeta.opdsLibraryId
+            if (!suwayomiServerId) delete nextSourceMeta.suwayomiServerId
             manifest = { ...manifest, sourceMeta: nextSourceMeta }
             writeManifestAtomic(path.join(this.deps.paths.filesDir, `${doc.id}-assets`), manifest)
             this.deps.comicCache.invalidate(doc.id)
@@ -957,7 +1239,8 @@ export class ComicRemoteService {
             defaultDirection: source.defaultDirection,
             rateLimitMs: source.rateLimitMs,
             authScopeId,
-            opdsLibraryId
+            opdsLibraryId,
+            suwayomiServerId
           })
           const assetsDir = path.join(this.deps.paths.filesDir, `${doc.id}-assets`)
           writeManifestAtomic(assetsDir, manifest)
@@ -991,7 +1274,8 @@ export class ComicRemoteService {
         defaultDirection: source.defaultDirection,
         rateLimitMs: source.rateLimitMs,
         authScopeId,
-        opdsLibraryId
+        opdsLibraryId,
+        suwayomiServerId
       })
 
       const coverBytes = await this.resolveImportCoverBytes(manifest, source.homepage, options)
@@ -1258,6 +1542,7 @@ export class ComicRemoteService {
 
         const res = await fetchSafeHttpResponse({
           url: remoteUrl,
+          allowCustomHeaders: true,
           method: 'GET',
           headers,
           maxBytes: MAX_COMIC_PAGE_BYTES,

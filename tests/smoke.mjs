@@ -6495,7 +6495,7 @@ test('Mobile DocSite bridge, shared-engine Android adapters, and bookshelf align
   assert.ok(bookshelfSrc.includes("{ value: 'html', label: '文档站' }"), 'format filter includes DocSite')
   assert.ok(bookshelfSrc.includes('type ShelfEntry =') && bookshelfSrc.includes('function entryInScope(') && bookshelfSrc.includes('filterShelfFoldersAndItems({'), 'unified documents and sites share filters and folders')
   assert.ok(bookshelfSrc.includes('const MobileSiteCard') && bookshelfSrc.includes('useItemCoverSrc({ id: site.id, coverId: site.coverId, owner: \'site\' })'), 'site card with custom cover support')
-  assert.ok(bookshelfSrc.includes('导入内容') && bookshelfSrc.includes('粘贴文档站链接') && bookshelfSrc.includes('取消导入') && bookshelfSrc.includes('m-site-import-banner'), 'import chooser, paste sheet, cancel, and active-import banner')
+  assert.ok(bookshelfSrc.includes('导入内容') && bookshelfSrc.includes('粘贴链接') && bookshelfSrc.includes('取消导入') && bookshelfSrc.includes('m-site-import-banner'), 'import chooser, paste sheet, cancel, and active-import banner')
   assert.ok(bookshelfSrc.includes('缓存离线图片（待缓存') && bookshelfSrc.includes('管理分组') && bookshelfSrc.includes("owner: 'site' as ShelfOwner"), 'site action sheet routes owner-aware actions')
   assert.ok(bookshelfSrc.includes('将删除 ${siteDeleteSummary.pages} 个页面') && bookshelfSrc.includes('getSiteDeleteSummary(site.id)'), 'delete confirmation shows the summary')
   assert.ok(bookshelfSrc.includes('dragging?.payload.owner === \'site\'') && bookshelfSrc.includes('const beginSiteDrag'), 'long-press drag supports sites')
@@ -6688,7 +6688,7 @@ test('Mobile DocSite import: no silent failure, error surfacing, native Fake-IP 
   assert.ok(submit.indexOf('setPasteOpen(false)') > submit.indexOf('await onImportUrl(url)') && submit.indexOf('setPasteOpen(false)') > 0, 'sheet closes only after the import resolves')
   assert.ok(submit.includes('catch (err)') && submit.includes('setPasteError(message)') && submit.includes('if (!pasteOpenRef.current) onNotice?.(message)'), 'failures are shown in the sheet, or as a notice when it is dismissed')
   assert.ok(submit.includes("/^https?:\\/\\//i.test(url)") && submit.includes('parsed.username') && submit.includes("setPasteError('请输入 HTTP(S) 文档站地址')"), 'URL is validated for scheme and credentials')
-  assert.ok(sheet.includes('onKeyDown={(event) => {') && sheet.includes("event.key === 'Enter'") && sheet.includes('disabled={Boolean(siteImport)}'), 'Enter submits and the input locks during import')
+  assert.ok(sheet.includes('onKeyDown={(event) => {') && sheet.includes("event.key === 'Enter'") && sheet.includes('disabled={Boolean(siteImport) || comicBusy}'), 'Enter submits and the input locks during import')
   assert.ok(sheet.includes('可关闭弹窗在后台继续导入'), 'user is told the import continues in the background')
 
   // Native: Fake-IP verification via DoH, descriptive transient errors, noDowngrade, and null-safe parsing.

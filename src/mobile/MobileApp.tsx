@@ -143,6 +143,7 @@ export const MobileApp: React.FC = () => {
   const [updateCheckResult, setUpdateCheckResult] = useState<UpdateCheckResult | null>(null)
   const [updateNoticeNonce, setUpdateNoticeNonce] = useState(0)
   const [comicUrlImportOpen, setComicUrlImportOpen] = useState(false)
+  const [discoverFocusTarget, setDiscoverFocusTarget] = useState<{ targetId: string; editOpdsLibraryId?: string; nonce: number } | null>(null)
   const [opdsLibraries, setOpdsLibraries] = useState<OpdsLibraryRecord[]>([])
   const [opdsModalState, setOpdsModalState] = useState<{ open: boolean; mode: OpdsBrowserMode; libraryId: string | null }>({
     open: false,
@@ -1366,11 +1367,16 @@ export const MobileApp: React.FC = () => {
                 onImport={() => void handleImport()}
                 onOpenComicDiscover={() => setHomeTab('discover')}
                 onImportComicFolder={handleImportComicFolder}
-                onOpenComicUrlImport={() => setComicUrlImportOpen(true)}
-                onOpenOpdsBrowser={() => setOpdsModalState({ open: true, mode: 'add', libraryId: null })}
+                onComicImported={handleComicUrlImported}
                 opdsLibraries={opdsLibraries}
-                onOpenOpdsLibrary={(libraryId) => setOpdsModalState({ open: true, mode: 'browse', libraryId })}
-                onEditOpdsLibrary={(libraryId) => setOpdsModalState({ open: true, mode: 'edit', libraryId })}
+                onOpenOpdsLibrary={(libraryId) => {
+                  setDiscoverFocusTarget({ targetId: `opds:${libraryId}`, nonce: Date.now() })
+                  setHomeTab('discover')
+                }}
+                onEditOpdsLibrary={(libraryId) => {
+                  setDiscoverFocusTarget({ targetId: `opds:${libraryId}`, editOpdsLibraryId: libraryId, nonce: Date.now() })
+                  setHomeTab('discover')
+                }}
                 onDeleteOpdsLibrary={handleDeleteOpdsLibrary}
                 remoteComicIds={remoteComicIds}
                 remoteComicNewCounts={remoteComicNewCounts}
@@ -1410,9 +1416,8 @@ export const MobileApp: React.FC = () => {
                 onImported={handleOpdsLibraryImported}
                 onOpenDoc={(doc) => void openDoc(doc)}
                 onManageCache={(doc) => setComicCacheSheetDoc({ id: doc.id, title: doc.title })}
-                onImportComicFolder={() => void handleImportComicFolder()}
-                onOpenComicUrlImport={() => setComicUrlImportOpen(true)}
-                onOpenOpdsBrowser={() => setOpdsModalState({ open: true, mode: 'add', libraryId: null })}
+                focusTarget={discoverFocusTarget}
+                onOpdsLibrariesChanged={setOpdsLibraries}
                 onNotice={showToast}
               />
             ) : homeTab === 'calendar' ? (

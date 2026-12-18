@@ -30,6 +30,7 @@ import type { OpdsLibraryRecord, ShelfGroup, ShelfOwner } from '../../shared/typ
 import type { AppearanceSettings } from './components/AppearanceControls'
 import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
+import type { DiscoverFocusTarget } from './components/ComicDiscoverView'
 import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
 import { OpdsBrowserModal, type OpdsBrowserMode } from './components/OpdsBrowserModal'
 import type { BookshelfFilters } from './components/BookshelfControls'
@@ -164,6 +165,7 @@ export const App: React.FC = () => {
   const [shelfGroups, setShelfGroups] = useState<ShelfGroup[]>([])
   const [libraryLoading, setLibraryLoading] = useState(true)
   const [shelfView, setShelfView] = useState<BookshelfView>('all')
+  const [discoverFocusTarget, setDiscoverFocusTarget] = useState<DiscoverFocusTarget | null>(null)
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
@@ -1749,11 +1751,20 @@ export const App: React.FC = () => {
           }}
           onImport={() => void handleImportDialog()}
           onImportComicFolder={() => void handleImportComicFolder()}
+          onComicImported={handleComicUrlImported}
           onImportComicUrl={() => setComicUrlImportOpen(true)}
           onBrowseOpds={() => setOpdsModalState({ open: true, mode: 'add', libraryId: null })}
           opdsLibraries={opdsLibraries}
-          onOpenOpdsLibrary={(libraryId) => setOpdsModalState({ open: true, mode: 'browse', libraryId })}
-          onEditOpdsLibrary={(libraryId) => setOpdsModalState({ open: true, mode: 'edit', libraryId })}
+          onOpenOpdsLibrary={(libraryId) => {
+            setDiscoverFocusTarget({ targetId: `opds:${libraryId}`, nonce: Date.now() })
+            setShelfView('discover')
+          }}
+          onEditOpdsLibrary={(libraryId) => {
+            setDiscoverFocusTarget({ targetId: `opds:${libraryId}`, editOpdsLibraryId: libraryId, nonce: Date.now() })
+            setShelfView('discover')
+          }}
+          discoverFocusTarget={discoverFocusTarget}
+          onOpdsLibrariesChanged={setOpdsLibraries}
           onDeleteOpdsLibrary={handleDeleteOpdsLibrary}
           onComicDiscoverImported={handleOpdsLibraryImported}
           onOpenSample={() => void handleImportSample()}

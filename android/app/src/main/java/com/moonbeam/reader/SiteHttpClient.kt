@@ -174,10 +174,12 @@ class SiteHttpClient {
         maxBytes: Int = MAX_COMIC_PAGE_BYTES,
         explicitLanOrigin: String? = null,
         taskId: String? = null,
-        allowErrorBody: Boolean = false
+        allowErrorBody: Boolean = false,
+        body: String? = null,
+        allowCustomHeaders: Boolean = false
     ): SafeHttpResult {
         val upperMethod = method.uppercase(Locale.ROOT)
-        if (upperMethod != "GET" && upperMethod != "HEAD") {
+        if (upperMethod != "GET" && upperMethod != "HEAD" && upperMethod != "POST") {
             throw SiteHttpException("EINVAL", "不支持的请求方法：$upperMethod")
         }
         val effectiveMaxBytes = maxBytes.coerceIn(1, MAX_BYTES_CAP)
@@ -186,9 +188,10 @@ class SiteHttpClient {
         } catch (_: Exception) {
             throw SiteHttpException("ERR_UNSAFE_HOST", "请求地址格式无效")
         }
-        val activeHeaders = filterWhitelistedHeaders(headers)
+        val activeHeaders = filterWhitelistedHeaders(headers, allowCustomHeaders)
         var activeEtag = etag?.let { sanitizeHeaderVal(it) }?.ifEmpty { null }
         var activeMethod = upperMethod
+        var activeBody: ByteArray? = if (upperMethod == "POST") body?.toByteArray(Charsets.UTF_8) else null
         if (taskId != null && cancelledTasks.contains(taskId)) throw SiteHttpException("ECANCELED", "已取消")
 
         var current = start
@@ -208,8 +211,15 @@ class SiteHttpClient {
             if (activeEtag != null) {
                 conn.setRequestProperty("If-None-Match", activeEtag)
             }
+            val bodyBytes = activeBody
+            if (bodyBytes != null) {
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(bodyBytes.size)
+                if (!activeHeaders.containsKey("Content-Type")) conn.setRequestProperty("Content-Type", "application/json")
+            }
             if (taskId != null) activeConnections.getOrPut(taskId) { CopyOnWriteArrayList() }.add(conn)
             try {
+                bodyBytes?.let { conn.outputStream.use { out -> out.write(it) } }
                 val code = conn.responseCode
                 checkCancelled(taskId)
                 val respHeaders = extractResponseHeaders(conn)
@@ -225,10 +235,13 @@ class SiteHttpClient {
                             throw SiteHttpException("ERR_UNSAFE_HOST", "重定向地址格式无效")
                         }
                         if (originKey(next) != originKey(current)) {
-                            activeHeaders.remove("Authorization")
-                            activeHeaders.remove("Cookie")
-                            activeHeaders.remove("X-API-Key")
+                            activeHeaders.keys.retainAll(CROSS_ORIGIN_KEPT_HEADERS)
                             activeEtag = null
+                        }
+                        if (activeMethod == "POST" && code in 301..303) {
+                            activeMethod = "GET"
+                            activeBody = null
+                            activeHeaders.remove("Content-Type")
                         }
                         if (code == 303 && activeMethod == "HEAD") {
                             activeMethod = "GET"
@@ -375,25 +388,39 @@ class SiteHttpClient {
             "accept" to "Accept",
             "authorization" to "Authorization",
             "cookie" to "Cookie",
-            "x-api-key" to "X-API-Key"
+            "x-api-key" to "X-API-Key",
+            "content-type" to "Content-Type"
         )
+        private val CUSTOM_HEADER_NAME_RE = Regex("""^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$""")
+        private val BLOCKED_CUSTOM_HEADERS = setOf(
+            "host", "content-length", "transfer-encoding", "connection", "keep-alive",
+            "proxy-authorization", "proxy-authenticate", "te", "trailer", "upgrade", "via", "accept-encoding"
+        )
+        private val CROSS_ORIGIN_KEPT_HEADERS = setOf("Referer", "User-Agent", "Accept", "Content-Type")
         private val CRLF_RE = Regex("[\\r\\n]+")
+
+        private fun canonicalHeaderName(raw: String, allowCustomHeaders: Boolean): String? {
+            val trimmed = raw.trim()
+            val lower = trimmed.lowercase(Locale.ROOT)
+            SAFE_HEADER_WHITELIST[lower]?.let { return it }
+            return if (allowCustomHeaders && CUSTOM_HEADER_NAME_RE.matches(trimmed) && lower !in BLOCKED_CUSTOM_HEADERS) trimmed else null
+        }
 
         fun sanitizeHeaderVal(raw: String): String =
             raw.replace(CRLF_RE, " ").trim()
 
-        fun filterWhitelistedHeaders(raw: Map<String, String>?): LinkedHashMap<String, String> {
+        fun filterWhitelistedHeaders(raw: Map<String, String>?, allowCustomHeaders: Boolean = false): LinkedHashMap<String, String> {
             val out = LinkedHashMap<String, String>()
             if (raw == null) return out
             for ((k, v) in raw) {
-                val canonical = SAFE_HEADER_WHITELIST[k.trim().lowercase(Locale.ROOT)] ?: continue
+                val canonical = canonicalHeaderName(k, allowCustomHeaders) ?: continue
                 val cleaned = sanitizeHeaderVal(v)
                 if (cleaned.isNotEmpty()) out[canonical] = cleaned
             }
             return out
         }
 
-        fun filterWhitelistedHeaders(raw: JSONObject?): LinkedHashMap<String, String> {
+        fun filterWhitelistedHeaders(raw: JSONObject?, allowCustomHeaders: Boolean = false): LinkedHashMap<String, String> {
             val out = LinkedHashMap<String, String>()
             if (raw == null) return out
             val keys = raw.keys()
@@ -401,7 +428,7 @@ class SiteHttpClient {
                 val k = keys.next()
                 if (raw.isNull(k)) continue
                 val v = raw.opt(k) as? String ?: continue
-                val canonical = SAFE_HEADER_WHITELIST[k.trim().lowercase(Locale.ROOT)] ?: continue
+                val canonical = canonicalHeaderName(k, allowCustomHeaders) ?: continue
                 val cleaned = sanitizeHeaderVal(v)
                 if (cleaned.isNotEmpty()) out[canonical] = cleaned
             }

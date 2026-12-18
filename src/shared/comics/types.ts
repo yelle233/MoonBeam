@@ -39,7 +39,8 @@ export class ComicSourceError extends Error {
 
 export interface ComicHttpRequest {
   url: string
-  method?: 'GET' | 'HEAD'
+  method?: 'GET' | 'HEAD' | 'POST'
+  body?: string
   headers?: Record<string, string>
   responseType?: 'text' | 'bytes'
   etag?: string
@@ -122,6 +123,7 @@ export interface ComicSourceContext {
   renderPage?: SiteRenderFn
   signal?: AbortSignal
   getAuth(sourceId?: string): Record<string, string>
+  onAuthTokenRefreshed?: (accessToken: string) => void
   fetchText(
     url: string,
     init?: { headers?: Record<string, string>; etag?: string }

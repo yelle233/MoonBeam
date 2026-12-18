@@ -2,7 +2,8 @@
 /// <reference lib="dom.iterable" />
 import { guessComicMime } from '../comicSort'
 import type { ComicLayoutMode, ComicReadDirection } from '../types'
-import { mangadexSource } from './mangadexSource'
+import { applyCustomHeadersJson } from './customHeaders'
+import { suwayomiSource } from './suwayomiClient'
 import {
   ComicSourceError,
   MAX_COMIC_PAGES,
@@ -147,14 +148,17 @@ export function buildAuthHeaders(auth: Record<string, string>): Record<string, s
   const username = auth.username ?? ''
   const password = auth.password ?? ''
 
-  if (authorization) {
-    out.Authorization = sanitizeHeaderValue(authorization)
-  } else if (apiKey) {
-    out.Authorization = /^(?:Bearer|Basic|ApiKey)\s+/i.test(apiKey)
-      ? sanitizeHeaderValue(apiKey)
-      : `Bearer ${sanitizeHeaderValue(apiKey)}`
-  } else if (username || password) {
-    out.Authorization = `Basic ${encodeBase64Utf8(`${username}:${password}`)}`
+  const authMode = auth.authMode
+  if (authMode !== 'none') {
+    if (authorization) {
+      out.Authorization = sanitizeHeaderValue(authorization)
+    } else if (apiKey) {
+      out.Authorization = /^(?:Bearer|Basic|ApiKey)\s+/i.test(apiKey)
+        ? sanitizeHeaderValue(apiKey)
+        : `Bearer ${sanitizeHeaderValue(apiKey)}`
+    } else if ((username || password) && authMode !== 'ui_login') {
+      out.Authorization = `Basic ${encodeBase64Utf8(`${username}:${password}`)}`
+    }
   }
 
   if (auth.cookie?.trim()) {
@@ -171,8 +175,10 @@ export function buildAuthHeaders(auth: Record<string, string>): Record<string, s
     out[customName] = sanitizeHeaderValue(customValue)
   }
 
+  applyCustomHeadersJson(out, auth.customHeadersJson)
   return out
 }
+
 
 function resolveRequiredUrl(baseUrl: string, ref: string, label: string): string {
   const resolved = resolveComicHttpUrl(baseUrl, ref)
@@ -657,4 +663,4 @@ export const opdsPseSource: ComicSourceAdapter = {
   }
 }
 
-export const BUILTIN_COMIC_SOURCES: ComicSourceAdapter[] = [mangadexSource, comicFeedSource, opdsPseSource]
+export const BUILTIN_COMIC_SOURCES: ComicSourceAdapter[] = [comicFeedSource, opdsPseSource, suwayomiSource]

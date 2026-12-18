@@ -50,7 +50,8 @@ import type {
   DataDirChangeMode,
   DataDirChangeOptions,
   DataDirChangeResult,
-  OpdsLibraryInput
+  OpdsLibraryInput,
+  SuwayomiServerInput
 } from '../shared/types'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
@@ -631,6 +632,20 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('opds:fetch-thumbnail', (_e, libraryId: string, thumbnailUrl: string) =>
     comicRemoteService.fetchOpdsThumbnail(libraryId, thumbnailUrl)
   )
+  ipcMain.handle('suwayomi:list-servers', () => comicRemoteService.listSuwayomiServers())
+  ipcMain.handle('suwayomi:save-server', (_e, input: SuwayomiServerInput) => comicRemoteService.saveSuwayomiServer(input))
+  ipcMain.handle('suwayomi:delete-server', (_e, serverId: string) => comicRemoteService.deleteSuwayomiServer(serverId))
+  ipcMain.handle('suwayomi:test-server', (_e, input: SuwayomiServerInput) => comicRemoteService.testSuwayomiServer(input))
+  ipcMain.handle('suwayomi:list-sources', (_e, serverId: string) => comicRemoteService.listSuwayomiServerSources(serverId))
+  ipcMain.handle('suwayomi:browse', (_e, serverId: string, sourceId: string, tabId: 'popular' | 'latest', page?: number) =>
+    comicRemoteService.browseSuwayomiServer(serverId, sourceId, tabId, page)
+  )
+  ipcMain.handle('suwayomi:search', (_e, serverId: string, query: string, sourceId?: string | null, page?: number) =>
+    comicRemoteService.searchSuwayomiServer(serverId, query, sourceId, page)
+  )
+  ipcMain.handle('suwayomi:fetch-thumbnail', (_e, serverId: string, imageUrl: string) =>
+    comicRemoteService.fetchSuwayomiThumbnail(serverId, imageUrl)
+  )
   ipcMain.handle('comic:list-custom-sources', () => comicRemoteService.listCustomComicSources())
   ipcMain.handle('comic:save-custom-source', (_e, input: CustomComicSourceInput) =>
     comicRemoteService.saveCustomComicSource(input)
@@ -653,8 +668,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('comic:search-sources', (_e, query: string, sourceId?: string | null, page?: number) =>
     comicRemoteService.searchComicSources(query, sourceId, page)
   )
-  ipcMain.handle('comic:preview-series', (_e, url: string, sourceId?: string) =>
-    comicRemoteService.previewComicSeries(url, sourceId)
+  ipcMain.handle('comic:preview-series', (_e, url: string, sourceId?: string, options?: { authScopeId?: string }) =>
+    comicRemoteService.previewComicSeries(url, sourceId, options)
   )
   ipcMain.handle('comic:fetch-source-thumbnail', (_e, sourceId: string, imageUrl: string) =>
     comicRemoteService.fetchComicSourceThumbnail(sourceId, imageUrl)

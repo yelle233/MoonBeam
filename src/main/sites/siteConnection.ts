@@ -287,10 +287,28 @@ const SAFE_HEADER_WHITELIST: Record<string, string> = {
   referer: "Referer",
   "user-agent": "User-Agent",
   accept: "Accept",
+  "content-type": "Content-Type",
   authorization: "Authorization",
   cookie: "Cookie",
   "x-api-key": "X-API-Key",
 };
+
+const CUSTOM_HEADER_NAME_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+const BLOCKED_CUSTOM_HEADERS = new Set([
+  "host",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "keep-alive",
+  "proxy-authorization",
+  "proxy-authenticate",
+  "te",
+  "trailer",
+  "upgrade",
+  "via",
+  "accept-encoding",
+]);
+const CROSS_ORIGIN_KEPT_HEADERS = new Set(["referer", "user-agent", "accept", "content-type"]);
 
 const MAX_SAFE_REDIRECTS = 5;
 const DEFAULT_SAFE_HTTP_MAX_BYTES = 32 * 1024 * 1024;
@@ -298,8 +316,10 @@ const DEFAULT_SAFE_HTTP_TIMEOUT_MS = 30_000;
 
 export interface SafeHttpRequestOptions {
   url: string;
-  method?: "GET" | "HEAD";
+  method?: "GET" | "HEAD" | "POST";
+  body?: string | Buffer;
   headers?: Record<string, string>;
+  allowCustomHeaders?: boolean;
   etag?: string;
   maxBytes?: number;
   timeoutMs?: number;
@@ -322,12 +342,20 @@ function sanitizeHeaderVal(raw: string): string {
   return raw.replace(/[\r\n]+/g, " ").trim();
 }
 
-function filterWhitelistedHeaders(raw?: Record<string, string>): Record<string, string> {
+function filterWhitelistedHeaders(
+  raw?: Record<string, string>,
+  allowCustomHeaders = false,
+): Record<string, string> {
   const out: Record<string, string> = {};
   if (!raw) return out;
   for (const [k, v] of Object.entries(raw)) {
     if (typeof v !== "string") continue;
-    const canonical = SAFE_HEADER_WHITELIST[k.trim().toLowerCase()];
+    const lower = k.trim().toLowerCase();
+    const canonical =
+      SAFE_HEADER_WHITELIST[lower] ??
+      (allowCustomHeaders && CUSTOM_HEADER_NAME_RE.test(k.trim()) && !BLOCKED_CUSTOM_HEADERS.has(lower)
+        ? k.trim()
+        : undefined);
     if (!canonical) continue;
     const cleaned = sanitizeHeaderVal(v);
     if (cleaned) out[canonical] = cleaned;
@@ -444,8 +472,14 @@ export async function fetchSafeHttpResponse(
     throw denied();
   }
 
-  let activeMethod: "GET" | "HEAD" = options.method ?? "GET";
-  const activeHeaders = filterWhitelistedHeaders(options.headers);
+  let activeMethod: "GET" | "HEAD" | "POST" = options.method ?? "GET";
+  let activeBody: Buffer | undefined =
+    activeMethod === "POST" && options.body !== undefined
+      ? typeof options.body === "string"
+        ? Buffer.from(options.body, "utf8")
+        : options.body
+      : undefined;
+  const activeHeaders = filterWhitelistedHeaders(options.headers, options.allowCustomHeaders === true);
   let activeEtag = options.etag?.trim() ? sanitizeHeaderVal(options.etag) : undefined;
   const safetyCache = new Map<string, Promise<boolean>>();
   const sharedProxies = new Map<string, HttpsProxyAgent<string>>();
@@ -493,6 +527,12 @@ export async function fetchSafeHttpResponse(
 
       const outgoingHeaders: Record<string, string> = {
         ...activeHeaders,
+        ...(activeBody
+          ? {
+              "Content-Length": String(activeBody.length),
+              "Content-Type": activeHeaders["Content-Type"] ?? "application/json",
+            }
+          : {}),
         ...(activeEtag ? { "If-None-Match": activeEtag } : {}),
         "Accept-Encoding": "gzip, deflate, br",
         Connection: "close",
@@ -511,7 +551,7 @@ export async function fetchSafeHttpResponse(
           resolve,
         );
         req.once("error", reject);
-        req.end();
+        req.end(activeBody);
       });
 
       const status = res.statusCode ?? 0;
@@ -537,10 +577,15 @@ export async function fetchSafeHttpResponse(
           throw denied();
         }
         if (nextUrl.origin !== currentUrl.origin) {
-          delete activeHeaders.Authorization;
-          delete activeHeaders.Cookie;
-          delete activeHeaders["X-API-Key"];
+          for (const name of Object.keys(activeHeaders)) {
+            if (!CROSS_ORIGIN_KEPT_HEADERS.has(name.toLowerCase())) delete activeHeaders[name];
+          }
           activeEtag = undefined;
+        }
+        if (activeMethod === "POST" && [301, 302, 303].includes(status)) {
+          activeMethod = "GET";
+          activeBody = undefined;
+          delete activeHeaders["Content-Type"];
         }
         if (status === 303 && activeMethod === "HEAD") {
           activeMethod = "GET";

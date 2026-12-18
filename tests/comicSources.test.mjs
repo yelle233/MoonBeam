@@ -113,14 +113,14 @@ test('validateComicSourceProfile validates id, urlPatterns, adapter, and optiona
 
     // Valid minimal profile
     const minimal = validateComicSourceProfile({
-      id: 'mangadex.org',
-      urlPatterns: ['^https://mangadex\\.org/title/'],
-      adapter: 'adapters/mangadex.js'
+      id: 'example.test',
+      urlPatterns: ['^https://example\\.test/title/'],
+      adapter: 'adapters/example.js'
     })
     assert.equal(minimal.ok, true)
-    assert.equal(minimal.profile.id, 'mangadex.org')
-    assert.deepEqual(minimal.profile.urlPatterns, ['^https://mangadex\\.org/title/'])
-    assert.equal(minimal.profile.adapter, 'adapters/mangadex.js')
+    assert.equal(minimal.profile.id, 'example.test')
+    assert.deepEqual(minimal.profile.urlPatterns, ['^https://example\\.test/title/'])
+    assert.equal(minimal.profile.adapter, 'adapters/example.js')
 
     // Valid full profile with authFields & optional metadata
     const full = validateComicSourceProfile({
@@ -2548,17 +2548,17 @@ test('Android Kotlin parity: PluginStore, SiteHttpClient, ComicAuthStore, ComicA
   assert.match(pluginStoreKt, /fun listEnabledComicSources\(\):\s*JSONArray/)
   assert.match(pluginStoreKt, /pluginSafeMode[\s\S]*?listEnabledComicSources|listEnabledComicSources[\s\S]*?pluginSafeMode/)
 
-  // 2. SiteHttpClient.kt: 5-header whitelist, 30MB cap, and cross-origin redirect stripping
+  // 2. SiteHttpClient.kt: 7-header whitelist (6 Stage 2 headers + Content-Type), 30MB cap, and cross-origin redirect stripping
   const whitelistBlock = siteHttpKt.match(/SAFE_HEADER_WHITELIST\s*=\s*mapOf\(([\s\S]*?)\)/)
   assert.ok(whitelistBlock, 'SAFE_HEADER_WHITELIST must exist in SiteHttpClient.kt')
-  for (const hdr of ['"referer"', '"user-agent"', '"accept"', '"authorization"', '"cookie"', '"x-api-key"']) {
+  for (const hdr of ['"referer"', '"user-agent"', '"accept"', '"authorization"', '"cookie"', '"x-api-key"', '"content-type"']) {
     assert.ok(whitelistBlock[1].includes(hdr), `Whitelist must include ${hdr}`)
   }
-  assert.equal((whitelistBlock[1].match(/to\s+"/g) ?? []).length, 6, 'Whitelist must remain strictly 6 headers')
+  assert.equal((whitelistBlock[1].match(/to\s+"/g) ?? []).length, 7, 'Whitelist must be exactly the 6 Stage 2 headers plus Content-Type')
   assert.match(siteHttpKt, /MAX_COMIC_PAGE_BYTES\s*=\s*30\s*\*\s*1024\s*\*\s*1024/)
   assert.match(
     siteHttpKt,
-    /fun fetchBytesWithHeaders[\s\S]*?originKey\(next\)\s*!=\s*originKey\(current\)[\s\S]*?activeHeaders\.remove\("Authorization"\)[\s\S]*?activeHeaders\.remove\("Cookie"\)[\s\S]*?activeHeaders\.remove\("X-API-Key"\)[\s\S]*?activeEtag\s*=\s*null/
+    /fun fetchBytesWithHeaders[\s\S]*?originKey\(next\)\s*!=\s*originKey\(current\)[\s\S]*?activeHeaders\.keys\.retainAll\(CROSS_ORIGIN_KEPT_HEADERS\)[\s\S]*?activeEtag\s*=\s*null/
   )
 
   // 3. ComicAuthStore.kt: AndroidKeyStore AES/GCM encryption + getAuthMeta/saveAuth without WebView plaintext leak
@@ -3545,8 +3545,11 @@ test('Stage 3 visual comic import restored: original Bookshelf and form layouts 
   assert.ok(!mobileCss.includes('m-import-tile-art') && !mobileCss.includes('m-comic-url-hero'), 'mobile CSS has no Pass-1 leftovers')
 
   // Bookshelf `+` entry: unified 3-row menu with inline `添加漫画` sub-panel
-  for (const label of ['选择文件…', '添加漫画…', '粘贴链接…', '浏览漫画源', '本地漫画目录…', '漫画网址…', 'OPDS 书库…']) {
+  for (const label of ['选择文件…', '本地漫画目录…', '粘贴链接…', '浏览漫画源']) {
     assert.ok(shelfControls.includes(label), `desktop Bookshelf keeps ${label}`)
+  }
+  for (const removed of ['添加漫画…', '漫画网址…', 'OPDS 书库…']) {
+    assert.ok(!shelfControls.includes(removed), `desktop + menu no longer nests ${removed}`)
   }
   assert.ok(shelfControls.includes('className="shelf-add-choice"'), 'desktop Bookshelf keeps shelf-add-choice rows')
   assert.ok(shelfControlsCss.includes('width: min(216px, calc(100vw - 24px));') && shelfControlsCss.includes('padding: 6px;'), 'desktop add panel is back to 216px / 6px padding')
@@ -3968,7 +3971,7 @@ test('OPDS browser wiring: desktop and Android entry points, IPC/preload/bridge 
   const bridge = readRel('src/mobile/nativeBridge.ts')
   const comicArchiveKt = readRel('android/app/src/main/java/com/moonbeam/reader/ComicArchive.kt')
 
-  assert.ok(shelf.includes('onBrowseOpds') && shelf.includes('OPDS 书库…') && shelf.includes('<Library />'), 'desktop + comic sub-menu lists the OPDS library action')
+  assert.ok(!shelf.includes('添加漫画…') && shelf.includes('粘贴链接…') && shelf.includes('浏览漫画源'), 'desktop + menu is flat: the nested comic sub-menu is gone')
   assert.ok(bookshelf.includes('onBrowseOpds'), 'Bookshelf threads onBrowseOpds')
   assert.ok(app.includes('OpdsBrowserModal') && app.includes('opdsBrowserOpen') && app.includes('handleOpdsLibraryImported') && app.includes("setOpdsModalState({ open: true, mode: 'add', libraryId: null })"), 'App renders the OPDS browser and opens it in add mode from + menu')
 
@@ -3982,8 +3985,8 @@ test('OPDS browser wiring: desktop and Android entry points, IPC/preload/bridge 
   }
   assert.ok(ipc.includes("'comic:import-url', (_e, url: string, sourceId?: string, options?: ComicImportUrlOptions)") && preload.includes("ipcRenderer.invoke('comic:import-url', url, sourceId, options)"), 'comic:import-url forwards scope options')
 
-  assert.ok(mobileBookshelf.includes('onOpenOpdsBrowser') && mobileBookshelf.includes('OPDS 书库') && mobileBookshelf.includes('添加漫画'), 'mobile unified comic chooser lists OPDS library action')
-  assert.ok(mobileApp.includes('MobileOpdsBrowserSheet') && mobileApp.includes('opdsBrowserOpen') && mobileApp.includes("setOpdsModalState({ open: true, mode: 'add', libraryId: null })"), 'MobileApp renders the OPDS browser and opens it in add mode from + chooser')
+  assert.ok(!mobileBookshelf.includes('onOpenOpdsBrowser') && mobileBookshelf.includes('浏览漫画源') && mobileBookshelf.includes('粘贴链接'), 'mobile + menu is flat and lists the direct source-center action')
+  assert.ok(mobileApp.includes('discoverFocusTarget') && mobileApp.includes("setHomeTab('discover')"), 'MobileApp opens the source center from OPDS shelf cards')
   for (const fragment of ['browseOpdsCatalog', 'fetchOpdsThumbnail', 'importComicUrl', 'opdsLibraryId', '加入并离线下载', '立即阅读', 'expandOpenSearchTemplate']) {
     assert.ok(mobileSheet.includes(fragment), `mobile OPDS sheet uses ${fragment}`)
   }
@@ -4124,7 +4127,7 @@ test('OPDS bookshelf folder cards: filtering, host formatting, add-mode entry, a
   assert.ok(mobileApp.includes('onOpenOpdsLibrary') && mobileApp.includes('onEditOpdsLibrary') && mobileApp.includes('onDeleteOpdsLibrary') && mobileApp.includes('opdsLibraries={opdsLibraries}'), 'MobileApp wires OPDS folder card actions and shelf list')
 })
 
-test('Native MangaDex source, JSON/JS custom rule compilers, store & service discovery/search/preview, and UI wiring', async () => {
+test('JSON/JS custom rule compilers, store & service discovery/search/preview, and UI wiring', async () => {
   const server = await createDesktopModuleLoader(false)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'mb-native-comic-src-'))
   const filesDir = path.join(root, 'files')
@@ -4136,112 +4139,25 @@ test('Native MangaDex source, JSON/JS custom rule compilers, store & service dis
   let siteSrv
   let db
   try {
-    const { mangadexSource, pickMangaDexLocalizedText, parseMangaDexUuid, parseMangaDexMangaList } =
-      await server.ssrLoadModule('/src/shared/comics/mangadexSource.ts')
     const { compileCustomComicSource, parseComicSourceImportText, validateCustomComicSourceInput } =
       await server.ssrLoadModule('/src/shared/comics/customSourceCompiler.ts')
-    const { createComicSourceContext, listComicSourceSummaries } =
-      await server.ssrLoadModule('/src/shared/comics/sourceRegistry.ts')
-    const { nodeSitePlatform } = await server.ssrLoadModule('/src/main/sites/nodeSitePlatform.ts')
+    const { listComicSourceSummaries } = await server.ssrLoadModule('/src/shared/comics/sourceRegistry.ts')
 
-    // 1. MangaDex pure helpers + mocked HTTP
-    assert.equal(pickMangaDexLocalizedText({ en: 'Hero', zh: '英雄' }), '英雄')
-    assert.equal(
-      parseMangaDexUuid('https://mangadex.org/title/a1c7c817-4e59-43b7-9365-09675a149a6f/one-piece'),
-      'a1c7c817-4e59-43b7-9365-09675a149a6f'
-    )
-    assert.equal(parseMangaDexUuid('https://example.com/title/a1c7c817-4e59-43b7-9365-09675a149a6f'), null)
-    assert.equal(mangadexSource.match('https://mangadex.org/title/a1c7c817-4e59-43b7-9365-09675a149a6f/demo', null), true)
-    assert.equal(mangadexSource.match('https://example.com/comic/1', null), false)
-
-    const sampleList = {
-      result: 'ok',
-      total: 30,
-      offset: 0,
-      limit: 24,
-      data: [
-        {
-          id: 'a1c7c817-4e59-43b7-9365-09675a149a6f',
-          attributes: { title: { en: 'Sample Manga', zh: '示例漫画' }, status: 'ongoing', year: 2024 },
-          relationships: [
-            { type: 'cover_art', attributes: { fileName: 'cover.jpg' } },
-            { type: 'author', attributes: { name: 'Author A' } }
-          ]
-        }
-      ]
+    // 1. No third-party discovery catalog ships built in; discover views keep the empty-state and source-removal guards
+    const { BUILTIN_COMIC_SOURCES } = await server.ssrLoadModule('/src/shared/comics/builtinSources.ts')
+    assert.deepEqual(BUILTIN_COMIC_SOURCES.map((s) => s.id), ['builtin:comic-feed', 'builtin:opds-pse', 'builtin:suwayomi'])
+    assert.equal(listComicSourceSummaries([], []).filter((s) => s.supportsSearch || s.browseTabs?.length).length, 0)
+    assert.equal(fs.existsSync(path.join(REPO_ROOT, 'src/shared/comics/mangadexSource.ts')), false)
+    const discoverViews = ['src/renderer/src/components/ComicDiscoverView.tsx', 'src/mobile/components/MobileComicDiscoverView.tsx']
+    for (const rel of [...discoverViews, 'src/mobile/comics/androidComicService.ts']) {
+      assert.doesNotMatch(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8'), /MangaDex|api\.mangadex\.org/, `${rel} must not reference MangaDex`)
     }
-    const parsedList = parseMangaDexMangaList(sampleList, 1, { query: '示例' })
-    assert.equal(parsedList.items.length, 1)
-    assert.equal(parsedList.items[0].title, '示例漫画')
-    assert.equal(parsedList.items[0].author, 'Author A')
-    assert.equal(parsedList.items[0].coverUrl, 'https://uploads.mangadex.org/covers/a1c7c817-4e59-43b7-9365-09675a149a6f/cover.jpg.256.jpg')
-    assert.equal(parsedList.hasNextPage, true)
-
-    const mockMdCtx = createComicSourceContext({
-      platform: nodeSitePlatform,
-      http: {
-        async request(req) {
-          if (req.url.includes('/at-home/server/')) {
-            return {
-              status: 200,
-              url: req.url,
-              headers: { 'content-type': 'application/json' },
-              bodyText: JSON.stringify({
-                baseUrl: 'https://cdn.mangadex.org',
-                chapter: { hash: 'h123', data: ['01.jpg', '02.png'] }
-              })
-            }
-          }
-          if (req.url.includes('/feed?')) {
-            return {
-              status: 200,
-              url: req.url,
-              headers: { 'content-type': 'application/json' },
-              bodyText: JSON.stringify({
-                total: 2,
-                data: [
-                  { id: '11111111-1111-1111-1111-111111111111', attributes: { chapter: '1', title: '开篇', translatedLanguage: 'zh', pages: 2 } },
-                  { id: '22222222-2222-2222-2222-222222222222', attributes: { chapter: '2', translatedLanguage: 'zh', externalUrl: 'https://external.site/ch2', pages: 0 } }
-                ]
-              })
-            }
-          }
-          if (req.url.includes('/manga/a1c7c817-4e59-43b7-9365-09675a149a6f')) {
-            return {
-              status: 200,
-              url: req.url,
-              headers: { 'content-type': 'application/json', etag: '"md-1"' },
-              bodyText: JSON.stringify({
-                data: sampleList.data[0]
-              })
-            }
-          }
-          return {
-            status: 200,
-            url: req.url,
-            headers: { 'content-type': 'application/json' },
-            bodyText: JSON.stringify(sampleList)
-          }
-        }
+    for (const rel of discoverViews) {
+      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+      for (const needle of ['未配置漫画源', '暂无已启用的漫画源', 'sourcesLoaded', 'hasDiscoverSources', '!discoverSources.some((s) => s.id === selectedSourceId)']) {
+        assert.ok(src.includes(needle), `${rel} must include ${needle}`)
       }
-    })
-
-    const mdBrowse = await mangadexSource.browse('popular', 1, mockMdCtx)
-    assert.equal(mdBrowse.items[0].title, '示例漫画')
-    const mdSearch = await mangadexSource.search('示例', 1, mockMdCtx)
-    assert.equal(mdSearch.items[0].sourceId, 'builtin:mangadex')
-    const mdSeries = await mangadexSource.fetchSeries('https://mangadex.org/title/a1c7c817-4e59-43b7-9365-09675a149a6f', mockMdCtx)
-    assert.equal(mdSeries.title, '示例漫画')
-    assert.equal(mdSeries.chapters.length, 1, 'skips external-only zero-page chapters')
-    const mdPages = await mangadexSource.fetchChapterPages(
-      { id: 'c1', remoteId: '11111111-1111-1111-1111-111111111111', title: '第 1 话' },
-      'https://mangadex.org/title/a1c7c817-4e59-43b7-9365-09675a149a6f',
-      mockMdCtx
-    )
-    assert.deepEqual(
-      mdPages.map((p) => p.url),
-      ['https://cdn.mangadex.org/data/h123/01.jpg', 'https://cdn.mangadex.org/data/h123/02.png']
-    )
+    }
 
     // 2. JSON/JS custom rule validation, import envelope, and compilation
     assert.throws(() => validateCustomComicSourceInput({ name: 'bad', kind: 'json', urlPatterns: ['[bad'], jsonRule: { baseUrl: 'https://x.test', chapterListSelector: 'a', pageImageSelector: 'img' } }), /正则无效/)
@@ -4356,7 +4272,7 @@ test('Native MangaDex source, JSON/JS custom rule compilers, store & service dis
     assert.equal(importRes.skipped.length, 1)
 
     const summaries = listComicSourceSummaries([], customStore.list())
-    assert.ok(summaries.some((s) => s.id === 'builtin:mangadex' && s.supportsSearch))
+    assert.ok(!summaries.some((s) => s.id === 'builtin:mangadex'))
     assert.ok(summaries.some((s) => s.id === 'custom:demo-json' && s.supportsSearch && s.customKind === 'json'))
 
     // JS custom source with search + sandbox isolation
@@ -4450,12 +4366,14 @@ test('Native MangaDex source, JSON/JS custom rule compilers, store & service dis
   const mobileCss = readRel('src/mobile/styles/mobile.css')
 
   assert.ok(bookshelf.includes("id: 'discover', label: '漫画源'") && bookshelf.includes('<ComicDiscoverView'), 'Desktop Bookshelf exposes native discover view')
-  assert.ok(!desktopView.includes('<select') && desktopView.includes('SelectMenu') && desktopView.includes('SAMPLE_JSON_COMIC_SOURCE_TEMPLATE'), 'Desktop ComicDiscoverView uses SelectMenu and template helper')
-  assert.ok(desktopView.includes('segmented-control') && desktopView.includes('mb-switch') && desktopView.includes('onImportComicFolder'), 'Desktop ComicDiscoverView uses MoonBeam segmented controls, switch, and unified quick actions')
+  const desktopManagerSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/renderer/src/components/ComicSourceManagerModal.tsx'), 'utf8')
+  assert.ok(!desktopView.includes('<select') && desktopView.includes('SelectMenu') && desktopManagerSrc.includes('SAMPLE_JSON_COMIC_SOURCE_TEMPLATE'), 'Desktop source center uses SelectMenu, and the manager owns the template helper')
+  assert.ok(desktopManagerSrc.includes('segmented-control') && desktopManagerSrc.includes('mb-switch') && desktopView.includes('comic-discover-manage-btn'), 'Desktop source manager keeps MoonBeam segmented controls and switch; the header keeps the manage button')
   assert.ok(!desktopView.includes('（聚合搜索）') && !desktopView.includes('（内置）') && !desktopView.includes('（在线看）'), 'Desktop ComicDiscoverView avoids verbose parenthetical labels')
   assert.ok(mobileApp.includes("'shelf' | 'discover' | 'calendar' | 'settings'") && mobileApp.includes('<MobileComicDiscoverView'), 'MobileApp adds discover tab and view')
   assert.ok(!mobileView.includes('<select') && mobileView.includes('MobileSelect') && mobileView.includes('registerMobileBackHandler'), 'MobileComicDiscoverView uses MobileSelect and hardware back handler')
-  assert.ok(mobileView.includes('m-segmented') && mobileView.includes('m-switch') && mobileView.includes('onImportComicFolder'), 'MobileComicDiscoverView uses mobile segmented controls, switch, and unified quick actions')
+  const mobileManagerSheet = fs.readFileSync(path.join(REPO_ROOT, 'src/mobile/components/MobileComicSourceManagerSheet.tsx'), 'utf8')
+  assert.ok(mobileManagerSheet.includes('m-segmented') && mobileManagerSheet.includes('m-switch') && mobileView.includes('m-discover-manage-btn'), 'MobileComicDiscoverView keeps mobile segmented controls in the manager sheet and the manage button in the header')
   assert.ok(!mobileView.includes('（聚合搜索）') && !mobileView.includes('（内置）'), 'MobileComicDiscoverView avoids verbose parenthetical labels')
 
   const topBar = readRel('src/renderer/src/components/TopBar.tsx')
@@ -4511,4 +4429,906 @@ test('Native MangaDex source, JSON/JS custom rule compilers, store & service dis
       }
     }
   }
+})
+
+test('Mobile capture hint wraps inside its capsule, and incompatible third-party source indexes surface clear errors on Desktop and Mobile', async () => {
+  const readRel = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const mobileCss = readRel('src/mobile/styles/mobile.css')
+  const comicReader = readRel('src/mobile/components/MobileComicReader.tsx')
+  const mobileReader = readRel('src/mobile/components/MobileReader.tsx')
+
+  const hintRule = mobileCss.match(/\.m-capture-hint \{([^}]*)\}/)
+  assert.ok(hintRule, '.m-capture-hint rule must exist')
+  assert.ok(!hintRule[1].includes('white-space: nowrap'), 'capture hint must not force nowrap')
+  assert.match(hintRule[1], /flex-wrap:\s*wrap/)
+  assert.match(hintRule[1], /box-sizing:\s*border-box/)
+  assert.match(hintRule[1], /width:\s*max-content/)
+  assert.match(mobileCss, /\.m-capture-hint button \{\s*flex-shrink: 0;\s*white-space: nowrap;\s*\}/)
+  assert.match(mobileCss, /\.m-capture-hint-text \{[^}]*overflow-wrap:\s*anywhere/)
+  for (const [name, src] of [
+    ['MobileComicReader.tsx', comicReader],
+    ['MobileReader.tsx', mobileReader]
+  ]) {
+    assert.ok(src.includes('className="m-capture-hint-text"'), `${name} marks the hint text span`)
+    assert.ok(src.includes('className="m-capture-hint-actions"'), `${name} groups the hint buttons`)
+    assert.ok(src.includes('松手可微调') && src.includes('拖动边角或框内微调选区'), `${name} uses the concise capture hint copy`)
+  }
+
+  const server = await createModuleLoader()
+  try {
+    const { parseComicSourceImportText } = await server.ssrLoadModule('/src/shared/comics/customSourceCompiler.ts')
+    const venera = parseComicSourceImportText(
+      JSON.stringify([{ name: 'Venera Source', fileName: 'venera-source.js', key: 'venera-source', version: '1.0.0' }]),
+      'https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/index.json'
+    )
+    assert.equal(venera.valid.length, 0)
+    assert.equal(venera.skipped.length, 1)
+    assert.match(venera.skipped[0].reason, /Venera 图源索引格式/)
+    assert.match(venera.skipped[0].reason, /Suwayomi \+ OPDS/)
+
+    const mihon = parseComicSourceImportText(JSON.stringify([{ name: 'Mihon Ext', apk: 'mihon-ext.apk', pkg: 'eu.example.mihon' }]))
+    assert.equal(mihon.valid.length, 0)
+    assert.equal(mihon.skipped.length, 1)
+    assert.match(mihon.skipped[0].reason, /Mihon \/ Tachiyomi 扩展索引/)
+  } finally {
+    await server.close()
+  }
+
+  for (const rel of ['src/renderer/src/components/ComicSourceManagerModal.tsx', 'src/mobile/components/MobileComicSourceManagerSheet.tsx']) {
+    const src = readRel(rel)
+    assert.match(
+      src,
+      /async function importSubscription\(\)[\s\S]*?if \(res\.imported\.length === 0 && res\.updated\.length === 0\) \{[\s\S]*?res\.skipped\[0\]\.reason/,
+      `${rel} must surface skipped subscription reasons instead of reporting a silent 0 import`
+    )
+    assert.ok(src.includes('订阅链接中未包含任何有效图源'), `${rel} reports an empty subscription`)
+  }
+})
+
+test('fetchSafeHttpResponse sends POST bodies, gates custom headers, and follows 301/303/307/308 method rules without leaking cross-origin headers', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const readRequestBody = async (req) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    return Buffer.concat(chunks).toString('utf8')
+  }
+  const seen = []
+  const srvB = await startHttpServer(async (req, res) => {
+    seen.push({ srv: 'B', method: req.method, url: req.url, headers: { ...req.headers }, body: await readRequestBody(req) })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{"ok":true}')
+  })
+  const srvA = await startHttpServer(async (req, res) => {
+    seen.push({ srv: 'A', method: req.method, url: req.url, headers: { ...req.headers }, body: await readRequestBody(req) })
+    const redirects = {
+      '/post-303': 303,
+      '/post-307': 307,
+      '/post-308': 308,
+      '/post-301': 301,
+      '/cross-post': 307
+    }
+    const target = {
+      '/post-303': '/after-303',
+      '/post-307': '/after-307',
+      '/post-308': '/after-308',
+      '/post-301': '/after-301',
+      '/cross-post': `${srvB.origin}/sink`
+    }
+    if (redirects[req.url]) {
+      res.writeHead(redirects[req.url], { location: target[req.url] })
+      res.end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{"ok":true}')
+  })
+
+  try {
+    const { fetchSafeHttpResponse } = await server.ssrLoadModule('/src/main/sites/siteConnection.ts')
+    const allowedOrigins = new Set([srvA.origin, srvB.origin])
+    const testHostSafety = async (url) => allowedOrigins.has(url.origin)
+    const testConn = (root) => async (url) => {
+      if (!allowedOrigins.has(url.origin) || url.origin !== root.origin) throw new Error('blocked')
+      return {}
+    }
+    const body = '{"query":"{ aboutServer { version } }"}'
+    const lastSeen = () => seen[seen.length - 1]
+
+    await fetchSafeHttpResponse({
+      url: `${srvA.origin}/gql`,
+      method: 'POST',
+      body,
+      headers: { 'X-Custom': 'blocked-without-flag', 'Content-Type': 'text/plain' },
+      checkHostSafety: testHostSafety,
+      createConnection: testConn
+    })
+    assert.equal(lastSeen().method, 'POST')
+    assert.equal(lastSeen().body, body)
+    assert.equal(lastSeen().headers['content-type'], 'text/plain')
+    assert.equal(lastSeen().headers['content-length'], String(Buffer.byteLength(body)))
+    assert.equal(lastSeen().headers['x-custom'], undefined)
+
+    await fetchSafeHttpResponse({
+      url: `${srvA.origin}/gql`,
+      method: 'POST',
+      body,
+      allowCustomHeaders: true,
+      headers: { 'X-Trace': 'abc', Via: 'evil-proxy', Host: 'evil.test', 'X-Bad Name': 'x' },
+      checkHostSafety: testHostSafety,
+      createConnection: testConn
+    })
+    assert.equal(lastSeen().headers['x-trace'], 'abc')
+    assert.equal(lastSeen().headers.via, undefined)
+    assert.equal(lastSeen().headers.host, `127.0.0.1:${new URL(srvA.origin).port}`)
+    assert.equal(lastSeen().headers['content-type'], 'application/json')
+
+    for (const [path, status] of [['/post-303', 303], ['/post-301', 301]]) {
+      seen.length = 0
+      await fetchSafeHttpResponse({ url: `${srvA.origin}${path}`, method: 'POST', body, headers: { 'Content-Type': 'application/json' }, checkHostSafety: testHostSafety, createConnection: testConn })
+      assert.equal(seen.length, 2, `${status} redirect is followed`)
+      assert.equal(seen[1].method, 'GET', `${status} switches POST to GET`)
+      assert.equal(seen[1].body, '')
+      assert.equal(seen[1].headers['content-type'], undefined)
+    }
+
+    for (const path of ['/post-307', '/post-308']) {
+      seen.length = 0
+      await fetchSafeHttpResponse({ url: `${srvA.origin}${path}`, method: 'POST', body, checkHostSafety: testHostSafety, createConnection: testConn })
+      assert.equal(seen[1].method, 'POST', `${path} keeps POST`)
+      assert.equal(seen[1].body, body)
+    }
+
+    seen.length = 0
+    await fetchSafeHttpResponse({
+      url: `${srvA.origin}/cross-post`,
+      method: 'POST',
+      body,
+      allowCustomHeaders: true,
+      headers: {
+        Authorization: 'Bearer secret-token',
+        'X-Api-Trace': 'trace-1',
+        'Content-Type': 'application/json',
+        Referer: `${srvA.origin}/chapter/1`
+      },
+      checkHostSafety: testHostSafety,
+      createConnection: testConn
+    })
+    const crossHop = seen.find((entry) => entry.srv === 'B')
+    assert.equal(crossHop.method, 'POST')
+    assert.equal(crossHop.body, body)
+    assert.equal(crossHop.headers.authorization, undefined)
+    assert.equal(crossHop.headers['x-api-trace'], undefined)
+    assert.equal(crossHop.headers['content-type'], 'application/json')
+    assert.equal(crossHop.headers.referer, `${srvA.origin}/chapter/1`)
+  } finally {
+    await server.close()
+    await srvA.close()
+    await srvB.close()
+  }
+})
+
+test('Suwayomi URL, custom header, error, and import-kind helpers stay pure and safe', async () => {
+  const server = await createDesktopModuleLoader(false)
+  try {
+    const client = await server.ssrLoadModule('/src/shared/comics/suwayomiClient.ts')
+    const headers = await server.ssrLoadModule('/src/shared/comics/customHeaders.ts')
+
+    assert.equal(client.getSuwayomiServerAuthScopeId(' abc '), 'suwayomi-srv:abc')
+    assert.equal(client.normalizeSuwayomiServerUrl('http://localhost:4567/'), 'http://localhost:4567')
+    assert.equal(client.normalizeSuwayomiServerUrl('http://localhost:4567/api/graphql'), 'http://localhost:4567')
+    assert.equal(client.normalizeSuwayomiServerUrl('https://example.com/suwayomi/api/opds/v1.2/catalog'), 'https://example.com/suwayomi')
+    assert.equal(client.normalizeSuwayomiServerUrl('https://example.com/suwayomi/'), 'https://example.com/suwayomi')
+    assert.throws(() => client.normalizeSuwayomiServerUrl('ftp://example.com'), /http/)
+    assert.throws(() => client.normalizeSuwayomiServerUrl('https://user:pw@example.com'), /账号信息/)
+    assert.equal(client.buildSuwayomiGraphqlUrl('http://localhost:4567'), 'http://localhost:4567/api/graphql')
+    assert.equal(client.buildSuwayomiMangaUrl('http://localhost:4567/base', 42), 'http://localhost:4567/base/manga/42')
+    assert.deepEqual(client.parseSuwayomiMangaUrl('http://localhost:4567/base/manga/42?x=1'), { serverUrl: 'http://localhost:4567/base', mangaId: '42' })
+    assert.deepEqual(client.parseSuwayomiMangaUrl('http://localhost:4567/manga/7'), { serverUrl: 'http://localhost:4567', mangaId: '7' })
+    assert.equal(client.parseSuwayomiMangaUrl('http://localhost:4567/manga/0'), null)
+    assert.equal(client.parseSuwayomiMangaUrl('http://localhost:4567/manga/abc'), null)
+
+    assert.deepEqual(headers.parseCustomHeadersText('X-Trace: abc\n\nX-Other:  two  '), { 'X-Trace': 'abc', 'X-Other': 'two' })
+    assert.throws(() => headers.parseCustomHeadersText('no-colon-line'), /Key: Value/)
+    assert.throws(() => headers.parseCustomHeadersText('Host: evil.test'), /禁止/)
+    assert.equal(headers.formatCustomHeadersText({ 'X-A': '1', 'X-B': '2' }), 'X-A: 1\nX-B: 2')
+
+    assert.equal(
+      client.formatSuwayomiGraphqlError([{ message: 'Exception while fetching data (/manga) : java.lang.IllegalStateException: boom\n\tat eu.example.X(X.kt:1)' }]),
+      'boom'
+    )
+    assert.equal(client.formatSuwayomiGraphqlError([]), 'Suwayomi 返回未知错误')
+
+    assert.equal(client.detectUrlImportKind('http://localhost:4567/manga/3'), 'comic')
+    assert.equal(client.detectUrlImportKind('https://example.com/opds/v1.2/catalog'), 'comic')
+    assert.equal(client.detectUrlImportKind('https://example.com/feed.json'), 'comic')
+    assert.equal(client.detectUrlImportKind('https://example.com/comic/one', [{ urlPatterns: ['example\\.com/comic/'] }]), 'comic')
+    assert.equal(client.detectUrlImportKind('https://example.com/comic/one', [{ urlPatterns: ['example\\.com/comic/'], enabled: false }]), 'site')
+    assert.equal(client.detectUrlImportKind('https://docs.example.com/guide'), 'site')
+
+    const sorted = client.sortSuwayomiChapters([
+      { id: 1, chapterNumber: 2, sourceOrder: 1 },
+      { id: 2, chapterNumber: 1, sourceOrder: 2 },
+      { id: 3, chapterNumber: -1, sourceOrder: 5 },
+      { id: 4, chapterNumber: -1, sourceOrder: 9 }
+    ])
+    assert.deepEqual(sorted.map((ch) => ch.id), [2, 1, 4, 3])
+    assert.equal(client.suwayomiSource.match('http://localhost:4567/manga/9', null), true)
+    assert.equal(client.suwayomiSource.match('https://example.com/comic/9', null), false)
+  } finally {
+    await server.close()
+  }
+})
+
+test('Suwayomi GraphQL flows stream chapters lazily, refresh UI_LOGIN tokens, forward custom headers, and never queue server downloads', async () => {
+  const server = await createDesktopModuleLoader(false)
+  try {
+    const { createComicSourceContext } = await server.ssrLoadModule('/src/shared/comics/sourceRegistry.ts')
+    const { nodeSitePlatform } = await server.ssrLoadModule('/src/main/sites/nodeSitePlatform.ts')
+    const client = await server.ssrLoadModule('/src/shared/comics/suwayomiClient.ts')
+    const base = 'http://suwayomi.test:4567'
+    const requests = []
+    let loginCount = 0
+    let acceptedToken = 'none'
+    let auth = {}
+
+    const mockHttp = {
+      async request(req) {
+        const parsed = JSON.parse(req.body ?? '{}')
+        requests.push({ url: req.url, headers: { ...req.headers }, query: parsed.query, variables: parsed.variables ?? {} })
+        const reply = (data, status = 200) => ({ status, url: req.url, headers: {}, bodyText: JSON.stringify(data) })
+        const bearer = req.headers.Authorization?.startsWith('Bearer ') ? req.headers.Authorization : null
+        if (parsed.query.includes('login(')) {
+          loginCount += 1
+          acceptedToken = `token-${loginCount}`
+          return reply({ data: { login: { accessToken: acceptedToken, refreshToken: 'r' } } })
+        }
+        if (bearer && bearer !== `Bearer ${acceptedToken}`) return { status: 401, url: req.url, headers: {}, bodyText: '' }
+        if (parsed.query.includes('aboutServer')) {
+          return reply({ data: { aboutServer: { version: '2.0.0', buildType: 'Stable' }, sources: { totalCount: 3 } } })
+        }
+        if (parsed.query.includes('sources {')) {
+          return reply({
+            data: {
+              sources: {
+                nodes: [
+                  { id: '0', name: 'Local source', displayName: 'Local', lang: 'en', supportsLatest: false, iconUrl: null },
+                  { id: '55', name: 'Bilibili', displayName: 'Bilibili', lang: 'zh', supportsLatest: true, iconUrl: null },
+                  { id: '101', name: 'Mangakakalot', displayName: 'Mangakakalot', lang: 'en', supportsLatest: true, iconUrl: null }
+                ]
+              }
+            }
+          })
+        }
+        if (parsed.query.includes('fetchSourceManga')) {
+          const input = parsed.variables.input
+          if (input.source === '666') {
+            return reply({ errors: [{ message: 'Exception while fetching data (/fetchSourceManga) : java.lang.RuntimeException: source down\n\tat x' }] })
+          }
+          const manga =
+            input.type === 'SEARCH'
+              ? [{ id: 13, title: `搜索结果 ${input.query}`, thumbnailUrl: '/api/v1/manga/13/thumbnail' }]
+              : [{ id: input.type === 'LATEST' ? 12 : 11, title: '热门一', author: 'Author A', artist: null, thumbnailUrl: '/api/v1/manga/11/thumbnail' }]
+          return reply({ data: { fetchSourceManga: { hasNextPage: input.type !== 'SEARCH', mangas: manga } } })
+        }
+        if (parsed.query.includes('fetchMangaAndChapters')) {
+          return reply({
+            data: {
+              fetchMangaAndChapters: {
+                manga: { id: 11, title: '热门一', author: 'Author A', artist: null, description: '简介', thumbnailUrl: '/api/v1/manga/11/thumbnail' },
+                chapters: [
+                  { id: 103, name: '第3话', chapterNumber: 3, sourceOrder: 3 },
+                  { id: 101, name: '第1话', chapterNumber: 1, sourceOrder: 1 },
+                  { id: 999, name: '特别篇', chapterNumber: -1, sourceOrder: 0 }
+                ]
+              }
+            }
+          })
+        }
+        if (parsed.query.includes('fetchChapterPages')) {
+          return reply({ data: { fetchChapterPages: { pages: ['/api/v1/manga/11/chapter/1/page/0', '/api/v1/manga/11/chapter/1/page/1'] } } })
+        }
+        return reply({ errors: [{ message: 'unknown operation' }] }, 400)
+      }
+    }
+    const ctx = createComicSourceContext({ platform: nodeSitePlatform, http: mockHttp, getAuth: () => auth })
+
+    // UI_LOGIN: first call logs in; a stale token gets one automatic re-login and the new token is reported
+    auth = { authMode: 'ui_login', username: 'u', password: 'p' }
+    const seenTokens = []
+    const info = await client.suwayomiGraphqlRequest(ctx, base, auth, 'query { aboutServer { version buildType } sources { totalCount } }', {}, (t) => seenTokens.push(t))
+    assert.equal(info.aboutServer.version, '2.0.0')
+    assert.deepEqual(seenTokens, ['token-1'])
+    const stale = { authMode: 'ui_login', username: 'u', password: 'p', apiKey: 'token-stale' }
+    const refreshed = await client.suwayomiGraphqlRequest(ctx, base, stale, 'query { aboutServer { version } sources { totalCount } }', {}, (t) => seenTokens.push(t))
+    assert.equal(refreshed.aboutServer.version, '2.0.0')
+    assert.deepEqual(seenTokens, ['token-1', 'token-2'])
+
+    // Basic auth + custom headers: Basic credentials are sent, Host is never forwarded, X-Trace is
+    auth = { authMode: 'basic', username: 'u', password: 'p', customHeadersJson: JSON.stringify({ 'X-Trace': 'abc', Host: 'evil.test' }) }
+    requests.length = 0
+    const sources = await client.fetchSuwayomiSources(ctx, base, auth)
+    assert.deepEqual(sources.map((src) => src.id), ['101', '55'], 'Local source removed, sorted by language')
+    assert.equal(requests[0].headers.Authorization, `Basic ${Buffer.from('u:p').toString('base64')}`)
+    assert.equal(requests[0].headers['X-Trace'], 'abc')
+    assert.equal(requests[0].headers.Host, undefined)
+
+    auth = { authMode: 'basic', username: 'u', password: 'p' }
+    const popular = await client.browseSuwayomiSource(ctx, base, auth, { sourceId: '101', sourceName: 'Mangakakalot' }, 'popular', 1)
+    assert.equal(popular.items[0].url, `${base}/manga/11`)
+    assert.equal(popular.items[0].coverUrl, `${base}/api/v1/manga/11/thumbnail`)
+    assert.equal(popular.hasNextPage, true)
+    assert.equal(requests.at(-1).variables.input.type, 'POPULAR')
+    const latest = await client.browseSuwayomiSource(ctx, base, auth, { sourceId: '101', sourceName: 'Mangakakalot' }, 'latest', 1)
+    assert.equal(latest.items[0].url, `${base}/manga/12`)
+    assert.equal(requests.at(-1).variables.input.type, 'LATEST')
+
+    const searched = await client.searchSuwayomiSources(
+      [
+        { sourceId: '101', sourceName: 'Mangakakalot' },
+        { sourceId: '666', sourceName: 'Broken' },
+        { sourceId: '55', sourceName: 'Bilibili' }
+      ],
+      (source) => client.searchSuwayomiSource(ctx, base, auth, source, '测试', 1)
+    )
+    assert.equal(searched.pages.length, 2, 'healthy sources still return results')
+    assert.equal(searched.errors.length, 1)
+    assert.equal(searched.errors[0].sourceId, '666')
+    assert.equal(searched.errors[0].message, 'source down')
+
+    // Adapter: lazy chapter list in reading order, page URLs resolved against the server
+    const series = await client.suwayomiSource.fetchSeries(`${base}/manga/11`, ctx)
+    assert.equal(series.title, '热门一')
+    assert.equal(series.author, 'Author A')
+    assert.deepEqual(series.chapters.map((ch) => ch.remoteId), ['101', '103', '999'])
+    assert.equal(series.chapters[0].pages, undefined, 'pages are fetched lazily')
+    const pages = await client.suwayomiSource.fetchChapterPages({ remoteId: '101', title: '第1话' }, `${base}/manga/11`, ctx)
+    assert.deepEqual(pages.map((p) => p.url), [`${base}/api/v1/manga/11/chapter/1/page/0`, `${base}/api/v1/manga/11/chapter/1/page/1`])
+
+    assert.equal(requests.filter((r) => /enqueue|downloadChapter/i.test(r.query ?? '')).length, 0, 'no server-side downloads are queued')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Suwayomi GraphQL null-data errors surface as ComicSourceError and builtin auth headers honour authMode isolation', async () => {
+  const server = await createDesktopModuleLoader(false)
+  try {
+    const { createComicSourceContext } = await server.ssrLoadModule('/src/shared/comics/sourceRegistry.ts')
+    const { nodeSitePlatform } = await server.ssrLoadModule('/src/main/sites/nodeSitePlatform.ts')
+    const client = await server.ssrLoadModule('/src/shared/comics/suwayomiClient.ts')
+    const { buildAuthHeaders } = await server.ssrLoadModule('/src/shared/comics/builtinSources.ts')
+    const base = 'http://suwayomi.test:4567'
+    const ctx = createComicSourceContext({
+      platform: nodeSitePlatform,
+      http: {
+        async request(req) {
+          return { status: 200, url: req.url, headers: {}, bodyText: JSON.stringify({ data: { fetchSourceManga: null }, errors: [{ message: 'Exception while fetching data (/fetchSourceManga) : java.lang.RuntimeException: source down\n\tat x' }] }) }
+        }
+      },
+      getAuth: () => ({})
+    })
+    await assert.rejects(
+      () => client.browseSuwayomiSource(ctx, base, {}, { sourceId: '101', sourceName: 'A' }, 'popular', 1),
+      (err) => err.code === 'ERR_NOT_SUPPORTED' && err.message === 'source down'
+    )
+
+    const creds = { username: 'admin', password: 'secret', apiKey: 'stale-token' }
+    assert.equal(buildAuthHeaders({ ...creds, authMode: 'none' }).Authorization, undefined, 'none mode sends no Authorization')
+    assert.equal(
+      buildAuthHeaders({ username: 'admin', password: 'secret', authMode: 'ui_login' }).Authorization,
+      undefined,
+      'ui_login without a token never falls back to Basic'
+    )
+    assert.equal(
+      buildAuthHeaders({ username: 'admin', password: 'secret', authMode: 'basic' }).Authorization,
+      `Basic ${Buffer.from('admin:secret').toString('base64')}`
+    )
+    assert.equal(buildAuthHeaders({ apiKey: 'tok', authMode: 'ui_login' }).Authorization, 'Bearer tok')
+    assert.equal(
+      buildAuthHeaders({ authMode: 'none', xApiKey: 'x-key', customHeadersJson: JSON.stringify({ 'X-Trace': 'abc', Host: 'evil' }) })['X-API-Key'],
+      'x-key',
+      'none mode keeps X-API-Key'
+    )
+    const custom = buildAuthHeaders({ authMode: 'none', customHeadersJson: JSON.stringify({ 'X-Trace': 'abc', Host: 'evil' }) })
+    assert.equal(custom['X-Trace'], 'abc')
+    assert.equal(custom.Host, undefined)
+  } finally {
+    await server.close()
+  }
+})
+
+test('Suwayomi desktop service: save/test/list/browse/search/thumbnail/preview/import auto-binding/lazy chapters/ui_login refresh/delete, against a local GraphQL server', async () => {
+  const server = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-suwayomi-'))
+  const filesDir = path.join(root, 'files')
+  const capturesDir = path.join(root, 'captures')
+  const exportsDir = path.join(root, 'exports')
+  const pluginsDir = path.join(root, 'plugins')
+  for (const d of [filesDir, capturesDir, exportsDir, pluginsDir]) fs.mkdirSync(d, { recursive: true })
+  const readBody = async (req) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    return Buffer.concat(chunks).toString('utf8')
+  }
+
+  const graphRequests = []
+  let acceptedAuthorization = null
+  let loginCount = 0
+  const srv = await startHttpServer(async (req, res) => {
+    if (req.url === '/api/v1/manga/11/thumbnail' || req.url.startsWith('/api/v1/manga/11/chapter/1/page/')) {
+      if (acceptedAuthorization && req.headers.authorization !== acceptedAuthorization) {
+        res.writeHead(401)
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'content-type': 'image/png' })
+      res.end(TINY_PNG)
+      return
+    }
+    if (req.url !== '/api/graphql' || req.method !== 'POST') {
+      res.writeHead(404)
+      res.end()
+      return
+    }
+    const body = JSON.parse(await readBody(req))
+    graphRequests.push({ authorization: req.headers.authorization, query: body.query, variables: body.variables ?? {} })
+    const reply = (status, payload) => {
+      res.writeHead(status, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(payload))
+    }
+    if (body.query.includes('login(')) {
+      loginCount += 1
+      acceptedAuthorization = `Bearer token-${loginCount}`
+      return reply(200, { data: { login: { accessToken: `token-${loginCount}`, refreshToken: 'r' } } })
+    }
+    if (acceptedAuthorization && req.headers.authorization !== acceptedAuthorization) {
+      return reply(401, { errors: [{ message: 'unauthorized' }] })
+    }
+    if (body.query.includes('aboutServer')) {
+      return reply(200, { data: { aboutServer: { version: '2.0.0', buildType: 'Stable' }, sources: { totalCount: 4 } } })
+    }
+    if (body.query.includes('sources {')) {
+      return reply(200, {
+        data: {
+          sources: {
+            nodes: [
+              { id: '0', name: 'Local source', displayName: 'Local', lang: 'en', supportsLatest: false, iconUrl: null },
+              { id: '55', name: 'Bilibili', displayName: 'Bilibili', lang: 'zh', supportsLatest: true, iconUrl: null },
+              { id: '666', name: 'Broken', displayName: 'Broken', lang: 'zh', supportsLatest: false, iconUrl: null },
+              { id: '101', name: 'Mangakakalot', displayName: 'Mangakakalot', lang: 'en', supportsLatest: true, iconUrl: null }
+            ]
+          }
+        }
+      })
+    }
+    if (body.query.includes('fetchSourceManga')) {
+      const input = body.variables.input
+      if (input.source === '666') {
+        return reply(200, { data: null, errors: [{ message: 'Exception while fetching data (/fetchSourceManga) : java.lang.RuntimeException: source down\n\tat x' }] })
+      }
+      const mangas =
+        input.type === 'SEARCH'
+          ? [{ id: 13, title: `搜索 ${input.query}`, thumbnailUrl: '/api/v1/manga/13/thumbnail' }]
+          : [{ id: input.type === 'LATEST' ? 12 : 11, title: '热门一', author: 'Author A', artist: null, thumbnailUrl: '/api/v1/manga/11/thumbnail' }]
+      return reply(200, { data: { fetchSourceManga: { hasNextPage: input.type !== 'SEARCH', mangas } } })
+    }
+    if (body.query.includes('fetchMangaAndChapters')) {
+      return reply(200, {
+        data: {
+          fetchMangaAndChapters: {
+            manga: { id: 11, title: '热门一', author: 'Author A', artist: null, description: '简介', thumbnailUrl: '/api/v1/manga/11/thumbnail' },
+            chapters: [
+              { id: 103, name: '第3话', chapterNumber: 3, sourceOrder: 3 },
+              { id: 101, name: '第1话', chapterNumber: 1, sourceOrder: 1 },
+              { id: 999, name: '特别篇', chapterNumber: -1, sourceOrder: 0 }
+            ]
+          }
+        }
+      })
+    }
+    if (body.query.includes('fetchChapterPages')) {
+      return reply(200, { data: { fetchChapterPages: { pages: ['/api/v1/manga/11/chapter/1/page/0', '/api/v1/manga/11/chapter/1/page/1'] } } })
+    }
+    return reply(400, { errors: [{ message: 'unknown operation' }] })
+  })
+
+  try {
+    const { LibraryDatabase } = await server.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await server.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await server.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await server.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await server.ssrLoadModule('/src/main/comicRemoteService.ts')
+    const { SuwayomiServerStore } = await server.ssrLoadModule('/src/main/suwayomiServerStore.ts')
+    const { getSuwayomiServerAuthScopeId } = await server.ssrLoadModule('/src/shared/comics/suwayomiClient.ts')
+
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const settingsStore = { getPublicSettings: () => ({ pluginSafeMode: false, theme: 'light', paperBgPreset: 'default', closeBehavior: 'tray' }) }
+    const pluginManager = new PluginManager(pluginsDir, settingsStore, {})
+    const authStore = new ComicAuthStore(pluginsDir)
+    const comicCache = new ComicManifestCache(8)
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore,
+      pluginManager,
+      comicCache,
+      checkHostSafety: async (url) => url.origin === srv.origin,
+      createConnection: (rootUrl) => async (url) => {
+        if (url.origin !== srv.origin || url.origin !== rootUrl.origin) throw new Error('blocked')
+        return {}
+      }
+    })
+    const store = new SuwayomiServerStore(pluginsDir)
+
+    // Basic auth server: secrets land in the scoped auth store, the record only carries key names
+    const saved = service.saveSuwayomiServer({
+      name: '测试书库',
+      serverUrl: `${srv.origin}/`,
+      authMode: 'basic',
+      defaultLangs: ['zh'],
+      auth: { username: 'admin', password: 'secret' }
+    })
+    assert.equal(saved.serverUrl, srv.origin)
+    assert.deepEqual([...saved.configuredAuthKeys].sort(), ['password', 'username'])
+    assert.equal(store.get(saved.id).authMode, 'basic')
+    assert.equal(JSON.stringify(store.list()).includes('secret'), false, 'record file never stores secrets')
+
+    acceptedAuthorization = `Basic ${Buffer.from('admin:secret').toString('base64')}`
+    const tested = await service.testSuwayomiServer({ id: saved.id, name: '测试书库', serverUrl: srv.origin })
+    assert.deepEqual({ ok: tested.ok, version: tested.version, sourceCount: tested.sourceCount }, { ok: true, version: '2.0.0', sourceCount: 4 })
+
+    const sources = await service.listSuwayomiServerSources(saved.id)
+    assert.deepEqual(sources.map((s) => s.id), ['101', '55', '666'], 'Local source removed, sorted by language then name')
+
+    const popular = await service.browseSuwayomiServer(saved.id, '55', 'popular', 1)
+    assert.equal(popular.sourceId, 'builtin:suwayomi')
+    assert.equal(popular.items[0].url, `${srv.origin}/manga/11`)
+    assert.equal(popular.items[0].coverUrl, `${srv.origin}/api/v1/manga/11/thumbnail`)
+    assert.equal(popular.hasNextPage, true)
+    const latest = await service.browseSuwayomiServer(saved.id, '55', 'latest', 1)
+    assert.equal(latest.items[0].url, `${srv.origin}/manga/12`)
+    assert.equal(graphRequests.filter((r) => r.variables.input?.type === 'LATEST').length, 1)
+
+    const searched = await service.searchSuwayomiServer(saved.id, '测试')
+    assert.equal(searched.pages.length, 1, 'defaultLangs zh limits aggregation to zh sources')
+    assert.equal(searched.errors.length, 1)
+    assert.equal(searched.errors[0].sourceId, '666')
+    assert.equal(searched.errors[0].message, 'source down')
+
+    const thumb = await service.fetchSuwayomiThumbnail(saved.id, `${srv.origin}/api/v1/manga/11/thumbnail`)
+    assert.ok(thumb?.startsWith('data:image/png;base64,'), 'thumbnail goes through the authenticated same-origin proxy')
+    assert.equal(await service.fetchSuwayomiThumbnail(saved.id, 'https://elsewhere.example/cover.png'), null)
+
+    // Preview and import bind the saved server's scope automatically (no explicit authScopeId)
+    const preview = await service.previewComicSeries(`${srv.origin}/manga/11`)
+    assert.equal(preview.sourceId, 'builtin:suwayomi')
+    assert.equal(preview.title, '热门一')
+    assert.equal(preview.chapterCount, 3)
+
+    const imported = await service.importComicUrl(`${srv.origin}/manga/11`)
+    assert.equal(imported.manifest.sourceMeta.suwayomiServerId, saved.id)
+    assert.equal(imported.manifest.sourceMeta.authScopeId, getSuwayomiServerAuthScopeId(saved.id))
+    assert.equal(imported.manifest.chapters.length, 3)
+    const lazyChapter = imported.manifest.chapters.find((ch) => ch.remoteId === '101')
+    assert.ok(lazyChapter, 'chapter keeps its Suwayomi id for lazy page loading')
+    assert.equal(lazyChapter.pages, undefined, 'pages are not stored until first read')
+    const pageResult = await service.ensureComicChapterPages(imported.doc.id, lazyChapter.id)
+    assert.ok(pageResult, 'lazy chapter pages resolve')
+    assert.ok(
+      graphRequests.some((r) => r.query.includes('fetchChapterPages') && r.variables.input.chapterId === 101),
+      'chapter pages are fetched with the chapter id'
+    )
+    assert.equal(graphRequests.filter((r) => /enqueue|downloadChapter/i.test(r.query)).length, 0, 'no server-side downloads queued')
+    assert.ok(
+      graphRequests.every((r) => r.authorization === acceptedAuthorization),
+      'every GraphQL call carries the scoped Basic credentials'
+    )
+
+    // ui_login: first use logs in, the token is persisted to the scoped store, and a rotated server token refreshes once
+    const uiServer = service.saveSuwayomiServer({
+      id: saved.id,
+      name: '测试书库',
+      serverUrl: srv.origin,
+      authMode: 'ui_login',
+      auth: { username: 'admin', password: 'secret' }
+    })
+    assert.equal(uiServer.authMode, 'ui_login')
+    acceptedAuthorization = null
+    loginCount = 0
+    await service.testSuwayomiServer({ id: saved.id, name: '测试书库', serverUrl: srv.origin })
+    assert.equal(loginCount, 1)
+    assert.equal(authStore.getAuth(getSuwayomiServerAuthScopeId(saved.id)).apiKey, 'token-1')
+    acceptedAuthorization = 'Bearer token-server-rotated'
+    const refreshed = await service.browseSuwayomiServer(saved.id, '55', 'popular', 1)
+    assert.equal(refreshed.items.length, 1)
+    assert.equal(loginCount, 2, 'exactly one automatic re-login on 401')
+    assert.equal(authStore.getAuth(getSuwayomiServerAuthScopeId(saved.id)).apiKey, 'token-2', 'refreshed token is persisted')
+
+    // Delete removes the record and every scoped secret
+    service.deleteSuwayomiServer(saved.id)
+    assert.deepEqual(service.listSuwayomiServers(), [])
+    assert.deepEqual(authStore.getAuth(getSuwayomiServerAuthScopeId(saved.id)), {})
+    db.close?.()
+  } finally {
+    await server.close()
+    await srv.close()
+  }
+})
+
+test('Suwayomi and Android wiring: IPC, preload, nativeBridge, and Kotlin HTTP/auth changes are connected; no private server addresses in source', async () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const ipc = read('src/main/ipc.ts')
+  const preload = read('src/preload/index.ts')
+  const bridge = read('src/mobile/nativeBridge.ts')
+  for (const channel of ['suwayomi:list-servers', 'suwayomi:save-server', 'suwayomi:delete-server', 'suwayomi:test-server', 'suwayomi:list-sources', 'suwayomi:browse', 'suwayomi:search', 'suwayomi:fetch-thumbnail']) {
+    assert.ok(ipc.includes(`'${channel}'`), `ipc registers ${channel}`)
+    assert.ok(preload.includes(`'${channel}'`), `preload exposes ${channel}`)
+  }
+  assert.match(ipc, /comic:preview-series', \(_e, url: string, sourceId\?: string, options\?: \{ authScopeId\?: string \}\)/)
+  for (const method of ['listSuwayomiServers', 'saveSuwayomiServer', 'deleteSuwayomiServer', 'testSuwayomiServer', 'listSuwayomiServerSources', 'browseSuwayomiServer', 'searchSuwayomiServer', 'fetchSuwayomiThumbnail']) {
+    assert.ok(bridge.includes(`${method}:`), `nativeBridge implements ${method}`)
+  }
+  assert.match(bridge, /previewComicSeries: \(url, sourceId, options\) =>/)
+
+  const kotlin = (name) => read(`android/app/src/main/java/com/moonbeam/reader/${name}`)
+  const siteHttp = kotlin('SiteHttpClient.kt')
+  assert.ok(siteHttp.includes('"content-type" to "Content-Type"'))
+  assert.match(siteHttp, /body: String\? = null,\s*allowCustomHeaders: Boolean = false/)
+  assert.ok(siteHttp.includes('activeHeaders.keys.retainAll(CROSS_ORIGIN_KEPT_HEADERS)'), 'cross-origin redirects keep only standard headers')
+  assert.ok(siteHttp.includes('setFixedLengthStreamingMode(bodyBytes.size)'), 'POST bodies are written with a fixed length')
+  assert.ok(siteHttp.includes('code in 301..303'), 'POST switches to GET on 301/302/303')
+  const authStore = kotlin('ComicAuthStore.kt')
+  assert.ok(authStore.includes('authMode == "none" -> Unit'), 'native auth honours authMode none')
+  assert.ok(authStore.includes('authMode != "ui_login" &&'), 'native auth never falls back to Basic for ui_login')
+  assert.ok(authStore.includes('applyCustomHeadersJson(out, auth["customHeadersJson"])'))
+  const mainActivity = kotlin('MainActivity.kt')
+  assert.ok(mainActivity.includes('req.optString("body").ifEmpty { null }'))
+  assert.ok(mainActivity.includes('allowCustomHeaders = true'))
+  assert.ok(kotlin('ComicArchive.kt').includes('allowCustomHeaders = true'))
+
+  const privacyHits = []
+  for (const dir of ['src', 'tests']) {
+    const walk = (p) => {
+      for (const entry of fs.readdirSync(p, { withFileTypes: true })) {
+        const full = path.join(p, entry.name)
+        if (entry.isDirectory()) walk(full)
+        else if (/\.(ts|tsx|mjs|kt|css|md)$/.test(entry.name) && /43\.226\.58\.235|api\.mangadex\.org/.test(fs.readFileSync(full, 'utf8'))) privacyHits.push(full)
+      }
+    }
+    walk(path.join(REPO_ROOT, dir))
+  }
+  assert.deepEqual(privacyHits, [], 'source and tests contain no private server addresses')
+})
+
+test('Android ui_login: native suwayomi:login RPC keeps secrets in Keystore and JS retries once on 401', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const mainActivity = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
+  assert.ok(mainActivity.includes('"suwayomi:login" -> handleSuwayomiLogin(args.getJSONObject(0))'), 'suwayomi:login is dispatched')
+  assert.match(mainActivity, /comicNetMethods = setOf\([\s\S]*?"suwayomi:login"[\s\S]*?\)/, 'suwayomi:login runs on the network executor')
+  const loginFn = mainActivity.match(/private fun handleSuwayomiLogin\(req: JSONObject\): JSONObject \{([\s\S]*?)\n    \}\n/)
+  assert.ok(loginFn, 'handleSuwayomiLogin exists')
+  assert.ok(loginFn[1].includes('comicAuthStore.getAuth(scopeId)'), 'stored credentials are read natively')
+  assert.ok(loginFn[1].includes('comicAuthStore.saveAuth(scopeId, JSONObject().put("apiKey", token))'), 'token is persisted as apiKey')
+  assert.ok(loginFn[1].includes('if (!persist) put("accessToken", token)') || loginFn[1].includes('if (!persist)'), 'token is only returned for unsaved tests')
+  const returned = loginFn[1].slice(loginFn[1].lastIndexOf('return JSONObject()'))
+  assert.ok(!/password|username/.test(returned), 'the value returned to JS carries no credentials')
+  assert.ok(loginFn[1].includes('allowCustomHeaders = true') && loginFn[1].includes('explicitLanOrigin = origin'), 'login reuses the SSRF-safe, origin-pinned client')
+
+  const comicService = read('src/mobile/comics/androidComicService.ts')
+  assert.match(comicService, /export async function loginAndroidSuwayomiServer\(/)
+  assert.match(comicService, /withUiLoginRetry\(http, authScopeId, invokeNative\)/, 'every Suwayomi context retries 401 after native login')
+  assert.match(comicService, /if \(res\.status !== 401\) return res[\s\S]*?persist: true/, 'the retry logs in with persist true before a single retry')
+  const suwayomiService = read('src/mobile/comics/androidSuwayomiService.ts')
+  assert.ok(suwayomiService.includes("authMode === 'ui_login'") && suwayomiService.includes('persist: false'), 'unsaved ui_login tests use a memory-only token')
+  assert.ok(suwayomiService.includes("authMode: 'bearer', apiKey: accessToken"), 'the test connection authenticates with the returned token')
+})
+
+test('Unified comic source center UI wiring: flat + menu, smart paste, merged manager, inline panels, bookshelf focus, contrast, privacy', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+
+  // Flat + menu and smart paste on both platforms; paste never writes a global credential scope
+  const desktopMenu = read('src/renderer/src/components/BookshelfControls.tsx')
+  const mobileMenu = read('src/mobile/components/MobileBookshelf.tsx')
+  for (const [name, src] of [['BookshelfControls.tsx', desktopMenu], ['MobileBookshelf.tsx', mobileMenu]]) {
+    assert.ok(!src.includes('添加漫画…') && !src.includes("setAddPanelMode('comic')") && !src.includes("setImportSheetPage('comic')"), `${name} has no nested comic sub-menu`)
+    assert.ok(src.includes('detectUrlImportKind(') && src.includes("'自动'") && src.includes("'文档站'") && src.includes("'漫画'"), `${name} offers smart 自动 / 文档站 / 漫画 link modes`)
+    assert.ok(src.includes('window.api.importComicUrl(url)'), `${name} imports comic links without a source scope`)
+    assert.ok(!src.includes('saveComicSourceAuth'), `${name} never writes global credentials from the paste panel`)
+  }
+  assert.ok(desktopMenu.includes('粘贴链接') && desktopMenu.includes('浏览漫画源') && desktopMenu.includes('本地漫画目录'), 'desktop + menu lists the four direct actions')
+  assert.ok(mobileMenu.includes('粘贴链接') && mobileMenu.includes('浏览漫画源') && mobileMenu.includes('本地漫画目录'), 'mobile + menu lists the four direct actions')
+
+  // Unified source center: removed duplicate header icons, unified selector, empty states, mounted components
+  const removedIcons = ['aria-label="本地漫画目录"', 'aria-label="导入漫画网址"', 'aria-label="添加 OPDS 书库"', 'aria-label="漫画网址"', 'aria-label="OPDS 书库"']
+  const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
+  const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
+  for (const [name, src] of [['ComicDiscoverView.tsx', desktopDiscover], ['MobileComicDiscoverView.tsx', mobileDiscover]]) {
+    for (const label of removedIcons) assert.ok(!src.includes(label), `${name} header no longer carries ${label}`)
+    assert.ok(src.includes('`suwayomi:${srv.id}`') && src.includes('`opds:${lib.id}`'), `${name} selects Suwayomi and OPDS targets through one selector`)
+    assert.ok(src.includes('未配置漫画源') && src.includes('添加漫画源'), `${name} shows the zero-source empty state with 添加漫画源`)
+    assert.ok(src.includes('onOpdsLibrariesChanged') && src.includes('focusTarget'), `${name} accepts focusTarget and reports library changes`)
+  }
+  assert.ok(desktopDiscover.includes('ComicSourceManagerModal') && desktopDiscover.includes('ComicSuwayomiPanel') && desktopDiscover.includes('ComicOpdsInlinePanel'), 'desktop source center mounts the manager, Suwayomi panel, and OPDS panel')
+  assert.ok(mobileDiscover.includes('MobileComicSourceManagerSheet') && mobileDiscover.includes('MobileComicSuwayomiPanel') && mobileDiscover.includes('MobileComicOpdsInlinePanel'), 'mobile source center mounts the manager sheet, Suwayomi panel, and OPDS panel')
+
+  // Bookshelf OPDS cards route straight into the source center
+  const app = read('src/renderer/src/App.tsx')
+  const bookshelf = read('src/renderer/src/components/Bookshelf.tsx')
+  const mobileApp = read('src/mobile/MobileApp.tsx')
+  assert.ok(app.includes('discoverFocusTarget') && app.includes('onOpdsLibrariesChanged={setOpdsLibraries}') && app.includes("targetId: `opds:${libraryId}`"), 'desktop App routes OPDS cards to the source center')
+  assert.ok(bookshelf.includes('focusTarget={discoverFocusTarget}') && bookshelf.includes('onOpdsLibrariesChanged={onOpdsLibrariesChanged}'), 'desktop Bookshelf forwards focus and library changes')
+  assert.ok(mobileApp.includes('discoverFocusTarget') && mobileApp.includes('focusTarget={discoverFocusTarget}') && mobileApp.includes('onOpdsLibrariesChanged={setOpdsLibraries}'), 'mobile App routes OPDS cards to the source center')
+
+  // Managers: three add kinds, connection test, custom headers, and no hard-coded sites or native selects
+  const desktopManager = read('src/renderer/src/components/ComicSourceManagerModal.tsx')
+  const mobileManager = read('src/mobile/components/MobileComicSourceManagerSheet.tsx')
+  for (const [name, src] of [['ComicSourceManagerModal.tsx', desktopManager], ['MobileComicSourceManagerSheet.tsx', mobileManager]]) {
+    assert.ok(src.includes("'Suwayomi'") && src.includes("'OPDS 书库'") && src.includes("'自定义规则'"), `${name} offers Suwayomi / OPDS 书库 / 自定义规则`)
+    assert.ok(src.includes('testSuwayomiServer') && src.includes('saveSuwayomiServer') && src.includes('saveOpdsLibrary'), `${name} tests and saves servers and libraries`)
+    assert.ok(src.includes('parseCustomHeadersText'), `${name} validates custom headers`)
+    assert.ok(src.includes('http://localhost:4567') && src.includes('https://example.com/opds/v1.2/catalog'), `${name} uses only generic example addresses`)
+    assert.ok(!/<select[\s>]/.test(src), `${name} has no native select`)
+  }
+  assert.ok(!/<select[\s>]/.test(read('src/renderer/src/components/ComicOpdsInlinePanel.tsx')) && !/<select[\s>]/.test(read('src/renderer/src/components/ComicSuwayomiPanel.tsx')), 'desktop inline panels have no native select')
+
+  // Inline panels call the right APIs
+  const suwayomiPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
+  const mobileSuwayomiPanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
+  for (const [name, src] of [['ComicSuwayomiPanel.tsx', suwayomiPanel], ['MobileComicSuwayomiPanel.tsx', mobileSuwayomiPanel]]) {
+    for (const api of ['listSuwayomiServerSources', 'browseSuwayomiServer', 'searchSuwayomiServer', 'fetchSuwayomiThumbnail']) {
+      assert.ok(src.includes(api), `${name} uses ${api}`)
+    }
+    assert.ok(src.includes("'__all_sub__'"), `${name} offers the aggregate sub-source option`)
+  }
+  const opdsPanel = read('src/renderer/src/components/ComicOpdsInlinePanel.tsx')
+  const mobileOpdsPanel = read('src/mobile/components/MobileComicOpdsInlinePanel.tsx')
+  for (const [name, src] of [['ComicOpdsInlinePanel.tsx', opdsPanel], ['MobileComicOpdsInlinePanel.tsx', mobileOpdsPanel]]) {
+    for (const api of ['browseOpdsCatalog', 'fetchOpdsThumbnail', 'expandOpenSearchTemplate', 'getOpdsLibraryAuthScopeId']) {
+      assert.ok(src.includes(api), `${name} uses ${api}`)
+    }
+  }
+
+  // Contrast: the new interactive states use --accent on --accent-soft, never --accent-text on soft backgrounds
+  const shelfCss = read('src/renderer/src/styles/bookshelf-controls.css')
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  const activeMode = shelfCss.match(/\.shelf-add-mode\.is-active \{([^}]*)\}/)
+  assert.ok(activeMode && activeMode[1].includes('var(--accent-soft)') && activeMode[1].includes('var(--accent)') && !activeMode[1].includes('--accent-text'), 'desktop paste mode active state uses accent on soft')
+  const mobileActive = mobileCss.match(/\.m-paste-mode\.is-active \{([^}]*)\}/)
+  assert.ok(mobileActive && mobileActive[1].includes('var(--accent-soft)') && mobileActive[1].includes('var(--accent)') && !mobileActive[1].includes('--accent-text'), 'mobile paste mode active state uses accent on soft')
+  for (const [name, src] of [['ComicSourceManagerModal.tsx', desktopManager], ['ComicOpdsInlinePanel.tsx', opdsPanel], ['ComicSuwayomiPanel.tsx', suwayomiPanel], ['MobileComicSourceManagerSheet.tsx', mobileManager], ['MobileComicOpdsInlinePanel.tsx', mobileOpdsPanel], ['MobileComicSuwayomiPanel.tsx', mobileSuwayomiPanel]]) {
+    assert.ok(!src.includes('--accent-text'), `${name} never uses --accent-text`)
+  }
+
+  // Privacy: no private server address anywhere the project ships or documents
+  const privateAddress = /43\.226\.58\.235/
+  const hits = []
+  const walk = (dir, pattern) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full, pattern)
+      else if (pattern.test(entry.name) && privateAddress.test(fs.readFileSync(full, 'utf8'))) hits.push(full)
+    }
+  }
+  walk(path.join(REPO_ROOT, 'src'), /\.(ts|tsx|css|mjs)$/)
+  walk(path.join(REPO_ROOT, 'tests'), /\.(ts|mjs)$/)
+  walk(path.join(REPO_ROOT, 'android/app/src/main/java'), /\.kt$/)
+  for (const readme of ['README.md', 'README.en.md']) {
+    if (privateAddress.test(read(readme))) hits.push(readme)
+  }
+  assert.deepEqual(hits, [], 'no private server address in source, tests, Android, or README')
+})
+
+test('Runtime regression guards: Suwayomi preview/import source id, fallback selection, preview cover proxy, mobile refresh, Android scope', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
+  const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
+
+  for (const [name, src] of [['ComicDiscoverView.tsx', desktopDiscover], ['MobileComicDiscoverView.tsx', mobileDiscover]]) {
+    assert.ok(src.includes('SUWAYOMI_SOURCE_ID'), `${name} imports SUWAYOMI_SOURCE_ID`)
+    assert.ok(src.includes('previewComicSeries(item.url, scope ? SUWAYOMI_SOURCE_ID : item.sourceId'), `${name} previews Suwayomi items under builtin:suwayomi`)
+    assert.ok(src.includes('importComicUrl(previewItem.url, previewScope ? SUWAYOMI_SOURCE_ID : previewItem.sourceId'), `${name} imports Suwayomi items under builtin:suwayomi`)
+    assert.ok(src.includes('const fallbackTarget = suwayomiServers[0]'), `${name} computes a Suwayomi/OPDS fallback target`)
+    assert.ok(src.includes('setSelectedSourceId(fallbackTarget)'), `${name} falls back to a configured Suwayomi/OPDS target when no custom sources exist`)
+    assert.ok(src.includes('添加 Suwayomi 服务器、OPDS 书库或自定义 JSON / JS 图源'), `${name} empty state names all three source kinds`)
+    assert.ok(src.includes('setSuwayomiSearchQuery(\'\')') && src.includes('setOpdsSearchQuery(\'\')'), `${name} clears stale search terms when switching sources`)
+    assert.ok(src.includes('previewScope\n      ? window.api.fetchSuwayomiThumbnail(previewScope.suwayomiServerId, previewData.coverUrl)'), `${name} loads Suwayomi preview covers through the authenticated proxy`)
+    assert.ok(src.includes('[previewData?.coverUrl, previewItem, previewScope, thumbs]'), `${name} tracks previewScope in the cover effect`)
+  }
+  assert.ok(desktopDiscover.includes('const browseSource = isOpdsTarget || isSuwayomiTarget ? null'), 'desktop browseSource is null for OPDS/Suwayomi targets')
+  assert.ok(mobileDiscover.includes('disabled={(loading && !isOpdsTarget && !isSuwayomiTarget) || !hasAnyBrowsableTarget}'), 'mobile refresh is not disabled by searchDisabled for OPDS without OpenSearch')
+  assert.ok(!mobileDiscover.includes('|| searchDisabled}'), 'mobile refresh no longer depends on searchDisabled')
+
+  const androidSvc = read('src/mobile/comics/androidSuwayomiService.ts')
+  assert.ok(androidSvc.includes('const overridesPrimaryCredential = Boolean(explicitAuth?.username || explicitAuth?.password || explicitAuth?.apiKey)'), 'Android test keeps stored scope unless a primary credential is overridden')
+  assert.ok(androidSvc.includes('const keepStoredScope = authMode === \'ui_login\' ? !explicitAuth : !overridesPrimaryCredential'), 'Android test scope gate is mode-aware')
+  assert.ok(androidSvc.includes('...(scopeId && keepStoredScope ? { authScopeId: scopeId } : {})'), 'Android test injects the stored scope when keepStoredScope')
+})
+
+test('Copy polish and form feedback: no parenthetical hints, auto-recognition removed, advanced toggles with chevron, visible field validation', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const desktopPaste = read('src/renderer/src/components/BookshelfControls.tsx')
+  const mobilePaste = read('src/mobile/components/MobileBookshelf.tsx')
+  const desktopMgr = read('src/renderer/src/components/ComicSourceManagerModal.tsx')
+  const mobileMgr = read('src/mobile/components/MobileComicSourceManagerSheet.tsx')
+  const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
+  const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
+  const parenHints = ['高级自定义（', 'UI 登录 (JWT)', '自定义规则（', '默认语言（', '全部子源（', '已添加 (', '未导入任何图源（', '展开', '收起']
+
+  // Paste panels: no auto-recognition wording, badge-only hints, submit never disabled by empty input
+  for (const [name, src] of [['BookshelfControls.tsx', desktopPaste], ['MobileBookshelf.tsx', mobilePaste]]) {
+    assert.ok(!src.includes('自动识别'), `${name} drops the auto-recognition copy`)
+    assert.ok(!src.includes('将按漫画导入') && !src.includes('将按文档站导入') && !src.includes('文档站 · 漫画网址自动识别'), `${name} drops the verbose link hints`)
+    assert.ok(!/disabled=\{!(link|pasteDraft)\.trim\(\)/.test(src), `${name} does not disable submit for empty input`)
+    assert.ok(src.includes('请先粘贴网址'), `${name} explains an empty submit`)
+    assert.ok(src.includes('is-invalid') && src.includes('aria-invalid'), `${name} highlights the invalid input visually`)
+    assert.ok(src.includes('AlertCircle'), `${name} shows the error with an icon`)
+  }
+  assert.ok(desktopPaste.includes('shelf-add-cap is-native') && desktopPaste.includes("'漫画' : '文档站'"), 'desktop link hint is an icon badge')
+  assert.ok(mobilePaste.includes('文档站 · 漫画网址') && !mobilePaste.includes('自动识别文档站或单部漫画网址'), 'mobile + drawer subtitle is concise')
+
+  // Managers and panels: no parenthetical hints, toggle with chevron, validation with dots and icons
+  for (const [name, src] of [['ComicSourceManagerModal.tsx', desktopMgr], ['MobileComicSourceManagerSheet.tsx', mobileMgr], ['ComicSuwayomiPanel.tsx', desktopPanel], ['MobileComicSuwayomiPanel.tsx', mobilePanel]]) {
+    for (const hint of parenHints) assert.ok(!src.includes(hint), `${name} has no parenthetical or stale hint "${hint}"`)
+  }
+  for (const [name, src] of [['ComicSourceManagerModal.tsx', desktopMgr], ['MobileComicSourceManagerSheet.tsx', mobileMgr]]) {
+    assert.ok(src.includes('高级设置') && src.includes('ChevronDown') && src.includes('SlidersHorizontal'), `${name} advanced toggle has icon + chevron`)
+    assert.ok(/is-open/.test(src) && /ChevronDown/.test(src), `${name} rotates the chevron when open`)
+    assert.ok(!/disabled=\{busy \|\| !/.test(src), `${name} buttons are disabled only while busy`)
+    assert.ok(src.includes('requireFields(') && src.includes("[data-field=\"") && src.includes('is-invalid') && src.includes('aria-invalid'), `${name} validates missing fields visually`)
+    assert.ok(src.includes('AlertCircle') && src.includes('请填写'), `${name} shows missing-field hints with an icon`)
+    assert.ok(src.includes('CheckCircle2'), `${name} marks a passed connection test with an icon`)
+  }
+  assert.ok(desktopMgr.includes('comic-req-dot') && mobileMgr.includes('m-req-dot'), 'required fields carry a red dot')
+  assert.match(desktopMgr, /async function testSuwayomi\(\): Promise<void> \{\s*if \(!requireFields\(\[\['sUrl'/, 'desktop test connection validates only the server address')
+  assert.match(mobileMgr, /async function testSuwayomi\(\): Promise<void> \{\s*if \(!requireFields\(\[\['sUrl'/, 'mobile test connection validates only the server address')
+  assert.match(desktopMgr, /async function saveSuwayomi\(\): Promise<void> \{\s*if \(!requireFields\(\[\['sName'/, 'desktop save validates the name first')
+  assert.match(mobileMgr, /async function saveSuwayomi\(\): Promise<void> \{\s*if \(!requireFields\(\[\['sName'/, 'mobile save validates the name first')
+  for (const [name, src] of [['ComicSuwayomiPanel.tsx', desktopPanel], ['MobileComicSuwayomiPanel.tsx', mobilePanel]]) {
+    assert.ok(src.includes("label: '全部子源'"), `${name} uses the plain 全部子源 label`)
+  }
+
+  // Styles: chevron rotation, invalid highlight, and no accent-text on the new soft surfaces
+  const comicCss = read('src/renderer/src/styles/comic.css')
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  const shelfCss = read('src/renderer/src/styles/bookshelf-controls.css')
+  assert.ok(comicCss.includes('.comic-adv-chevron.is-open') && comicCss.includes('rotate(180deg)'), 'desktop chevron rotates on open')
+  assert.ok(mobileCss.includes('.m-adv-chevron.is-open') && mobileCss.includes('rotate(180deg)'), 'mobile chevron rotates on open')
+  assert.ok(comicCss.includes('.form-input.is-invalid') && mobileCss.includes('.m-input.is-invalid') && shelfCss.includes('.form-input.is-invalid'), 'invalid fields are highlighted on all surfaces')
+  for (const [name, css, selector] of [['comic.css', comicCss, '.comic-test-ok'], ['mobile.css', mobileCss, '.m-test-ok']]) {
+    const block = css.slice(css.indexOf(selector), css.indexOf('}', css.indexOf(selector)))
+    assert.ok(!block.includes('--accent-text'), `${name} ${selector} never uses --accent-text`)
+  }
+})
+
+test('Alignment polish: mobile manager labels wrap text and markers in a span, error banners align icon and text, and the delete confirm has no parenthetical', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const mobileMgr = read('src/mobile/components/MobileComicSourceManagerSheet.tsx')
+  const mobileBookshelf = read('src/mobile/components/MobileBookshelf.tsx')
+  const comicCss = read('src/renderer/src/styles/comic.css')
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  const bareFieldLabel = /<label className="m-field">(?!<span>)/
+  assert.ok(!bareFieldLabel.test(mobileMgr), 'every mobile manager field label wraps its text in a span')
+  assert.ok(mobileBookshelf.includes('确认删除书库「{opdsMenuLibrary.name}」？已导入的漫画不受影响') && !mobileBookshelf.includes('？（已导入的漫画不受影响）'), 'delete-library confirm has no parenthetical')
+  assert.ok(/\.comic-error-banner-msg \{\s*display: flex;\s*align-items: flex-start;\s*gap: 6px;/.test(comicCss), 'desktop error banner is a flex row with an aligned icon')
+  assert.ok(/\.m-comic-error \{\s*display: flex;\s*align-items: flex-start;\s*gap: 6px;/.test(mobileCss), 'mobile error banner is a flex row with an aligned icon')
+})
+
+test('Mobile bottom sheets render through a body portal so header and tabbar stacking cannot clip them, and nested selects close first on back', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const sheet = read('src/mobile/components/MobileBottomSheet.tsx')
+  const select = read('src/mobile/components/MobileSelect.tsx')
+  assert.ok(sheet.includes("import { createPortal } from 'react-dom'"), 'MobileBottomSheet imports createPortal')
+  assert.ok(sheet.includes('createPortal(sheet, document.body)'), 'MobileBottomSheet portals the sheet to document.body')
+  assert.ok(sheet.includes('backPriority = 30') && sheet.includes('}, backPriority)'), 'MobileBottomSheet accepts and registers a back priority')
+  assert.ok(sheet.includes('e.stopPropagation()'), 'backdrop dismissal does not bubble into outer sheets')
+  assert.ok(select.includes('backPriority={60}'), 'nested MobileSelect registers a higher back priority than its host sheet')
 })

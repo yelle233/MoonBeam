@@ -156,8 +156,9 @@ export function buildRemoteComicManifest(params: {
   rateLimitMs?: number
   authScopeId?: string
   opdsLibraryId?: string
+  suwayomiServerId?: string
 }): ComicManifest {
-  const { sourceUrl, sourceId, series, now = Date.now(), rateLimitMs, authScopeId, opdsLibraryId } = params
+  const { sourceUrl, sourceId, series, now = Date.now(), rateLimitMs, authScopeId, opdsLibraryId, suwayomiServerId } = params
   const defaultDirection = series.defaultDirection ?? params.defaultDirection
   const usedIds = new Set<string>()
   const chapters: ComicChapter[] = []
@@ -232,7 +233,8 @@ export function buildRemoteComicManifest(params: {
       ...(series.defaultMode ? { defaultMode: series.defaultMode } : {}),
       ...(rateLimitMs && rateLimitMs > 0 ? { rateLimitMs } : {}),
       ...(authScopeId ? { authScopeId } : {}),
-      ...(opdsLibraryId ? { opdsLibraryId } : {})
+      ...(opdsLibraryId ? { opdsLibraryId } : {}),
+      ...(suwayomiServerId ? { suwayomiServerId } : {})
     }
   }
 }
@@ -586,7 +588,8 @@ export function mergeSyncedComicManifest(
         ...(defaultMode ? { defaultMode } : {}),
         ...(rateLimitMs ? { rateLimitMs } : {}),
         ...(existing.sourceMeta?.authScopeId ? { authScopeId: existing.sourceMeta.authScopeId } : {}),
-        ...(existing.sourceMeta?.opdsLibraryId ? { opdsLibraryId: existing.sourceMeta.opdsLibraryId } : {})
+        ...(existing.sourceMeta?.opdsLibraryId ? { opdsLibraryId: existing.sourceMeta.opdsLibraryId } : {}),
+        ...(existing.sourceMeta?.suwayomiServerId ? { suwayomiServerId: existing.sourceMeta.suwayomiServerId } : {})
       }
     },
     addedChapters

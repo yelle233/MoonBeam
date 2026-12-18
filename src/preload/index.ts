@@ -24,7 +24,8 @@ import type {
   DataDirChangeOptions,
   ComicImportUrlOptions,
   CustomComicSourceInput,
-  OpdsLibraryInput
+  OpdsLibraryInput,
+  SuwayomiServerInput
 } from '../shared/types'
 
 const api: BanduApi = {
@@ -87,6 +88,17 @@ const api: BanduApi = {
     ipcRenderer.invoke('opds:browse-catalog', libraryId, feedUrl),
   fetchOpdsThumbnail: (libraryId: string, thumbnailUrl: string) =>
     ipcRenderer.invoke('opds:fetch-thumbnail', libraryId, thumbnailUrl),
+  listSuwayomiServers: () => ipcRenderer.invoke('suwayomi:list-servers'),
+  saveSuwayomiServer: (input: SuwayomiServerInput) => ipcRenderer.invoke('suwayomi:save-server', input),
+  deleteSuwayomiServer: (serverId: string) => ipcRenderer.invoke('suwayomi:delete-server', serverId),
+  testSuwayomiServer: (input: SuwayomiServerInput) => ipcRenderer.invoke('suwayomi:test-server', input),
+  listSuwayomiServerSources: (serverId: string) => ipcRenderer.invoke('suwayomi:list-sources', serverId),
+  browseSuwayomiServer: (serverId: string, sourceId: string, tabId: 'popular' | 'latest', page?: number) =>
+    ipcRenderer.invoke('suwayomi:browse', serverId, sourceId, tabId, page),
+  searchSuwayomiServer: (serverId: string, query: string, sourceId?: string | null, page?: number) =>
+    ipcRenderer.invoke('suwayomi:search', serverId, query, sourceId, page),
+  fetchSuwayomiThumbnail: (serverId: string, imageUrl: string) =>
+    ipcRenderer.invoke('suwayomi:fetch-thumbnail', serverId, imageUrl),
   listCustomComicSources: () => ipcRenderer.invoke('comic:list-custom-sources'),
   saveCustomComicSource: (input: CustomComicSourceInput) =>
     ipcRenderer.invoke('comic:save-custom-source', input),
@@ -102,8 +114,8 @@ const api: BanduApi = {
     ipcRenderer.invoke('comic:browse-source', sourceId, tabId, page),
   searchComicSources: (query: string, sourceId?: string | null, page?: number) =>
     ipcRenderer.invoke('comic:search-sources', query, sourceId, page),
-  previewComicSeries: (url: string, sourceId?: string) =>
-    ipcRenderer.invoke('comic:preview-series', url, sourceId),
+  previewComicSeries: (url: string, sourceId?: string, options?: { authScopeId?: string }) =>
+    ipcRenderer.invoke('comic:preview-series', url, sourceId, options),
   fetchComicSourceThumbnail: (sourceId: string, imageUrl: string) =>
     ipcRenderer.invoke('comic:fetch-source-thumbnail', sourceId, imageUrl),
   syncComicSource: (docId: string) => ipcRenderer.invoke('comic:sync', docId),

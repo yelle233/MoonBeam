@@ -78,8 +78,11 @@ class MainActivity : AppCompatActivity() {
         "comic:fetch-http",
         "comic:render-page",
         "comic:cache-remote-page",
-        "comic:save-remote-comic"
+        "comic:save-remote-comic",
+        "suwayomi:login"
     )
+    private val suwayomiLoginMutation =
+        "mutation(\$input: LoginInput!) { login(input: \$input) { accessToken refreshToken } }"
     private var pendingImportCallId: String? = null
     private var pendingComicFolderCallId: String? = null
     private var pendingCoverCall: Triple<String, String, String>? = null
@@ -1059,6 +1062,63 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Logs into a Suwayomi server with UI credentials. Stored username/password/custom headers are read natively and
+     * overridden by non-empty request fields. The access token is saved as `apiKey` in the scoped Keystore store
+     * when `persist` is true; it is only returned to JS for an unsaved test connection.
+     */
+    private fun handleSuwayomiLogin(req: JSONObject): JSONObject {
+        val serverUrl = SiteHttpClient.optNonBlankString(req, "serverUrl")
+            ?: throw IllegalArgumentException("suwayomi:login 缺少 serverUrl")
+        val scopeId = SiteHttpClient.optNonBlankString(req, "scopeId")
+        val stored = if (scopeId != null) comicAuthStore.getAuth(scopeId) else emptyMap()
+        val username = SiteHttpClient.optNonBlankString(req, "username") ?: stored["username"].orEmpty()
+        val password = req.optString("password").ifEmpty { stored["password"].orEmpty() }
+        val customHeadersJson = SiteHttpClient.optNonBlankString(req, "customHeadersJson")
+            ?: stored["customHeadersJson"].orEmpty()
+        val base = serverUrl.trim().trimEnd('/').removeSuffix("/api/graphql").trimEnd('/')
+        val origin = ComicArchive.getOriginSafe(base) ?: throw IllegalArgumentException("Suwayomi 服务器地址无效")
+        val headers = LinkedHashMap(ComicAuthStore.buildAuthHeaders(mapOf("customHeadersJson" to customHeadersJson)))
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        val body = JSONObject()
+            .put("query", suwayomiLoginMutation)
+            .put(
+                "variables",
+                JSONObject().put("input", JSONObject().put("username", username).put("password", password))
+            )
+            .toString()
+        val res = siteHttpClient.fetchBytesWithHeaders(
+            url = "$base/api/graphql",
+            method = "POST",
+            headers = headers,
+            maxBytes = 1024 * 1024,
+            explicitLanOrigin = origin,
+            allowErrorBody = true,
+            body = body,
+            allowCustomHeaders = true
+        )
+        val payload = try {
+            JSONObject(String(res.bytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val token = payload.optJSONObject("data")?.optJSONObject("login")?.optString("accessToken").orEmpty()
+        if (token.isEmpty()) {
+            val detail = payload.optJSONArray("errors")?.optJSONObject(0)?.optString("message").orEmpty()
+                .lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            throw SiteHttpException(
+                "ERR_AUTH_REQUIRED",
+                if (detail.isEmpty()) "Suwayomi UI 登录失败，请检查用户名与密码" else "Suwayomi UI 登录失败：$detail"
+            )
+        }
+        val persist = req.optBoolean("persist", false) && scopeId != null
+        if (persist && scopeId != null) {
+            comicAuthStore.saveAuth(scopeId, JSONObject().put("apiKey", token))
+        }
+        return JSONObject().put("ok", true).apply { if (!persist) put("accessToken", token) }
+    }
+
     private fun handleComicFetchHttp(req: JSONObject): JSONObject {
         val url = SiteHttpClient.optNonBlankString(req, "url")
             ?: throw IllegalArgumentException("comic:fetch-http 缺少有效的 url")
@@ -1072,13 +1132,15 @@ class MainActivity : AppCompatActivity() {
         val sourceId = SiteHttpClient.optNonBlankString(req, "sourceId")
         val sourceOrigin = SiteHttpClient.optNonBlankString(req, "sourceOrigin")
 
-        val mergedHeaders = SiteHttpClient.filterWhitelistedHeaders(req.optJSONObject("headers"))
+        val body = if (req.isNull("body")) null else req.optString("body").ifEmpty { null }
+        val mergedHeaders = SiteHttpClient.filterWhitelistedHeaders(req.optJSONObject("headers"), allowCustomHeaders = true)
         if (sourceId != null && sourceOrigin != null) {
             val targetOrigin = ComicArchive.getOriginSafe(url)
             val allowedOrigin = ComicArchive.getOriginSafe(sourceOrigin) ?: sourceOrigin.lowercase(Locale.ROOT)
             if (targetOrigin != null && targetOrigin == allowedOrigin) {
                 val authHeaders = SiteHttpClient.filterWhitelistedHeaders(
-                    ComicAuthStore.buildAuthHeaders(comicAuthStore.getAuth(sourceId))
+                    ComicAuthStore.buildAuthHeaders(comicAuthStore.getAuth(sourceId)),
+                    allowCustomHeaders = true
                 )
                 for ((k, v) in authHeaders) {
                     if (!mergedHeaders.containsKey(k)) {
@@ -1096,7 +1158,9 @@ class MainActivity : AppCompatActivity() {
             maxBytes = maxBytes,
             explicitLanOrigin = explicitLanOrigin,
             taskId = taskId,
-            allowErrorBody = true
+            allowErrorBody = true,
+            body = body,
+            allowCustomHeaders = true
         )
         val respHeaders = JSONObject()
         for ((k, v) in res.headers) {
@@ -1737,6 +1801,7 @@ class MainActivity : AppCompatActivity() {
                         "comic:get-auth-meta" -> comicAuthStore.getAuthMeta(args.getString(0))
                         "comic:save-auth" -> comicAuthStore.saveAuth(args.getString(0), args.getJSONObject(1))
                         "comic:fetch-http" -> handleComicFetchHttp(args.getJSONObject(0))
+                        "suwayomi:login" -> handleSuwayomiLogin(args.getJSONObject(0))
                         "comic:render-page" -> {
                             if (args.length() == 1 && args.optJSONObject(0) != null) {
                                 val req = args.getJSONObject(0)

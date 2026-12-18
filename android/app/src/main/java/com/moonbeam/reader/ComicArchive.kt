@@ -1378,7 +1378,8 @@ object ComicArchive {
                     maxBytes = MAX_COMIC_PAGE_BYTES.toInt(),
                     explicitLanOrigin = sourceOrigin,
                     taskId = effectiveTaskId,
-                    allowErrorBody = false
+                    allowErrorBody = false,
+                    allowCustomHeaders = true
                 )
             } finally {
                 taskSet.remove(effectiveTaskId)

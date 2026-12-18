@@ -7,6 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
+import java.util.Locale
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -219,6 +220,24 @@ class ComicAuthStore(rootDir: File) {
         private val AUTH_SCHEME_RE = Regex("^(?:Bearer|Basic|ApiKey)\\s+", RegexOption.IGNORE_CASE)
         private val CRLF_RE = Regex("[\\r\\n]+")
         private val BAD_HEADER_NAME_RE = Regex("[\\r\\n:]")
+        private val CUSTOM_HEADER_NAME_RE = Regex("""^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$""")
+        private val BLOCKED_CUSTOM_HEADERS = setOf(
+            "host", "content-length", "transfer-encoding", "connection", "keep-alive",
+            "proxy-authorization", "proxy-authenticate", "te", "trailer", "upgrade", "via", "accept-encoding"
+        )
+
+        private fun applyCustomHeadersJson(out: MutableMap<String, String>, raw: String?) {
+            if (raw.isNullOrBlank()) return
+            val obj = try { JSONObject(raw) } catch (_: Exception) { return }
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val name = keys.next()
+                val value = obj.opt(name) as? String ?: continue
+                if (!CUSTOM_HEADER_NAME_RE.matches(name) || BLOCKED_CUSTOM_HEADERS.contains(name.lowercase(Locale.ROOT))) continue
+                val cleaned = sanitizeHeaderValue(value)
+                if (cleaned.isNotEmpty()) out[name] = cleaned
+            }
+        }
 
         private fun sanitizeHeaderValue(value: String): String =
             value.replace(CRLF_RE, " ").trim()
@@ -233,7 +252,9 @@ class ComicAuthStore(rootDir: File) {
             val username = auth["username"] ?: ""
             val password = auth["password"] ?: ""
 
+            val authMode = auth["authMode"]?.trim().orEmpty()
             when {
+                authMode == "none" -> Unit
                 authorization.isNotEmpty() -> {
                     out["Authorization"] = sanitizeHeaderValue(authorization)
                 }
@@ -241,7 +262,7 @@ class ComicAuthStore(rootDir: File) {
                     val clean = sanitizeHeaderValue(apiKey)
                     out["Authorization"] = if (AUTH_SCHEME_RE.containsMatchIn(clean)) clean else "Bearer $clean"
                 }
-                username.isNotEmpty() || password.isNotEmpty() -> {
+                authMode != "ui_login" && (username.isNotEmpty() || password.isNotEmpty()) -> {
                     val encoded = Base64.encodeToString(
                         "$username:$password".toByteArray(Charsets.UTF_8),
                         Base64.NO_WRAP
@@ -266,6 +287,7 @@ class ComicAuthStore(rootDir: File) {
                 out[customName] = sanitizeHeaderValue(customValue)
             }
 
+            applyCustomHeadersJson(out, auth["customHeadersJson"])
             return out
         }
     }

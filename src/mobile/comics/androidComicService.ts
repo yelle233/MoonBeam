@@ -1,3 +1,5 @@
+import { getSuwayomiServerAuthScopeId } from '../../shared/comics/suwayomiClient'
+import { readAndroidSuwayomiServers, resolveAndroidUrlAuthBinding } from './androidServerRegistry'
 import {
   applyChapterPagesToManifest,
   buildRemoteComicManifest,
@@ -152,6 +154,30 @@ async function withManifestLock<T>(docId: string, fn: () => Promise<T> | T): Pro
   }
 }
 
+export async function loginAndroidSuwayomiServer(
+  args: { serverUrl: string; scopeId?: string; username?: string; password?: string; customHeadersJson?: string; persist: boolean },
+  invokeNative: NativeInvoke
+): Promise<string | undefined> {
+  const res = await invokeNative<{ ok: boolean; accessToken?: string }>('suwayomi:login', [args])
+  return res.accessToken
+}
+
+/** Retries once after a native UI login when a ui_login Suwayomi server rejects the request with 401. */
+function withUiLoginRetry(http: ComicHttpClient, authScopeId: string | undefined, invokeNative: NativeInvoke): ComicHttpClient {
+  const server = authScopeId?.startsWith('suwayomi-srv:')
+    ? readAndroidSuwayomiServers().find((item) => getSuwayomiServerAuthScopeId(item.id) === authScopeId)
+    : undefined
+  if (!server || server.authMode !== 'ui_login' || !authScopeId) return http
+  return {
+    request: async (req) => {
+      const res = await http.request(req)
+      if (res.status !== 401) return res
+      await loginAndroidSuwayomiServer({ serverUrl: server.serverUrl, scopeId: authScopeId, persist: true }, invokeNative)
+      return http.request(req)
+    }
+  }
+}
+
 export function createAndroidComicContext(params: {
   sourceUrl: string
   invokeNative: NativeInvoke
@@ -182,6 +208,7 @@ export function createAndroidComicContext(params: {
           {
             url: req.url,
             method: req.method ?? 'GET',
+            body: req.body ?? null,
             headers: req.headers,
             etag: req.etag ?? null,
             maxBytes: req.responseType === 'bytes' ? MAX_COMIC_PAGE_BYTES : MAX_COMIC_TEXT_BYTES,
@@ -299,11 +326,14 @@ export function createAndroidComicContext(params: {
   // which sourceId is active so native comic:fetch-http injects headers on same-origin calls.
   const ctx = createComicSourceContext({
     platform: webSitePlatform,
-    http,
+    http: withUiLoginRetry(http, authScopeId, invokeNative),
     getAuth: (sourceId?: string) => {
       lastQueriedSourceId = !pinnedSourceId && sourceId ? sourceId : undefined
       return {}
     },
+    ...(authScopeId
+      ? { onAuthTokenRefreshed: (token: string) => void saveAndroidComicSourceAuth(authScopeId, { apiKey: token }, invokeNative).catch(() => undefined) }
+      : {}),
     renderPage,
     signal
   })
@@ -430,7 +460,7 @@ export async function browseAndroidComicSource(
     throw new ComicSourceError('ERR_NOT_SUPPORTED', `图源「${sourceId}」不支持分类浏览`)
   }
   const { ctx } = createAndroidComicContext({
-    sourceUrl: source.homepage || 'https://api.mangadex.org',
+    sourceUrl: source.homepage || 'https://moonbeam.local',
     invokeNative,
     pinnedSourceId: source.id
   })
@@ -454,7 +484,7 @@ export async function searchAndroidComicSources(
       throw new ComicSourceError('ERR_NOT_SUPPORTED', `图源「${sourceId}」不支持关键词搜索`)
     }
     const { ctx } = createAndroidComicContext({
-      sourceUrl: source.homepage || 'https://api.mangadex.org',
+      sourceUrl: source.homepage || 'https://moonbeam.local',
       invokeNative,
       pinnedSourceId: source.id
     })
@@ -470,7 +500,7 @@ export async function searchAndroidComicSources(
   const settled = await Promise.allSettled(
     targets.map(async (source) => {
       const { ctx } = createAndroidComicContext({
-        sourceUrl: source.homepage || 'https://api.mangadex.org',
+        sourceUrl: source.homepage || 'https://moonbeam.local',
         invokeNative,
         pinnedSourceId: source.id
       })
@@ -499,14 +529,17 @@ export async function searchAndroidComicSources(
 export async function previewAndroidComicSeries(
   rawUrl: string,
   explicitSourceId: string | undefined,
-  invokeNative: NativeInvoke
+  invokeNative: NativeInvoke,
+  options?: { authScopeId?: string }
 ): Promise<ComicSeriesPreview> {
   const normalizedUrl = assertValidComicUrl(rawUrl)
+  const { authScopeId } = resolveAndroidUrlAuthBinding(normalizedUrl, options)
   const pluginSources = await listPluginSources(invokeNative)
   const { ctx, setPinnedSourceId } = createAndroidComicContext({
     sourceUrl: normalizedUrl,
     invokeNative,
-    pinnedSourceId: explicitSourceId?.trim() || undefined
+    pinnedSourceId: explicitSourceId?.trim() || undefined,
+    authScopeId
   })
   const source = await resolveComicSource({
     url: normalizedUrl,
@@ -611,8 +644,7 @@ export async function importAndroidComicUrl(
   options?: ComicImportUrlOptions
 ): Promise<ComicImportUrlResult> {
   const normalizedUrl = assertValidComicUrl(rawUrl)
-  const authScopeId = options?.authScopeId?.trim() || undefined
-  const opdsLibraryId = options?.opdsLibraryId?.trim() || undefined
+  const { authScopeId, opdsLibraryId, suwayomiServerId } = resolveAndroidUrlAuthBinding(normalizedUrl, options)
   const pluginSources = await listPluginSources(invokeNative)
   const { ctx, setPinnedSourceId } = createAndroidComicContext({
     sourceUrl: normalizedUrl,
@@ -651,7 +683,8 @@ export async function importAndroidComicUrl(
     defaultDirection: source.defaultDirection,
     rateLimitMs: source.rateLimitMs,
     authScopeId,
-    opdsLibraryId
+    opdsLibraryId,
+    suwayomiServerId
   })
 
   let coverBase64: string | null = null

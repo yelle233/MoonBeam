@@ -8,7 +8,7 @@ import { formatLabels } from '../engine/formatLabels'
 import { BookshelfControls } from './BookshelfControls'
 import type { BookshelfFilters, ShelfLinkImport } from './BookshelfControls'
 import { ReadingCalendar } from './ReadingCalendar'
-import { ComicDiscoverView } from './ComicDiscoverView'
+import { ComicDiscoverView, type DiscoverFocusTarget } from './ComicDiscoverView'
 import { DeleteSiteDialog } from './DeleteSiteDialog'
 import { RenameDocumentDialog } from './RenameDocumentDialog'
 import { buildGroupMembership, computeAddItemToGroup, computeRemoveItemFromGroup, filterShelfFoldersAndItems, filterVisibleOpdsLibraries, formatOpdsLibraryHost, getItemGroupIds } from '../engine/shelfFolders'
@@ -444,6 +444,7 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing
   onOpenSettings: () => void
   onImport: () => void
   onImportComicFolder?: () => void
+  onComicImported?: (result: ComicImportUrlResult) => void | Promise<void>
   onImportComicUrl?: () => void
   onBrowseOpds?: () => void
   onOpenSample: () => void
@@ -457,6 +458,8 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing
   onEditOpdsLibrary?: (libraryId: string) => void
   onDeleteOpdsLibrary?: (libraryId: string) => Promise<void>
   onComicDiscoverImported?: (result: ComicImportUrlResult) => void | Promise<void>
+  discoverFocusTarget?: DiscoverFocusTarget | null
+  onOpdsLibrariesChanged?: (libs: OpdsLibraryRecord[]) => void
 }
 
 function ContinueReadingCard({ doc, onOpen }: Pick<BookCardProps, 'doc' | 'onOpen'>) {
@@ -765,6 +768,7 @@ export function Bookshelf({
   onOpenSettings,
   onImport,
   onImportComicFolder,
+  onComicImported,
   onImportComicUrl,
   onBrowseOpds,
   onOpenSample,
@@ -786,7 +790,9 @@ export function Bookshelf({
   onOpenOpdsLibrary,
   onEditOpdsLibrary,
   onDeleteOpdsLibrary,
-  onComicDiscoverImported
+  onComicDiscoverImported,
+  discoverFocusTarget,
+  onOpdsLibrariesChanged
 }: BookshelfProps) {
   const [query, setQuery] = useState('')
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
@@ -965,8 +971,7 @@ export function Bookshelf({
               onImport={onImport}
               onOpenComicDiscover={() => changeView('discover')}
               onImportComicFolder={onImportComicFolder}
-              onImportComicUrl={onImportComicUrl}
-              onBrowseOpds={onBrowseOpds}
+              onComicImported={onComicImported}
               onImportUrl={onImportUrl}
               onCancelImport={onCancelImport}
               siteImport={siteImport}
@@ -984,11 +989,10 @@ export function Bookshelf({
         ) : isDiscover ? (
           <ComicDiscoverView
             onImported={onComicDiscoverImported ?? (() => undefined)}
+            focusTarget={discoverFocusTarget}
+            onOpdsLibrariesChanged={onOpdsLibrariesChanged}
             onOpenDoc={onOpen}
             onManageCache={onManageComicCache}
-            onImportComicFolder={onImportComicFolder}
-            onImportComicUrl={onImportComicUrl}
-            onBrowseOpds={onBrowseOpds}
             onNotice={onNotice}
           />
         ) : loading ? <p className="shelf-status" role="status">正在加载书架…</p> : !docs.length && !sites.length && !groups.length && !opdsLibraries.length ? (

@@ -35,15 +35,19 @@ import { SAMPLE_JSON_COMIC_SOURCE_TEMPLATE } from '../../shared/comics/customSou
 import { registerMobileBackHandler } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileSelect } from './MobileSelect'
+import { MobileComicSourceManagerSheet } from './MobileComicSourceManagerSheet'
+import { MobileComicSuwayomiPanel } from './MobileComicSuwayomiPanel'
+import { MobileComicOpdsInlinePanel } from './MobileComicOpdsInlinePanel'
+import { SUWAYOMI_SOURCE_ID, getSuwayomiServerAuthScopeId } from '../../shared/comics/suwayomiClient'
+import type { OpdsLibraryRecord, SuwayomiServerRecord } from '../../shared/types'
 
 export interface MobileComicDiscoverViewProps {
   onImported: (result: ComicImportUrlResult) => void | Promise<void>
   onOpenDoc: (doc: DocumentRecord) => void
   onManageCache?: (doc: DocumentRecord) => void
-  onImportComicFolder?: () => void
-  onOpenComicUrlImport?: () => void
-  onOpenOpdsBrowser?: () => void
   onNotice?: (message: string) => void
+  focusTarget?: { targetId: string; editOpdsLibraryId?: string; nonce: number } | null
+  onOpdsLibrariesChanged?: (libs: OpdsLibraryRecord[]) => void
 }
 
 type ImportPhase = 'idle' | 'importing' | 'downloading' | 'done' | 'error'
@@ -62,10 +66,9 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   onImported,
   onOpenDoc,
   onManageCache,
-  onImportComicFolder,
-  onOpenComicUrlImport,
-  onOpenOpdsBrowser,
-  onNotice
+  onNotice,
+  focusTarget,
+  onOpdsLibrariesChanged
 }) => {
   const [sources, setSources] = useState<ComicSourceSummary[]>([])
   const [customSources, setCustomSources] = useState<CustomComicSourceRecord[]>([])
@@ -90,12 +93,23 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   const [cacheProgress, setCacheProgress] = useState<ComicCacheProgressEvent | null>(null)
 
   const [managerOpen, setManagerOpen] = useState(false)
-  const [managerTab, setManagerTab] = useState<ManagerTab>('installed')
-  const [importMode, setImportMode] = useState<ImportMode>('url')
-  const [subUrlDraft, setSubUrlDraft] = useState('')
-  const [ruleDraft, setRuleDraft] = useState('')
-  const [managerBusy, setManagerBusy] = useState(false)
-  const [managerError, setManagerError] = useState<string | null>(null)
+  const [managerInitialTab, setManagerInitialTab] = useState<'list' | 'add'>('list')
+  const [managerAddKind, setManagerAddKind] = useState<'suwayomi' | 'opds' | 'custom'>('suwayomi')
+  const [managerEditOpds, setManagerEditOpds] = useState<OpdsLibraryRecord | null>(null)
+  const [suwayomiServers, setSuwayomiServers] = useState<SuwayomiServerRecord[]>([])
+  const [opdsLibraries, setOpdsLibraries] = useState<OpdsLibraryRecord[]>([])
+  const [opdsSearchCap, setOpdsSearchCap] = useState<{ enabled: boolean; placeholder?: string }>({ enabled: false })
+  const [opdsSearchQuery, setOpdsSearchQuery] = useState('')
+  const [opdsSearchNonce, setOpdsSearchNonce] = useState(0)
+  const [opdsRefreshNonce, setOpdsRefreshNonce] = useState(0)
+  const [suwayomiSearchQuery, setSuwayomiSearchQuery] = useState('')
+  const [suwayomiSearchNonce, setSuwayomiSearchNonce] = useState(0)
+  const [suwayomiRefreshNonce, setSuwayomiRefreshNonce] = useState(0)
+  const [previewScope, setPreviewScope] = useState<{ authScopeId: string; suwayomiServerId: string } | null>(null)
+  const opdsChangedRef = useRef(onOpdsLibrariesChanged)
+  opdsChangedRef.current = onOpdsLibrariesChanged
+  const lastFocusNonce = useRef<number | null>(null)
+  const [sourcesLoaded, setSourcesLoaded] = useState(false)
 
   const rootRef = useRef<HTMLDivElement>(null)
   const requestSeqRef = useRef(0)
@@ -113,13 +127,26 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     [discoverSources, selectedSourceId]
   )
 
-  const reloadSources = useCallback(async () => {
-    const [allSummaries, customList] = await Promise.all([
+  const reloadSources = useCallback(async (preferredTargetId?: string) => {
+    const [allSummaries, customList, serverList, libraryList] = await Promise.all([
       window.api.listComicSources(),
-      window.api.listCustomComicSources()
+      window.api.listCustomComicSources(),
+      window.api.listSuwayomiServers(),
+      window.api.listOpdsLibraries()
     ])
     setSources(allSummaries)
     setCustomSources(customList)
+    setSuwayomiServers(serverList)
+    setOpdsLibraries(libraryList)
+    opdsChangedRef.current?.(libraryList)
+    const preferredFound = preferredTargetId?.startsWith('suwayomi:')
+      ? serverList.some((srv) => `suwayomi:${srv.id}` === preferredTargetId)
+      : libraryList.some((lib) => `opds:${lib.id}` === preferredTargetId)
+    if (preferredTargetId && preferredFound) {
+      setSelectedSourceId(preferredTargetId)
+      setPage(1)
+      setActiveTabId('')
+    }
     return allSummaries
   }, [])
 
@@ -167,18 +194,73 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   )
 
   useEffect(() => {
-    void reloadSources().catch((err) => setErrorMsg(errText(err)))
+    void reloadSources()
+      .catch((err) => setErrorMsg(errText(err)))
+      .finally(() => setSourcesLoaded(true))
   }, [reloadSources])
 
   useEffect(() => {
-    if (discoverSources.length === 0) return
+    if (sourcesLoaded) {
+      const fallbackTarget = suwayomiServers[0]
+        ? `suwayomi:${suwayomiServers[0].id}`
+        : opdsLibraries[0]
+          ? `opds:${opdsLibraries[0].id}`
+          : ALL_SOURCES_VALUE
+      const isSpecial = selectedSourceId.startsWith('suwayomi:') || selectedSourceId.startsWith('opds:')
+      const specialExists = selectedSourceId.startsWith('suwayomi:')
+        ? suwayomiServers.some((srv) => `suwayomi:${srv.id}` === selectedSourceId)
+        : opdsLibraries.some((lib) => `opds:${lib.id}` === selectedSourceId)
+      if (isSpecial && !specialExists) {
+        setSelectedSourceId(discoverSources.length > 0 ? ALL_SOURCES_VALUE : fallbackTarget)
+        return
+      }
+      if (!isSpecial && discoverSources.length === 0 && fallbackTarget !== ALL_SOURCES_VALUE) {
+        setSelectedSourceId(fallbackTarget)
+        return
+      }
+    }
+    if (selectedSourceId.startsWith('opds:') || selectedSourceId.startsWith('suwayomi:')) return
+    if (discoverSources.length === 0) {
+      requestSeqRef.current++
+      setPages([])
+      setSourceErrors([])
+      setErrorMsg(null)
+      setThumbs({})
+      setLoading(false)
+      setPage(1)
+      setActiveTabId('')
+      setSelectedSourceId(ALL_SOURCES_VALUE)
+      return
+    }
+    if (selectedSourceId !== ALL_SOURCES_VALUE && !discoverSources.some((s) => s.id === selectedSourceId)) {
+      setSelectedSourceId(ALL_SOURCES_VALUE)
+      return
+    }
     void runBrowseOrSearch({
       sourceId: selectedSourceId,
       tabId: activeTabId,
       query: activeQuery,
       page
     })
-  }, [discoverSources, selectedSourceId, activeTabId, activeQuery, page, runBrowseOrSearch])
+  }, [discoverSources, selectedSourceId, activeTabId, activeQuery, page, runBrowseOrSearch, opdsLibraries, suwayomiServers, sourcesLoaded])
+
+  useEffect(() => {
+    if (!focusTarget || focusTarget.nonce === lastFocusNonce.current) return
+    const editLib = focusTarget.editOpdsLibraryId
+      ? opdsLibraries.find((lib) => lib.id === focusTarget.editOpdsLibraryId)
+      : undefined
+    if (focusTarget.editOpdsLibraryId && !editLib) return
+    lastFocusNonce.current = focusTarget.nonce
+    setSelectedSourceId(focusTarget.targetId)
+    setPage(1)
+    setActiveTabId('')
+    if (editLib) {
+      setManagerEditOpds(editLib)
+      setManagerInitialTab('add')
+      setManagerAddKind('opds')
+      setManagerOpen(true)
+    }
+  }, [focusTarget, opdsLibraries])
 
   const allItems = useMemo(() => pages.flatMap((p) => p.items), [pages])
   const hasNextPage = useMemo(() => pages.some((p) => p.hasNextPage), [pages])
@@ -209,8 +291,9 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     const key = `${previewItem.sourceId}\0${previewData.coverUrl}`
     if (thumbs[key]) return
     let cancelled = false
-    void window.api
-      .fetchComicSourceThumbnail(previewItem.sourceId, previewData.coverUrl)
+    void (previewScope
+      ? window.api.fetchSuwayomiThumbnail(previewScope.suwayomiServerId, previewData.coverUrl)
+      : window.api.fetchComicSourceThumbnail(previewItem.sourceId, previewData.coverUrl))
       .then((dataUrl) => {
         if (!cancelled && dataUrl) {
           setThumbs((prev) => ({ ...prev, [key]: dataUrl }))
@@ -220,7 +303,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     return () => {
       cancelled = true
     }
-  }, [previewData?.coverUrl, previewItem, thumbs])
+  }, [previewData?.coverUrl, previewItem, previewScope, thumbs])
 
   const backRef = useRef({
     hasPreview: Boolean(previewItem),
@@ -250,7 +333,8 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     }, 45)
   }, [previewItem, managerOpen])
 
-  const openPreview = async (item: ComicDiscoveryItem) => {
+  const openPreview = async (item: ComicDiscoveryItem, scope?: { authScopeId: string; suwayomiServerId: string }) => {
+    setPreviewScope(scope ?? null)
     setPreviewItem(item)
     setPreviewData(null)
     setPreviewError(null)
@@ -259,7 +343,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     setCacheProgress(null)
     setPreviewLoading(true)
     try {
-      const preview = await window.api.previewComicSeries(item.url, item.sourceId)
+      const preview = await window.api.previewComicSeries(item.url, scope ? SUWAYOMI_SOURCE_ID : item.sourceId, scope ? { authScopeId: scope.authScopeId } : undefined)
       setPreviewData(preview)
     } catch (err) {
       setPreviewError(errText(err))
@@ -278,9 +362,10 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
       const seriesThumb =
         (previewData?.coverUrl ? thumbs[`${previewItem.sourceId}\0${previewData.coverUrl}`] : undefined) ??
         previewThumb
-      const result = await window.api.importComicUrl(previewItem.url, previewItem.sourceId, {
+      const result = await window.api.importComicUrl(previewItem.url, previewScope ? SUWAYOMI_SOURCE_ID : previewItem.sourceId, {
         ...(seriesCoverUrl ? { coverUrl: seriesCoverUrl } : {}),
-        ...(seriesThumb ? { coverDataUrl: seriesThumb } : {})
+        ...(seriesThumb ? { coverDataUrl: seriesThumb } : {}),
+        ...(previewScope ? { authScopeId: previewScope.authScopeId, suwayomiServerId: previewScope.suwayomiServerId } : {})
       })
       setImportedResult(result)
       await onImported(result)
@@ -306,60 +391,40 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     }
   }
 
-  const handleImportSubscription = async () => {
-    const trimmed = subUrlDraft.trim()
-    if (!trimmed) return
-    setManagerBusy(true)
-    setManagerError(null)
-    try {
-      const res = await window.api.importCustomComicSourcesFromUrl(trimmed)
-      await reloadSources()
-      setSubUrlDraft('')
-      setManagerTab('installed')
-      onNotice?.(`已导入 ${res.imported.length} · 更新 ${res.updated.length}`)
-    } catch (err) {
-      setManagerError(errText(err))
-    } finally {
-      setManagerBusy(false)
-    }
-  }
-
-  const handleImportJsonRule = async () => {
-    const trimmed = ruleDraft.trim()
-    if (!trimmed) return
-    setManagerBusy(true)
-    setManagerError(null)
-    try {
-      const res = await window.api.importCustomComicSourcesFromJson(trimmed)
-      await reloadSources()
-      if (res.imported.length === 0 && res.updated.length === 0 && res.skipped.length > 0) {
-        setManagerError(res.skipped[0].reason)
-      } else {
-        setRuleDraft('')
-        setManagerTab('installed')
-        onNotice?.(`已保存 ${res.imported.length + res.updated.length} 个图源`)
-      }
-    } catch (err) {
-      setManagerError(errText(err))
-    } finally {
-      setManagerBusy(false)
-    }
-  }
-
-  const sourceOptions = useMemo(
-    () => [
-      { value: ALL_SOURCES_VALUE, label: '全部图源' },
-      ...discoverSources.map((s) => ({
-        value: s.id,
-        label: s.name
-      }))
-    ],
-    [discoverSources]
+  const hasDiscoverSources = discoverSources.length > 0
+  const nonCustomDiscoverSources = useMemo(() => discoverSources.filter((s) => !s.customKind), [discoverSources])
+  const isOpdsTarget = selectedSourceId.startsWith('opds:')
+  const isSuwayomiTarget = selectedSourceId.startsWith('suwayomi:')
+  const activeOpdsLibrary = useMemo(
+    () => (isOpdsTarget ? opdsLibraries.find((lib) => `opds:${lib.id}` === selectedSourceId) ?? null : null),
+    [isOpdsTarget, opdsLibraries, selectedSourceId]
   )
+  const activeSuwayomi = useMemo(
+    () => (isSuwayomiTarget ? suwayomiServers.find((srv) => `suwayomi:${srv.id}` === selectedSourceId) ?? null : null),
+    [isSuwayomiTarget, suwayomiServers, selectedSourceId]
+  )
+  const sourceOptions = useMemo(() => {
+    const options = [
+      ...(hasDiscoverSources ? [{ value: ALL_SOURCES_VALUE, label: '全部自定义源' }] : []),
+      ...suwayomiServers.map((srv) => ({ value: `suwayomi:${srv.id}`, label: `${srv.name} · Suwayomi` })),
+      ...opdsLibraries.map((lib) => ({ value: `opds:${lib.id}`, label: `${lib.name} · OPDS` })),
+      ...discoverSources.map((s) => ({ value: s.id, label: s.name }))
+    ]
+    if (options.length > 0) return options
+    const configured = suwayomiServers.length + customSources.length + nonCustomDiscoverSources.length
+    return [{ value: ALL_SOURCES_VALUE, label: configured === 0 ? '未配置漫画源' : '暂无已启用的漫画源' }]
+  }, [discoverSources, hasDiscoverSources, opdsLibraries, suwayomiServers, customSources.length, nonCustomDiscoverSources])
+  const hasAnyBrowsableTarget = hasDiscoverSources || opdsLibraries.length > 0 || suwayomiServers.length > 0
+  const searchDisabled = isSuwayomiTarget ? false : isOpdsTarget ? !opdsSearchCap.enabled : !hasDiscoverSources
 
-  const builtinDiscoverCount = discoverSources.filter((s) => s.builtin).length
-  const totalSourceCount = customSources.length + builtinDiscoverCount
-  const browseSource = activeSource ?? discoverSources.find((s) => s.browseTabs && s.browseTabs.length > 0) ?? null
+  const totalSourceCount = suwayomiServers.length + opdsLibraries.length + customSources.length + nonCustomDiscoverSources.length
+  const openManager = (tab: 'list' | 'add', kind: 'suwayomi' | 'opds' | 'custom' = 'suwayomi'): void => {
+    setManagerEditOpds(null)
+    setManagerInitialTab(tab)
+    setManagerAddKind(kind)
+    setManagerOpen(true)
+  }
+  const browseSource = isOpdsTarget || isSuwayomiTarget ? null : activeSource ?? discoverSources.find((s) => s.browseTabs && s.browseTabs.length > 0) ?? null
   const previewThumb = previewItem?.coverUrl ? thumbs[`${previewItem.sourceId}\0${previewItem.coverUrl}`] : undefined
   const previewAuthor = previewData?.author || previewItem?.author
 
@@ -376,43 +441,10 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
             <h1>漫画源</h1>
           </div>
           <div className="m-discover-header-actions">
-            {onImportComicFolder && (
-              <button
-                type="button"
-                className="m-icon-btn"
-                aria-label="本地漫画目录"
-                onClick={onImportComicFolder}
-              >
-                <FolderOpen size={17} />
-              </button>
-            )}
-            {onOpenComicUrlImport && (
-              <button
-                type="button"
-                className="m-icon-btn"
-                aria-label="漫画网址"
-                onClick={onOpenComicUrlImport}
-              >
-                <Link2 size={17} />
-              </button>
-            )}
-            {onOpenOpdsBrowser && (
-              <button
-                type="button"
-                className="m-icon-btn"
-                aria-label="OPDS 书库"
-                onClick={onOpenOpdsBrowser}
-              >
-                <Library size={17} />
-              </button>
-            )}
             <button
               type="button"
               className="m-btn m-btn-secondary m-btn-sm m-discover-manage-btn"
-              onClick={() => {
-                setManagerError(null)
-                setManagerOpen(true)
-              }}
+              onClick={() => openManager('list')}
             >
               <Settings2 size={15} aria-hidden="true" />
               <span>图源</span>
@@ -425,11 +457,16 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
           <MobileSelect
             title="选择漫画图源"
             value={selectedSourceId}
-            disabled={loading}
+            disabled={loading || !hasAnyBrowsableTarget}
             options={sourceOptions}
             onChange={(next) => {
               setSelectedSourceId(next || ALL_SOURCES_VALUE)
               setPage(1)
+              setQueryDraft('')
+              setActiveQuery('')
+              setSuwayomiSearchQuery('')
+              setSuwayomiSearchNonce((n) => n + 1)
+              setOpdsSearchQuery('')
               const target = discoverSources.find((s) => s.id === next)
               setActiveTabId(target?.browseTabs?.[0]?.id ?? '')
             }}
@@ -438,15 +475,23 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
             type="button"
             className="m-icon-btn"
             aria-label="刷新"
-            disabled={loading}
-            onClick={() =>
+            disabled={(loading && !isOpdsTarget && !isSuwayomiTarget) || !hasAnyBrowsableTarget}
+            onClick={() => {
+              if (isSuwayomiTarget) {
+                setSuwayomiRefreshNonce((n) => n + 1)
+                return
+              }
+              if (isOpdsTarget) {
+                setOpdsRefreshNonce((n) => n + 1)
+                return
+              }
               void runBrowseOrSearch({
                 sourceId: selectedSourceId,
                 tabId: activeTabId,
                 query: activeQuery,
                 page
               })
-            }
+            }}
           >
             <RefreshCw size={16} className={loading ? 'm-comic-spin' : ''} />
           </button>
@@ -456,6 +501,18 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
           className="m-search-box"
           onSubmit={(e) => {
             e.preventDefault()
+            if (isSuwayomiTarget) {
+              setSuwayomiSearchQuery(queryDraft.trim())
+              setSuwayomiSearchNonce((n) => n + 1)
+              return
+            }
+            if (isOpdsTarget) {
+              if (!opdsSearchCap.enabled) return
+              setOpdsSearchQuery(queryDraft.trim())
+              setOpdsSearchNonce((n) => n + 1)
+              return
+            }
+            if (!hasDiscoverSources) return
             setPage(1)
             setActiveQuery(queryDraft.trim())
           }}
@@ -464,8 +521,15 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
           <input
             type="search"
             value={queryDraft}
+            disabled={searchDisabled}
             onChange={(e) => setQueryDraft(e.target.value)}
-            placeholder="搜索漫画…"
+            placeholder={
+              isSuwayomiTarget && activeSuwayomi
+                ? `在 ${activeSuwayomi.name} 中搜索漫画…`
+                : isOpdsTarget && opdsSearchCap.placeholder
+                  ? opdsSearchCap.placeholder
+                  : '搜索漫画…'
+            }
           />
           {queryDraft && (
             <button
@@ -474,6 +538,8 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
                 setQueryDraft('')
                 setActiveQuery('')
                 setPage(1)
+                setSuwayomiSearchQuery('')
+                setSuwayomiSearchNonce((n) => n + 1)
               }}
               aria-label="清空搜索"
             >
@@ -505,6 +571,34 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
         )}
       </header>
 
+      {isSuwayomiTarget && activeSuwayomi ? (
+        <MobileComicSuwayomiPanel
+          server={activeSuwayomi}
+          searchQuery={suwayomiSearchQuery}
+          searchNonce={suwayomiSearchNonce}
+          refreshNonce={suwayomiRefreshNonce}
+          onSelectItem={(item, coverDataUrl) => {
+            if (coverDataUrl && item.coverUrl) {
+              setThumbs((prev) => ({ ...prev, [`${item.sourceId}\0${item.coverUrl}`]: coverDataUrl }))
+            }
+            void openPreview(item, { authScopeId: getSuwayomiServerAuthScopeId(activeSuwayomi.id), suwayomiServerId: activeSuwayomi.id })
+          }}
+        />
+      ) : isOpdsTarget && activeOpdsLibrary ? (
+        <MobileComicOpdsInlinePanel
+          library={activeOpdsLibrary}
+          searchQuery={opdsSearchQuery}
+          searchNonce={opdsSearchNonce}
+          refreshNonce={opdsRefreshNonce}
+          onSearchCapabilityChange={setOpdsSearchCap}
+          onImported={(result, openAfter) => {
+            void onImported(result)
+            if (openAfter) onOpenDoc(result.doc)
+          }}
+          onNotice={onNotice}
+        />
+      ) : (
+        <>
       {loading && <div className="m-comic-loading-bar" role="progressbar" aria-label="加载中" />}
 
       {errorMsg && (
@@ -535,7 +629,32 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
         </div>
       )}
 
-      {loading && allItems.length === 0 ? (
+      {!sourcesLoaded ? null : !hasAnyBrowsableTarget ? (
+        <div className="m-empty">
+          <Compass size={32} strokeWidth={1.4} color="var(--accent)" />
+          <p className="m-discover-empty-title">{totalSourceCount === 0 ? '未配置漫画源' : '暂无已启用的漫画源'}</p>
+          <span className="m-discover-empty-desc">
+            {totalSourceCount === 0
+              ? '添加 Suwayomi 服务器、OPDS 书库或自定义 JSON / JS 图源'
+              : '已添加的图源当前已停用或不支持在线浏览'}
+          </span>
+          <div className="m-discover-empty-actions">
+            <button
+              type="button"
+              className="m-btn m-btn-primary m-btn-sm"
+              onClick={() => openManager(totalSourceCount === 0 ? 'add' : 'list')}
+            >
+              {totalSourceCount === 0 ? (
+                <>
+                  <Plus size={14} aria-hidden="true" /> 添加漫画源
+                </>
+              ) : (
+                '管理图源'
+              )}
+            </button>
+          </div>
+        </div>
+      ) : loading && allItems.length === 0 ? (
         <div className="m-discover-grid" aria-busy="true">
           {Array.from({ length: SKELETON_CARD_COUNT }, (_, idx) => (
             <div key={idx} className="m-discover-skeleton-card" aria-hidden="true">
@@ -553,8 +672,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
               type="button"
               className="m-btn m-btn-secondary m-btn-sm"
               onClick={() => {
-                setManagerTab('import')
-                setManagerOpen(true)
+                openManager('add')
               }}
             >
               <Plus size={14} aria-hidden="true" /> 导入图源
@@ -599,6 +717,9 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
             下一页
           </button>
         </div>
+      )}
+
+        </>
       )}
 
       <MobileBottomSheet
@@ -755,191 +876,20 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
         )}
       </MobileBottomSheet>
 
-      <MobileBottomSheet
+      <MobileComicSourceManagerSheet
         open={managerOpen}
-        title="漫画图源"
-        tall
-        onClose={() => { if (!managerBusy) setManagerOpen(false) }}
-      >
-        <div className="m-opds-sheet">
-          <div className="m-segmented" role="tablist" aria-label="图源管理">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={managerTab === 'installed'}
-              className={`m-segmented-btn ${managerTab === 'installed' ? 'active' : ''}`}
-              onClick={() => setManagerTab('installed')}
-            >
-              已添加 ({totalSourceCount})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={managerTab === 'import'}
-              className={`m-segmented-btn ${managerTab === 'import' ? 'active' : ''}`}
-              onClick={() => setManagerTab('import')}
-            >
-              导入
-            </button>
-          </div>
-
-          {managerBusy && <div className="m-comic-loading-bar" role="progressbar" aria-label="处理中" />}
-
-          {managerError && <div className="m-comic-error">{managerError}</div>}
-
-          {managerTab === 'installed' ? (
-            <div className="m-opds-form">
-              <div className="m-discover-source-item">
-                <div className="m-discover-source-left">
-                  <span className="m-source-avatar is-builtin" aria-hidden="true">
-                    <Globe size={16} />
-                  </span>
-                  <div className="m-discover-source-meta">
-                    <strong>MangaDex</strong>
-                    <span className="m-link-cap is-native">内置</span>
-                  </div>
-                </div>
-                <span className="m-source-status-dot" title="已启用" aria-label="已启用">
-                  <Check size={14} aria-hidden="true" />
-                </span>
-              </div>
-
-              {customSources.map((src) => (
-                <div key={src.id} className="m-discover-source-item">
-                  <div className="m-discover-source-left">
-                    <span className="m-source-avatar" aria-hidden="true">
-                      {src.kind === 'js' ? <Code2 size={16} /> : <FileJson size={16} />}
-                    </span>
-                    <div className="m-discover-source-meta">
-                      <strong>{src.name}</strong>
-                      <small>{src.kind.toUpperCase()} · {src.urlPatterns[0]}</small>
-                    </div>
-                  </div>
-                  <div className="m-discover-source-actions">
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={src.enabled}
-                      aria-label={`${src.enabled ? '停用' : '启用'}图源 ${src.name}`}
-                      className={`m-switch ${src.enabled ? 'active' : ''}`}
-                      onClick={() => void window.api.toggleCustomComicSource(src.id, !src.enabled).then(reloadSources)}
-                    >
-                      <span className="m-switch-knob" />
-                    </button>
-                    <button
-                      type="button"
-                      className="m-btn m-btn-secondary m-btn-sm"
-                      aria-label={`删除图源 ${src.name}`}
-                      onClick={() => void window.api.deleteCustomComicSource(src.id).then(reloadSources)}
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-              ))}
-
-              {customSources.length === 0 && (
-                <button
-                  type="button"
-                  className="m-source-add-cta"
-                  onClick={() => setManagerTab('import')}
-                >
-                  <Plus size={15} aria-hidden="true" />
-                  <span>导入自定义图源</span>
-                </button>
-              )}
-            </div>
-          ) : (
-            <div className="m-opds-form">
-              <div className="m-segmented" role="tablist" aria-label="导入方式">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={importMode === 'url'}
-                  className={`m-segmented-btn ${importMode === 'url' ? 'active' : ''}`}
-                  onClick={() => setImportMode('url')}
-                >
-                  订阅链接
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={importMode === 'code'}
-                  className={`m-segmented-btn ${importMode === 'code' ? 'active' : ''}`}
-                  onClick={() => setImportMode('code')}
-                >
-                  规则代码
-                </button>
-              </div>
-
-              {importMode === 'url' ? (
-                <>
-                  <input
-                    className="m-input"
-                    type="url"
-                    placeholder="https://example.com/sources.json"
-                    value={subUrlDraft}
-                    onChange={(e) => setSubUrlDraft(e.target.value)}
-                  />
-                  <div className="m-link-caps">
-                    <span className="m-link-cap"><FileJson size={12} aria-hidden="true" /><span>JSON 仓库</span></span>
-                    <span className="m-link-cap"><Globe size={12} aria-hidden="true" /><span>直连</span></span>
-                  </div>
-                  <button
-                    type="button"
-                    className="m-btn m-btn-primary"
-                    disabled={managerBusy || !subUrlDraft.trim()}
-                    onClick={() => void handleImportSubscription()}
-                  >
-                    {managerBusy ? (
-                      <Loader2 size={14} className="m-comic-spin" aria-hidden="true" />
-                    ) : (
-                      <Download size={14} aria-hidden="true" />
-                    )}{' '}
-                    {managerBusy ? '导入中…' : '导入'}
-                  </button>
-                </>
-              ) : (
-                <>
-                  <div className="m-discover-form-head">
-                    <div className="m-link-caps">
-                      <span className="m-link-cap"><FileJson size={12} aria-hidden="true" /><span>JSON</span></span>
-                      <span className="m-link-cap"><Code2 size={12} aria-hidden="true" /><span>JS</span></span>
-                    </div>
-                    <button
-                      type="button"
-                      className="m-btn m-btn-secondary m-btn-sm"
-                      onClick={() => setRuleDraft(SAMPLE_JSON_COMIC_SOURCE_TEMPLATE)}
-                    >
-                      <Sparkles size={13} aria-hidden="true" /> 示例模板
-                    </button>
-                  </div>
-                  <textarea
-                    className="m-input m-discover-textarea"
-                    rows={6}
-                    placeholder="粘贴 JSON 或 JS 图源规则"
-                    value={ruleDraft}
-                    onChange={(e) => setRuleDraft(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="m-btn m-btn-primary"
-                    disabled={managerBusy || !ruleDraft.trim()}
-                    onClick={() => void handleImportJsonRule()}
-                  >
-                    {managerBusy ? (
-                      <Loader2 size={14} className="m-comic-spin" aria-hidden="true" />
-                    ) : (
-                      <Plus size={14} aria-hidden="true" />
-                    )}{' '}
-                    {managerBusy ? '保存中…' : '保存'}
-                  </button>
-                </>
-              )}
-            </div>
-          )}
-        </div>
-      </MobileBottomSheet>
+        onClose={() => setManagerOpen(false)}
+        initialTab={managerInitialTab}
+        initialAddKind={managerAddKind}
+        editingOpds={managerEditOpds}
+        suwayomiServers={suwayomiServers}
+        opdsLibraries={opdsLibraries}
+        customSources={customSources}
+        nonCustomDiscoverSources={nonCustomDiscoverSources}
+        onChanged={async (selectTargetId) => {
+          await reloadSources(selectTargetId)
+        }}
+      />
     </div>
   )
 }
