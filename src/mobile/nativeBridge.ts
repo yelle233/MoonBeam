@@ -506,8 +506,8 @@ export function installMobileApi(): void {
       nativeAvailable ? deleteAndroidSuwayomiServer(serverId, invokeNative) : unsupportedComicOnline(),
     testSuwayomiServer: (input) =>
       nativeAvailable ? testAndroidSuwayomiServer(input, invokeNative) : unsupportedComicOnline(),
-    listSuwayomiServerSources: (serverId) =>
-      nativeAvailable ? listAndroidSuwayomiServerSources(serverId, invokeNative) : Promise.resolve([]),
+    listSuwayomiServerSources: (serverId, forceRefresh) =>
+      nativeAvailable ? listAndroidSuwayomiServerSources(serverId, invokeNative, forceRefresh) : Promise.resolve([]),
     browseSuwayomiServer: (serverId, sourceId, tabId, page) =>
       nativeAvailable
         ? browseAndroidSuwayomiServer(serverId, sourceId, tabId, page ?? 1, invokeNative)

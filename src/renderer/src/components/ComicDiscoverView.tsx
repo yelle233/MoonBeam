@@ -22,6 +22,7 @@ import { ComicSourceManagerModal, type SourceManagerAddKind } from './ComicSourc
 import { ComicOpdsInlinePanel } from './ComicOpdsInlinePanel'
 import { ComicSuwayomiPanel } from './ComicSuwayomiPanel'
 import { SUWAYOMI_SOURCE_ID, getSuwayomiServerAuthScopeId } from '../../../shared/comics/suwayomiClient'
+import { mergeThumbnailCache, runThumbnailQueue, type ThumbnailTask } from '../../../shared/comics/thumbnailQueue'
 import type {
   ComicCacheProgressEvent,
   ComicDiscoveryItem,
@@ -78,6 +79,9 @@ export function ComicDiscoverView({
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
+  const thumbsRef = useRef(thumbs)
+  thumbsRef.current = thumbs
+  const previewSeqRef = useRef(0)
 
   const [previewItem, setPreviewItem] = useState<ComicDiscoveryItem | null>(null)
   const [previewData, setPreviewData] = useState<ComicSeriesPreview | null>(null)
@@ -137,7 +141,9 @@ export function ComicDiscoverView({
     opdsChangedRef.current?.(libraryList)
     const preferredFound = preferredTargetId?.startsWith('suwayomi:')
       ? serverList.some((srv) => `suwayomi:${srv.id}` === preferredTargetId)
-      : libraryList.some((lib) => `opds:${lib.id}` === preferredTargetId)
+      : preferredTargetId?.startsWith('opds:')
+        ? libraryList.some((lib) => `opds:${lib.id}` === preferredTargetId)
+        : allSummaries.some((s) => s.id === preferredTargetId && (s.supportsSearch || (s.browseTabs?.length ?? 0) > 0))
     if (preferredTargetId && preferredFound) {
       setSelectedSourceId(preferredTargetId)
       setPage(1)
@@ -262,24 +268,16 @@ export function ComicDiscoverView({
   const hasNextPage = useMemo(() => pages.some((p) => p.hasNextPage), [pages])
 
   useEffect(() => {
-    if (allItems.length === 0) return
-    let cancelled = false
+    const keys = new Set<string>()
+    const tasks = new Map<string, ThumbnailTask>()
     for (const item of allItems) {
-      if (!item.coverUrl) continue
-      const key = `${item.sourceId}\0${item.coverUrl}`
-      if (thumbs[key]) continue
-      void window.api
-        .fetchComicSourceThumbnail(item.sourceId, item.coverUrl)
-        .then((dataUrl) => {
-          if (!cancelled && dataUrl) {
-            setThumbs((prev) => ({ ...prev, [key]: dataUrl }))
-          }
-        })
-        .catch(() => undefined)
+      const coverUrl = item.coverUrl
+      if (!coverUrl) continue
+      const key = `${item.sourceId}\0${coverUrl}`
+      keys.add(key)
+      if (!thumbsRef.current[key] && !tasks.has(key)) tasks.set(key, { key, load: () => window.api.fetchComicSourceThumbnail(item.sourceId, coverUrl) })
     }
-    return () => {
-      cancelled = true
-    }
+    return runThumbnailQueue([...tasks.values()], (batch) => setThumbs((prev) => mergeThumbnailCache(prev, batch, 120, keys)))
   }, [allItems]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -301,7 +299,12 @@ export function ComicDiscoverView({
     }
   }, [previewData?.coverUrl, previewItem, previewScope, thumbs])
 
+  const closePreview = (): void => {
+    previewSeqRef.current += 1
+    setPreviewItem(null)
+  }
   const openPreview = async (item: ComicDiscoveryItem, scope?: { authScopeId: string; suwayomiServerId: string }) => {
+    const seq = ++previewSeqRef.current
     setPreviewScope(scope ?? null)
     setPreviewItem(item)
     setPreviewData(null)
@@ -312,11 +315,12 @@ export function ComicDiscoverView({
     setPreviewLoading(true)
     try {
       const preview = await window.api.previewComicSeries(item.url, scope ? SUWAYOMI_SOURCE_ID : item.sourceId, scope ? { authScopeId: scope.authScopeId } : undefined)
+      if (seq !== previewSeqRef.current) return
       setPreviewData(preview)
     } catch (err) {
-      setPreviewError(stripComicIpcErrorPrefix(err))
+      if (seq === previewSeqRef.current) setPreviewError(stripComicIpcErrorPrefix(err))
     } finally {
-      setPreviewLoading(false)
+      if (seq === previewSeqRef.current) setPreviewLoading(false)
     }
   }
 
@@ -471,6 +475,8 @@ export function ComicDiscoverView({
                 setPage(1)
                 setSuwayomiSearchQuery('')
                 setSuwayomiSearchNonce((n) => n + 1)
+                setOpdsSearchQuery('')
+                setOpdsSearchNonce((n) => n + 1)
               }}
             >
               <X size={13} />
@@ -670,7 +676,7 @@ export function ComicDiscoverView({
               >
                 <span className="comic-discover-cover">
                   {cover ? <img src={cover} alt="" loading="lazy" /> : <BookOpen size={24} strokeWidth={1.35} />}
-                  <span className="comic-discover-source-badge">{item.sourceName}</span>
+                  {selectedSourceId === ALL_SOURCES_VALUE && <span className="comic-discover-source-badge">{item.sourceName}</span>}
                 </span>
                 <span className="comic-discover-title" title={item.title}>{item.title}</span>
                 {(item.author || item.subtitle) && (
@@ -715,7 +721,7 @@ export function ComicDiscoverView({
           role="presentation"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget && importPhase !== 'importing' && importPhase !== 'downloading') {
-              setPreviewItem(null)
+              closePreview()
             }
           }}
         >
@@ -730,7 +736,7 @@ export function ComicDiscoverView({
                 className="icon-btn"
                 aria-label="关闭"
                 disabled={importPhase === 'importing' || importPhase === 'downloading'}
-                onClick={() => setPreviewItem(null)}
+                onClick={() => closePreview()}
               >
                 <X size={16} />
               </button>
@@ -839,7 +845,7 @@ export function ComicDiscoverView({
                       className="btn-secondary btn-sm"
                       onClick={() => {
                         const doc = importedResult.doc
-                        setPreviewItem(null)
+                        closePreview()
                         onManageCache(doc)
                       }}
                     >
@@ -851,7 +857,7 @@ export function ComicDiscoverView({
                     className="btn-primary btn-sm"
                     onClick={() => {
                       const doc = importedResult.doc
-                      setPreviewItem(null)
+                      closePreview()
                       onOpenDoc(doc)
                     }}
                   >

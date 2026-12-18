@@ -938,7 +938,7 @@ button.opds-entry:hover:not(:disabled) { border-color: var(--border-strong); bac
 .comic-discover-search .form-input { flex: 1; padding-inline-start: 30px; min-width: 0; }
 .comic-discover-quick-actions { display: flex; align-items: center; gap: 6px; }
 .comic-discover-icon-btn {
-  display: inline-grid; place-items: center; width: 32px; height: 32px;
+  display: inline-grid; place-items: center; width: 34px; height: 34px;
   border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--bg-paper);
   color: var(--text-secondary); cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
@@ -962,6 +962,7 @@ button.opds-entry:hover:not(:disabled) { border-color: var(--border-strong); bac
 }
 .comic-discover-partial-errors { display: flex; flex-wrap: wrap; gap: 6px; }
 .comic-discover-partial-pill {
+  display: inline-block; max-width: min(320px, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 2px 8px; border-radius: 999px; font-size: 11.5px;
   background: var(--bg-muted); color: var(--text-secondary);
 }
@@ -1049,12 +1050,16 @@ button.opds-entry:hover:not(:disabled) { border-color: var(--border-strong); bac
 .comic-discover-source-badge {
   position: absolute; left: 7px; bottom: 7px; max-width: calc(100% - 14px);
   padding: 2px 7px; border-radius: 999px; background: rgba(30, 27, 24, 0.65); color: #fff;
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.comic-discover-title { font-size: 13px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.comic-discover-title {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal;
+  font-size: 13px; font-weight: 600; line-height: 1.35; color: var(--text-primary);
+}
 .comic-discover-sub { font-size: 11.5px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .comic-discover-pager { display: flex; align-items: center; justify-content: center; gap: 12px; padding-top: 8px; }
-.comic-discover-page-num { font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.comic-discover-page-num { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .comic-discover-preview-panel { width: min(680px, 92vw); max-height: 86vh; display: flex; flex-direction: column; }
 .comic-discover-preview-body { padding: 14px 16px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
 .comic-discover-preview-head { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 14px; }
@@ -1107,20 +1112,16 @@ button.opds-entry:hover:not(:disabled) { border-color: var(--border-strong); bac
 
 .comic-discover-subbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   margin: 2px 0 10px;
 }
 
 .comic-discover-subbar .comic-discover-source-select {
-  min-width: 200px;
-}
-
-.comic-discover-lang-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex: 0 1 280px;
+  min-width: 0;
 }
 
 .comic-source-group-title {
@@ -1234,4 +1235,23 @@ button.opds-entry:hover:not(:disabled) { border-color: var(--border-strong); bac
   display: flex;
   align-items: flex-start;
   gap: 6px;
+}
+
+.comic-discover-subbar .comic-discover-source-select .select-menu-list {
+  max-height: 360px;
+}
+
+.comic-discover-toolbar .comic-discover-source-select .select-menu-trigger { min-height: 34px; height: 34px; padding: 0 10px; font-size: var(--ui-text-13); }
+.comic-discover-search .form-input { height: 34px; padding-block: 0; }
+.comic-discover-search .btn-sm,
+.comic-discover-manage-btn { height: 34px; }
+.comic-discover-subbar .comic-discover-source-select .select-menu-trigger { min-height: 32px; height: 32px; padding: 0 10px; font-size: var(--ui-text-13); }
+.comic-discover-subbar .comic-discover-tab { height: 32px; }
+em.comic-cap { font-style: normal; margin-inline-start: 6px; vertical-align: middle; }
+
+.comic-bottom-scrubber { transition: opacity 220ms ease, transform 220ms ease; }
+.comic-bottom-scrubber.is-idle { opacity: 0; transform: translateY(10px); pointer-events: none; }
+.comic-bottom-scrubber:focus-within { opacity: 1; transform: translateY(0); pointer-events: auto; }
+@media (prefers-reduced-motion: reduce) {
+  .comic-bottom-scrubber { transition: none; }
 }

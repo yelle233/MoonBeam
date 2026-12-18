@@ -4999,7 +4999,8 @@ test('Suwayomi desktop service: save/test/list/browse/search/thumbnail/preview/i
     assert.equal(graphRequests.filter((r) => r.variables.input?.type === 'LATEST').length, 1)
 
     const searched = await service.searchSuwayomiServer(saved.id, '测试')
-    assert.equal(searched.pages.length, 1, 'defaultLangs zh limits aggregation to zh sources')
+    assert.equal(searched.pages.length, 2, 'aggregate search covers every loaded sub-source; defaultLangs only orders them')
+    assert.deepEqual(searched.pages.map((p) => p.sourceName).sort(), ['Bilibili', 'Mangakakalot'])
     assert.equal(searched.errors.length, 1)
     assert.equal(searched.errors[0].sourceId, '666')
     assert.equal(searched.errors[0].message, 'source down')
@@ -5187,7 +5188,7 @@ test('Unified comic source center UI wiring: flat + menu, smart paste, merged ma
     for (const api of ['listSuwayomiServerSources', 'browseSuwayomiServer', 'searchSuwayomiServer', 'fetchSuwayomiThumbnail']) {
       assert.ok(src.includes(api), `${name} uses ${api}`)
     }
-    assert.ok(src.includes("'__all_sub__'"), `${name} offers the aggregate sub-source option`)
+    assert.ok(src.includes("'__all_sub__'") || src.includes('SUWAYOMI_ALL_SUB_VALUE'), `${name} offers the aggregate sub-source option`)
   }
   const opdsPanel = read('src/renderer/src/components/ComicOpdsInlinePanel.tsx')
   const mobileOpdsPanel = read('src/mobile/components/MobileComicOpdsInlinePanel.tsx')
@@ -5293,7 +5294,7 @@ test('Copy polish and form feedback: no parenthetical hints, auto-recognition re
   assert.match(desktopMgr, /async function saveSuwayomi\(\): Promise<void> \{\s*if \(!requireFields\(\[\['sName'/, 'desktop save validates the name first')
   assert.match(mobileMgr, /async function saveSuwayomi\(\): Promise<void> \{\s*if \(!requireFields\(\[\['sName'/, 'mobile save validates the name first')
   for (const [name, src] of [['ComicSuwayomiPanel.tsx', desktopPanel], ['MobileComicSuwayomiPanel.tsx', mobilePanel]]) {
-    assert.ok(src.includes("label: '全部子源'"), `${name} uses the plain 全部子源 label`)
+    assert.ok(src.includes('buildSuwayomiSubSourceGroups') && read('src/shared/comics/suwayomiSourceGrouping.ts').includes("label: '全部子源'"), `${name} takes the plain 全部子源 label from the shared grouping`)
   }
 
   // Styles: chevron rotation, invalid highlight, and no accent-text on the new soft surfaces
@@ -5331,4 +5332,434 @@ test('Mobile bottom sheets render through a body portal so header and tabbar sta
   assert.ok(sheet.includes('backPriority = 30') && sheet.includes('}, backPriority)'), 'MobileBottomSheet accepts and registers a back priority')
   assert.ok(sheet.includes('e.stopPropagation()'), 'backdrop dismissal does not bubble into outer sheets')
   assert.ok(select.includes('backPriority={60}'), 'nested MobileSelect registers a higher back priority than its host sheet')
+})
+
+test('Suwayomi sub-source grouping: language normalization, clean labels, aggregate options, defaults, target resolution, and interleaving', async () => {
+  const server = await createModuleLoader()
+  try {
+    const grouping = await server.ssrLoadModule('/src/shared/comics/suwayomiSourceGrouping.ts')
+    const { normalizeSuwayomiLangGroup, getSuwayomiLangLabel, formatSuwayomiSourceLabel, buildSuwayomiSubSourceGroups, resolveSuwayomiTargetSources, interleaveDiscoveryItems, isSuwayomiAggregateSelector } = grouping
+    const src = (id, displayName, lang, name = displayName) => ({ id, name, displayName, lang, supportsLatest: true })
+
+    // language normalization and labels
+    for (const raw of ['zh', 'zh-Hans', 'zh-Hant', 'ZH-CN', 'zh-tw']) assert.equal(normalizeSuwayomiLangGroup(raw), 'zh', raw)
+    assert.equal(normalizeSuwayomiLangGroup('all'), 'all')
+    assert.equal(normalizeSuwayomiLangGroup('en-US'), 'en')
+    assert.equal(normalizeSuwayomiLangGroup('jp'), 'ja')
+    assert.equal(normalizeSuwayomiLangGroup('es-419'), 'es')
+    assert.equal(normalizeSuwayomiLangGroup('pt-BR'), 'pt')
+    assert.equal(normalizeSuwayomiLangGroup(''), 'other')
+    assert.equal(getSuwayomiLangLabel('zh'), '中文')
+    assert.equal(getSuwayomiLangLabel('all'), '多语言')
+    assert.equal(getSuwayomiLangLabel('other'), '其他语言')
+    assert.equal(getSuwayomiLangLabel('xx'), 'XX')
+
+    // clean stripped labels, no parentheses left behind
+    assert.equal(formatSuwayomiSourceLabel(src('1', 'MangaDex (zh)', 'zh', 'MangaDex')), 'MangaDex')
+    assert.equal(formatSuwayomiSourceLabel(src('2', 'Foo (EN)', 'en')), 'Foo')
+
+    // duplicate disambiguation inside one language group without parentheses
+    const dup = buildSuwayomiSubSourceGroups([src('a', 'Foo (zh-Hans)', 'zh-Hans', 'Foo'), src('b', 'Foo (zh-Hant)', 'zh-Hant', 'Foo')])
+    const dupLabels = dup.groups.find((g) => g.key === 'zh').options.filter((o) => o.value !== '__lang__:zh').map((o) => o.label)
+    assert.ok(dupLabels.includes('Foo 简') && dupLabels.includes('Foo 繁'), `duplicates disambiguated: ${dupLabels}`)
+    assert.ok(dupLabels.every((label) => !label.includes('(')), 'disambiguated labels have no parentheses')
+
+    // aggregate placement, language aggregate, counts, and priority order
+    const mixed = [src('z1', 'Z One', 'zh'), src('z2', 'Z Two', 'zh-Hans'), src('e1', 'E One', 'en'), src('j1', 'J One', 'ja'), src('k1', 'K One', 'ko'), src('a1', 'A One', 'all'), src('f1', 'F One', 'fr'), src('o1', 'O One', '')]
+    const built = buildSuwayomiSubSourceGroups(mixed, [])
+    assert.equal(built.groups[0].key, '__aggregate__')
+    assert.equal(built.groups[0].options[0].value, '__all_sub__')
+    assert.equal(built.groups[0].options[0].label, '全部子源')
+    assert.deepEqual(built.groups.slice(1, 6).map((g) => g.key), ['zh', 'all', 'en', 'ja', 'ko'])
+    assert.equal(built.groups.at(-1).key, 'other')
+    const zhGroup = built.groups.find((g) => g.key === 'zh')
+    assert.equal(zhGroup.label, '中文 · 2')
+    assert.equal(zhGroup.options[0].value, '__lang__:zh')
+    assert.equal(zhGroup.options[0].label, '全部中文')
+    assert.equal(built.groups.find((g) => g.key === 'en').options.some((o) => o.value.startsWith('__lang__:')), false)
+
+    // default selection
+    assert.equal(buildSuwayomiSubSourceGroups([src('z1', 'Z One', 'zh'), src('z2', 'Z Two', 'zh'), src('e1', 'E One', 'en')]).defaultValue, '__lang__:zh')
+    assert.equal(buildSuwayomiSubSourceGroups([src('z1', 'Z One', 'zh'), src('e1', 'E One', 'en')], ['en']).defaultValue, 'e1')
+    assert.equal(buildSuwayomiSubSourceGroups([src('j1', 'J One', 'ja'), src('j2', 'J Two', 'ja')]).defaultValue, '__all_sub__')
+    assert.equal(buildSuwayomiSubSourceGroups([src('e1', 'E One', 'en')]).defaultValue, 'e1')
+    assert.equal(buildSuwayomiSubSourceGroups([src('k1', 'K One', 'ko'), src('k2', 'K Two', 'ko')], ['ko']).defaultValue, '__lang__:ko')
+
+    // target resolution for aggregate, language, and concrete selectors
+    const ordered = resolveSuwayomiTargetSources(mixed, '__all_sub__', ['en'])
+    assert.equal(ordered[0].id, 'e1', 'preferred default language sorts first')
+    assert.deepEqual(resolveSuwayomiTargetSources(mixed, '__lang__:zh').map((s) => s.id).sort(), ['z1', 'z2'])
+    assert.deepEqual(resolveSuwayomiTargetSources(mixed, 'j1').map((s) => s.id), ['j1'])
+    assert.equal(resolveSuwayomiTargetSources(mixed, null).length, mixed.length)
+    assert.equal(isSuwayomiAggregateSelector('__all_sub__'), true)
+    assert.equal(isSuwayomiAggregateSelector('__lang__:zh'), true)
+    assert.equal(isSuwayomiAggregateSelector(''), true)
+    assert.equal(isSuwayomiAggregateSelector('j1'), false)
+
+    // round-robin interleave with dedupe and per-page cap
+    const item = (url) => ({ sourceId: 's', sourceName: 'S', url, title: url, coverUrl: undefined })
+    const pageA = { sourceId: 'a', sourceName: 'A', items: [item('a1'), item('a2'), item('a3')], page: 1, hasNextPage: false }
+    const pageB = { sourceId: 'b', sourceName: 'B', items: [item('b1'), item('a1'), item('b2')], page: 1, hasNextPage: false }
+    assert.deepEqual(interleaveDiscoveryItems([pageA, pageB]).map((i) => i.url), ['a1', 'b1', 'a2', 'a3', 'b2'])
+    assert.deepEqual(interleaveDiscoveryItems([pageA, pageB], 2).map((i) => i.url), ['a1', 'b1', 'a2'])
+  } finally {
+    await server.close()
+  }
+})
+
+test('Suwayomi aggregate batching: batch selection, concurrent browse with partial errors, latest fallback, and next-page propagation', async () => {
+  const server = await createModuleLoader()
+  try {
+    const client = await server.ssrLoadModule('/src/shared/comics/suwayomiClient.ts')
+    const { selectSuwayomiAggregateBatch, browseSuwayomiSources, finalizeAggregateResult, AGGREGATE_BROWSE_BATCH, AGGREGATE_SEARCH_BATCH } = client
+    assert.equal(AGGREGATE_BROWSE_BATCH, 8)
+    assert.equal(AGGREGATE_SEARCH_BATCH, 18)
+
+    const targets = Array.from({ length: 20 }, (_, i) => i)
+    assert.deepEqual(selectSuwayomiAggregateBatch(targets, 1, 8), { batch: targets.slice(0, 8), sourcePage: 1, hasMoreBatches: true })
+    assert.deepEqual(selectSuwayomiAggregateBatch(targets, 3, 8), { batch: targets.slice(16, 20), sourcePage: 1, hasMoreBatches: false })
+    assert.deepEqual(selectSuwayomiAggregateBatch(targets, 4, 8), { batch: targets.slice(0, 8), sourcePage: 2, hasMoreBatches: true })
+    assert.deepEqual(selectSuwayomiAggregateBatch([1, 2], 5, 8), { batch: [1, 2], sourcePage: 5, hasMoreBatches: false })
+
+    const sources = Array.from({ length: 10 }, (_, i) => ({ sourceId: `s${i}`, sourceName: `S${i}`, supportsLatest: i !== 0 }))
+    const calls = []
+    const runBrowse = (src, tab, sourcePage) => {
+      calls.push({ id: src.sourceId, tab, sourcePage })
+      if (src.sourceId === 's3') return Promise.reject(new Error('source offline'))
+      return Promise.resolve({ sourceId: src.sourceId, sourceName: src.sourceName, items: [{ url: `${src.sourceId}/1`, title: src.sourceName, sourceId: src.sourceId, sourceName: src.sourceName }], page: sourcePage, hasNextPage: false })
+    }
+    const first = await browseSuwayomiSources(sources, runBrowse, 'latest', 1)
+    assert.equal(calls.length, 8, 'first aggregate page fires one batch of 8 requests')
+    assert.ok(calls.every((c) => c.sourcePage === 1))
+    assert.equal(calls.find((c) => c.id === 's0').tab, 'popular', 'latest falls back to popular when unsupported')
+    assert.equal(calls.find((c) => c.id === 's1').tab, 'latest')
+    assert.equal(first.errors.length, 1, 'partial failures are isolated')
+    assert.equal(first.errors[0].sourceId, 's3')
+    assert.equal(first.pages.length, 7)
+    assert.equal(first.pages.at(-1).hasNextPage, true, 'more batches propagate a next page')
+
+    calls.length = 0
+    const second = await browseSuwayomiSources(sources, runBrowse, 'popular', 2)
+    assert.equal(calls.length, 2, 'the remaining batch covers the last two sources')
+    assert.ok(second.pages.every((p) => !p.hasNextPage))
+
+    const untouched = { pages: [{ sourceId: 'x', sourceName: 'X', items: [], page: 1, hasNextPage: false }], errors: [] }
+    assert.equal(finalizeAggregateResult(untouched, false), untouched)
+  } finally {
+    await server.close()
+  }
+})
+
+test('Suwayomi aggregate UI wiring: flat sub-source select, no language strip or early-return bug, searchable SelectMenu, and grouped mobile select', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
+  const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
+  const selectMenu = read('src/renderer/src/components/SelectMenu.tsx')
+  const mobileSelect = read('src/mobile/components/MobileSelect.tsx')
+  const comicCss = read('src/renderer/src/styles/comic.css')
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const mobileCss = read('src/mobile/styles/mobile.css')
+
+  for (const [name, src] of [['ComicSuwayomiPanel.tsx', desktopPanel], ['MobileComicSuwayomiPanel.tsx', mobilePanel]]) {
+    assert.ok(!src.includes('langFilter') && !src.includes('availableLangs') && !src.includes('pickLang'), `${name} has no language filter state`)
+    assert.ok(!src.includes('aria-label="语言筛选"') && !src.includes('comic-discover-lang-pills') && !src.includes('m-pill-row" role="group" aria-label="语言'), `${name} has no horizontal language strip`)
+    assert.ok(!/if \(activeSub === SUWAYOMI_ALL_SUB_VALUE/.test(src) && !/activeSub === ALL_SUB_VALUE/.test(src), `${name} has no aggregate early return`)
+    assert.ok(src.includes('buildSuwayomiSubSourceGroups(') && src.includes('interleaveDiscoveryItems(res.pages'), `${name} groups sub-sources and interleaves aggregate results`)
+    assert.ok(src.includes('browseSuwayomiServer(server.id, activeSub, effectiveTab, page)') && src.includes('searchSuwayomiServer(server.id, query, activeSub, page)'), `${name} routes aggregate and concrete selectors through the same calls`)
+    assert.ok(src.includes('+{errors.length - 2} 个子源暂不可用'), `${name} compacts partial errors`)
+    assert.ok(!/（|\(聚合|全部子源（/.test(src), `${name} keeps copy free of parentheses`)
+  }
+  assert.ok(desktopPanel.includes('searchable={selectOptions.length > 8}') && desktopPanel.includes('搜索子源或语言…'), 'desktop sub-source select is searchable')
+  assert.ok(mobilePanel.includes('variant="pill"') && mobilePanel.includes('groups={selectGroups}'), 'mobile sub-source select is grouped')
+
+  // SelectMenu search: filtering, keyboard behavior in the field, Escape returns focus
+  assert.ok(selectMenu.includes('keywords?: string') && selectMenu.includes('searchable?: boolean') && selectMenu.includes('searchPlaceholder'), 'SelectMenu declares search props and keywords')
+  assert.ok(selectMenu.includes('visibleOptions') && selectMenu.includes('select-menu-search') && selectMenu.includes('fromSearch'), 'SelectMenu filters and handles keys from the search field')
+  assert.ok(selectMenu.includes("if (fromSearch) triggerRef.current?.focus()") && selectMenu.includes("!fromSearch && event.key === ' '"), 'Escape returns focus and Space still types in the search field')
+  // MobileSelect: group label and keyword matching
+  assert.ok(mobileSelect.includes('keywords?: string') && mobileSelect.includes('groupHit') && mobileSelect.includes('o.keywords'), 'MobileSelect matches group labels and keywords')
+
+  // Styles: language strip removed, single-row sub-bar, no accent-text on new surfaces
+  assert.ok(!comicCss.includes('.comic-discover-lang-pills'), 'desktop language pill rule removed')
+  assert.ok(/\.comic-discover-subbar \{[^}]*justify-content: space-between/.test(comicCss), 'desktop sub-bar is a single space-between row')
+  assert.ok(/\.m-discover-subbar \{[^}]*justify-content: space-between/.test(mobileCss) && /\.m-discover-subbar \{[^}]*flex-direction: row/.test(mobileCss), 'mobile sub-bar is a single row')
+  assert.ok(globalCss.includes('.select-menu-search') && !globalCss.slice(globalCss.indexOf('.select-menu-search {'), globalCss.indexOf('.select-menu-search {') + 400).includes('--accent-text'), 'select menu search never uses --accent-text')
+})
+
+test('Aggregate pagination survives an all-failed batch and the panels keep loading and empty states honest', async () => {
+  const server = await createModuleLoader()
+  try {
+    const client = await server.ssrLoadModule('/src/shared/comics/suwayomiClient.ts')
+    const sources = Array.from({ length: 10 }, (_, i) => ({ sourceId: `s${i}`, sourceName: `S${i}`, supportsLatest: true }))
+    const allFail = () => Promise.reject(new Error('offline'))
+    const failed = await client.browseSuwayomiSources(sources, allFail, 'popular', 1)
+    assert.equal(failed.pages.length, 0, 'every source in batch 1 failed')
+    assert.equal(failed.errors.length, 8)
+    assert.equal(failed.hasNextPage, true, 'the user still gets a next page when more batches remain')
+
+    const lastBatch = await client.browseSuwayomiSources(sources, allFail, 'popular', 2)
+    assert.equal(lastBatch.hasNextPage, undefined, 'no next page once the final batch has no more sources')
+  } finally {
+    await server.close()
+  }
+
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
+  const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
+  for (const [name, src] of [['ComicSuwayomiPanel.tsx', desktopPanel], ['MobileComicSuwayomiPanel.tsx', mobilePanel]]) {
+    assert.ok(src.includes('setHasNextPage(Boolean(res.hasNextPage || res.pages.some((p) => p.hasNextPage)))'), `${name} honours the aggregate hasNextPage flag`)
+    assert.ok(src.includes('if (loadedCount > 0) setLoading(true)') && src.includes('setSubLoading(false)'), `${name} enters the loading state before leaving sub-source loading`)
+    assert.ok(src.includes('!subLoading && !loading && subSources.length > 0 && items.length === 0 && !error'), `${name} guards the empty state against the initial flash`)
+  }
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const comicCss = read('src/renderer/src/styles/comic.css')
+  assert.ok(/\.select-menu-search \{[^}]*top: -5px;/.test(globalCss), 'search bar sticks flush with the list padding')
+  assert.ok(comicCss.includes('.comic-discover-subbar .comic-discover-source-select .select-menu-list {\n  max-height: 360px;\n}'), 'desktop sub-source list gets a comfortable height')
+})
+
+test('Suwayomi chapter ordering puts the prologue first and keeps unnumbered chapters last', async () => {
+  const server = await createModuleLoader()
+  try {
+    const client = await server.ssrLoadModule('/src/shared/comics/suwayomiClient.ts')
+    const ordered = client.sortSuwayomiChapters([
+      { id: 'unnumbered', chapterNumber: -1, sourceOrder: 5 },
+      { id: 'ch1', chapterNumber: 1, sourceOrder: 2 },
+      { id: 'prologue', chapterNumber: 0, sourceOrder: 1 },
+      { id: 'ch2', chapterNumber: 2, sourceOrder: 3 }
+    ]).map((ch) => ch.id)
+    assert.deepEqual(ordered, ['prologue', 'ch1', 'ch2', 'unnumbered'])
+  } finally {
+    await server.close()
+  }
+})
+
+test('Thumbnail queue caps concurrency, flushes batches, cancels cleanly, and evicts the oldest entries outside keepKeys', async () => {
+  const server = await createModuleLoader()
+  try {
+    const queue = await server.ssrLoadModule('/src/shared/comics/thumbnailQueue.ts')
+    const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+    const waitFor = async (predicate) => {
+      for (let i = 0; i < 200 && !predicate(); i += 1) await delay(10)
+    }
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const tasks = Array.from({ length: 15 }, (_, i) => ({
+      key: `k${i}`,
+      load: async () => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await delay(5)
+        inFlight -= 1
+        return `data:${i}`
+      }
+    }))
+    const batches = []
+    queue.runThumbnailQueue(tasks, (batch) => batches.push(batch), { concurrency: 4, batchSize: 4 })
+    await waitFor(() => batches.reduce((n, b) => n + Object.keys(b).length, 0) === 15)
+    assert.equal(maxInFlight <= 4, true, 'never more than the concurrency cap in flight')
+    assert.equal(maxInFlight >= 2, true, 'runs in parallel')
+    assert.equal(batches.reduce((n, b) => n + Object.keys(b).length, 0), 15, 'every task result is delivered')
+    assert.ok(batches.every((b) => Object.keys(b).length <= 4), 'batches honour the batch size')
+
+    let started = 0
+    const cancelled = []
+    const slow = Array.from({ length: 10 }, (_, i) => ({
+      key: `s${i}`,
+      load: async () => {
+        started += 1
+        await delay(20)
+        return `slow:${i}`
+      }
+    }))
+    const cancel = queue.runThumbnailQueue(slow, (batch) => cancelled.push(batch), { concurrency: 2, batchSize: 1 })
+    await delay(25)
+    cancel()
+    const startedAtCancel = started
+    const deliveredAtCancel = cancelled.length
+    await delay(120)
+    assert.equal(started, startedAtCancel, 'no new tasks start after cancel')
+    assert.equal(cancelled.length, deliveredAtCancel, 'no batches are delivered after cancel')
+
+    const prev = { a: '1', b: '2', c: '3' }
+    assert.deepEqual(Object.keys(queue.mergeThumbnailCache(prev, { d: '4' }, 3, new Set(['a']))).sort(), ['a', 'c', 'd'], 'the oldest unkept entry is evicted')
+    assert.deepEqual(Object.keys(queue.mergeThumbnailCache({ a: '1', b: '2' }, { a: 'x' }, 1)), ['a'], 'a refreshed key becomes the newest entry')
+    assert.equal(queue.mergeThumbnailCache({ a: '1' }, { a: 'x' }, 1).a, 'x', 'updates overwrite cached values')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Suwayomi forced refresh bypasses the source cache, connection counts skip the Local source, and labels drop language suffixes on desktop', async () => {
+  const moduleServer = await createDesktopModuleLoader(false)
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-suwayomi-refresh-'))
+  const filesDir = path.join(root, 'files')
+  const capturesDir = path.join(root, 'captures')
+  const exportsDir = path.join(root, 'exports')
+  const pluginsDir = path.join(root, 'plugins')
+  for (const d of [filesDir, capturesDir, exportsDir, pluginsDir]) fs.mkdirSync(d, { recursive: true })
+  const readBody = async (req) => {
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    return Buffer.concat(chunks).toString('utf8')
+  }
+
+  let sourceQueries = 0
+  let aboutWithNodes = true
+  const srv = await startHttpServer(async (req, res) => {
+    if (req.url !== '/api/graphql' || req.method !== 'POST') {
+      res.writeHead(404)
+      res.end()
+      return
+    }
+    const body = JSON.parse(await readBody(req))
+    const reply = (payload) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify(payload))
+    }
+    if (body.query.includes('fetchSourceManga')) return reply({ data: { fetchSourceManga: { hasNextPage: false, mangas: [] } } })
+    if (body.query.includes('aboutServer')) {
+      return reply({
+        data: {
+          aboutServer: { version: '2.0.0' },
+          sources: aboutWithNodes ? { nodes: [{ id: '0' }, { id: '1' }, { id: '2' }], totalCount: 99 } : { totalCount: 7 }
+        }
+      })
+    }
+    if (body.query.includes('sources { nodes { id name')) {
+      sourceQueries += 1
+      return reply({
+        data: {
+          sources: {
+            nodes: [
+              { id: '1', name: 'Foo', displayName: 'Foo (zh)', lang: 'zh', supportsLatest: true, iconUrl: null },
+              { id: '2', name: 'Bar', displayName: 'Bar (en)', lang: 'en', supportsLatest: false, iconUrl: null }
+            ]
+          }
+        }
+      })
+    }
+    return reply({ data: null, errors: [{ message: 'unexpected query' }] })
+  })
+
+  try {
+    const { LibraryDatabase } = await moduleServer.ssrLoadModule('/src/main/db.ts')
+    const { ComicManifestCache } = await moduleServer.ssrLoadModule('/src/main/comicArchive.ts')
+    const { ComicAuthStore } = await moduleServer.ssrLoadModule('/src/main/comicAuthStore.ts')
+    const { PluginManager } = await moduleServer.ssrLoadModule('/src/main/pluginManager.ts')
+    const { ComicRemoteService } = await moduleServer.ssrLoadModule('/src/main/comicRemoteService.ts')
+    const db = new LibraryDatabase(path.join(root, 'library.db'), root)
+    const paths = {
+      rootDir: root,
+      dbPath: path.join(root, 'library.db'),
+      filesDir,
+      capturesDir,
+      exportsDir,
+      pluginsDir,
+      settingsPath: path.join(root, 'settings.json')
+    }
+    const settingsStore = { getPublicSettings: () => ({ pluginSafeMode: false, theme: 'light', paperBgPreset: 'default', closeBehavior: 'tray' }) }
+    const service = new ComicRemoteService({
+      db,
+      paths,
+      authStore: new ComicAuthStore(pluginsDir),
+      pluginManager: new PluginManager(pluginsDir, settingsStore, {}),
+      comicCache: new ComicManifestCache(8),
+      checkHostSafety: async (url) => url.origin === srv.origin,
+      createConnection: () => async () => ({})
+    })
+
+    const input = { name: '测试服务', serverUrl: srv.origin, authMode: 'none', defaultLangs: [], auth: {} }
+    assert.equal((await service.testSuwayomiServer(input)).sourceCount, 2, 'the Local source (id 0) is excluded from the count')
+    aboutWithNodes = false
+    assert.equal((await service.testSuwayomiServer(input)).sourceCount, 7, 'totalCount is the fallback when nodes are absent')
+
+    const saved = service.saveSuwayomiServer({ name: '测试服务', serverUrl: srv.origin, authMode: 'none', defaultLangs: [], auth: {} })
+    await service.listSuwayomiServerSources(saved.id)
+    await service.listSuwayomiServerSources(saved.id)
+    assert.equal(sourceQueries, 1, 'the 10-minute cache serves repeat reads')
+    await service.listSuwayomiServerSources(saved.id, true)
+    assert.equal(sourceQueries, 2, 'forceRefresh bypasses the cache and refreshes it')
+
+    const page = await service.browseSuwayomiServer(saved.id, '1', 'popular', 1)
+    assert.equal(page.sourceName, 'Foo', 'the source label drops the redundant language suffix')
+  } finally {
+    await srv.close()
+    await moduleServer.close()
+  }
+})
+
+test('Suwayomi refresh, empty-state, badge, and thumbnail parity across desktop and mobile, plus discover-view and reader wiring', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
+  const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
+  const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
+  const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
+  const desktopMgr = read('src/renderer/src/components/ComicSourceManagerModal.tsx')
+  const mobileMgr = read('src/mobile/components/MobileComicSourceManagerSheet.tsx')
+  const reader = read('src/renderer/src/components/ComicReader.tsx')
+  const globalCss = read('src/renderer/src/styles/global.css')
+  const comicCss = read('src/renderer/src/styles/comic.css')
+  const mobileCss = read('src/mobile/styles/mobile.css')
+  const ipc = read('src/main/ipc.ts')
+  const client = read('src/shared/comics/suwayomiClient.ts')
+  const androidSvc = read('src/mobile/comics/androidSuwayomiService.ts')
+  const mainSvc = read('src/main/comicRemoteService.ts')
+
+  // Refresh: forceRefresh flows through every layer; a refresh keeps the page and selection
+  assert.ok(ipc.includes('comicRemoteService.listSuwayomiServerSources(serverId, Boolean(forceRefresh))'), 'IPC passes forceRefresh through')
+  assert.ok(mainSvc.includes('if (!forceRefresh && cached && Date.now() - cached.at < SUWAYOMI_SOURCES_TTL_MS)'), 'desktop cache honours forceRefresh')
+  assert.ok(androidSvc.includes('if (!forceRefresh && cached && Date.now() - cached.at < SOURCES_TTL_MS)'), 'Android cache honours forceRefresh')
+  assert.ok(androidSvc.includes('listAndroidSuwayomiServerSources(') && androidSvc.includes('forceRefresh = false'), 'Android list path accepts forceRefresh')
+  assert.ok(mainSvc.includes('formatSuwayomiSourceLabel(source)') && androidSvc.includes('formatSuwayomiSourceLabel(source)'), 'both backends report language-free source labels')
+  for (const [name, src] of [['ComicSuwayomiPanel.tsx', desktopPanel], ['MobileComicSuwayomiPanel.tsx', mobilePanel]]) {
+    assert.ok(src.includes('listSuwayomiServerSources(server.id, true)'), `${name} refreshes sub-sources with forceRefresh`)
+    assert.ok(src.includes('setSourcesVersion((v) => v + 1)') && src.includes('sourcesVersion, retryNonce'), `${name} runs browse/search once per refresh via sourcesVersion`)
+    assert.ok(!src.includes('disabled={subLoading || loading') && src.includes('disabled={subLoading}'), `${name} keeps the selector and tabs usable while loading`)
+    assert.ok(src.includes('(subLoading || loading) && items.length === 0'), `${name} renders skeleton cards while loading`)
+    assert.ok(src.includes('!subLoading && !loading && subSources.length > 0 && items.length === 0 && !error'), `${name} guards the empty state`)
+    assert.ok(src.includes('changePage(page + 1)') && src.includes('scrollTo({ top: 0, behavior: \'smooth\' })'), `${name} scrolls to the top on page change`)
+    assert.ok(src.includes('isSuwayomiAggregateSelector(activeSub)') && src.includes('showBadge &&'), `${name} shows the source badge only in aggregate mode`)
+    assert.ok(src.includes('runThumbnailQueue(') && src.includes('mergeThumbnailCache('), `${name} loads covers through the bounded queue`)
+  }
+  assert.ok(desktopPanel.includes('comic-discover-page-num') && mobilePanel.includes('m-discover-page-num'), 'page number is rendered on both platforms')
+  assert.ok(mobilePanel.includes('m-discover-skeleton-card') && desktopPanel.includes('comic-discover-skeleton-card'), 'skeleton cards match each discover view')
+  assert.ok(mobilePanel.includes('className="m-suwayomi-panel"') && mobileCss.includes('.m-suwayomi-panel .m-opds-status'), 'mobile panel has its own spacing')
+
+  // Discover views: clear button resets OPDS search, stale previews are discarded, reload selects custom sources, badge only in all-sources mode
+  for (const [name, src] of [['ComicDiscoverView.tsx', desktopDiscover], ['MobileComicDiscoverView.tsx', mobileDiscover]]) {
+    assert.match(src, /setSuwayomiSearchNonce\(\(n\) => n \+ 1\)\n\s*setOpdsSearchQuery\(''\)\n\s*setOpdsSearchNonce\(\(n\) => n \+ 1\)/, `${name} clears OPDS search with the clear button`)
+    assert.ok(src.includes('const previewSeqRef = useRef(0)') && src.includes('if (seq !== previewSeqRef.current) return'), `${name} discards stale preview responses`)
+    assert.ok(!src.includes('setPreviewItem(null)') || src.includes('const closePreview'), `${name} closes previews through closePreview`)
+    assert.ok(src.includes("allSummaries.some((s) => s.id === preferredTargetId && (s.supportsSearch || (s.browseTabs?.length ?? 0) > 0))"), `${name} selects a newly saved custom source`)
+    assert.ok(src.includes('runThumbnailQueue([...tasks.values()]') && src.includes('thumbsRef'), `${name} loads covers through the bounded queue`)
+  }
+  assert.ok(desktopDiscover.includes('{selectedSourceId === ALL_SOURCES_VALUE && <span className="comic-discover-source-badge">'), 'desktop badge is limited to all-sources mode')
+  assert.ok(mobileDiscover.includes('{selectedSourceId === ALL_SOURCES_VALUE && <span className="m-discover-source-badge">'), 'mobile badge is limited to all-sources mode')
+  assert.ok(desktopMgr.includes('onChanged(res.imported[0]?.id ?? res.updated[0]?.id)') && mobileMgr.includes('onChanged(res.imported[0]?.id ?? res.updated[0]?.id)'), 'managers select the first imported custom source')
+
+  // Connection count and chapter ordering
+  assert.ok(client.includes("String(src.id) !== '0'") && client.includes('data.sources.totalCount ?? 0'), 'connection test excludes the Local source with a totalCount fallback')
+  assert.ok(client.includes('ch.chapterNumber >= 0') && !client.includes('ch.chapterNumber > 0'), 'the prologue sorts as a numbered chapter')
+
+  // SelectMenu and mobile search polish
+  assert.ok(globalCss.includes('scroll-margin-top: 38px;'), 'select options clear the sticky search bar')
+  assert.ok(globalCss.includes('.select-menu-search input[type="search"]::-webkit-search-cancel-button'), 'desktop search hides the native cancel button')
+  assert.ok(mobileCss.includes('.m-search-box input[type="search"]::-webkit-search-cancel-button'), 'mobile search hides the native cancel button')
+  assert.ok(comicCss.includes('.comic-discover-subbar .comic-discover-source-select .select-menu-list {\n  max-height: 360px;\n}'), 'large grouped lists have room to browse')
+
+  // Reader: scrubber fades when idle and reappears on pointer, focus, or page changes
+  assert.ok(reader.includes('scrubberIdleTimerRef') && reader.includes('}, 2400)'), 'scrubber auto-hides after 2400ms')
+  assert.ok(reader.includes("className={`comic-bottom-scrubber${isScrubberShown ? '' : ' is-idle'}`}"), 'scrubber carries the idle class')
+  assert.ok(reader.includes('onMouseMove={handleStageMouseMove}') && reader.includes('<= 104'), 'pointer near the bottom reveals the scrubber')
+  assert.ok(comicCss.includes('.comic-bottom-scrubber.is-idle') && comicCss.includes('.comic-bottom-scrubber:focus-within') && comicCss.includes('prefers-reduced-motion'), 'scrubber fade respects focus and motion preferences')
+  for (const [name, src] of [['ComicSuwayomiPanel.tsx', desktopPanel], ['MobileComicSuwayomiPanel.tsx', mobilePanel]]) {
+    assert.ok(src.includes('const sourcesSeqRef = useRef(0)') && src.includes('if (seq !== sourcesSeqRef.current) return'), `${name} guards sub-source fetches with a sequence`)
+    assert.ok(src.includes('if (sourcesSeqRef.current === seq) sourcesSeqRef.current += 1'), `${name} invalidates only its own in-flight fetch on cleanup`)
+    assert.ok(src.includes('setSubError(null)\n    setLoading(true)'), `${name} shows loading feedback while refreshing sub-sources`)
+  }
+  assert.ok(reader.includes('const isScrubberShown = !isCaptureActive && (scrubberVisible || scrubberPinned)'), 'scrubber hides during capture mode')
+  assert.ok(reader.includes("if (prefs?.mode !== 'strip') revealScrubber()"), 'strip-mode scrolling does not keep revealing the scrubber')
+  assert.ok(reader.includes('}, [scrubberDraft, scrubberPinned, revealScrubber])'), 'idle timer restarts when the pinned state changes')
+  assert.ok(comicCss.includes('.comic-discover-page-num { display: inline-flex; align-items: center; gap: 4px;'), 'desktop page number aligns the spinner inline')
 })

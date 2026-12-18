@@ -6,6 +6,7 @@ export interface MobileSelectOption {
   value: string
   label: string
   subtitle?: string
+  keywords?: string
   previewText?: string
   previewFontFamily?: string
 }
@@ -67,15 +68,20 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
     const q = query.trim().toLowerCase()
     if (!q) return normalizedGroups
     return normalizedGroups
-      .map((g) => ({
-        ...g,
-        options: g.options.filter(
-          (o) =>
-            o.label.toLowerCase().includes(q) ||
-            (o.subtitle?.toLowerCase().includes(q) ?? false) ||
-            o.value.toLowerCase().includes(q)
-        )
-      }))
+      .map((g) => {
+        const groupHit = g.label.toLowerCase().includes(q)
+        return {
+          ...g,
+          options: g.options.filter(
+            (o) =>
+              groupHit ||
+              o.label.toLowerCase().includes(q) ||
+              (o.subtitle?.toLowerCase().includes(q) ?? false) ||
+              (o.keywords?.toLowerCase().includes(q) ?? false) ||
+              o.value.toLowerCase().includes(q)
+          )
+        }
+      })
       .filter((g) => g.options.length > 0)
   }, [normalizedGroups, query])
 

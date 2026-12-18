@@ -1,26 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import {
-  BookOpen,
-  Check,
-  Code2,
-  Compass,
-  Download,
-  FileJson,
-  FolderOpen,
-  Globe,
-  Layers,
-  Library,
-  Link2,
-  Loader2,
-  Plus,
-  RefreshCw,
-  Search,
-  Settings2,
-  Sparkles,
-  Trash2,
-  User,
-  X
-} from 'lucide-react'
+import { BookOpen, Compass, Download, Globe, Layers, Loader2, Plus, RefreshCw, Search, Settings2, User, X } from 'lucide-react'
 import type {
   ComicCacheProgressEvent,
   ComicDiscoveryItem,
@@ -31,7 +10,6 @@ import type {
   CustomComicSourceRecord,
   DocumentRecord
 } from '../../shared/types'
-import { SAMPLE_JSON_COMIC_SOURCE_TEMPLATE } from '../../shared/comics/customSourceCompiler'
 import { registerMobileBackHandler } from '../nativeBridge'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileSelect } from './MobileSelect'
@@ -39,6 +17,7 @@ import { MobileComicSourceManagerSheet } from './MobileComicSourceManagerSheet'
 import { MobileComicSuwayomiPanel } from './MobileComicSuwayomiPanel'
 import { MobileComicOpdsInlinePanel } from './MobileComicOpdsInlinePanel'
 import { SUWAYOMI_SOURCE_ID, getSuwayomiServerAuthScopeId } from '../../shared/comics/suwayomiClient'
+import { mergeThumbnailCache, runThumbnailQueue, type ThumbnailTask } from '../../shared/comics/thumbnailQueue'
 import type { OpdsLibraryRecord, SuwayomiServerRecord } from '../../shared/types'
 
 export interface MobileComicDiscoverViewProps {
@@ -51,8 +30,6 @@ export interface MobileComicDiscoverViewProps {
 }
 
 type ImportPhase = 'idle' | 'importing' | 'downloading' | 'done' | 'error'
-type ManagerTab = 'installed' | 'import'
-type ImportMode = 'url' | 'code'
 
 const ALL_SOURCES_VALUE = '__all__'
 const SKELETON_CARD_COUNT = 6
@@ -82,6 +59,9 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
+  const thumbsRef = useRef(thumbs)
+  thumbsRef.current = thumbs
+  const previewSeqRef = useRef(0)
 
   const [previewItem, setPreviewItem] = useState<ComicDiscoveryItem | null>(null)
   const [previewData, setPreviewData] = useState<ComicSeriesPreview | null>(null)
@@ -141,7 +121,9 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     opdsChangedRef.current?.(libraryList)
     const preferredFound = preferredTargetId?.startsWith('suwayomi:')
       ? serverList.some((srv) => `suwayomi:${srv.id}` === preferredTargetId)
-      : libraryList.some((lib) => `opds:${lib.id}` === preferredTargetId)
+      : preferredTargetId?.startsWith('opds:')
+        ? libraryList.some((lib) => `opds:${lib.id}` === preferredTargetId)
+        : allSummaries.some((s) => s.id === preferredTargetId && (s.supportsSearch || (s.browseTabs?.length ?? 0) > 0))
     if (preferredTargetId && preferredFound) {
       setSelectedSourceId(preferredTargetId)
       setPage(1)
@@ -266,24 +248,16 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   const hasNextPage = useMemo(() => pages.some((p) => p.hasNextPage), [pages])
 
   useEffect(() => {
-    if (allItems.length === 0) return
-    let cancelled = false
+    const keys = new Set<string>()
+    const tasks = new Map<string, ThumbnailTask>()
     for (const item of allItems) {
-      if (!item.coverUrl) continue
-      const key = `${item.sourceId}\0${item.coverUrl}`
-      if (thumbs[key]) continue
-      void window.api
-        .fetchComicSourceThumbnail(item.sourceId, item.coverUrl)
-        .then((dataUrl) => {
-          if (!cancelled && dataUrl) {
-            setThumbs((prev) => ({ ...prev, [key]: dataUrl }))
-          }
-        })
-        .catch(() => undefined)
+      const coverUrl = item.coverUrl
+      if (!coverUrl) continue
+      const key = `${item.sourceId}\0${coverUrl}`
+      keys.add(key)
+      if (!thumbsRef.current[key] && !tasks.has(key)) tasks.set(key, { key, load: () => window.api.fetchComicSourceThumbnail(item.sourceId, coverUrl) })
     }
-    return () => {
-      cancelled = true
-    }
+    return runThumbnailQueue([...tasks.values()], (batch) => setThumbs((prev) => mergeThumbnailCache(prev, batch, 120, keys)))
   }, [allItems]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -322,7 +296,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
       const state = backRef.current
       if (state.busy) return true
       if (state.hasPreview) {
-        setPreviewItem(null)
+        closePreview()
         return true
       }
       if (state.hasManager) {
@@ -333,7 +307,12 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     }, 45)
   }, [previewItem, managerOpen])
 
+  const closePreview = (): void => {
+    previewSeqRef.current += 1
+    setPreviewItem(null)
+  }
   const openPreview = async (item: ComicDiscoveryItem, scope?: { authScopeId: string; suwayomiServerId: string }) => {
+    const seq = ++previewSeqRef.current
     setPreviewScope(scope ?? null)
     setPreviewItem(item)
     setPreviewData(null)
@@ -344,11 +323,12 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
     setPreviewLoading(true)
     try {
       const preview = await window.api.previewComicSeries(item.url, scope ? SUWAYOMI_SOURCE_ID : item.sourceId, scope ? { authScopeId: scope.authScopeId } : undefined)
+      if (seq !== previewSeqRef.current) return
       setPreviewData(preview)
     } catch (err) {
-      setPreviewError(errText(err))
+      if (seq === previewSeqRef.current) setPreviewError(errText(err))
     } finally {
-      setPreviewLoading(false)
+      if (seq === previewSeqRef.current) setPreviewLoading(false)
     }
   }
 
@@ -540,6 +520,8 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
                 setPage(1)
                 setSuwayomiSearchQuery('')
                 setSuwayomiSearchNonce((n) => n + 1)
+                setOpdsSearchQuery('')
+                setOpdsSearchNonce((n) => n + 1)
               }}
               aria-label="清空搜索"
             >
@@ -624,7 +606,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
       {sourceErrors.length > 0 && (
         <div className="m-discover-partial-errors">
           {sourceErrors.map((err) => (
-            <span key={err.sourceId} className="m-link-cap">{err.sourceName} · {err.message}</span>
+            <span key={err.sourceId} className="m-link-cap" title={err.message}><span className="m-discover-partial-text">{err.sourceName} · {err.message}</span></span>
           ))}
         </div>
       )}
@@ -692,7 +674,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
               >
                 <span className="m-discover-cover">
                   {cover ? <img src={cover} alt="" loading="lazy" /> : <BookOpen size={22} strokeWidth={1.35} />}
-                  <span className="m-discover-source-badge">{item.sourceName}</span>
+                  {selectedSourceId === ALL_SOURCES_VALUE && <span className="m-discover-source-badge">{item.sourceName}</span>}
                 </span>
                 <span className="m-discover-title">{item.title}</span>
                 {(item.author || item.subtitle) && (
@@ -727,7 +709,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
         title={previewData?.title || previewItem?.title || ''}
         tall
         onClose={() => {
-          if (importPhase !== 'importing' && importPhase !== 'downloading') setPreviewItem(null)
+          if (importPhase !== 'importing' && importPhase !== 'downloading') closePreview()
         }}
       >
         {previewItem && (
@@ -785,7 +767,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
                         className="m-btn m-btn-secondary"
                         onClick={() => {
                           const doc = importedResult.doc
-                          setPreviewItem(null)
+                          closePreview()
                           onManageCache(doc)
                         }}
                       >
@@ -797,7 +779,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
                       className="m-btn m-btn-primary"
                       onClick={() => {
                         const doc = importedResult.doc
-                        setPreviewItem(null)
+                        closePreview()
                         onOpenDoc(doc)
                       }}
                     >

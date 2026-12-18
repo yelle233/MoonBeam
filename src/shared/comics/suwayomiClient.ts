@@ -221,13 +221,15 @@ export async function testSuwayomiConnection(
 ): Promise<{ ok: true; version: string; buildType?: string; sourceCount: number }> {
   const data = await suwayomiGraphqlRequest<{
     aboutServer: { version: string; buildType?: string }
-    sources: { totalCount: number }
-  }>(ctx, serverUrl, auth, 'query { aboutServer { version buildType } sources { totalCount } }', {}, onTokenRefreshed)
+    sources: { nodes?: Array<{ id: string }>; totalCount?: number }
+  }>(ctx, serverUrl, auth, 'query { aboutServer { version buildType } sources { nodes { id } totalCount } }', {}, onTokenRefreshed)
   return {
     ok: true,
     version: data.aboutServer.version,
     ...(data.aboutServer.buildType ? { buildType: data.aboutServer.buildType } : {}),
-    sourceCount: data.sources.totalCount
+    sourceCount: Array.isArray(data.sources.nodes)
+      ? data.sources.nodes.filter((src) => String(src.id) !== '0').length
+      : data.sources.totalCount ?? 0
   }
 }
 
@@ -372,9 +374,58 @@ export async function searchSuwayomiSources(
   return { pages, errors }
 }
 
+export const AGGREGATE_BROWSE_BATCH = 8
+export const AGGREGATE_SEARCH_BATCH = 18
+
+export function selectSuwayomiAggregateBatch<T>(
+  targets: T[],
+  page: number,
+  batchSize: number
+): { batch: T[]; sourcePage: number; hasMoreBatches: boolean } {
+  const safePage = Math.max(1, Math.floor(page))
+  if (targets.length <= batchSize) return { batch: targets, sourcePage: safePage, hasMoreBatches: false }
+  const batchCount = Math.ceil(targets.length / batchSize)
+  const batchIndex = (safePage - 1) % batchCount
+  const sourcePage = Math.floor((safePage - 1) / batchCount) + 1
+  return {
+    batch: targets.slice(batchIndex * batchSize, (batchIndex + 1) * batchSize),
+    sourcePage,
+    hasMoreBatches: batchIndex + 1 < batchCount
+  }
+}
+
+export function finalizeAggregateResult(result: ComicDiscoverySearchResult, hasMoreBatches: boolean): ComicDiscoverySearchResult {
+  const needsNext = hasMoreBatches || result.pages.some((page) => page.hasNextPage)
+  if (!needsNext) return result
+  if (result.pages.length === 0) return { ...result, hasNextPage: true }
+  const last = result.pages.length - 1
+  return {
+    ...result,
+    hasNextPage: true,
+    pages: result.pages.map((page, index) => (index === last ? { ...page, hasNextPage: true } : page))
+  }
+}
+
+export async function browseSuwayomiSources(
+  sources: Array<{ sourceId: string; sourceName: string; supportsLatest?: boolean }>,
+  runBrowse: (source: { sourceId: string; sourceName: string }, effectiveTab: 'popular' | 'latest', sourcePage: number) => Promise<ComicDiscoveryPage>,
+  tab: 'popular' | 'latest',
+  page = 1
+): Promise<ComicDiscoverySearchResult> {
+  const { batch, sourcePage, hasMoreBatches } = selectSuwayomiAggregateBatch(sources, page, AGGREGATE_BROWSE_BATCH)
+  const tabById = new Map(
+    batch.map((src) => [src.sourceId, tab === 'latest' && src.supportsLatest === false ? 'popular' : tab] as const)
+  )
+  const result = await searchSuwayomiSources(
+    batch.map((src) => ({ sourceId: src.sourceId, sourceName: src.sourceName })),
+    (source) => runBrowse(source, tabById.get(source.sourceId) ?? tab, sourcePage)
+  )
+  return finalizeAggregateResult(result, hasMoreBatches)
+}
+
 export function sortSuwayomiChapters<T extends { chapterNumber: number; sourceOrder: number }>(chapters: T[]): T[] {
-  const numbered = chapters.filter((ch) => ch.chapterNumber > 0).sort((a, b) => a.chapterNumber - b.chapterNumber)
-  const rest = chapters.filter((ch) => !(ch.chapterNumber > 0)).sort((a, b) => b.sourceOrder - a.sourceOrder)
+  const numbered = chapters.filter((ch) => ch.chapterNumber >= 0).sort((a, b) => a.chapterNumber - b.chapterNumber)
+  const rest = chapters.filter((ch) => !(ch.chapterNumber >= 0)).sort((a, b) => b.sourceOrder - a.sourceOrder)
   return [...numbered, ...rest]
 }
 

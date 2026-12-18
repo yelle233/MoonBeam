@@ -636,7 +636,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   ipcMain.handle('suwayomi:save-server', (_e, input: SuwayomiServerInput) => comicRemoteService.saveSuwayomiServer(input))
   ipcMain.handle('suwayomi:delete-server', (_e, serverId: string) => comicRemoteService.deleteSuwayomiServer(serverId))
   ipcMain.handle('suwayomi:test-server', (_e, input: SuwayomiServerInput) => comicRemoteService.testSuwayomiServer(input))
-  ipcMain.handle('suwayomi:list-sources', (_e, serverId: string) => comicRemoteService.listSuwayomiServerSources(serverId))
+  ipcMain.handle('suwayomi:list-sources', (_e, serverId: string, forceRefresh?: boolean) => comicRemoteService.listSuwayomiServerSources(serverId, Boolean(forceRefresh)))
   ipcMain.handle('suwayomi:browse', (_e, serverId: string, sourceId: string, tabId: 'popular' | 'latest', page?: number) =>
     comicRemoteService.browseSuwayomiServer(serverId, sourceId, tabId, page)
   )

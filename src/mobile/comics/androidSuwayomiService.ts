@@ -1,4 +1,17 @@
-import { normalizeSuwayomiServerUrl, searchSuwayomiSource, searchSuwayomiSources, browseSuwayomiSource, fetchSuwayomiSources, getSuwayomiServerAuthScopeId, testSuwayomiConnection } from '../../shared/comics/suwayomiClient'
+import {
+  AGGREGATE_SEARCH_BATCH,
+  browseSuwayomiSource,
+  browseSuwayomiSources,
+  fetchSuwayomiSources,
+  finalizeAggregateResult,
+  getSuwayomiServerAuthScopeId,
+  normalizeSuwayomiServerUrl,
+  searchSuwayomiSource,
+  searchSuwayomiSources,
+  selectSuwayomiAggregateBatch,
+  testSuwayomiConnection
+} from '../../shared/comics/suwayomiClient'
+import { formatSuwayomiSourceLabel, isSuwayomiAggregateSelector, resolveSuwayomiTargetSources } from '../../shared/comics/suwayomiSourceGrouping'
 import type {
   ComicDiscoveryPage,
   ComicDiscoverySearchResult,
@@ -65,9 +78,9 @@ function serverContext(srv: StoredAndroidSuwayomiServer, invokeNative: NativeInv
   }).ctx
 }
 
-async function loadSources(srv: StoredAndroidSuwayomiServer, invokeNative: NativeInvoke): Promise<SuwayomiSourceInfo[]> {
+async function loadSources(srv: StoredAndroidSuwayomiServer, invokeNative: NativeInvoke, forceRefresh = false): Promise<SuwayomiSourceInfo[]> {
   const cached = sourcesCache.get(srv.id)
-  if (cached && Date.now() - cached.at < SOURCES_TTL_MS) return cached.sources
+  if (!forceRefresh && cached && Date.now() - cached.at < SOURCES_TTL_MS) return cached.sources
   const sources = await fetchSuwayomiSources(serverContext(srv, invokeNative), srv.serverUrl, NATIVE_INJECTED_AUTH)
   sourcesCache.set(srv.id, { at: Date.now(), sources })
   return sources
@@ -166,9 +179,10 @@ export async function testAndroidSuwayomiServer(
 
 export async function listAndroidSuwayomiServerSources(
   serverId: string,
-  invokeNative: NativeInvoke
+  invokeNative: NativeInvoke,
+  forceRefresh = false
 ): Promise<SuwayomiSourceInfo[]> {
-  return loadSources(requireServer(serverId), invokeNative)
+  return loadSources(requireServer(serverId), invokeNative, forceRefresh)
 }
 
 export async function browseAndroidSuwayomiServer(
@@ -177,15 +191,28 @@ export async function browseAndroidSuwayomiServer(
   tabId: 'popular' | 'latest',
   page: number,
   invokeNative: NativeInvoke
-): Promise<ComicDiscoveryPage> {
+): Promise<ComicDiscoveryPage | ComicDiscoverySearchResult> {
   const srv = requireServer(serverId)
-  const source = (await loadSources(srv, invokeNative)).find((item) => item.id === sourceId)
+  const sources = await loadSources(srv, invokeNative)
+  if (isSuwayomiAggregateSelector(sourceId)) {
+    const targets = resolveSuwayomiTargetSources(sources, sourceId, srv.defaultLangs)
+    if (targets.length === 0) throw new Error('该服务器没有可用子源')
+    const ctx = serverContext(srv, invokeNative)
+    return browseSuwayomiSources(
+      targets.map((item) => ({ sourceId: item.id, sourceName: formatSuwayomiSourceLabel(item), supportsLatest: item.supportsLatest })),
+      (source, effectiveTab, sourcePage) =>
+        browseSuwayomiSource(ctx, srv.serverUrl, NATIVE_INJECTED_AUTH, source, effectiveTab, sourcePage),
+      tabId,
+      page
+    )
+  }
+  const source = sources.find((item) => item.id === sourceId)
   if (!source) throw new Error('未找到该 Suwayomi 子源')
   return browseSuwayomiSource(
     serverContext(srv, invokeNative),
     srv.serverUrl,
     NATIVE_INJECTED_AUTH,
-    { sourceId: source.id, sourceName: source.displayName },
+    { sourceId: source.id, sourceName: formatSuwayomiSourceLabel(source) },
     tabId,
     page
   )
@@ -202,17 +229,14 @@ export async function searchAndroidSuwayomiServer(
   const trimmed = query.trim()
   if (!trimmed) return { pages: [], errors: [] }
   const sources = await loadSources(srv, invokeNative)
-  let targets = sourceId ? sources.filter((item) => item.id === sourceId) : sources
-  const langs = srv.defaultLangs ?? []
-  if (!sourceId && langs.length > 0) {
-    const preferred = targets.filter((item) => langs.includes(item.lang))
-    if (preferred.length > 0) targets = preferred
-  }
+  const targets = resolveSuwayomiTargetSources(sources, sourceId, srv.defaultLangs)
+  const { batch, sourcePage, hasMoreBatches } = selectSuwayomiAggregateBatch(targets, page, AGGREGATE_SEARCH_BATCH)
   const ctx = serverContext(srv, invokeNative)
-  return searchSuwayomiSources(
-    targets.map((item) => ({ sourceId: item.id, sourceName: item.displayName })),
-    (source) => searchSuwayomiSource(ctx, srv.serverUrl, NATIVE_INJECTED_AUTH, source, trimmed, page)
+  const result = await searchSuwayomiSources(
+    batch.map((item) => ({ sourceId: item.id, sourceName: formatSuwayomiSourceLabel(item) })),
+    (source) => searchSuwayomiSource(ctx, srv.serverUrl, NATIVE_INJECTED_AUTH, source, trimmed, sourcePage)
   )
+  return finalizeAggregateResult(result, hasMoreBatches)
 }
 
 function imageMimeOf(bytes: Uint8Array): string | null {

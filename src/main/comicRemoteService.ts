@@ -31,17 +31,26 @@ import {
   type ComicSourceContext
 } from '../shared/comics/types'
 import {
+  AGGREGATE_SEARCH_BATCH,
   SUWAYOMI_SOURCE_ID,
   browseSuwayomiSource,
+  browseSuwayomiSources,
   buildSuwayomiAuthHeaders,
   fetchSuwayomiSources,
+  finalizeAggregateResult,
   getSuwayomiServerAuthScopeId,
   normalizeSuwayomiServerUrl,
   searchSuwayomiSource,
   searchSuwayomiSources,
+  selectSuwayomiAggregateBatch,
   suwayomiGraphqlRequest,
   testSuwayomiConnection
 } from '../shared/comics/suwayomiClient'
+import {
+  formatSuwayomiSourceLabel,
+  isSuwayomiAggregateSelector,
+  resolveSuwayomiTargetSources
+} from '../shared/comics/suwayomiSourceGrouping'
 import type { SiteRenderFn } from '../shared/sites/platform'
 import type {
   ComicCacheProgressEvent,
@@ -624,8 +633,8 @@ export class ComicRemoteService {
     }
   }
 
-  async listSuwayomiServerSources(serverId: string): Promise<SuwayomiSourceInfo[]> {
-    return this.loadSuwayomiSources(this.requireSuwayomiServer(serverId))
+  async listSuwayomiServerSources(serverId: string, forceRefresh = false): Promise<SuwayomiSourceInfo[]> {
+    return this.loadSuwayomiSources(this.requireSuwayomiServer(serverId), forceRefresh)
   }
 
   async browseSuwayomiServer(
@@ -633,16 +642,30 @@ export class ComicRemoteService {
     sourceId: string,
     tabId: 'popular' | 'latest',
     page = 1
-  ): Promise<ComicDiscoveryPage> {
+  ): Promise<ComicDiscoveryPage | ComicDiscoverySearchResult> {
     const srv = this.requireSuwayomiServer(serverId)
-    const source = (await this.loadSuwayomiSources(srv)).find((src) => src.id === sourceId)
+    const sources = await this.loadSuwayomiSources(srv)
+    if (isSuwayomiAggregateSelector(sourceId)) {
+      const targets = resolveSuwayomiTargetSources(sources, sourceId, srv.defaultLangs)
+      if (targets.length === 0) throw new Error('该服务器没有可用子源')
+      return this.withSuwayomiContext(srv, (ctx, auth, onTokenRefreshed) =>
+        browseSuwayomiSources(
+          targets.map((src) => ({ sourceId: src.id, sourceName: formatSuwayomiSourceLabel(src), supportsLatest: src.supportsLatest })),
+          (source, effectiveTab, sourcePage) =>
+            browseSuwayomiSource(ctx, srv.serverUrl, auth, source, effectiveTab, sourcePage, onTokenRefreshed),
+          tabId,
+          page
+        )
+      )
+    }
+    const source = sources.find((src) => src.id === sourceId)
     if (!source) throw new Error('未找到该 Suwayomi 子源')
     return this.withSuwayomiContext(srv, (ctx, auth, onTokenRefreshed) =>
       browseSuwayomiSource(
         ctx,
         srv.serverUrl,
         auth,
-        { sourceId: source.id, sourceName: source.displayName },
+        { sourceId: source.id, sourceName: formatSuwayomiSourceLabel(source) },
         tabId,
         page,
         onTokenRefreshed
@@ -660,18 +683,15 @@ export class ComicRemoteService {
     const trimmed = typeof query === 'string' ? query.trim() : ''
     if (!trimmed) return { pages: [], errors: [] }
     const sources = await this.loadSuwayomiSources(srv)
-    let targets = sourceId ? sources.filter((src) => src.id === sourceId) : sources
-    const langs = srv.defaultLangs ?? []
-    if (!sourceId && langs.length > 0) {
-      const preferred = targets.filter((src) => langs.includes(src.lang))
-      if (preferred.length > 0) targets = preferred
-    }
-    return this.withSuwayomiContext(srv, (ctx, auth, onTokenRefreshed) =>
+    const targets = resolveSuwayomiTargetSources(sources, sourceId, srv.defaultLangs)
+    const { batch, sourcePage, hasMoreBatches } = selectSuwayomiAggregateBatch(targets, page, AGGREGATE_SEARCH_BATCH)
+    const result = await this.withSuwayomiContext(srv, (ctx, auth, onTokenRefreshed) =>
       searchSuwayomiSources(
-        targets.map((src) => ({ sourceId: src.id, sourceName: src.displayName })),
-        (source) => searchSuwayomiSource(ctx, srv.serverUrl, auth, source, trimmed, page, onTokenRefreshed)
+        batch.map((src) => ({ sourceId: src.id, sourceName: formatSuwayomiSourceLabel(src) })),
+        (source) => searchSuwayomiSource(ctx, srv.serverUrl, auth, source, trimmed, sourcePage, onTokenRefreshed)
       )
     )
+    return finalizeAggregateResult(result, hasMoreBatches)
   }
 
   async fetchSuwayomiThumbnail(serverId: string, imageUrl: string): Promise<string | null> {
@@ -753,9 +773,9 @@ export class ComicRemoteService {
     return merged
   }
 
-  private async loadSuwayomiSources(srv: StoredSuwayomiServer): Promise<SuwayomiSourceInfo[]> {
+  private async loadSuwayomiSources(srv: StoredSuwayomiServer, forceRefresh = false): Promise<SuwayomiSourceInfo[]> {
     const cached = this.suwayomiSourcesCache.get(srv.id)
-    if (cached && Date.now() - cached.at < SUWAYOMI_SOURCES_TTL_MS) return cached.sources
+    if (!forceRefresh && cached && Date.now() - cached.at < SUWAYOMI_SOURCES_TTL_MS) return cached.sources
     const sources = await this.withSuwayomiContext(srv, (ctx, auth, onTokenRefreshed) =>
       fetchSuwayomiSources(ctx, srv.serverUrl, auth, onTokenRefreshed)
     )

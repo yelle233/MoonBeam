@@ -684,6 +684,37 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     return unloadedNextAfterPage.get(currentPage) ?? null
   }, [activeSpread, currentPage, manifest, prefs?.mode, totalPages, unloadedNextAfterPage])
 
+  const [scrubberVisible, setScrubberVisible] = useState(true)
+  const scrubberIdleTimerRef = useRef<number | null>(null)
+  const scrubberHoveredRef = useRef(false)
+  const scrubberFocusedRef = useRef(false)
+  const scrubberPinned = scrubberDraft !== null || (prefs?.mode !== 'strip' && activeUnloadedNextChapter !== null)
+  const scrubberPinnedRef = useRef(scrubberPinned)
+  scrubberPinnedRef.current = scrubberPinned
+  const revealScrubber = useCallback(() => {
+    setScrubberVisible(true)
+    if (scrubberIdleTimerRef.current !== null) window.clearTimeout(scrubberIdleTimerRef.current)
+    scrubberIdleTimerRef.current = window.setTimeout(() => {
+      scrubberIdleTimerRef.current = null
+      if (!scrubberHoveredRef.current && !scrubberFocusedRef.current && !scrubberPinnedRef.current) setScrubberVisible(false)
+    }, 2400)
+  }, [])
+  useEffect(() => {
+    revealScrubber()
+    return () => {
+      if (scrubberIdleTimerRef.current !== null) window.clearTimeout(scrubberIdleTimerRef.current)
+    }
+  }, [revealScrubber])
+  useEffect(() => {
+    if (prefs?.mode !== 'strip') revealScrubber()
+  }, [currentPage, totalPages, prefs?.mode, revealScrubber])
+  useEffect(() => {
+    revealScrubber()
+  }, [scrubberDraft, scrubberPinned, revealScrubber])
+  const handleStageMouseMove = (e: React.MouseEvent<HTMLDivElement>): void => {
+    if (e.currentTarget.getBoundingClientRect().bottom - e.clientY <= 104) revealScrubber()
+  }
+
   const ensureChapterLoaded = useCallback(
     async (
       chapterId: string,
@@ -1597,6 +1628,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
 
   const isStrip = prefs.mode === 'strip'
   const isCaptureActive = captureMode || altHeld
+  const isScrubberShown = !isCaptureActive && (scrubberVisible || scrubberPinned)
   const loadingChapterTitle = loadingChapterId
     ? manifest.chapters.find((ch) => ch.id === loadingChapterId)?.title
     : undefined
@@ -1619,6 +1651,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       tabIndex={0}
       onScroll={handleStageScroll}
       onMouseDown={handleStageMouseDown}
+      onMouseMove={handleStageMouseMove}
       onClick={handleStageClick}
     >
       {isCaptureActive && (
@@ -1797,9 +1830,26 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
       )}
 
       <div
-        className="comic-bottom-scrubber"
+        className={`comic-bottom-scrubber${isScrubberShown ? '' : ' is-idle'}`}
         onClick={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
+        onMouseEnter={() => {
+          scrubberHoveredRef.current = true
+          revealScrubber()
+        }}
+        onMouseLeave={() => {
+          scrubberHoveredRef.current = false
+          revealScrubber()
+        }}
+        onFocus={() => {
+          scrubberFocusedRef.current = true
+          revealScrubber()
+        }}
+        onBlur={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+          scrubberFocusedRef.current = false
+          revealScrubber()
+        }}
       >
         <input
           type="range"

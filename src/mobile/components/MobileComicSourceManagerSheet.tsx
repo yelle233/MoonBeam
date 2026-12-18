@@ -323,7 +323,7 @@ export function MobileComicSourceManagerSheet({
       }
       setSubUrl('')
       setNotice(`已导入 ${res.imported.length} · 更新 ${res.updated.length}`)
-      await onChanged()
+      await onChanged(res.imported[0]?.id ?? res.updated[0]?.id)
       setTab('list')
     })
   }
@@ -338,7 +338,7 @@ export function MobileComicSourceManagerSheet({
       }
       setRuleDraft('')
       setNotice(`已保存 ${res.imported.length + res.updated.length} 个图源`)
-      await onChanged()
+      await onChanged(res.imported[0]?.id ?? res.updated[0]?.id)
       setTab('list')
     })
   }

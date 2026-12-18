@@ -324,6 +324,7 @@ export interface ComicDiscoveryPage {
 export interface ComicDiscoverySearchResult {
   pages: ComicDiscoveryPage[]
   errors: Array<{ sourceId: string; sourceName: string; message: string }>
+  hasNextPage?: boolean
 }
 
 export interface ComicSeriesPreview {
@@ -1042,13 +1043,13 @@ export interface BanduApi {
   saveSuwayomiServer: (input: SuwayomiServerInput) => Promise<SuwayomiServerRecord>
   deleteSuwayomiServer: (serverId: string) => Promise<void>
   testSuwayomiServer: (input: SuwayomiServerInput) => Promise<SuwayomiTestResult>
-  listSuwayomiServerSources: (serverId: string) => Promise<SuwayomiSourceInfo[]>
+  listSuwayomiServerSources: (serverId: string, forceRefresh?: boolean) => Promise<SuwayomiSourceInfo[]>
   browseSuwayomiServer: (
     serverId: string,
     sourceId: string,
     tabId: 'popular' | 'latest',
     page?: number
-  ) => Promise<ComicDiscoveryPage>
+  ) => Promise<ComicDiscoveryPage | ComicDiscoverySearchResult>
   searchSuwayomiServer: (
     serverId: string,
     query: string,

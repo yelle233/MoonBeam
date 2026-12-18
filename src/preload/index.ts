@@ -92,7 +92,7 @@ const api: BanduApi = {
   saveSuwayomiServer: (input: SuwayomiServerInput) => ipcRenderer.invoke('suwayomi:save-server', input),
   deleteSuwayomiServer: (serverId: string) => ipcRenderer.invoke('suwayomi:delete-server', serverId),
   testSuwayomiServer: (input: SuwayomiServerInput) => ipcRenderer.invoke('suwayomi:test-server', input),
-  listSuwayomiServerSources: (serverId: string) => ipcRenderer.invoke('suwayomi:list-sources', serverId),
+  listSuwayomiServerSources: (serverId: string, forceRefresh?: boolean) => ipcRenderer.invoke('suwayomi:list-sources', serverId, forceRefresh),
   browseSuwayomiServer: (serverId: string, sourceId: string, tabId: 'popular' | 'latest', page?: number) =>
     ipcRenderer.invoke('suwayomi:browse', serverId, sourceId, tabId, page),
   searchSuwayomiServer: (serverId: string, query: string, sourceId?: string | null, page?: number) =>
