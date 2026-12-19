@@ -2,6 +2,7 @@ import { inferDefaultComicPrefs } from '../../../shared/comicLayout'
 import type { ComicLayoutMode, ComicReadDirection, ComicViewPrefs } from '../../../shared/types'
 
 const STORAGE_KEY = 'moonbeam:comic-prefs:v1'
+const DEFAULT_STORAGE_KEY = 'moonbeam:comic-default-prefs:v1'
 
 function loadMap(): Record<string, unknown> {
   try {
@@ -16,11 +17,7 @@ function loadMap(): Record<string, unknown> {
   }
 }
 
-/** Reads and validates stored comic view preferences for a document, or returns null. */
-export function getStoredComicPrefs(docId: string): ComicViewPrefs | null {
-  const map = loadMap()
-  if (!Object.prototype.hasOwnProperty.call(map, docId)) return null
-  const entry = map[docId]
+function parseComicPrefs(entry: unknown): ComicViewPrefs | null {
   if (!entry || typeof entry !== 'object') return null
   const candidate = entry as Partial<ComicViewPrefs>
   if (
@@ -38,7 +35,37 @@ export function getStoredComicPrefs(docId: string): ComicViewPrefs | null {
   return null
 }
 
-/** Returns stored preferences, else inferred defaults overridden by the source's declared direction/mode. */
+/** Reads and validates stored comic view preferences for a document, or returns null. */
+export function getStoredComicPrefs(docId: string): ComicViewPrefs | null {
+  const map = loadMap()
+  if (!Object.prototype.hasOwnProperty.call(map, docId)) return null
+  return parseComicPrefs(map[docId])
+}
+
+/** Returns the user's last chosen global default, or null when none is stored or it is corrupt. */
+export function getDefaultComicPrefs(): ComicViewPrefs | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(DEFAULT_STORAGE_KEY)
+    if (!raw) return null
+    return parseComicPrefs(JSON.parse(raw) as unknown)
+  } catch {
+    return null
+  }
+}
+
+/** Persists the global default used by documents without their own preferences. */
+export function saveDefaultComicPrefs(prefs: ComicViewPrefs): void {
+  try {
+    globalThis.localStorage?.setItem(DEFAULT_STORAGE_KEY, JSON.stringify(prefs))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+/**
+ * Per-document stored prefs win, then the user's global default, then inferred
+ * defaults overridden by the source's declared direction/mode.
+ */
 export function resolveComicPrefs(
   docId: string,
   sampleDimensions: Array<{ width?: number; height?: number }>,
@@ -46,6 +73,8 @@ export function resolveComicPrefs(
 ): ComicViewPrefs {
   const stored = getStoredComicPrefs(docId)
   if (stored) return stored
+  const globalDefault = getDefaultComicPrefs()
+  if (globalDefault) return globalDefault
   const inferred = inferDefaultComicPrefs(sampleDimensions)
   return {
     ...inferred,

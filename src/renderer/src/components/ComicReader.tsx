@@ -15,6 +15,7 @@ import type {
   NoteRecord
 } from '../../../shared/types'
 import {
+  getDefaultComicPrefs,
   getStoredComicPrefs,
   resolveComicPrefs,
   saveComicPrefs
@@ -368,7 +369,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
           return
         }
 
-        const sampleDims = await probePageDimensions(docId, loaded.pages)
+        const sampleDims = getDefaultComicPrefs() ? [] : await probePageDimensions(docId, loaded.pages)
         if (cancelled) return
 
         setDimensionsMap((prev) => {

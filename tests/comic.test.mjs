@@ -771,3 +771,63 @@ test('Comic vision prompt specialization, asset protocol wiring, and Android nat
     await server.close()
   }
 })
+
+test('Global default comic reading prefs: per-document prefs win, the saved default beats inference and source defaults, and corrupt or legacy defaults fall back cleanly', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { getDefaultComicPrefs, resolveComicPrefs, saveComicPrefs, saveDefaultComicPrefs } = await server.ssrLoadModule('/src/renderer/src/engine/comicPrefs.ts')
+    const origLS = globalThis.localStorage
+    const store = new Map()
+    globalThis.localStorage = {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => { store.set(k, String(v)) },
+      removeItem: (k) => { store.delete(k) }
+    }
+    try {
+      assert.equal(getDefaultComicPrefs(), null)
+      saveComicPrefs('c1', { mode: 'double', direction: 'ltr', singleCover: false, fitMode: 'contain' })
+      assert.equal(getDefaultComicPrefs(), null, 'per-document saves never touch the global default')
+
+      saveDefaultComicPrefs({ mode: 'single', direction: 'ltr', singleCover: false, fitMode: 'width' })
+      assert.deepEqual(
+        resolveComicPrefs('c2', [{ width: 800, height: 2200 }], { direction: 'rtl', mode: 'strip' }),
+        { mode: 'single', direction: 'ltr', singleCover: false, fitMode: 'width' },
+        'the global default overrides tall-image inference and source defaults'
+      )
+      assert.deepEqual(
+        resolveComicPrefs('c1', [{ width: 800, height: 2200 }], { direction: 'rtl', mode: 'strip' }),
+        { mode: 'double', direction: 'ltr', singleCover: false, fitMode: 'contain' },
+        'a document keeps its own stored prefs over the global default'
+      )
+
+      store.set('moonbeam:comic-default-prefs:v1', JSON.stringify({ mode: 'single', direction: 'rtl', fitMode: 'contain' }))
+      assert.equal(getDefaultComicPrefs().singleCover, true, 'legacy defaults without singleCover default it to true')
+
+      store.set('moonbeam:comic-default-prefs:v1', '{corrupt')
+      assert.equal(getDefaultComicPrefs(), null, 'corrupt defaults return null')
+      assert.equal(resolveComicPrefs('c4', [{ width: 800, height: 2200 }]).mode, 'strip', 'corrupt defaults fall back to inference')
+
+      store.set('moonbeam:comic-default-prefs:v1', JSON.stringify({ mode: 'invalid' }))
+      assert.equal(getDefaultComicPrefs(), null, 'invalid defaults return null')
+    } finally {
+      if (origLS === undefined) delete globalThis.localStorage
+      else globalThis.localStorage = origLS
+    }
+  } finally {
+    await server.close()
+  }
+})
+
+test('Global default comic prefs are wired into both readers, App, and the mobile reader reset', () => {
+  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
+  const mobileReader = read('src/mobile/components/MobileReader.tsx')
+  const app = read('src/renderer/src/App.tsx')
+  const mobileComicReader = read('src/mobile/components/MobileComicReader.tsx')
+  const desktopComicReader = read('src/renderer/src/components/ComicReader.tsx')
+
+  assert.ok(mobileReader.includes('saveDefaultComicPrefs(next)') && mobileReader.includes('saveComicPrefs(doc.id, next)'), 'mobile pref changes save the per-document and global defaults')
+  assert.ok(/setComicPrefs\(null\)\n\s*setComicPrefsNonce\(0\)\n\s*setComicManifest\(null\)/.test(mobileReader), 'mobile reader resets prefs when the document changes')
+  assert.ok(app.includes('saveComicPrefs(docId, next)') && app.includes('saveDefaultComicPrefs(next)'), 'desktop pref changes save the per-document and global defaults')
+  assert.ok(mobileComicReader.includes('getDefaultComicPrefs() ? [] : await probePageDimensions(docId, loaded.pages)'), 'mobile skips page probing when a global default exists')
+  assert.ok(desktopComicReader.includes('getDefaultComicPrefs() ? [] : await probePageDimensions(docId, loaded.pages)'), 'desktop skips page probing when a global default exists')
+})

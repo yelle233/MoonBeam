@@ -57,6 +57,7 @@ import { SettingsModal, type SettingsTab } from './components/SettingsModal'
 import { TopBar } from './components/TopBar'
 import { PluginRuntimeManager, type LoadedPluginSnapshot } from './engine/pluginRuntime'
 import { useReadingHistory } from './engine/useReadingHistory'
+import { saveComicPrefs, saveDefaultComicPrefs } from './engine/comicPrefs'
 import {
   clampDrawerWidths,
   clampFloatingRect,
@@ -1403,7 +1404,14 @@ export const App: React.FC = () => {
   const handleChangeComicPrefs = useCallback(
     (patch: Partial<ComicViewPrefs>) => {
       if (!activeDoc?.id || activeDoc.format !== 'comic') return
-      setComicPrefs((prev) => (prev ? { ...prev, ...patch } : prev))
+      const docId = activeDoc.id
+      setComicPrefs((prev) => {
+        if (!prev) return prev
+        const next = { ...prev, ...patch }
+        saveComicPrefs(docId, next)
+        saveDefaultComicPrefs(next)
+        return next
+      })
       setComicPrefsNonce((n) => n + 1)
     },
     [activeDoc?.id, activeDoc?.format]

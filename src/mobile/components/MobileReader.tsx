@@ -66,7 +66,7 @@ import type {
 import type { SiteSearchHit } from '../../renderer/src/components/SiteNavigation'
 import { TEXT_ENCODING_OPTIONS, type TextEncodingOption } from '../../shared/textEncoding'
 import { MarkdownView } from '../../renderer/src/components/MarkdownView'
-import { saveComicPrefs } from '../../renderer/src/engine/comicPrefs'
+import { saveComicPrefs, saveDefaultComicPrefs } from '../../renderer/src/engine/comicPrefs'
 import { SiteNavigation } from '../../renderer/src/components/SiteNavigation'
 import { extractSurroundingContext, type MarkdownRenderHooks } from '../../renderer/src/engine/docParser'
 import { PluginPanel } from '../../renderer/src/components/PluginPanel'
@@ -376,6 +376,8 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
     setFindQuery('')
     setFindTotal(0)
     setFindActiveIndex(0)
+    setComicPrefs(null)
+    setComicPrefsNonce(0)
     setComicManifest(null)
     setComicLoadingChapterId(null)
   }, [doc.id])
@@ -451,6 +453,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
         if (!prev) return prev
         const next = { ...prev, ...patch }
         saveComicPrefs(doc.id, next)
+        saveDefaultComicPrefs(next)
         return next
       })
       setComicPrefsNonce((n) => n + 1)

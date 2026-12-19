@@ -17,6 +17,7 @@ import type {
   ReadingPosition
 } from '../../shared/types'
 import {
+  getDefaultComicPrefs,
   getStoredComicPrefs,
   resolveComicPrefs,
   saveComicPrefs
@@ -398,7 +399,7 @@ export const MobileComicReader: React.FC<MobileComicReaderProps> = ({
           return
         }
 
-        const sampleDims = await probePageDimensions(docId, loaded.pages)
+        const sampleDims = getDefaultComicPrefs() ? [] : await probePageDimensions(docId, loaded.pages)
         if (cancelled) return
 
         setDimensionsMap((prev) => {
