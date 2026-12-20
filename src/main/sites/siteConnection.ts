@@ -136,8 +136,23 @@ function isExplicitLanHost(root: URL, target: URL) {
     : family === 6 && lan.check(host, "ipv6") && !host.startsWith("::ffff:");
 }
 
+const SUPPORTED_PROXY_ROUTE_RE = /^(PROXY|HTTP|HTTPS) ([^\s/@?#]+:\d+)$/i;
+
+export function selectProxyRoute(raw: string): string {
+  const parts = raw
+    .split(";")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return "DIRECT";
+  for (const part of parts) {
+    if (part.toUpperCase() === "DIRECT") return "DIRECT";
+    if (SUPPORTED_PROXY_ROUTE_RE.test(part)) return part;
+  }
+  return parts[0];
+}
+
 function createProxyAgent(route: string, pool: https.AgentOptions) {
-  const match = /^(PROXY|HTTP|HTTPS) ([^\s/@?#]+:\d+)$/i.exec(route);
+  const match = SUPPORTED_PROXY_ROUTE_RE.exec(route);
   if (!match)
     throw new Error(`暂不支持此系统代理类型：${route.split(" ")[0]}`);
   return match[1].toUpperCase() === "HTTPS"
@@ -174,9 +189,7 @@ export async function checkSiteHostSafety(
 
   let route = "DIRECT";
   try {
-    route = resolveProxy
-      ? (await resolveProxy(url.href)).split(";")[0].trim()
-      : "DIRECT";
+    route = resolveProxy ? selectProxyRoute(await resolveProxy(url.href)) : "DIRECT";
   } catch {
     return false;
   }
@@ -250,8 +263,9 @@ export function createSiteConnection(
       (family && !publicIP(host) && !(allowExplicitLAN && explicitLAN))
     )
       throw denied();
+    if (allowExplicitLAN && explicitLAN) return direct;
     const route = resolveProxy
-      ? (await resolveProxy(url.href)).split(";")[0].trim()
+      ? selectProxyRoute(await resolveProxy(url.href))
       : "DIRECT";
     if (route === "DIRECT") return direct;
     let proxy = proxies.get(route);

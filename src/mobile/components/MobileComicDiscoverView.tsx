@@ -21,6 +21,8 @@ import { mergeThumbnailCache, runThumbnailQueue, type ThumbnailTask } from '../.
 import type { OpdsLibraryRecord, SuwayomiServerRecord } from '../../shared/types'
 
 export interface MobileComicDiscoverViewProps {
+  active?: boolean
+  externalOpdsLibraries?: OpdsLibraryRecord[]
   onImported: (result: ComicImportUrlResult) => void | Promise<void>
   onOpenDoc: (doc: DocumentRecord) => void
   onManageCache?: (doc: DocumentRecord) => void
@@ -40,6 +42,8 @@ function errText(err: unknown): string {
 }
 
 export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = ({
+  active = true,
+  externalOpdsLibraries,
   onImported,
   onOpenDoc,
   onManageCache,
@@ -182,6 +186,28 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   }, [reloadSources])
 
   useEffect(() => {
+    if (!sourcesLoaded || !externalOpdsLibraries) return
+    setOpdsLibraries((prev) => {
+      if (
+        prev.length === externalOpdsLibraries.length &&
+        prev.every((item, idx) => {
+          const next = externalOpdsLibraries[idx]
+          return (
+            item.id === next.id &&
+            item.name === next.name &&
+            item.catalogUrl === next.catalogUrl &&
+            item.updatedAt === next.updatedAt &&
+            item.configuredAuthKeys.join(',') === next.configuredAuthKeys.join(',')
+          )
+        })
+      ) {
+        return prev
+      }
+      return externalOpdsLibraries
+    })
+  }, [externalOpdsLibraries, sourcesLoaded])
+
+  useEffect(() => {
     if (sourcesLoaded) {
       const fallbackTarget = suwayomiServers[0]
         ? `suwayomi:${suwayomiServers[0].id}`
@@ -291,7 +317,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
   }
 
   useEffect(() => {
-    if (!previewItem && !managerOpen) return
+    if (!active || (!previewItem && !managerOpen)) return
     return registerMobileBackHandler(() => {
       const state = backRef.current
       if (state.busy) return true
@@ -305,7 +331,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
       }
       return false
     }, 45)
-  }, [previewItem, managerOpen])
+  }, [active, previewItem, managerOpen])
 
   const closePreview = (): void => {
     previewSeqRef.current += 1
@@ -705,7 +731,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
       )}
 
       <MobileBottomSheet
-        open={previewItem !== null}
+        open={active && previewItem !== null}
         title={previewData?.title || previewItem?.title || ''}
         tall
         onClose={() => {
@@ -859,7 +885,7 @@ export const MobileComicDiscoverView: React.FC<MobileComicDiscoverViewProps> = (
       </MobileBottomSheet>
 
       <MobileComicSourceManagerSheet
-        open={managerOpen}
+        open={active && managerOpen}
         onClose={() => setManagerOpen(false)}
         initialTab={managerInitialTab}
         initialAddKind={managerAddKind}

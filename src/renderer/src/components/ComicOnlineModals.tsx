@@ -174,7 +174,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
       : selectedSourceId === 'builtin:comic-feed'
         ? 'https://example.com/comic/feed.json'
         : selectedSourceId === 'auto'
-          ? '粘贴漫画网址（OPDS / JSON / 插件）'
+          ? '粘贴漫画网址'
           : 'https://example.com/manga/...'
 
   const effectiveSourceId = effectiveSource?.id ?? null
@@ -263,7 +263,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
       const meta = await window.api.saveComicSourceAuth(effectiveSource.id, payload)
       setConfiguredKeys(meta.configuredKeys)
       setAuthDrafts({})
-      setAuthNotice('凭据已加密保存（不显示明文）')
+      setAuthNotice('凭据已加密保存')
       return true
     } catch (err) {
       setAuthNotice(`保存凭据失败：${stripComicIpcErrorPrefix(err)}`)
@@ -390,7 +390,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
         <form className="comic-modal-form" noValidate onSubmit={(e) => void handleSubmit(e)}>
           <div className="modal-body comic-modal-body comic-url-modal-body">
             <div className="comic-field">
-              <label htmlFor="comic-import-url-input">漫画地址（URL）</label>
+              <label htmlFor="comic-import-url-input">漫画地址</label>
               <div className="comic-url-input-wrap">
                 <Link2 size={14} className="comic-url-input-icon" aria-hidden="true" />
                 <input
@@ -439,7 +439,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
                   <span className="comic-cap is-native"><Sparkles size={12} aria-hidden="true" /><span>已匹配：{matchedSource.name}</span></span>
                 ) : (
                   <>
-                    <span className="comic-cap is-native" title="内置支持 OPDS 1.2 + Page Streaming（如 Komga / Kavita / Lanraragi）"><Server size={12} aria-hidden="true" /><span>OPDS 1.2</span></span>
+                    <span className="comic-cap is-native" title="支持 OPDS 1.2 + Page Streaming"><Server size={12} aria-hidden="true" /><span>OPDS 1.2</span></span>
                     <span className="comic-cap is-native" title="内置支持 MoonBeam Comic Feed 轻量 JSON 清单"><FileJson size={12} aria-hidden="true" /><span>Comic Feed</span></span>
                     <span className="comic-cap" title="可通过 comics:source 插件扩展其他漫画图源"><Puzzle size={12} aria-hidden="true" /><span>插件扩展</span></span>
                   </>
@@ -457,7 +457,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
                 >
                   {authOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                   <KeyRound size={14} aria-hidden="true" />
-                  <span>图源凭据设置（{effectiveSource.name}）</span>
+                  <span>{effectiveSource.name} · 凭据设置</span>
                   {configuredKeys.length > 0 && (
                     <span className="comic-auth-badge">
                       <Check size={11} aria-hidden="true" />
@@ -476,7 +476,7 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
                       const isConfigured = configuredKeys.includes(field.key)
                       const draftValue = authDrafts[field.key] ?? ''
                       const placeholder = isConfigured
-                        ? '已配置（留空保持不变，输入新值将覆盖）'
+                        ? '已配置，留空保持不变'
                         : field.placeholder || ''
                       const fieldInputId = `comic-auth-${effectiveSource.id}-${field.key}`
 
@@ -567,9 +567,9 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
                   )}
                   <strong>
                     {errorInfo.kind === 'challenge'
-                      ? '需要通过站点人机验证（ERR_CHALLENGE_REQUIRED）'
+                      ? '需要通过站点人机验证'
                       : errorInfo.kind === 'auth'
-                        ? '需要图源认证凭据（ERR_AUTH_REQUIRED）'
+                        ? '需要图源认证凭据'
                         : '导入失败'}
                   </strong>
                 </div>
@@ -798,8 +798,8 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
       onManifestUpdated?.(targetDocId, res.manifest)
       const msg =
         res.addedChapters > 0
-          ? `同步完成：新增 ${res.addedChapters} 话（共 ${res.totalChapters} 话）`
-          : `目录已是最新（共 ${res.totalChapters} 话）`
+          ? `同步完成 · 新增 ${res.addedChapters} 话 · 共 ${res.totalChapters} 话`
+          : `目录已是最新 · 共 ${res.totalChapters} 话`
       onNotice?.(msg)
       if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       refreshEpochRef.current += 1
@@ -834,10 +834,10 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
       const freshStats = await window.api.getComicCacheStats(targetDocId)
       onManifestUpdated?.(targetDocId, res.manifest)
       const msg = res.cancelled
-        ? `已取消缓存（本次已缓存 ${res.cached} 页）`
+        ? `已取消缓存 · 本次已缓存 ${res.cached} 页`
         : res.failed > 0
           ? `缓存完成：成功 ${res.cached} 页，失败 ${res.failed} 页`
-          : `离线缓存完成（本次写入 ${res.cached} 页）`
+          : `离线缓存完成 · 本次写入 ${res.cached} 页`
       onNotice?.(msg)
       if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       refreshEpochRef.current += 1
@@ -880,7 +880,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
       const clearedStats = await window.api.clearComicCache(targetDocId)
       const freshManifest = await window.api.readComicManifest(targetDocId)
       onManifestUpdated?.(targetDocId, freshManifest)
-      const msg = '已清理离线缓存（保留目录与笔记）'
+      const msg = '已清理离线缓存'
       onNotice?.(msg)
       if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       refreshEpochRef.current += 1
@@ -1007,7 +1007,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
               )}
               <span>
                 已缓存：{stats ? `${stats.cachedPages} / ${stats.totalPages} 页` : '—'}
-                {stats && stats.cachedBytes > 0 ? `（${formatByteSize(stats.cachedBytes)}）` : ''}
+                {stats && stats.cachedBytes > 0 ? ` · ${formatByteSize(stats.cachedBytes)}` : ''}
               </span>
             </div>
           </div>
@@ -1036,7 +1036,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
                   {progress.totalPages > 0
                     ? `${progress.completedPages} / ${progress.totalPages} 页`
                     : '准备中…'}
-                  {progress.failedPages > 0 ? `（失败 ${progress.failedPages}）` : ''}
+                  {progress.failedPages > 0 ? ` · 失败 ${progress.failedPages}` : ''}
                 </span>
               </div>
               <progress
@@ -1070,7 +1070,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
                 />
                 <span>
                   共 {chapters.length} 话
-                  {selectedChapterIds.size > 0 ? `（已选 ${selectedChapterIds.size} 话）` : ''}
+                  {selectedChapterIds.size > 0 ? ` · ${selectedChapterIds.size} 话` : ''}
                 </span>
               </label>
 
@@ -1143,7 +1143,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
           <div className="comic-clear-cache-wrap">
             {confirmClear ? (
               <>
-                <span className="comic-clear-confirm-text">确认清理本地图片缓存？（保留目录与笔记）</span>
+                <span className="comic-clear-confirm-text">确认清理本地图片缓存？</span>
                 <button
                   type="button"
                   className="btn-secondary btn-sm is-danger"
@@ -1169,7 +1169,7 @@ export const ComicCacheSyncModal: React.FC<ComicCacheSyncModalProps> = ({
                 onClick={() => void handleClearCache()}
               >
                 <Trash2 size={13} aria-hidden="true" />
-                清理离线缓存（保留目录与笔记）
+                清理离线缓存
               </button>
             )}
           </div>

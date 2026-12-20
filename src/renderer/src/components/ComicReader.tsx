@@ -1657,7 +1657,7 @@ export const ComicReader: React.FC<ComicReaderProps> = ({
     >
       {isCaptureActive && (
         <div className="reader-capture-overlay">
-          <div className="reader-capture-hint">拖拽框选漫画区域以翻译或解释对白（Esc 取消）</div>
+          <div className="reader-capture-hint">拖拽框选区域 · Esc 取消</div>
         </div>
       )}
 

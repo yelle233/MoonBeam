@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BookOpen, Calendar, Compass, Settings } from 'lucide-react'
 import {
   clampUiFontScale,
@@ -119,6 +119,17 @@ function chatTarget(doc: DocumentRecord): [string, ShelfOwner] {
 
 export const MobileApp: React.FC = () => {
   const [homeTab, setHomeTab] = useState<HomeTab>('shelf')
+  const [discoverMounted, setDiscoverMounted] = useState(homeTab === 'discover')
+  const homeContentRef = useRef<HTMLDivElement>(null)
+  const discoverScrollTopRef = useRef(0)
+  useEffect(() => {
+    if (homeTab === 'discover') setDiscoverMounted(true)
+  }, [homeTab])
+  useLayoutEffect(() => {
+    const el = homeContentRef.current
+    if (!el) return
+    el.scrollTop = homeTab === 'discover' ? discoverScrollTopRef.current : 0
+  }, [homeTab])
   const [docs, setDocs] = useState<DocumentRecord[]>([])
   const [shelfGroups, setShelfGroups] = useState<ShelfGroup[]>([])
   const [loading, setLoading] = useState(true)
@@ -743,7 +754,7 @@ export const MobileApp: React.FC = () => {
       }
       await refreshLibrary()
       await openDoc(result.doc)
-      showToast(`已导入《${result.doc.title}》（${result.sourceName}）`)
+      showToast(`已导入《${result.doc.title}》`)
     },
     [openDoc, refreshLibrary, showToast]
   )
@@ -832,8 +843,8 @@ export const MobileApp: React.FC = () => {
         void refreshSyncedComicTitle(docId)
         showToast(
           res.addedChapters > 0
-            ? `已同步目录，新增 ${res.addedChapters} 话（共 ${res.totalChapters} 话）`
-            : `目录已是最新（共 ${res.totalChapters} 话）`
+            ? `已同步目录 · 新增 ${res.addedChapters} 话 · 共 ${res.totalChapters} 话`
+            : `目录已是最新 · 共 ${res.totalChapters} 话`
         )
       } catch (err) {
         showToast(`同步失败：${stripComicIpcErrorPrefix(err)}`)
@@ -1354,7 +1365,27 @@ export const MobileApp: React.FC = () => {
         />
       ) : (
         <>
-          <div className="m-home-content">
+          <div
+            className="m-home-content"
+            ref={homeContentRef}
+            onScroll={(e) => {
+              if (homeTab === 'discover') discoverScrollTopRef.current = e.currentTarget.scrollTop
+            }}
+          >
+            {(discoverMounted || homeTab === 'discover') && (
+              <div style={homeTab === 'discover' ? undefined : { display: 'none' }} aria-hidden={homeTab !== 'discover' || undefined}>
+                <MobileComicDiscoverView
+                  active={homeTab === 'discover'}
+                  externalOpdsLibraries={opdsLibraries}
+                  onImported={handleOpdsLibraryImported}
+                  onOpenDoc={(doc) => void openDoc(doc)}
+                  onManageCache={(doc) => setComicCacheSheetDoc({ id: doc.id, title: doc.title })}
+                  focusTarget={discoverFocusTarget}
+                  onOpdsLibrariesChanged={setOpdsLibraries}
+                  onNotice={showToast}
+                />
+              </div>
+            )}
             {homeTab === 'shelf' ? (
               <MobileBookshelf
                 docs={docs}
@@ -1411,16 +1442,7 @@ export const MobileApp: React.FC = () => {
                 onCacheSiteAssets={(site) => void cacheSiteAssets(site)}
                 onDeleteSite={(siteId) => void handleDeleteSite(siteId)}
               />
-            ) : homeTab === 'discover' ? (
-              <MobileComicDiscoverView
-                onImported={handleOpdsLibraryImported}
-                onOpenDoc={(doc) => void openDoc(doc)}
-                onManageCache={(doc) => setComicCacheSheetDoc({ id: doc.id, title: doc.title })}
-                focusTarget={discoverFocusTarget}
-                onOpdsLibrariesChanged={setOpdsLibraries}
-                onNotice={showToast}
-              />
-            ) : homeTab === 'calendar' ? (
+            ) : homeTab === 'discover' ? null : homeTab === 'calendar' ? (
               <MobileCalendar docs={docs} onOpenDoc={(doc) => void openDoc(doc)} />
             ) : (
               <MobileSettings

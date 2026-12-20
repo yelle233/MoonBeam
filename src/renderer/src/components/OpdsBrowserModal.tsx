@@ -313,10 +313,10 @@ export function OpdsBrowserModal({
             <label className="opds-field">名称<input className="form-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
             <label className="opds-field">OPDS 根地址<input className="form-input" type="url" placeholder="例如 https://demo.komga.org/opds/v1.2/catalog" value={form.catalogUrl} onChange={(e) => setForm({ ...form, catalogUrl: e.target.value })} /></label>
             <div className="opds-auth-grid">
-              <label className="opds-field">用户名（Basic）<input className="form-input" autoComplete="off" value={form.username} placeholder={editingLibrary?.configuredAuthKeys.includes('username') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
-              <label className="opds-field">密码（Basic）<input className="form-input" type="password" autoComplete="off" value={form.password} placeholder={editingLibrary?.configuredAuthKeys.includes('password') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
-              <label className="opds-field">X-API-Key<input className="form-input" type="password" autoComplete="off" value={form.xApiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('xApiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
-              <label className="opds-field">Bearer Token<input className="form-input" type="password" autoComplete="off" value={form.apiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('apiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
+              <label className="opds-field">用户名<input className="form-input" autoComplete="off" value={form.username} placeholder={editingLibrary?.configuredAuthKeys.includes('username') ? '已保存，留空保持不变' : ''} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
+              <label className="opds-field">密码<input className="form-input" type="password" autoComplete="off" value={form.password} placeholder={editingLibrary?.configuredAuthKeys.includes('password') ? '已保存，留空保持不变' : ''} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
+              <label className="opds-field">X-API-Key<input className="form-input" type="password" autoComplete="off" value={form.xApiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('xApiKey') ? '已保存，留空保持不变' : ''} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
+              <label className="opds-field">Bearer Token<input className="form-input" type="password" autoComplete="off" value={form.apiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('apiKey') ? '已保存，留空保持不变' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
             </div>
             <div className="opds-form-actions">
               {editingLibrary && editingLibrary.configuredAuthKeys.length > 0 && (
@@ -346,7 +346,7 @@ export function OpdsBrowserModal({
         )}
 
         {libraries.length === 0 && !form && (
-          <div className="opds-empty">添加一个 OPDS 1.2 书库（Komga、Kavita、LANraragi、Suwayomi 等）即可在此浏览并加入书架。</div>
+          <div className="opds-empty">添加 OPDS 1.2 书库即可浏览并加入书架</div>
         )}
 
         {feed && (

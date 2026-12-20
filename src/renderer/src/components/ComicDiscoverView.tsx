@@ -45,6 +45,8 @@ export interface DiscoverFocusTarget {
 }
 
 export interface ComicDiscoverViewProps {
+  active?: boolean
+  externalOpdsLibraries?: OpdsLibraryRecord[]
   onImported: (result: ComicImportUrlResult) => void | Promise<void>
   onOpenDoc: (doc: DocumentRecord) => void
   onManageCache?: (doc: DocumentRecord) => void
@@ -60,6 +62,8 @@ const SKELETON_CARD_COUNT = 8
 const CHAPTER_SKELETON_COUNT = 5
 
 export function ComicDiscoverView({
+  active = true,
+  externalOpdsLibraries,
   onImported,
   onOpenDoc,
   onManageCache,
@@ -200,6 +204,28 @@ export function ComicDiscoverView({
       .catch((err) => setErrorMsg(stripComicIpcErrorPrefix(err)))
       .finally(() => setSourcesLoaded(true))
   }, [reloadSources])
+
+  useEffect(() => {
+    if (!sourcesLoaded || !externalOpdsLibraries) return
+    setOpdsLibraries((prev) => {
+      if (
+        prev.length === externalOpdsLibraries.length &&
+        prev.every((item, idx) => {
+          const next = externalOpdsLibraries[idx]
+          return (
+            item.id === next.id &&
+            item.name === next.name &&
+            item.catalogUrl === next.catalogUrl &&
+            item.updatedAt === next.updatedAt &&
+            item.configuredAuthKeys.join(',') === next.configuredAuthKeys.join(',')
+          )
+        })
+      ) {
+        return prev
+      }
+      return externalOpdsLibraries
+    })
+  }, [externalOpdsLibraries, sourcesLoaded])
 
   useEffect(() => {
     if (sourcesLoaded) {
@@ -398,7 +424,10 @@ export function ComicDiscoverView({
     setManagerOpen(true)
   }
   const browseSource = isOpdsTarget || isSuwayomiTarget ? null : activeSource ?? discoverSources.find((s) => s.browseTabs && s.browseTabs.length > 0) ?? null
-  const previewThumb = previewItem?.coverUrl ? thumbs[`${previewItem.sourceId}\0${previewItem.coverUrl}`] : undefined
+  const previewThumb = previewItem
+    ? (previewData?.coverUrl ? thumbs[`${previewItem.sourceId}\0${previewData.coverUrl}`] : undefined) ??
+      (previewItem.coverUrl ? thumbs[`${previewItem.sourceId}\0${previewItem.coverUrl}`] : undefined)
+    : undefined
   const previewAuthor = previewData?.author || previewItem?.author
 
   const changePage = (nextPage: number) => {
@@ -714,8 +743,10 @@ export function ComicDiscoverView({
           </button>
         </div>
       )}
+        </>
+      )}
 
-      {previewItem && (
+      {active && previewItem && (
         <div
           className="modal-backdrop"
           role="presentation"
@@ -898,11 +929,9 @@ export function ComicDiscoverView({
           </div>
         </div>
       )}
-        </>
-      )}
 
       <ComicSourceManagerModal
-        open={managerOpen}
+        open={active && managerOpen}
         onClose={() => setManagerOpen(false)}
         initialTab={managerInitialTab}
         initialAddKind={managerAddKind}

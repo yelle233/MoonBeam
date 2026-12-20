@@ -138,7 +138,7 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
       : selectedSourceId === 'builtin:comic-feed'
         ? 'https://example.com/comic/feed.json'
         : selectedSourceId === 'auto'
-          ? '粘贴漫画网址（OPDS / JSON / 插件）'
+          ? '粘贴漫画网址'
           : 'https://example.com/manga/...'
 
   const sourceSelectGroups = useMemo<MobileSelectGroup[]>(() => {
@@ -234,7 +234,7 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
       if (!isMountedRef.current || effectiveSourceIdRef.current !== targetSourceId) return true
       setConfiguredKeys(meta.configuredKeys)
       setAuthDrafts({})
-      setAuthNotice('凭据已加密保存（不显示明文）')
+      setAuthNotice('凭据已加密保存')
       return true
     } catch (err) {
       if (isMountedRef.current && effectiveSourceIdRef.current === targetSourceId) {
@@ -343,7 +343,7 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
       <form className="m-comic-online-sheet" noValidate onSubmit={(e) => void handleSubmit(e)}>
         <div className="m-field">
           <label className="m-label" htmlFor="m-comic-import-url">
-            漫画地址（URL）
+            漫画地址
           </label>
           <div className="m-link-input-row">
             <Link2 size={15} aria-hidden="true" />
@@ -408,7 +408,7 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
               <span className="m-link-cap is-native"><Sparkles size={12} aria-hidden="true" /><span>已匹配：{matchedSource.name}</span></span>
             ) : (
               <>
-                <span className="m-link-cap is-native" title="内置支持 OPDS 1.2 + Page Streaming（如 Komga / Kavita / Lanraragi）"><Server size={12} aria-hidden="true" /><span>OPDS 1.2</span></span>
+                <span className="m-link-cap is-native" title="支持 OPDS 1.2 + Page Streaming"><Server size={12} aria-hidden="true" /><span>OPDS 1.2</span></span>
                 <span className="m-link-cap is-native" title="内置支持 MoonBeam Comic Feed 轻量 JSON 清单"><FileJson size={12} aria-hidden="true" /><span>Comic Feed</span></span>
                 <span className="m-link-cap" title="可通过 comics:source 插件扩展其他漫画图源"><Puzzle size={12} aria-hidden="true" /><span>插件扩展</span></span>
               </>
@@ -427,7 +427,7 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
               {authOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
               <KeyRound size={15} aria-hidden="true" />
               <span className="m-comic-auth-toggle-title">
-                图源凭据设置（{effectiveSource.name}）
+                {effectiveSource.name} · 凭据设置
               </span>
               {configuredKeys.length > 0 && (
                 <span className="m-comic-auth-badge">
@@ -447,7 +447,7 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
                   const isConfigured = configuredKeys.includes(field.key)
                   const draftValue = authDrafts[field.key] ?? ''
                   const placeholder = isConfigured
-                    ? '已配置（留空保持不变，输入新值将覆盖）'
+                    ? '已配置，留空保持不变'
                     : field.placeholder || ''
                   const fieldInputId = `m-comic-auth-${effectiveSource.id}-${field.key}`
 
@@ -536,9 +536,9 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
               )}
               <strong>
                 {errorInfo.kind === 'challenge'
-                  ? '需要通过站点人机验证（ERR_CHALLENGE_REQUIRED）'
+                  ? '需要通过站点人机验证'
                   : errorInfo.kind === 'auth'
-                    ? '需要图源认证凭据（ERR_AUTH_REQUIRED）'
+                    ? '需要图源认证凭据'
                     : '导入失败'}
               </strong>
             </div>
@@ -762,8 +762,8 @@ export const MobileComicCacheSyncSheet: React.FC<MobileComicCacheSyncSheetProps>
       await onSynced?.(targetDocId)
       const msg =
         res.addedChapters > 0
-          ? `同步完成：新增 ${res.addedChapters} 话（共 ${res.totalChapters} 话）`
-          : `目录已是最新（共 ${res.totalChapters} 话）`
+          ? `同步完成 · 新增 ${res.addedChapters} 话 · 共 ${res.totalChapters} 话`
+          : `目录已是最新 · 共 ${res.totalChapters} 话`
       onNotice?.(msg)
       if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       refreshEpochRef.current += 1
@@ -798,10 +798,10 @@ export const MobileComicCacheSyncSheet: React.FC<MobileComicCacheSyncSheetProps>
       const freshStats = await window.api.getComicCacheStats(targetDocId)
       onManifestUpdated?.(targetDocId, res.manifest)
       const msg = res.cancelled
-        ? `已取消缓存（本次已缓存 ${res.cached} 页）`
+        ? `已取消缓存 · 本次已缓存 ${res.cached} 页`
         : res.failed > 0
           ? `缓存完成：成功 ${res.cached} 页，失败 ${res.failed} 页`
-          : `离线缓存完成（本次写入 ${res.cached} 页）`
+          : `离线缓存完成 · 本次写入 ${res.cached} 页`
       onNotice?.(msg)
       if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       refreshEpochRef.current += 1
@@ -844,7 +844,7 @@ export const MobileComicCacheSyncSheet: React.FC<MobileComicCacheSyncSheetProps>
       const clearedStats = await window.api.clearComicCache(targetDocId)
       const freshManifest = await window.api.readComicManifest(targetDocId)
       onManifestUpdated?.(targetDocId, freshManifest)
-      const msg = '已清理离线缓存（保留目录与笔记）'
+      const msg = '已清理离线缓存'
       onNotice?.(msg)
       if (!isMountedRef.current || activeDocIdRef.current !== targetDocId) return
       refreshEpochRef.current += 1
@@ -945,7 +945,7 @@ export const MobileComicCacheSyncSheet: React.FC<MobileComicCacheSyncSheetProps>
             )}
             <span>
               已缓存：{stats ? `${stats.cachedPages} / ${stats.totalPages} 页` : '—'}
-              {stats && stats.cachedBytes > 0 ? `（${formatByteSize(stats.cachedBytes)}）` : ''}
+              {stats && stats.cachedBytes > 0 ? ` · ${formatByteSize(stats.cachedBytes)}` : ''}
             </span>
           </div>
         </div>
@@ -974,7 +974,7 @@ export const MobileComicCacheSyncSheet: React.FC<MobileComicCacheSyncSheetProps>
                 {progress.totalPages > 0
                   ? `${progress.completedPages} / ${progress.totalPages} 页`
                   : '准备中…'}
-                {progress.failedPages > 0 ? `（失败 ${progress.failedPages}）` : ''}
+                {progress.failedPages > 0 ? ` · 失败 ${progress.failedPages}` : ''}
               </span>
             </div>
             <progress
@@ -1008,7 +1008,7 @@ export const MobileComicCacheSyncSheet: React.FC<MobileComicCacheSyncSheetProps>
               />
               <span>
                 共 {chapters.length} 话
-                {selectedChapterIds.size > 0 ? `（已选 ${selectedChapterIds.size}）` : ''}
+                {selectedChapterIds.size > 0 ? ` · ${selectedChapterIds.size}` : ''}
               </span>
             </label>
 
@@ -1082,7 +1082,7 @@ export const MobileComicCacheSyncSheet: React.FC<MobileComicCacheSyncSheetProps>
           {confirmClear ? (
             <div className="m-comic-clear-confirm">
               <span className="m-comic-clear-confirm-text">
-                确认清理本地图片缓存？（保留目录与笔记）
+                确认清理本地图片缓存？
               </span>
               <div className="m-comic-clear-confirm-actions">
                 <button
@@ -1114,7 +1114,7 @@ export const MobileComicCacheSyncSheet: React.FC<MobileComicCacheSyncSheetProps>
               onClick={() => void handleClearCache()}
             >
               <Trash2 size={15} aria-hidden="true" />
-              <span>清理离线缓存（保留目录与笔记）</span>
+              <span>清理离线缓存</span>
             </button>
           )}
         </div>

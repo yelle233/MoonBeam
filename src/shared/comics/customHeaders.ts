@@ -46,7 +46,7 @@ export function parseCustomHeadersText(text: string): Record<string, string> {
     const idx = line.indexOf(':')
     const name = idx > 0 ? line.slice(0, idx).trim() : ''
     const value = idx > 0 ? cleanHeaderValue(line.slice(idx + 1)) : ''
-    if (!name || !value) throw new Error(`自定义请求头格式错误（应为 Key: Value）：${line}`)
+    if (!name || !value) throw new Error(`自定义请求头格式错误，应为 Key: Value：${line}`)
     if (!isAllowedCustomHeaderName(name)) throw new Error(`自定义请求头名称不合法或禁止使用：${name}`)
     out[name] = value
   }

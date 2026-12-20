@@ -3559,11 +3559,11 @@ test('Stage 3 visual comic import restored: original Bookshelf and form layouts 
   assert.ok(mobileBookshelf.includes('remoteComicNewCount'), 'Stage 2 remote new-count badge stays on mobile cards')
 
   // Online comic import: original form structure with SelectMenu / MobileSelect
-  assert.ok(desktopModals.includes('<label htmlFor="comic-import-url-input">漫画地址（URL）</label>'), 'desktop keeps the URL label')
+  assert.ok(desktopModals.includes('<label htmlFor="comic-import-url-input">漫画地址</label>'), 'desktop keeps the URL label')
   assert.ok(desktopModals.includes('<SelectMenu') && desktopModals.includes('comic-source-select'), 'desktop keeps the SelectMenu source picker')
   assert.ok(desktopModals.includes('disabled={importing || savingAuth}') && desktopModals.includes('导入漫画'), 'desktop keeps busy guards and the original submit label')
   assert.ok(mobileSheets.includes('<MobileSelect') && mobileSheets.includes('sourceSelectGroups'), 'mobile keeps the MobileSelect source picker')
-  assert.ok(mobileSheets.includes('导入漫画') && mobileSheets.includes('漫画地址（URL）'), 'mobile keeps the original labels')
+  assert.ok(mobileSheets.includes('导入漫画') && mobileSheets.includes('漫画地址'), 'mobile keeps the original labels')
 
   for (const [name, src] of [
     ['ComicOnlineModals.tsx', desktopModals],
@@ -5762,4 +5762,85 @@ test('Suwayomi refresh, empty-state, badge, and thumbnail parity across desktop 
   assert.ok(reader.includes("if (prefs?.mode !== 'strip') revealScrubber()"), 'strip-mode scrolling does not keep revealing the scrubber')
   assert.ok(reader.includes('}, [scrubberDraft, scrubberPinned, revealScrubber])'), 'idle timer restarts when the pinned state changes')
   assert.ok(comicCss.includes('.comic-discover-page-num { display: inline-flex; align-items: center; gap: 4px;'), 'desktop page number aligns the spinner inline')
+  assert.match(desktopDiscover, /<\/>\r?\n\s*\)\}\s*\{previewItem && \(/, 'desktop preview modal renders outside the Suwayomi/OPDS fallback branch')
+  assert.ok(
+    desktopDiscover.includes('previewData?.coverUrl ? thumbs[`${previewItem.sourceId}\\0${previewData.coverUrl}`] : undefined'),
+    'desktop previewThumb prefers previewData coverUrl and falls back to previewItem coverUrl'
+  )
+})
+
+test('selectProxyRoute skips unsupported schemes and explicit LAN connects directly', async () => {
+  const server = await createModuleLoader()
+  try {
+    const { selectProxyRoute, createSiteConnection } = await server.ssrLoadModule('/src/main/sites/siteConnection.ts')
+    assert.equal(selectProxyRoute(''), 'DIRECT')
+    assert.equal(selectProxyRoute('SOCKS5 127.0.0.1:10808; DIRECT'), 'DIRECT')
+    assert.equal(
+      selectProxyRoute('SOCKS5 127.0.0.1:10808; PROXY 127.0.0.1:7890; DIRECT'),
+      'PROXY 127.0.0.1:7890'
+    )
+    assert.equal(selectProxyRoute('SOCKS5 127.0.0.1:10808'), 'SOCKS5 127.0.0.1:10808')
+
+    let proxyCalled = false
+    const lanUrl = new URL('http://192.168.1.10:4567/api/graphql')
+    const getConn = createSiteConnection(
+      lanUrl,
+      async () => {
+        proxyCalled = true
+        return 'PROXY 127.0.0.1:7890'
+      },
+      true
+    )
+    const reqOpts = await getConn(lanUrl, AbortSignal.timeout(5_000))
+    assert.equal(proxyCalled, false, 'explicit LAN connection bypasses resolveProxy')
+    assert.equal(reqOpts.agent?.constructor?.name, 'Agent', 'explicit LAN uses direct http.Agent instead of HttpsProxyAgent')
+  } finally {
+    await server.close()
+  }
+})
+
+test('Comic discover tab stays mounted across tab switches and comic UI avoids parenthetical hints', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const bookshelf = read('src/renderer/src/components/Bookshelf.tsx')
+  const mobileApp = read('src/mobile/MobileApp.tsx')
+  const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
+  const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
+
+  for (const [name, src] of [['Bookshelf.tsx', bookshelf], ['MobileApp.tsx', mobileApp]]) {
+    assert.ok(src.includes('discoverMounted'), `${name} tracks discoverMounted`)
+    assert.ok(src.includes("display: 'none'"), `${name} hides discover view instead of unmounting`)
+    assert.ok(src.includes('externalOpdsLibraries={opdsLibraries}'), `${name} syncs OPDS libraries into mounted discover view`)
+    assert.ok(src.includes('discoverScrollTopRef'), `${name} preserves discover scroll position`)
+  }
+  assert.ok(bookshelf.includes('active={isDiscover}'), 'Bookshelf passes active state to ComicDiscoverView')
+  assert.ok(mobileApp.includes("active={homeTab === 'discover'}"), 'MobileApp passes active state to MobileComicDiscoverView')
+  assert.ok(desktopDiscover.includes('{active && previewItem && (') && desktopDiscover.includes('open={active && managerOpen}'), 'Desktop discover gates modals on active')
+  assert.ok(
+    mobileDiscover.includes('open={active && previewItem !== null}') &&
+      mobileDiscover.includes('open={active && managerOpen}') &&
+      mobileDiscover.includes('if (!active || (!previewItem && !managerOpen)) return'),
+    'Mobile discover gates bottom sheets and back handler on active'
+  )
+
+  const noFullWidthParenFiles = [
+    'src/renderer/src/components/ComicDiscoverView.tsx',
+    'src/mobile/components/MobileComicDiscoverView.tsx',
+    'src/renderer/src/components/ComicSuwayomiPanel.tsx',
+    'src/mobile/components/MobileComicSuwayomiPanel.tsx',
+    'src/renderer/src/components/ComicOpdsInlinePanel.tsx',
+    'src/mobile/components/MobileComicOpdsInlinePanel.tsx',
+    'src/renderer/src/components/ComicSourceManagerModal.tsx',
+    'src/mobile/components/MobileComicSourceManagerSheet.tsx',
+    'src/renderer/src/components/ComicOnlineModals.tsx',
+    'src/mobile/components/MobileComicOnlineSheets.tsx',
+    'src/renderer/src/components/OpdsBrowserModal.tsx',
+    'src/mobile/components/MobileOpdsBrowserSheet.tsx',
+    'src/renderer/src/components/ComicReader.tsx'
+  ]
+  for (const rel of noFullWidthParenFiles) {
+    assert.doesNotMatch(read(rel), /[（）]/, `${rel} must not contain full-width parenthetical hints`)
+  }
+  for (const rel of ['src/shared/comics/suwayomiClient.ts', 'src/shared/comics/builtinSources.ts']) {
+    assert.doesNotMatch(read(rel), /\(Basic/, `${rel} must not contain (Basic parenthetical labels`)
+  }
 })

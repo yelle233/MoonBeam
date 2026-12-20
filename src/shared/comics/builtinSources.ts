@@ -334,8 +334,8 @@ export const comicFeedSource: ComicSourceAdapter = {
   authFields: [
     { key: 'apiKey', label: 'Bearer Token / API Key', type: 'password', secret: true },
     { key: 'xApiKey', label: 'X-API-Key 请求头', type: 'password', secret: true, placeholder: '如 Komga / 自建服务的 X-API-Key' },
-    { key: 'username', label: '用户名 (Basic)', type: 'text' },
-    { key: 'password', label: '密码 (Basic)', type: 'password', secret: true },
+    { key: 'username', label: '用户名', type: 'text' },
+    { key: 'password', label: '密码', type: 'password', secret: true },
     { key: 'cookie', label: 'Cookie', type: 'password', secret: true }
   ],
   urlPatterns: ['\\.json(?:[?#].*)?$'],
@@ -609,8 +609,8 @@ export const opdsPseSource: ComicSourceAdapter = {
   name: 'OPDS 1.2 + Page Streaming (Komga / Kavita / Lanraragi)',
   builtin: true,
   authFields: [
-    { key: 'username', label: '用户名 (Basic)', type: 'text' },
-    { key: 'password', label: '密码 (Basic)', type: 'password', secret: true },
+    { key: 'username', label: '用户名', type: 'text' },
+    { key: 'password', label: '密码', type: 'password', secret: true },
     { key: 'apiKey', label: 'API Key / Bearer Token', type: 'password', secret: true },
     { key: 'xApiKey', label: 'X-API-Key 请求头', type: 'password', secret: true, placeholder: 'Komga 等支持 X-API-Key 的服务' }
   ],

@@ -952,7 +952,7 @@ export const App: React.FC = () => {
       }
       await refreshLibrary()
       await openDoc(result.doc)
-      showToast(`已导入《${result.doc.title}》（${result.sourceName}）`)
+      showToast(`已导入《${result.doc.title}》`)
     },
     [openDoc, refreshLibrary, showToast]
   )
@@ -1003,8 +1003,8 @@ export const App: React.FC = () => {
           .catch(() => undefined)
         showToast(
           res.addedChapters > 0
-            ? `已同步目录，新增 ${res.addedChapters} 话（共 ${res.totalChapters} 话）`
-            : `目录已是最新（共 ${res.totalChapters} 话）`
+            ? `已同步目录 · 新增 ${res.addedChapters} 话 · 共 ${res.totalChapters} 话`
+            : `目录已是最新 · 共 ${res.totalChapters} 话`
         )
       } catch (err) {
         showToast(`同步失败：${stripComicIpcErrorPrefix(err)}`)

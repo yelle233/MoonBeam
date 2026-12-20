@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import { ArrowLeft, ArrowRight, BookOpen, CalendarDays, Clock, Compass, Download, FileText, Folder, FolderInput, FolderOpen, FolderOutput, Heart, Image as ImageIcon, ImagePlus, Library, LibraryBig, MoreHorizontal, RefreshCw, Pencil, RotateCcw, Settings, Trash2 } from 'lucide-react'
 import type { ComicImportUrlResult, DocSite, DocumentRecord, OpdsLibraryRecord, ShelfGroup, SiteDeleteSummary, ShelfOwner } from '../../../shared/types'
@@ -800,6 +800,16 @@ export function Bookshelf({
   const content = useRef<HTMLDivElement>(null)
   const isCalendar = view === 'calendar'
   const isDiscover = view === 'discover'
+  const [discoverMounted, setDiscoverMounted] = useState(isDiscover)
+  const discoverScrollTopRef = useRef(0)
+  useEffect(() => {
+    if (isDiscover) setDiscoverMounted(true)
+  }, [isDiscover])
+  useLayoutEffect(() => {
+    if (isDiscover && content.current) {
+      content.current.scrollTop = discoverScrollTopRef.current
+    }
+  }, [isDiscover])
   const titleQuery = query.trim().toLowerCase()
   const activeGroup = selectedGroup !== null && !groups.some((group) => group.id === selectedGroup) ? null : selectedGroup
   const currentGroup = activeGroup !== null ? groups.find((group) => group.id === activeGroup) ?? null : null
@@ -856,13 +866,21 @@ export function Bookshelf({
 
   const changeView = (nextView: BookshelfView): void => {
     if (nextView === view && activeGroup === null) return
+    if (isDiscover && nextView !== 'discover') {
+      discoverScrollTopRef.current = content.current?.scrollTop ?? 0
+    }
     setQuery('')
     setSelectedGroup(null)
-    content.current?.scrollTo({ top: 0, behavior: 'instant' })
+    if (nextView !== 'discover') {
+      content.current?.scrollTo({ top: 0, behavior: 'instant' })
+    }
     onViewChange(nextView)
   }
 
   const selectGroup = (groupId: string | null): void => {
+    if (isDiscover) {
+      discoverScrollTopRef.current = content.current?.scrollTop ?? 0
+    }
     setSelectedGroup(groupId)
     if (view === 'calendar' || view === 'discover') onViewChange('all')
     content.current?.scrollTo({ top: 0, behavior: 'instant' })
@@ -957,7 +975,13 @@ export function Bookshelf({
         </button>
       </aside>
 
-      <div className="bookshelf-content" ref={content}>
+      <div
+        className="bookshelf-content"
+        ref={content}
+        onScroll={(e) => {
+          if (isDiscover) discoverScrollTopRef.current = e.currentTarget.scrollTop
+        }}
+      >
         <div className="bookshelf-heading">
           <h1 id="bookshelf-title" tabIndex={-1}>{(isCalendar || isDiscover) ? viewTitle : '书架'}</h1>
           {!isCalendar && !isDiscover && (
@@ -982,19 +1006,24 @@ export function Bookshelf({
           )}
         </div>
 
-        {isCalendar ? (
+        {(discoverMounted || isDiscover) && (
+          <div style={isDiscover ? undefined : { display: 'none' }} aria-hidden={!isDiscover || undefined}>
+            <ComicDiscoverView
+              active={isDiscover}
+              externalOpdsLibraries={opdsLibraries}
+              onImported={onComicDiscoverImported ?? (() => undefined)}
+              focusTarget={discoverFocusTarget}
+              onOpdsLibrariesChanged={onOpdsLibrariesChanged}
+              onOpenDoc={onOpen}
+              onManageCache={onManageComicCache}
+              onNotice={onNotice}
+            />
+          </div>
+        )}
+        {isDiscover ? null : isCalendar ? (
           <div className="shelf-calendar">
             <ReadingCalendar visible revision={readingRevision} onOpenDocument={onOpenReadingHistoryDocument} showMonthSummary />
           </div>
-        ) : isDiscover ? (
-          <ComicDiscoverView
-            onImported={onComicDiscoverImported ?? (() => undefined)}
-            focusTarget={discoverFocusTarget}
-            onOpdsLibrariesChanged={onOpdsLibrariesChanged}
-            onOpenDoc={onOpen}
-            onManageCache={onManageComicCache}
-            onNotice={onNotice}
-          />
         ) : loading ? <p className="shelf-status" role="status">正在加载书架…</p> : !docs.length && !sites.length && !groups.length && !opdsLibraries.length ? (
           <section className="shelf-empty" aria-labelledby="shelf-empty-title">
             <div className="shelf-empty-icon" aria-hidden="true"><LibraryBig size={32} strokeWidth={1.4} /></div>

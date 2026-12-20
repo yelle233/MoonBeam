@@ -319,13 +319,13 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({
           <div className="m-opds-form">
             <label className="m-field">名称<input className="m-input" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label>
             <label className="m-field">OPDS 根地址<input className="m-input" type="url" placeholder="例如 https://demo.komga.org/opds/v1.2/catalog" value={form.catalogUrl} onChange={(e) => setForm({ ...form, catalogUrl: e.target.value })} /></label>
-            <label className="m-field">用户名（Basic）<input className="m-input" autoComplete="off" value={form.username} placeholder={editingLibrary?.configuredAuthKeys.includes('username') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
-            <label className="m-field">密码（Basic）<input className="m-input" type="password" autoComplete="off" value={form.password} placeholder={editingLibrary?.configuredAuthKeys.includes('password') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
-            <label className="m-field">X-API-Key<input className="m-input" type="password" autoComplete="off" value={form.xApiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('xApiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
-            <label className="m-field">Bearer Token<input className="m-input" type="password" autoComplete="off" value={form.apiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('apiKey') ? '已保存（留空保持不变）' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">用户名<input className="m-input" autoComplete="off" value={form.username} placeholder={editingLibrary?.configuredAuthKeys.includes('username') ? '已保存，留空保持不变' : ''} onChange={(e) => setForm({ ...form, username: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">密码<input className="m-input" type="password" autoComplete="off" value={form.password} placeholder={editingLibrary?.configuredAuthKeys.includes('password') ? '已保存，留空保持不变' : ''} onChange={(e) => setForm({ ...form, password: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">X-API-Key<input className="m-input" type="password" autoComplete="off" value={form.xApiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('xApiKey') ? '已保存，留空保持不变' : ''} onChange={(e) => setForm({ ...form, xApiKey: e.target.value, clearAuth: false })} /></label>
+            <label className="m-field">Bearer Token<input className="m-input" type="password" autoComplete="off" value={form.apiKey} placeholder={editingLibrary?.configuredAuthKeys.includes('apiKey') ? '已保存，留空保持不变' : ''} onChange={(e) => setForm({ ...form, apiKey: e.target.value, clearAuth: false })} /></label>
             <div className="m-opds-form-actions">
               {editingLibrary && editingLibrary.configuredAuthKeys.length > 0 && (
-                <button type="button" className="m-btn m-btn-secondary" onClick={() => setForm({ ...form, clearAuth: true })}>清空凭据{form.clearAuth ? '（保存后生效）' : ''}</button>
+                <button type="button" className="m-btn m-btn-secondary" onClick={() => setForm({ ...form, clearAuth: true })}>{form.clearAuth ? '清空凭据 · 保存后生效' : '清空凭据'}</button>
               )}
               {editingLibrary && editingLibrary.configuredAuthKeys.length > 0 && <span className="m-link-cap is-native"><Check size={12} aria-hidden="true" /><span>已保存 {editingLibrary.configuredAuthKeys.length} 项</span></span>}
               <button type="button" className="m-btn m-btn-secondary" onClick={() => { setForm(null); if (shouldCloseOnFormDismiss) onClose() }}>取消</button>
@@ -348,7 +348,7 @@ export const MobileOpdsBrowserSheet: React.FC<MobileOpdsBrowserSheetProps> = ({
         )}
 
         {libraries.length === 0 && !form && (
-          <p className="m-comic-sheet-note">添加一个 OPDS 1.2 书库（Komga、Kavita、LANraragi、Suwayomi 等）即可在此浏览并加入书架。</p>
+          <p className="m-comic-sheet-note">添加 OPDS 1.2 书库即可浏览并加入书架</p>
         )}
 
         {feed && (

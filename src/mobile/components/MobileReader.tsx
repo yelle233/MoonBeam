@@ -2753,7 +2753,7 @@ export const MobileReader: React.FC<MobileReaderProps> = ({
       {/* PDF / Comic Quick Jump-To-Page Sheet */}
       <MobileBottomSheet
         open={pageJumpOpen && (doc.format === 'pdf' || doc.format === 'comic') && activeTotalPages > 1}
-        title={`跳转页码（共 ${activeTotalPages} 页）`}
+        title={`跳转页码 · 共 ${activeTotalPages} 页`}
         onClose={() => setPageJumpOpen(false)}
       >
         <div className="m-field">

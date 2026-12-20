@@ -153,10 +153,10 @@ async function postSuwayomiGraphql(
 
 function parseSuwayomiGraphqlResponse<T>(res: ComicHttpResponse): T {
   if (res.status === 401) {
-    throw new ComicSourceError('ERR_AUTH_REQUIRED', 'Suwayomi 认证失败（HTTP 401）', { status: 401, url: res.url })
+    throw new ComicSourceError('ERR_AUTH_REQUIRED', 'Suwayomi 认证失败 · HTTP 401', { status: 401, url: res.url })
   }
   if (res.status < 200 || res.status >= 300) {
-    throw new ComicSourceError('ERR_HTTP', `Suwayomi 请求失败（HTTP ${res.status}）`, { status: res.status, url: res.url })
+    throw new ComicSourceError('ERR_HTTP', `Suwayomi 请求失败 · HTTP ${res.status}`, { status: res.status, url: res.url })
   }
   let payload: { data?: T | null; errors?: Array<{ message?: string }> }
   try {
@@ -481,7 +481,7 @@ async function fetchSuwayomiChapterPages(
   )
   const pages = data.fetchChapterPages.pages
   if (pages.length > MAX_COMIC_PAGES) {
-    throw new ComicSourceError('ERR_LIMIT_EXCEEDED', `单章页数超过上限（${MAX_COMIC_PAGES} 页）`)
+    throw new ComicSourceError('ERR_LIMIT_EXCEEDED', `单章页数超过上限 ${MAX_COMIC_PAGES} 页`)
   }
   return pages.map((ref, idx) => {
     const url = ctx.resolveUrl(serverUrl, ref)
@@ -495,7 +495,7 @@ export const suwayomiSource: ComicSourceAdapter = {
   name: 'Suwayomi 流式协议',
   builtin: true,
   authFields: [
-    { key: 'username', label: '用户名 (Basic / UI 登录)', type: 'text' },
+    { key: 'username', label: '用户名', type: 'text' },
     { key: 'password', label: '密码', type: 'password', secret: true },
     { key: 'apiKey', label: 'Bearer Token', type: 'password', secret: true }
   ],
