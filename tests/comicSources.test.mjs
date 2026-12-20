@@ -4,6 +4,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import zlib from 'node:zlib'
 import ts from 'typescript'
 import { createServer } from 'vite'
@@ -2759,24 +2760,41 @@ test('Stage 2 final: xApiKey auth header, honest authFields, and comic-feed defa
   }
 })
 
-test('Stage 2 final: createComicRateLimiter spaces slots, cancels cleanly, and wrapContextWithRateLimit throttles fetches', async () => {
+test('Stage 2 final: createComicRateLimiter spaces slots, cancels cleanly, and wrapContextWithRateLimit throttles fetches', async (t) => {
   const server = await createModuleLoader()
   try {
     const { createComicRateLimiter, createComicSourceContext, wrapContextWithRateLimit } = await server.ssrLoadModule('/src/shared/comics/sourceRegistry.ts')
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+    async function advance(ms) {
+      t.mock.timers.tick(ms)
+      await setImmediate()
+    }
+
     const limiter = createComicRateLimiter(80)
-    const stamps = []
-    await Promise.all([0, 1, 2].map(() => limiter.acquire().then(() => stamps.push(Date.now()))))
-    stamps.sort((a, b) => a - b)
-    assert.ok(stamps[1] - stamps[0] >= 75, `second slot gap ${stamps[1] - stamps[0]}ms`)
-    assert.ok(stamps[2] - stamps[1] >= 75, `third slot gap ${stamps[2] - stamps[1]}ms`)
+    const slots = []
+    const queued = [0, 1, 2].map((index) => limiter.acquire().then(() => slots.push(index)))
+    await advance(0)
+    assert.deepEqual(slots, [0])
+    await advance(79)
+    assert.deepEqual(slots, [0])
+    await advance(1)
+    assert.deepEqual(slots, [0, 1])
+    await advance(79)
+    assert.deepEqual(slots, [0, 1])
+    await advance(1)
+    assert.deepEqual(slots, [0, 1, 2])
+    await Promise.all(queued)
 
     const ac = new AbortController()
     const pending = limiter.acquire(ac.signal)
     ac.abort()
     await assert.rejects(pending, (err) => err.code === 'ECANCELED')
-    const resumed = Date.now()
-    await limiter.acquire()
-    assert.ok(Date.now() - resumed < 1000, 'cancelled waiter must not stall later callers')
+    const resumed = limiter.acquire().then(() => slots.push(3))
+    await advance(79)
+    assert.deepEqual(slots, [0, 1, 2])
+    await advance(1)
+    assert.deepEqual(slots, [0, 1, 2, 3], 'the next caller reuses the cancelled slot')
+    await resumed
 
     const preAborted = new AbortController()
     preAborted.abort()
@@ -2795,7 +2813,7 @@ test('Stage 2 final: createComicRateLimiter spaces slots, cancels cleanly, and w
       platform,
       http: {
         request: async (req) => {
-          hits.push(Date.now())
+          hits.push(req.url)
           return { status: 200, url: req.url, headers: {}, bodyText: '{"ok":true}' }
         }
       },
@@ -2805,15 +2823,20 @@ test('Stage 2 final: createComicRateLimiter spaces slots, cancels cleanly, and w
     const limited = wrapContextWithRateLimit(baseCtx, 80)
     assert.equal(limited.platform, baseCtx.platform)
     assert.deepEqual(limited.getAuth('x'), { cookie: 'c=1' })
-    const [a, b] = await Promise.all([
-      limited.fetchJson('https://h.example/1.json'),
-      limited.fetchText('https://h.example/2.json')
-    ])
+    const firstUrl = 'https://h.example/1.json'
+    const secondUrl = 'https://h.example/2.json'
+    const responses = Promise.all([limited.fetchJson(firstUrl), limited.fetchText(secondUrl)])
+    await advance(0)
+    assert.deepEqual(hits, [firstUrl])
+    await advance(79)
+    assert.deepEqual(hits, [firstUrl])
+    await advance(1)
+    assert.deepEqual(hits, [firstUrl, secondUrl])
+    const [a, b] = await responses
     assert.equal(a.data.ok, true)
     assert.equal(b.text, '{"ok":true}')
-    hits.sort((x, y) => x - y)
-    assert.ok(hits[1] - hits[0] >= 75, `fetch gap ${hits[1] - hits[0]}ms`)
   } finally {
+    t.mock.timers.reset()
     await server.close()
   }
 })
