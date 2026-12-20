@@ -5607,7 +5607,9 @@ test('#73 DesktopUpdateInstaller validates URLs, streams with sha256 check, hand
     const winRes = await winInstaller.install()
     assert.equal(winRes.ok, true)
     assert.equal(winQuit, true)
-    assert.equal(winSpawned[0].cmd, 'powershell.exe')
+    assert.equal(winSpawned[0].cmd, 'cmd.exe')
+    assert.ok(winSpawned[0].args.includes('start') && winSpawned[0].args.includes('powershell.exe'))
+    assert.equal(winSpawned[0].opts.detached, true)
     assert.ok(winSpawned[0].args.includes('-ParentPid') && winSpawned[0].args.includes('6161'))
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true })

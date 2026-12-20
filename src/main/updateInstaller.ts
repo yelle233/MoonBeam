@@ -144,16 +144,31 @@ export function buildWindowsInstallScript(): string {
     '  [string]$RelaunchExe',
     ')',
     '$ErrorActionPreference = "Stop"',
-    'for ($i = 0; $i -lt 40; $i++) {',
-    '  if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }',
-    '  Start-Sleep -Milliseconds 500',
+    '$LogPath = Join-Path (Split-Path -Parent $MyInvocation.MyCommand.Path) "install-win.log"',
+    'function Write-Log([string]$msg) {',
+    '  try { "[$(Get-Date -Format s)] $msg" | Out-File -FilePath $LogPath -Append -Encoding utf8 } catch {}',
     '}',
-    '$proc = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -Wait -PassThru',
-    'if ($proc.ExitCode -ne 0) {',
-    '  Start-Process -FilePath $InstallerPath -Wait',
+    'try {',
+    '  Write-Log "start parent=$ParentPid installer=$InstallerPath"',
+    '  for ($i = 0; $i -lt 40; $i++) {',
+    '    if (-not (Get-Process -Id $ParentPid -ErrorAction SilentlyContinue)) { break }',
+    '    Start-Sleep -Milliseconds 500',
+    '  }',
+    '  $proc = Start-Process -FilePath $InstallerPath -ArgumentList "/S" -Wait -PassThru',
+    '  Write-Log "silent install exit=$($proc.ExitCode)"',
+    '  if ($proc.ExitCode -ne 0) {',
+    '    Start-Process -FilePath $InstallerPath -Wait',
+    '  }',
+    '} catch {',
+    '  Write-Log "install failed: $($_.Exception.Message)"',
     '}',
-    'if ($RelaunchExe -and (Test-Path -LiteralPath $RelaunchExe)) {',
-    '  Start-Process -FilePath $RelaunchExe',
+    'try {',
+    '  if ($RelaunchExe -and (Test-Path -LiteralPath $RelaunchExe)) {',
+    '    Start-Process -FilePath $RelaunchExe',
+    '    Write-Log "relaunched"',
+    '  }',
+    '} catch {',
+    '  Write-Log "relaunch failed: $($_.Exception.Message)"',
     '}'
   ].join('\r\n') + '\r\n'
 }
@@ -563,7 +578,15 @@ export class DesktopUpdateInstaller {
     try {
       if (this.platform === 'win32') {
         const psPath = this.writeScript('install-win.ps1', buildWindowsInstallScript(), 0o700)
-        this.spawnDetached('powershell.exe', [
+        // A detached powershell.exe has no console on Windows and exits without running the script,
+        // so launch it through cmd's `start`, which gives it its own hidden console.
+        this.spawnDetached('cmd.exe', [
+          '/d',
+          '/c',
+          'start',
+          '',
+          '/min',
+          'powershell.exe',
           '-NoProfile',
           '-NonInteractive',
           '-WindowStyle',
