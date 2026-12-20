@@ -111,7 +111,7 @@ const CHAPTERS = [
     num: '13',
     category: '开发',
     title: 'SDK v2 接口参考',
-    summary: '12 项权限、ctx 全量 API、流式/视觉与事件字典'
+    summary: '14 项权限、ctx 全量 API、文档站与漫画源扩展规范'
   },
   {
     file: '09-development.md',

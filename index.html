@@ -10,7 +10,7 @@
     <title>MoonBeam 月光 — 开源 AI 精读工作空间</title>
     <link rel="canonical" href="https://moonbeamapp.app/" />
     <link rel="icon" type="image/png" href="./assets/icon.png" />
-    <link rel="stylesheet" href="./assets/home.css?v=20261208a" />
+    <link rel="stylesheet" href="./assets/home.css?v=20261220a" />
   </head>
   <body>
     <header class="topbar" id="topbar">
@@ -93,7 +93,7 @@
             </div>
             <div class="hero-facts" aria-label="项目速览">
               <div><span>协议</span><strong>MIT 开源</strong></div>
-              <div><span>格式</span><strong>PDF · MD · DOCX · TXT · EPUB</strong></div>
+              <div><span>格式</span><strong>PDF · MD · EPUB · 漫画 · 文档站</strong></div>
               <div><span>平台</span><strong>Win / macOS / Linux / Android</strong></div>
             </div>
           </div>
@@ -317,9 +317,9 @@
           <div class="folio-grid reveal">
             <div class="folio-left">
               <article class="bento-card folio-local-card">
-                <strong>四种原生格式与本地隐私</strong>
+                <strong>多格式阅读与本地隐私</strong>
                 <div class="format-tiles">
-                  <span>PDF</span><span>MD</span><span>DOCX</span><span>TXT</span>
+                  <span>PDF</span><span>MD</span><span>DOCX</span><span>TXT</span><span>EPUB</span><span>CBZ</span>
                 </div>
                 <p>智能编码识别、书签目录与清晰排版，书库、笔记与配置始终留在本机。</p>
                 <ul class="local-checklist">
@@ -365,6 +365,25 @@
                   <strong>Alt 框选识图与多会话</strong>
                   <div class="vision-key"><kbd>Alt</kbd><span>+ 拖拽</span></div>
                   <p>框选图表、公式与页面区域交由视觉模型拆解；不同主题在隔离会话中并行追问。</p>
+                </article>
+              </div>
+
+              <div class="folio-bottom-split">
+                <article class="bento-card docsite-card">
+                  <strong>在线文档站离线归档</strong>
+                  <div class="markdown-feature-list">
+                    <span>Sphinx 原生</span><span>全站检索</span><span>增量同步</span><span>跨页问答</span>
+                  </div>
+                  <p>整站导入离线精读，支持按需缓存图片与跨页引文定位，更多框架可通过插件扩展。</p>
+                  <a class="bento-link" href="./docs/docsite">查看教程 →</a>
+                </article>
+                <article class="bento-card comic-card">
+                  <strong>漫画导入与统一漫画源</strong>
+                  <div class="markdown-feature-list">
+                    <span>Suwayomi</span><span>OPDS 1.2</span><span>自定义规则</span><span>按话缓存</span>
+                  </div>
+                  <p>支持 CBZ、多话目录与在线图源聚合浏览，条漫与单双页自由切换。</p>
+                  <a class="bento-link" href="./docs/comics">查看教程 →</a>
                 </article>
               </div>
             </div>
@@ -430,7 +449,7 @@
               <div class="ledger-grid">
                 <div class="ledger-cell"><strong id="statStars" data-target="10" data-suffix="+">10+</strong><span>GitHub Stars</span></div>
                 <div class="ledger-cell"><strong data-target="12" data-suffix="+">12+</strong><span>兼容模型服务商</span></div>
-                <div class="ledger-cell"><strong data-target="5" data-suffix="">5</strong><span>原生文档格式</span></div>
+                <div class="ledger-cell"><strong data-target="6" data-suffix="+">6+</strong><span>文档与漫画格式</span></div>
                 <div class="ledger-cell"><strong id="statContributors" data-target="4" data-suffix="+">4+</strong><span>开源贡献者</span></div>
               </div>
 
@@ -464,6 +483,8 @@
           <nav class="footer-links" aria-label="页脚链接">
             <a href="./docs/">使用文档</a>
             <a href="./docs/quick-start">快速开始</a>
+            <a href="./docs/docsite">文档站</a>
+            <a href="./docs/comics">漫画源</a>
             <a href="./docs/ai-tutor">AI 伴读</a>
             <a href="./docs/plugins">插件开发</a>
             <a href="https://github.com/yelle233/MoonBeam-Plugins" target="_blank" rel="noopener noreferrer">社区插件市场</a>

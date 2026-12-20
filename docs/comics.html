@@ -124,33 +124,25 @@
             <span>第 06 章</span>
           </div>
           <h1>漫画导入与漫画源</h1>
-<p>支持本地 CBZ 与多话漫画目录阅读，并内置统一的漫画源中心，可接入 Suwayomi 服务器、OPDS 1.2 书库与自定义规则，跨桌面端与 Android 端保持一致体验。</p>
+<p>支持本地 CBZ 与多话漫画目录导入，并内置统一的漫画源中心，可接入 Suwayomi 服务器、OPDS 1.2 书库与自定义规则，跨桌面端与 Android 端保持一致。</p>
 <h2 id="一本地漫画导入">一、本地漫画导入<a class="heading-anchor" href="#一本地漫画导入" aria-label="锚点链接">#</a></h2>
 <div class="table-wrap"><table><thead><tr><th>来源</th><th>支持形式</th><th>导入入口</th></tr></thead><tbody><tr><td>单卷压缩包</td><td><code>.cbz</code> / <code>.zip</code></td><td>拖入窗口、<kbd>Ctrl</kbd>+<kbd>O</kbd> 或手机端文件选择器</td></tr><tr><td>单层目录</td><td>图片文件夹</td><td>桌面端 <strong>＋ → 本地漫画目录…</strong> / 手机端导入菜单 <strong>本地漫画目录</strong></td></tr><tr><td>多话目录</td><td>含章节子目录的文件夹</td><td>与单层目录相同，自动按子目录识别为多话章节</td></tr></tbody></table></div>
-<div class="callout callout-note"><div class="callout-title">零解压与自然排序</div><p>CBZ 自动按自然页序排序，兼容 GBK 中文文件名，自动提取封面并在阅读时流式按页读取，无需整包解压到磁盘。</p></div>
-<h2 id="二漫画阅读器与偏好">二、漫画阅读器与偏好<a class="heading-anchor" href="#二漫画阅读器与偏好" aria-label="锚点链接">#</a></h2>
-<div class="feature-grid"><div class="feature-card"><div class="feature-card-title">三种视图模式</div><p>支持 <code>条漫</code> 连续竖向滚动、<code>单页</code> 与 <code>双页</code>；宽跨页图自动单独居中展示</p></div><div class="feature-card"><div class="feature-card-title">翻页方向</div><p>提供 <code>RTL</code> 右起左翻与 <code>LTR</code> 左起右翻，切换后即时生效</p></div><div class="feature-card"><div class="feature-card-title">全局默认偏好</div><p>调整后的阅读模式与翻页方向会自动保存为新导入漫画的默认值，单本仍可独立覆盖</p></div><div class="feature-card"><div class="feature-card-title">框选识图翻译</div><p>桌面端按住 <kbd>Alt</kbd> 拖拽框选对白气泡，手机端使用顶部 <strong>框选识别</strong>，直连视觉模型识图翻译</p></div></div>
-<ul><li><strong>桌面端操控</strong>：<kbd>Ctrl</kbd>+滚轮锚定缩放，翻页模式下用方向键或 <kbd>PageUp</kbd> / <kbd>PageDown</kbd> 翻页，底部进度条闲置时自动淡出、指针移近或按键时唤出。</li><li><strong>手机端操控</strong>：轻点中央呼出工具坞，支持双指捏合锚定缩放、单指左右滑翻与边缘点按翻页。</li></ul>
-<h2 id="三漫画源中心">三、漫画源中心<a class="heading-anchor" href="#三漫画源中心" aria-label="锚点链接">#</a></h2>
-<h3 id="进入入口与状态保活">进入入口与状态保活<a class="heading-anchor" href="#进入入口与状态保活" aria-label="锚点链接">#</a></h3>
-<ul><li><strong>桌面端</strong>：点击书架左侧栏 <strong>漫画源</strong>，或点击书架右上角 <strong>＋ → 浏览漫画源</strong></li><li><strong>Android 端</strong>：点击底部导航 <strong>漫画</strong> 标签</li><li><strong>状态保活</strong>：从漫画分栏切到书架、日历或设置再切回时，当前图源、子源分类、搜索关键词、页码、已加载结果与滚动位置均自动保留，不会重新刷新</li></ul>
-<h3 id="三种接入方式对比">三种接入方式对比<a class="heading-anchor" href="#三种接入方式对比" aria-label="锚点链接">#</a></h3>
-<p>点击漫画源右上角 <strong>图源</strong> 按钮即可统一管理所有来源：</p>
-<div class="table-wrap"><table><thead><tr><th>接入方式</th><th>适合场景</th><th>联网链路</th><th>扩展生态</th></tr></thead><tbody><tr><td>Suwayomi 服务器</td><td>推荐方案，多端共享同一套图源与书库</td><td>客户端连向自建服务器，由服务端拉取</td><td>支持 Mihon / Tachiyomi <code>index.pb</code> 扩展仓库</td></tr><tr><td>OPDS 书库</td><td>已有 Komga、Kavita、LANraragi、Suwayomi OPDS 书库</td><td>客户端直连 OPDS 1.2 服务</td><td>通用标准协议，支持书架文件夹卡片直达</td></tr><tr><td>自定义规则</td><td>不依赖服务器，客户端直连特定公开站点</td><td>客户端直接请求目标站点</td><td>JSON / JS 规则与订阅链接</td></tr></tbody></table></div>
-<h2 id="四接入-suwayomi-服务器">四、接入 Suwayomi 服务器<a class="heading-anchor" href="#四接入-suwayomi-服务器" aria-label="锚点链接">#</a></h2>
-<p>推荐优先使用 Suwayomi 服务器：在服务端配置好扩展仓库后，桌面端与手机端只需填入同一服务器地址，即可统一浏览、搜索、加入书架并按话缓存。</p>
-<h3 id="添加服务器">添加服务器<a class="heading-anchor" href="#添加服务器" aria-label="锚点链接">#</a></h3>
-<ol class="steps"><li class="step-item"><div class="step-title">打开添加界面</div><p>进入漫画源，点击右上角 <strong>图源 → 添加 → Suwayomi</strong></p></li><li class="step-item"><div class="step-title">填写基本信息</div><p>输入 <strong>名称</strong> 与 <strong>服务器地址</strong>，如 <code>http://192.168.1.10:4567</code> 或反向代理后的 HTTPS 域名</p></li><li class="step-item"><div class="step-title">按需展开高级设置</div><p>若服务器开启了鉴权，切换为 <code>Basic Auth</code>、<code>Bearer Token</code> 或 <code>UI 登录</code> 并填入凭据；也可设置 <strong>默认语言</strong> 如 <code>zh, en</code> 与 <strong>自定义请求头</strong> <code>Key: Value</code></p></li><li class="step-item"><div class="step-title">测试并保存</div><p>点击 <strong>测试连接</strong> 确认版本与子源数量后，点击 <strong>保存</strong> 自动切换至该服务器</p></li></ol>
-<div class="callout callout-tip"><div class="callout-title">添加 Mihon / Tachiyomi 扩展仓库</div><p>将 <code>https://github.com/keiyoushi/extensions/raw/repo/index.pb</code> 添加到 <strong>Suwayomi 服务端</strong> 的扩展仓库设置并安装所需图源后，回到 MoonBeam 点击漫画源右上角刷新按钮即可同步子源列表。</p></div>
-<h3 id="浏览聚合搜索与导入">浏览、聚合搜索与导入<a class="heading-anchor" href="#浏览聚合搜索与导入" aria-label="锚点链接">#</a></h3>
-<ul><li><strong>子源分组</strong>：子源按语言自动归组，可选 <strong>全部子源</strong>、<strong>全部中文</strong> 或在搜索框中快速筛选单个子源。</li><li><strong>浏览与搜索</strong>：未输入关键词时可在 <strong>热门</strong> 与 <strong>最新</strong> 间切换；输入关键词提交后执行聚合或单子源搜索。</li><li><strong>预览与加入</strong>：点击任意漫画卡片弹出详情预览，显示简介、作者与章节目录；点击 <strong>加入书架</strong> 立即在线追看，或点击 <strong>离线下载</strong> 加入书架并缓存全部章节。</li></ul>
-<h2 id="五接入-opds-书库">五、接入 OPDS 书库<a class="heading-anchor" href="#五接入-opds-书库" aria-label="锚点链接">#</a></h2>
+<p>漫画专有设置支持 <strong>条漫 / 单页 / 双页</strong> 视图、<strong>RTL / LTR</strong> 翻页方向切换，以及框选对白气泡调用视觉模型识图翻译。</p>
+<h2 id="二漫画源中心">二、漫画源中心<a class="heading-anchor" href="#二漫画源中心" aria-label="锚点链接">#</a></h2>
+<p>桌面端点击书架左侧栏 <strong>漫画源</strong>（或右上角 <strong>＋ → 浏览漫画源</strong>），Android 端点击底部导航 <strong>漫画</strong> 标签。点击右上角 <strong>图源</strong> 按钮即可统一添加与管理三种来源：</p>
+<div class="table-wrap"><table><thead><tr><th>接入方式</th><th>适合场景</th><th>联网链路</th><th>扩展生态</th></tr></thead><tbody><tr><td>Suwayomi 服务器</td><td>推荐方案，多端共享同一套图源与书库</td><td>客户端连向自建服务器，由服务端拉取</td><td>支持 Mihon / Tachiyomi <code>index.pb</code> 扩展仓库</td></tr><tr><td>OPDS 书库</td><td>已有 Komga、Kavita、LANraragi、Suwayomi OPDS 书库</td><td>客户端直连 OPDS 1.2 服务</td><td>通用标准协议，书架卡片直达</td></tr><tr><td>自定义规则</td><td>不依赖服务器，客户端直连特定公开站点</td><td>客户端直接请求目标站点</td><td>JSON / JS 规则与订阅链接</td></tr></tbody></table></div>
+<h2 id="三接入-suwayomi-服务器">三、接入 Suwayomi 服务器<a class="heading-anchor" href="#三接入-suwayomi-服务器" aria-label="锚点链接">#</a></h2>
+<p>推荐优先使用 Suwayomi 服务器：在服务端配置好扩展仓库后，桌面端与手机端只需填入同一服务器地址，即可浏览、搜索、加入书架并按话缓存。</p>
+<ol class="steps"><li class="step-item"><div class="step-title">打开添加界面</div><p>进入漫画源，点击右上角 <strong>图源 → 添加 → Suwayomi</strong></p></li><li class="step-item"><div class="step-title">填写基本信息</div><p>输入 <strong>名称</strong> 与 <strong>服务器地址</strong>，如 <code>http://192.168.1.10:4567</code> 或反向代理后的 HTTPS 域名</p></li><li class="step-item"><div class="step-title">按需展开高级设置</div><p>开启鉴权时选择 <code>Basic Auth</code>、<code>Bearer Token</code> 或 <code>UI 登录</code> 并填入凭据；可按需设置 <strong>默认语言</strong>（如 <code>zh, en</code>）与 <strong>自定义请求头</strong> <code>Key: Value</code></p></li><li class="step-item"><div class="step-title">测试并保存</div><p>点击 <strong>测试连接</strong> 确认版本与子源数量后，点击 <strong>保存</strong> 自动切换至该服务器</p></li></ol>
+<div class="callout callout-tip"><div class="callout-title">添加 Mihon / Tachiyomi 扩展仓库</div><p>将 <code>https://github.com/keiyoushi/extensions/raw/repo/index.pb</code> 添加到 <strong>Suwayomi 服务端</strong> 的扩展仓库并安装所需图源后，回到 MoonBeam 点击漫画源右上角刷新按钮即可同步子源列表。</p></div>
+<ul><li><strong>浏览与搜索</strong>：子源按语言自动分组，可选 <strong>全部子源</strong>、<strong>全部中文</strong> 或筛选单个子源；未输入关键词时可在 <strong>热门</strong> / <strong>最新</strong> 间切换，输入关键词后执行聚合或单子源搜索。</li><li><strong>导入</strong>：点击漫画卡片打开详情预览，点击 <strong>加入书架</strong> 在线追看，或点击 <strong>离线下载</strong> 加入书架并缓存全部章节。</li></ul>
+<h2 id="四接入-opds-书库">四、接入 OPDS 书库<a class="heading-anchor" href="#四接入-opds-书库" aria-label="锚点链接">#</a></h2>
 <ol class="steps"><li class="step-item"><div class="step-title">打开添加界面</div><p>点击漫画源右上角 <strong>图源 → 添加 → OPDS 书库</strong></p></li><li class="step-item"><div class="step-title">填写目录地址</div><p>输入 <strong>名称</strong> 与 OPDS 1.2 目录地址，如 <code>https://example.com/opds/v1.2/catalog</code></p></li><li class="step-item"><div class="step-title">配置认证凭据</div><p>展开 <strong>高级设置</strong>，按需填入用户名、密码、X-API-Key 或自定义请求头后保存</p></li></ol>
-<ul><li><strong>书架联动</strong>：已添加的 OPDS 书库会作为书库卡片直接出现在「全部文档」书架中，点击直达对应目录，卡片菜单支持编辑与删除。</li><li><strong>目录浏览与检索</strong>：支持逐级进入分类、分页切换与面包屑返回；若服务端提供 OpenSearch 描述，顶部搜索框会自动启用站内检索。</li></ul>
-<h2 id="六自定义规则与单本链接直导">六、自定义规则与单本链接直导<a class="heading-anchor" href="#六自定义规则与单本链接直导" aria-label="锚点链接">#</a></h2>
+<p>已添加的 OPDS 书库会作为书库卡片出现在「全部文档」书架中，点击直达对应目录；支持逐级进入分类、分页切换与 OpenSearch 站内检索。</p>
+<h2 id="五自定义规则与单本链接直导">五、自定义规则与单本链接直导<a class="heading-anchor" href="#五自定义规则与单本链接直导" aria-label="锚点链接">#</a></h2>
 <h3 id="自定义规则">自定义规则<a class="heading-anchor" href="#自定义规则" aria-label="锚点链接">#</a></h3>
 <p>在 <strong>图源 → 添加 → 自定义规则</strong> 中支持两种导入方式：</p>
-<ul><li><strong>订阅链接</strong>：粘贴托管的 JSON / JS 规则订阅 URL，点击 <strong>导入</strong> 批量添加或更新。</li><li><strong>规则代码</strong>：直接粘贴 JSON 或 JS 规则保存，也可点击 <strong>示例模板</strong> 快速生成骨架；导入后可在 <strong>已添加</strong> 列表中通过开关独立启用、停用或删除。</li></ul>
+<ul><li><strong>订阅链接</strong>：粘贴托管的 JSON / JS 规则订阅 URL，点击 <strong>导入</strong> 批量添加或更新。</li><li><strong>规则代码</strong>：直接粘贴 JSON 或 JS 规则保存，也可点击 <strong>示例模板</strong> 快速生成骨架；导入后可在 <strong>已添加</strong> 列表中独立启用、停用或删除。</li></ul>
 <div class="callout callout-warning"><div class="callout-title">不兼容的索引格式</div><p>Mihon / Tachiyomi 的 <code>.pb</code> / APK 扩展索引以及 Venera 图源索引无法直接作为自定义规则导入，请通过 <strong>Suwayomi 服务器</strong> 接入。</p></div>
 <p>最小 JSON 规则示例：</p>
 <div class="code-block"><div class="code-header"><span>json</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>{
@@ -174,14 +166,14 @@
   }
 }</code></pre></div>
 <h3 id="粘贴链接直导单本漫画">粘贴链接直导单本漫画<a class="heading-anchor" href="#粘贴链接直导单本漫画" aria-label="锚点链接">#</a></h3>
-<p>若只需导入某一本在线漫画，可在书架点击 <strong>＋ → 粘贴链接…</strong>，粘贴 Suwayomi 漫画详情页、OPDS 目录/条目、Comic Feed 或已配置图源的详情地址即可直接加入书架。</p>
-<h2 id="七同步离线缓存与凭据安全">七、同步、离线缓存与凭据安全<a class="heading-anchor" href="#七同步离线缓存与凭据安全" aria-label="锚点链接">#</a></h2>
-<div class="feature-grid"><div class="feature-card"><div class="feature-card-title">增量同步目录</div><p>卡片菜单或阅读器顶栏点击 <strong>同步更新</strong>，拉取最新章节并在书架角标显示新增话数</p></div><div class="feature-card"><div class="feature-card-title">按话离线缓存</div><p>打开缓存管理可勾选单话或多话下载，实时显示进度并支持随时取消</p></div><div class="feature-card"><div class="feature-card-title">清理图片缓存</div><p>一键清理已缓存的本地图片释放空间，章节目录与阅读笔记完整保留</p></div><div class="feature-card"><div class="feature-card-title">本地加密存储</div><p>桌面端通过系统 <code>safeStorage</code>、Android 端通过 Keystore 加密保存凭据，跨站重定向自动剥离认证头</p></div></div>
-<h2 id="八常见问题">八、常见问题<a class="heading-anchor" href="#八常见问题" aria-label="锚点链接">#</a></h2>
+<p>只需导入某一本在线漫画时，可在书架点击 <strong>＋ → 粘贴链接…</strong>，粘贴 Suwayomi 漫画详情页、OPDS 目录/条目、Comic Feed 或已配置图源的详情地址即可加入书架。</p>
+<h2 id="六同步离线缓存与凭据安全">六、同步、离线缓存与凭据安全<a class="heading-anchor" href="#六同步离线缓存与凭据安全" aria-label="锚点链接">#</a></h2>
+<div class="feature-grid"><div class="feature-card"><div class="feature-card-title">同步更新</div><p>卡片菜单或阅读器顶栏点击 <strong>同步更新</strong>，拉取最新章节并在书架角标显示新增话数</p></div><div class="feature-card"><div class="feature-card-title">按话离线缓存</div><p>打开缓存管理可勾选单话或多话下载，实时显示进度并支持随时取消</p></div><div class="feature-card"><div class="feature-card-title">清理图片缓存</div><p>一键清理已缓存的本地图片释放空间，章节目录与阅读笔记完整保留</p></div><div class="feature-card"><div class="feature-card-title">本地加密存储</div><p>桌面端通过系统 <code>safeStorage</code>、Android 端通过 Keystore 加密保存凭据，跨站重定向自动剥离认证头</p></div></div>
+<h2 id="七常见问题">七、常见问题<a class="heading-anchor" href="#七常见问题" aria-label="锚点链接">#</a></h2>
 <h3 id="桌面端与手机端访问同一台-suwayomi-表现不同">桌面端与手机端访问同一台 Suwayomi 表现不同<a class="heading-anchor" href="#桌面端与手机端访问同一台-suwayomi-表现不同" aria-label="锚点链接">#</a></h3>
-<p>桌面端会遵循系统代理设置；显式局域网 IP 默认直连不走代理，不支持的代理项会自动回退。若仍加载缓慢，可先检查系统代理对目标地址的转发是否正常，或在聚合浏览时切换为单个子源或语言分组减少并发等待。</p>
-<h3 id="点击加入书架后封面没有立即显示">点击「加入书架」后封面没有立即显示<a class="heading-anchor" href="#点击加入书架后封面没有立即显示" aria-label="锚点链接">#</a></h3>
-<p>客户端会优先写入预览时已拉取的封面数据；若原站防盗链或网络波动导致首次封面下载失败，可在书架卡片菜单手动更换封面，或等待同步时自动补全。</p>
+<p>桌面端遵循系统代理设置；显式局域网 IP 默认直连不走代理，不支持的代理项会自动回退。若加载缓慢，可检查系统代理对目标地址的转发是否正常，或切换为单个子源减少并发等待。</p>
+<h3 id="如何开发或分发第三方图源">如何开发或分发第三方图源<a class="heading-anchor" href="#如何开发或分发第三方图源" aria-label="锚点链接">#</a></h3>
+<p>轻量站点推荐直接编写 JSON / JS 自定义规则并通过订阅链接分享；需要打包进插件市场时，可在插件中声明 <code>comics:source</code> 权限，详见 <a href="./plugins">插件开发</a> 与 <a href="./plugin-sdk">SDK v2 接口参考</a>。</p>
           <nav class="pager" aria-label="章节翻页">
           <a class="pager-link" href="./docsite"><span class="pager-label">← 上一章</span><span class="pager-title">05 · 文档站</span></a>
           <a class="pager-link pager-next" href="./ai-tutor"><span class="pager-label">下一章 →</span><span class="pager-title">07 · AI 伴读</span></a>
@@ -192,21 +184,16 @@
         <div class="toc-title">本页目录</div>
         <ul class="toc-list">
           <li class="toc-item toc-h2"><a href="#一本地漫画导入">一、本地漫画导入</a></li>
-<li class="toc-item toc-h2"><a href="#二漫画阅读器与偏好">二、漫画阅读器与偏好</a></li>
-<li class="toc-item toc-h2"><a href="#三漫画源中心">三、漫画源中心</a></li>
-<li class="toc-item toc-h3"><a href="#进入入口与状态保活">进入入口与状态保活</a></li>
-<li class="toc-item toc-h3"><a href="#三种接入方式对比">三种接入方式对比</a></li>
-<li class="toc-item toc-h2"><a href="#四接入-suwayomi-服务器">四、接入 Suwayomi 服务器</a></li>
-<li class="toc-item toc-h3"><a href="#添加服务器">添加服务器</a></li>
-<li class="toc-item toc-h3"><a href="#浏览聚合搜索与导入">浏览、聚合搜索与导入</a></li>
-<li class="toc-item toc-h2"><a href="#五接入-opds-书库">五、接入 OPDS 书库</a></li>
-<li class="toc-item toc-h2"><a href="#六自定义规则与单本链接直导">六、自定义规则与单本链接直导</a></li>
+<li class="toc-item toc-h2"><a href="#二漫画源中心">二、漫画源中心</a></li>
+<li class="toc-item toc-h2"><a href="#三接入-suwayomi-服务器">三、接入 Suwayomi 服务器</a></li>
+<li class="toc-item toc-h2"><a href="#四接入-opds-书库">四、接入 OPDS 书库</a></li>
+<li class="toc-item toc-h2"><a href="#五自定义规则与单本链接直导">五、自定义规则与单本链接直导</a></li>
 <li class="toc-item toc-h3"><a href="#自定义规则">自定义规则</a></li>
 <li class="toc-item toc-h3"><a href="#粘贴链接直导单本漫画">粘贴链接直导单本漫画</a></li>
-<li class="toc-item toc-h2"><a href="#七同步离线缓存与凭据安全">七、同步、离线缓存与凭据安全</a></li>
-<li class="toc-item toc-h2"><a href="#八常见问题">八、常见问题</a></li>
+<li class="toc-item toc-h2"><a href="#六同步离线缓存与凭据安全">六、同步、离线缓存与凭据安全</a></li>
+<li class="toc-item toc-h2"><a href="#七常见问题">七、常见问题</a></li>
 <li class="toc-item toc-h3"><a href="#桌面端与手机端访问同一台-suwayomi-表现不同">桌面端与手机端访问同一台 Suwayomi 表现不同</a></li>
-<li class="toc-item toc-h3"><a href="#点击加入书架后封面没有立即显示">点击「加入书架」后封面没有立即显示</a></li>
+<li class="toc-item toc-h3"><a href="#如何开发或分发第三方图源">如何开发或分发第三方图源</a></li>
         </ul>
       </aside>
     </div>

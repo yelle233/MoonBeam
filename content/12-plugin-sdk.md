@@ -13,10 +13,12 @@
 | `version` | `string` | 是 | 语义化版本号（如 `2.0.0`），用于比较社区/GitHub 更新 |
 | `description` | `string` | 是 | 简短功能描述，最长 280 字符 |
 | `author` | `string` | 是 | 作者名或 GitHub ID |
-| `permissions` | `string[]` | 是 | 权限清单数组；仅允许下表定义的 12 个标准标识 |
+| `permissions` | `string[]` | 是 | 权限清单数组；仅允许下表定义的 14 个标准标识 |
 | `minAppVersion` | `string` | 否 | 最低兼容版本，如 `1.0.8` |
 | `main` | `string` | 否 | 入口脚本相对路径，默认 `main.js`（允许 `./main.js`，禁止 `..` 路径穿越） |
 | `styles` | `string` | 否 | 样式文件相对路径，如 `styles.css` |
+| `siteProfiles` | `string[]` | 否 | 文档站框架画像 JSON 相对路径数组（最多 16 项），需同时声明 `sites:profile` |
+| `comicSources` | `string[]` | 否 | 在线漫画图源 JSON 相对路径数组（最多 16 项），需同时声明 `comics:source` |
 | `cover` | `string` | 否 | 包内 PNG / JPEG / WebP 相对路径，单张不超过 `512 KiB` |
 | `categories` | `string[]` | 否 | `functionality` · `appearance` · `entertainment` · `productivity` |
 | `platforms` | `string[]` | 否 | `windows` · `macos` · `linux` · `android` |
@@ -28,7 +30,7 @@
 
 ---
 
-## 12 项权限完整字典
+## 14 项权限完整字典
 
 | 权限标识 | 授权后可调用的 API / 扩展能力 |
 | :--- | :--- |
@@ -44,6 +46,8 @@
 | `library:read` | `ctx.library.*` · `ctx.notes.list(docId?)` |
 | `notes:write` | `ctx.notes.create` · `ctx.notes.update` · `ctx.notes.delete` |
 | `reader:control` | `ctx.reader.*` · `ctx.events.on(...)` |
+| `sites:profile` | 通过 `manifest.siteProfiles` 注册文档站框架画像与解析脚本 |
+| `comics:source` | 通过 `manifest.comicSources` 注册在线漫画图源与沙盒适配器 |
 
 ---
 
@@ -195,6 +199,34 @@ module.exports = {
 | `note:update` | `{ note: NoteRecord }` |
 | `note:delete` | `{ noteId: string, docId: string \| null }` |
 | `page:change` | `{ docId: string, page: number, totalPages: number }` |
+
+---
+
+## 文档站与漫画源扩展规范
+
+### `SiteProfile`（需 `sites:profile`）
+
+| 字段 | 说明 |
+| :--- | :--- |
+| `id` / `name` | 画像唯一标识与显示名称 |
+| `marker` / `body` | 站点识别选择器与正文容器选择器 |
+| `remove` / `callouts` | 需剔除的噪点元素与提示块选择器 |
+| `tree` / `sidebar` / `next` / `title` | 目录树、侧栏、下一页链接与页面标题选择器 |
+| `browser` | 可选渲染配置：`{ mode, readySelector?, settleMs?, expandSelector? }` |
+| `adapter` | 适配器 `.js` 脚本相对路径，负责页面枚举与导航解析 |
+
+### `ComicSourceProfile`（需 `comics:source`）
+
+| 字段 | 说明 |
+| :--- | :--- |
+| `id` / `name` | 图源唯一标识与显示名称 |
+| `urlPatterns` | 匹配漫画详情链接的正则表达式数组 |
+| `adapter` | 沙盒适配器 `.js` 脚本相对路径，导出 `match`、`fetchSeries`、`fetchChapterPages`，可选 `search` / `browse` |
+| `authFields` | 可选认证字段定义数组（`key`、`label`、`type`、`secret`），由宿主加密保管 |
+| `defaultDirection` | 默认翻页方向：`'rtl'` 或 `'ltr'` |
+| `rateLimitMs` / `headers` | 请求限流间隔（毫秒）与默认请求头 |
+
+适配器运行时传入的 `ComicSourceContext` 提供：`fetchText(url, init?)`、`fetchJson(url, init?)`、`parseHtml(html)`、`parseXml(xml)`、`resolveUrl(baseUrl, ref)`、`encodeBase64(text)`、`detectChallenge(status, headers, bodyText)`、`getAuth(sourceId?)` 与可选 `renderPage`。
 
 ---
 

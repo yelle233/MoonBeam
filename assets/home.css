@@ -2116,6 +2116,22 @@ a.installer-row:hover,
 .format-tiles span:nth-child(2) { background: var(--amber-soft); color: var(--amber); }
 .format-tiles span:nth-child(3) { background: var(--blue-soft); color: var(--blue); }
 .format-tiles span:nth-child(4) { background: var(--rose-soft); color: var(--rose); }
+.format-tiles span:nth-child(5) { background: var(--purple-soft); color: var(--purple); }
+.format-tiles span:nth-child(6) { background: var(--teal-soft); color: var(--teal); }
+
+.bento-link {
+  position: relative;
+  z-index: 1;
+  display: inline-block;
+  margin-top: 12px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--accent);
+}
+
+.bento-link:hover {
+  color: var(--accent-hover);
+}
 
 .markdown-feature-list {
   display: flex;

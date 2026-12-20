@@ -162,8 +162,8 @@
 }</code></pre></div>
 <h3 id="分类平台与封面规范">分类、平台与封面规范<a class="heading-anchor" href="#分类平台与封面规范" aria-label="锚点链接">#</a></h3>
 <div class="table-wrap"><table><thead><tr><th>配置项</th><th>可选值与约束</th></tr></thead><tbody><tr><td><code>categories</code></td><td>多选：<code>functionality</code>（功能拓展）、<code>appearance</code>（外观样式）、<code>entertainment</code>（休闲娱乐）、<code>productivity</code>（效率提升）</td></tr><tr><td><code>platforms</code></td><td>多选：<code>windows</code>、<code>macos</code>、<code>linux</code>、<code>android</code>；请只填写实际验证通过的平台</td></tr><tr><td><code>cover</code></td><td>包内相对路径（PNG / JPEG / WebP，最大 <code>512 KiB</code>，推荐 16:9 居中构图）；社区索引另可用公开 HTTPS <code>coverUrl</code></td></tr></tbody></table></div>
-<h3 id="12-项权限速览">12 项权限速览<a class="heading-anchor" href="#12-项权限速览" aria-label="锚点链接">#</a></h3>
-<div class="table-wrap"><table><thead><tr><th>权限分组</th><th>权限标识</th><th>解锁能力</th></tr></thead><tbody><tr><td>界面与语法</td><td><code>ui:popover</code> <code>ui:panel</code> <code>ui:styles</code> <code>ui:commands</code></td><td>划词/框选按钮、侧栏与设置面板、样式注入、命令动作</td></tr><tr><td>文档与导出</td><td><code>markdown:transform</code> <code>notes:export</code></td><td>Markdown 预处理、自定义代码块、HTML 后处理、笔记导出器</td></tr><tr><td>网络与 AI</td><td><code>network:fetch</code> <code>ai:chat</code> <code>ai:vision</code></td><td>宿主转发 HTTP/HTTPS、文本补全与流式生成、附带截图走视觉模型</td></tr><tr><td>书库与阅读器</td><td><code>library:read</code> <code>notes:write</code> <code>reader:control</code></td><td>读取文档与检索片段、增删改阅读笔记、控制翻页跳转与事件订阅</td></tr></tbody></table></div>
+<h3 id="14-项权限速览">14 项权限速览<a class="heading-anchor" href="#14-项权限速览" aria-label="锚点链接">#</a></h3>
+<div class="table-wrap"><table><thead><tr><th>权限分组</th><th>权限标识</th><th>解锁能力</th></tr></thead><tbody><tr><td>界面与语法</td><td><code>ui:popover</code> <code>ui:panel</code> <code>ui:styles</code> <code>ui:commands</code></td><td>划词/框选按钮、侧栏与设置面板、样式注入、命令动作</td></tr><tr><td>文档与导出</td><td><code>markdown:transform</code> <code>notes:export</code></td><td>Markdown 预处理、自定义代码块、HTML 后处理、笔记导出器</td></tr><tr><td>网络与 AI</td><td><code>network:fetch</code> <code>ai:chat</code> <code>ai:vision</code></td><td>宿主转发 HTTP/HTTPS、文本补全与流式生成、附带截图走视觉模型</td></tr><tr><td>书库与阅读器</td><td><code>library:read</code> <code>notes:write</code> <code>reader:control</code></td><td>读取文档与检索片段、增删改阅读笔记、控制翻页跳转与事件订阅</td></tr><tr><td>文档站与漫画源</td><td><code>sites:profile</code> <code>comics:source</code></td><td>扩展文档站框架解析画像、挂载第三方在线漫画图源适配器</td></tr></tbody></table></div>
 <div class="callout callout-note"><div class="callout-title">权限校验边界</div><p>宿主会在加载和实际调用两个阶段检查 <code>permissions</code> 数组。上线前建议只保留真正用到的权限，降低用户安装时的顾虑。</p></div>
 <hr />
 <h2 id="二入口生命周期">二、入口生命周期<a class="heading-anchor" href="#二入口生命周期" aria-label="锚点链接">#</a></h2>
@@ -385,7 +385,65 @@
   }
 }</code></pre></div>
 <hr />
-<h2 id="四跨端适配与主题样式">四、跨端适配与主题样式<a class="heading-anchor" href="#四跨端适配与主题样式" aria-label="锚点链接">#</a></h2>
+<h2 id="四扩展文档站与第三方漫画源">四、扩展文档站与第三方漫画源<a class="heading-anchor" href="#四扩展文档站与第三方漫画源" aria-label="锚点链接">#</a></h2>
+<p>除常规 UI 与 AI 插件外，MoonBeam 还允许通过插件拓展 <strong>文档站解析框架</strong> 与 <strong>在线漫画图源</strong>。</p>
+<h3 id="扩展文档站框架sitesprofile">扩展文档站框架（<code>sites:profile</code>）<a class="heading-anchor" href="#扩展文档站框架sitesprofile" aria-label="锚点链接">#</a></h3>
+<p>原生默认内置 Sphinx；如需支持 Docusaurus、MkDocs、VitePress 等站点，在 <code>manifest.json</code> 声明 <code>sites:profile</code> 权限并指向框架画像 JSON：</p>
+<div class="code-block"><div class="code-header"><span>json</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>{
+  &quot;permissions&quot;: [&quot;sites:profile&quot;],
+  &quot;siteProfiles&quot;: [&quot;profiles/my-docs.json&quot;]
+}</code></pre></div>
+<p>画像文件 <code>profiles/my-docs.json</code> 示例：</p>
+<div class="code-block"><div class="code-header"><span>json</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>{
+  &quot;id&quot;: &quot;my-docs&quot;,
+  &quot;name&quot;: &quot;My Docs Framework&quot;,
+  &quot;marker&quot;: &quot;meta[name='generator'][content*='MyDocs']&quot;,
+  &quot;body&quot;: &quot;article.doc-content&quot;,
+  &quot;remove&quot;: &quot;.edit-link, .toc-drawer&quot;,
+  &quot;tree&quot;: &quot;.sidebar nav a&quot;,
+  &quot;adapter&quot;: &quot;profiles/my-docs-adapter.js&quot;
+}</code></pre></div>
+<p>对于依赖客户端渲染的站点，可在画像中补充 <code>browser</code> 字段（<code>mode</code>、<code>readySelector</code>、<code>settleMs</code>、<code>expandSelector</code>），由宿主隔离浏览器渲染后再提取正文与目录。</p>
+<h3 id="添加第三方漫画源">添加第三方漫画源<a class="heading-anchor" href="#添加第三方漫画源" aria-label="锚点链接">#</a></h3>
+<p>接入第三方漫画源提供两条路径：</p>
+<ul><li><strong>轻量自定义规则（免打包插件）</strong>：在「漫画源 → 图源 → 添加 → 自定义规则」直接导入 JSON 选择器规则、JS 规则或托管的订阅链接，适合快速分享个人规则；格式示例见 <a href="./comics">漫画导入与漫画源</a>。</li><li><strong>插件图源（<code>comics:source</code>）</strong>：适合需要鉴权表单、复杂接口签名或随插件市场分发的图源。在 <code>manifest.json</code> 声明 <code>comics:source</code> 与 <code>comicSources</code> 数组：</li></ul>
+<div class="code-block"><div class="code-header"><span>json</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>{
+  &quot;permissions&quot;: [&quot;comics:source&quot;],
+  &quot;comicSources&quot;: [&quot;sources/my-source.json&quot;]
+}</code></pre></div>
+<p>图源描述 <code>sources/my-source.json</code>：</p>
+<div class="code-block"><div class="code-header"><span>json</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>{
+  &quot;id&quot;: &quot;my-comic-site&quot;,
+  &quot;name&quot;: &quot;示例图源&quot;,
+  &quot;urlPatterns&quot;: [&quot;^https?://example\\.com/comic/&quot;],
+  &quot;adapter&quot;: &quot;sources/adapter.js&quot;,
+  &quot;defaultDirection&quot;: &quot;rtl&quot;,
+  &quot;rateLimitMs&quot;: 300,
+  &quot;authFields&quot;: [
+    { &quot;key&quot;: &quot;apiKey&quot;, &quot;label&quot;: &quot;API Key&quot;, &quot;type&quot;: &quot;password&quot;, &quot;secret&quot;: true }
+  ]
+}</code></pre></div>
+<p>适配器脚本 <code>sources/adapter.js</code> 运行于隔离沙盒，由宿主加密保管凭据并转发网络请求：</p>
+<div class="code-block"><div class="code-header"><span>js</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>module.exports = {
+  match(url) {
+    return /^https?:\/\/example\.com\/comic\//i.test(url)
+  },
+  async search(query, page, ctx) {
+    const res = await ctx.fetchJson(`https://example.com/api/search?q=${encodeURIComponent(query)}&amp;page=${page}`)
+    return { items: res.data.items, page, hasNextPage: Boolean(res.data.hasNext) }
+  },
+  async fetchSeries(url, ctx) {
+    const res = await ctx.fetchText(url)
+    const doc = ctx.parseHtml(res.text)
+    return { title: doc.querySelector('h1')?.textContent?.trim() || '', chapters: [] }
+  },
+  async fetchChapterPages(chapter, _seriesUrl, ctx) {
+    const res = await ctx.fetchJson(chapter.sourceUrl)
+    return res.data.pages.map((p, i) =&gt; ({ url: p, name: `page-${i + 1}` }))
+  }
+}</code></pre></div>
+<hr />
+<h2 id="五跨端适配与主题样式">五、跨端适配与主题样式<a class="heading-anchor" href="#五跨端适配与主题样式" aria-label="锚点链接">#</a></h2>
 <p>编写 <code>styles.css</code> 时请声明 <code>ui:styles</code> 权限并直接使用 MoonBeam 内置主题变量，即可自动适配 5 套纸张预设与浅/深色切换：</p>
 <div class="code-block"><div class="code-header"><span>css</span><button type="button" class="code-copy-btn">复制</button></div><pre><code>.my-stream-output {
   margin: 10px 0 0;
@@ -401,10 +459,10 @@
 <h3 id="跨端注意要点">跨端注意要点<a class="heading-anchor" href="#跨端注意要点" aria-label="锚点链接">#</a></h3>
 <ul><li><strong>拒绝溢出宽度</strong>：在 Android 小屏与桌面窄侧栏下，避免对面板容器写死宽像素，优先使用 <code>width: 100%; max-width: 100%; box-sizing: border-box;</code>。</li><li><strong>使用宿主辅助按钮类</strong>：设置弹窗与插件面板中可直接复用 <code>btn-primary</code> / <code>btn-secondary</code>、<code>btn-sm</code>、<code>form-input</code>、<code>form-textarea</code> 与 <code>plugin-badge</code>。</li><li><strong>平台条件分支</strong>：桌面与 Android 逻辑存在差异时，结合 <code>ctx.platform === 'android'</code> 判断，避免硬依赖浏览器桌面 API。</li></ul>
 <hr />
-<h2 id="五本地调试与打包安装">五、本地调试与打包安装<a class="heading-anchor" href="#五本地调试与打包安装" aria-label="锚点链接">#</a></h2>
+<h2 id="六本地调试与打包安装">六、本地调试与打包安装<a class="heading-anchor" href="#六本地调试与打包安装" aria-label="锚点链接">#</a></h2>
 <ol class="steps"><li class="step-item"><div class="step-title">压缩打包</div><p>将 <code>manifest.json</code>、<code>main.js</code> 及用到的 <code>styles.css</code>、<code>cover.webp</code> 直接打入 <code>.zip</code>（支持顶层单层子目录包装）</p></li><li class="step-item"><div class="step-title">本地安装</div><p>打开「设置 → 插件 → 本地安装 ZIP 插件」导入压缩包，桌面端与 Android 端操作一致</p></li><li class="step-item"><div class="step-title">即时生效</div><p>启用开关即刻重载插件运行时；修改代码后重新导入同 ID <code>.zip</code> 即可覆盖刷新，原 <code>ctx.storage</code> 配置保留不变</p></li><li class="step-item"><div class="step-title">快速排错</div><p>若卡片显示红色加载异常，检查 <code>manifest.json</code> 的 <code>id</code> 正则、安全相对路径及是否遗漏权限声明</p></li></ol>
 <hr />
-<h2 id="六发布至社区插件市场">六、发布至社区插件市场<a class="heading-anchor" href="#六发布至社区插件市场" aria-label="锚点链接">#</a></h2>
+<h2 id="七发布至社区插件市场">七、发布至社区插件市场<a class="heading-anchor" href="#七发布至社区插件市场" aria-label="锚点链接">#</a></h2>
 <p>MoonBeam 采用「开发者独立仓库 + 中央索引聚合（<a href="https://github.com/yelle233/MoonBeam-Plugins" target="_blank" rel="noopener noreferrer">MoonBeam-Plugins</a>）」架构，<strong>无需向 MoonBeam 主仓库提交代码或 PR</strong>：</p>
 <ol class="steps"><li class="step-item"><div class="step-title">推送公开仓库</div><p>将插件源码置于 GitHub 公开仓库根目录，推荐在 GitHub Release 中上传构建好的 <code>.zip</code> 安装包</p></li><li class="step-item"><div class="step-title">仓库直装自测</div><p>在 MoonBeam「插件市场 → 社区市场」输入 <code>owner/repo</code> 点击「仓库安装」验证远程拉取与更新升级</p></li><li class="step-item"><div class="step-title">提交索引收录</div><p>在社区市场点击 <strong>提交插件</strong>，或打开 <a href="https://github.com/yelle233/MoonBeam-Plugins/issues/new?template=submit-plugin.yml" target="_blank" rel="noopener noreferrer">MoonBeam-Plugins 提交表单</a> 填写仓库信息</p></li><li class="step-item"><div class="step-title">自动校验与同步</div><p>GitHub Actions 自动校验清单、分类、平台与封面后生成收录 PR；合入后每 6 小时自动同步最新 Release 版本与下载地址</p></li></ol>
           <nav class="pager" aria-label="章节翻页">
@@ -418,7 +476,7 @@
         <ul class="toc-list">
           <li class="toc-item toc-h2"><a href="#一目录结构与-manifest">一、目录结构与 Manifest</a></li>
 <li class="toc-item toc-h3"><a href="#分类平台与封面规范">分类、平台与封面规范</a></li>
-<li class="toc-item toc-h3"><a href="#12-项权限速览">12 项权限速览</a></li>
+<li class="toc-item toc-h3"><a href="#14-项权限速览">14 项权限速览</a></li>
 <li class="toc-item toc-h2"><a href="#二入口生命周期">二、入口生命周期</a></li>
 <li class="toc-item toc-h2"><a href="#三sdk-v2-五大实战示例">三、SDK v2 五大实战示例</a></li>
 <li class="toc-item toc-h3"><a href="#示例-1划词速查-独立设置面板uipopover-uipanel-ctxstorage">示例 1：划词速查 + 独立设置面板（ui:popover + ui:panel + ctx.storage）</a></li>
@@ -426,10 +484,13 @@
 <li class="toc-item toc-h3"><a href="#示例-3框选公式与图表视觉识图aivision">示例 3：框选公式与图表视觉识图（ai:vision）</a></li>
 <li class="toc-item toc-h3"><a href="#示例-4对接本机服务与二进制文件拉取networkfetch">示例 4：对接本机服务与二进制文件拉取（network:fetch）</a></li>
 <li class="toc-item toc-h3"><a href="#示例-5跨文档检索写回笔记与订阅事件libraryread-noteswrite-readercontrol">示例 5：跨文档检索、写回笔记与订阅事件（library:read + notes:write + reader:control）</a></li>
-<li class="toc-item toc-h2"><a href="#四跨端适配与主题样式">四、跨端适配与主题样式</a></li>
+<li class="toc-item toc-h2"><a href="#四扩展文档站与第三方漫画源">四、扩展文档站与第三方漫画源</a></li>
+<li class="toc-item toc-h3"><a href="#扩展文档站框架sitesprofile">扩展文档站框架（sites:profile）</a></li>
+<li class="toc-item toc-h3"><a href="#添加第三方漫画源">添加第三方漫画源</a></li>
+<li class="toc-item toc-h2"><a href="#五跨端适配与主题样式">五、跨端适配与主题样式</a></li>
 <li class="toc-item toc-h3"><a href="#跨端注意要点">跨端注意要点</a></li>
-<li class="toc-item toc-h2"><a href="#五本地调试与打包安装">五、本地调试与打包安装</a></li>
-<li class="toc-item toc-h2"><a href="#六发布至社区插件市场">六、发布至社区插件市场</a></li>
+<li class="toc-item toc-h2"><a href="#六本地调试与打包安装">六、本地调试与打包安装</a></li>
+<li class="toc-item toc-h2"><a href="#七发布至社区插件市场">七、发布至社区插件市场</a></li>
         </ul>
       </aside>
     </div>

@@ -64,7 +64,7 @@ my-reading-plugin/
 | `platforms` | 多选：`windows`、`macos`、`linux`、`android`；请只填写实际验证通过的平台 |
 | `cover` | 包内相对路径（PNG / JPEG / WebP，最大 `512 KiB`，推荐 16:9 居中构图）；社区索引另可用公开 HTTPS `coverUrl` |
 
-### 12 项权限速览
+### 14 项权限速览
 
 | 权限分组 | 权限标识 | 解锁能力 |
 | :--- | :--- | :--- |
@@ -72,6 +72,7 @@ my-reading-plugin/
 | 文档与导出 | `markdown:transform` `notes:export` | Markdown 预处理、自定义代码块、HTML 后处理、笔记导出器 |
 | 网络与 AI | `network:fetch` `ai:chat` `ai:vision` | 宿主转发 HTTP/HTTPS、文本补全与流式生成、附带截图走视觉模型 |
 | 书库与阅读器 | `library:read` `notes:write` `reader:control` | 读取文档与检索片段、增删改阅读笔记、控制翻页跳转与事件订阅 |
+| 文档站与漫画源 | `sites:profile` `comics:source` | 扩展文档站框架解析画像、挂载第三方在线漫画图源适配器 |
 
 > [!note] 权限校验边界
 > 宿主会在加载和实际调用两个阶段检查 `permissions` 数组。上线前建议只保留真正用到的权限，降低用户安装时的顾虑。
@@ -333,7 +334,93 @@ module.exports = {
 
 ---
 
-## 四、跨端适配与主题样式
+## 四、扩展文档站与第三方漫画源
+
+除常规 UI 与 AI 插件外，MoonBeam 还允许通过插件拓展 **文档站解析框架** 与 **在线漫画图源**。
+
+### 扩展文档站框架（`sites:profile`）
+
+原生默认内置 Sphinx；如需支持 Docusaurus、MkDocs、VitePress 等站点，在 `manifest.json` 声明 `sites:profile` 权限并指向框架画像 JSON：
+
+```json
+{
+  "permissions": ["sites:profile"],
+  "siteProfiles": ["profiles/my-docs.json"]
+}
+```
+
+画像文件 `profiles/my-docs.json` 示例：
+
+```json
+{
+  "id": "my-docs",
+  "name": "My Docs Framework",
+  "marker": "meta[name='generator'][content*='MyDocs']",
+  "body": "article.doc-content",
+  "remove": ".edit-link, .toc-drawer",
+  "tree": ".sidebar nav a",
+  "adapter": "profiles/my-docs-adapter.js"
+}
+```
+
+对于依赖客户端渲染的站点，可在画像中补充 `browser` 字段（`mode`、`readySelector`、`settleMs`、`expandSelector`），由宿主隔离浏览器渲染后再提取正文与目录。
+
+### 添加第三方漫画源
+
+接入第三方漫画源提供两条路径：
+
+- **轻量自定义规则（免打包插件）**：在「漫画源 → 图源 → 添加 → 自定义规则」直接导入 JSON 选择器规则、JS 规则或托管的订阅链接，适合快速分享个人规则；格式示例见 [漫画导入与漫画源](./comics)。
+- **插件图源（`comics:source`）**：适合需要鉴权表单、复杂接口签名或随插件市场分发的图源。在 `manifest.json` 声明 `comics:source` 与 `comicSources` 数组：
+
+```json
+{
+  "permissions": ["comics:source"],
+  "comicSources": ["sources/my-source.json"]
+}
+```
+
+图源描述 `sources/my-source.json`：
+
+```json
+{
+  "id": "my-comic-site",
+  "name": "示例图源",
+  "urlPatterns": ["^https?://example\\.com/comic/"],
+  "adapter": "sources/adapter.js",
+  "defaultDirection": "rtl",
+  "rateLimitMs": 300,
+  "authFields": [
+    { "key": "apiKey", "label": "API Key", "type": "password", "secret": true }
+  ]
+}
+```
+
+适配器脚本 `sources/adapter.js` 运行于隔离沙盒，由宿主加密保管凭据并转发网络请求：
+
+```js
+module.exports = {
+  match(url) {
+    return /^https?:\/\/example\.com\/comic\//i.test(url)
+  },
+  async search(query, page, ctx) {
+    const res = await ctx.fetchJson(`https://example.com/api/search?q=${encodeURIComponent(query)}&page=${page}`)
+    return { items: res.data.items, page, hasNextPage: Boolean(res.data.hasNext) }
+  },
+  async fetchSeries(url, ctx) {
+    const res = await ctx.fetchText(url)
+    const doc = ctx.parseHtml(res.text)
+    return { title: doc.querySelector('h1')?.textContent?.trim() || '', chapters: [] }
+  },
+  async fetchChapterPages(chapter, _seriesUrl, ctx) {
+    const res = await ctx.fetchJson(chapter.sourceUrl)
+    return res.data.pages.map((p, i) => ({ url: p, name: `page-${i + 1}` }))
+  }
+}
+```
+
+---
+
+## 五、跨端适配与主题样式
 
 编写 `styles.css` 时请声明 `ui:styles` 权限并直接使用 MoonBeam 内置主题变量，即可自动适配 5 套纸张预设与浅/深色切换：
 
@@ -359,7 +446,7 @@ module.exports = {
 
 ---
 
-## 五、本地调试与打包安装
+## 六、本地调试与打包安装
 
 :::steps
 - **压缩打包** | 将 `manifest.json`、`main.js` 及用到的 `styles.css`、`cover.webp` 直接打入 `.zip`（支持顶层单层子目录包装）
@@ -370,7 +457,7 @@ module.exports = {
 
 ---
 
-## 六、发布至社区插件市场
+## 七、发布至社区插件市场
 
 MoonBeam 采用「开发者独立仓库 + 中央索引聚合（[MoonBeam-Plugins](https://github.com/yelle233/MoonBeam-Plugins)）」架构，**无需向 MoonBeam 主仓库提交代码或 PR**：
 
