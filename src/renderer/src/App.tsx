@@ -11,6 +11,9 @@ import type { DetectedTextEncoding, TextEncodingOption } from '../../shared/text
 import type {
   AppSettings,
   AppSettingsUpdate,
+  ComicImportUrlResult,
+  ComicManifest,
+  ComicViewPrefs,
   DocChunk,
   DocChunkInput,
   DocumentAnchor,
@@ -23,12 +26,20 @@ import type {
   TocItem,
   UpdateCheckResult
 } from '../../shared/types'
-import type { ShelfGroup, ShelfOwner } from '../../shared/types'
+import type { OpdsLibraryRecord, ShelfGroup, ShelfOwner } from '../../shared/types'
 import type { AppearanceSettings } from './components/AppearanceControls'
 import { Bookshelf } from './components/Bookshelf'
 import type { BookshelfView } from './components/Bookshelf'
+import type { DiscoverFocusTarget } from './components/ComicDiscoverView'
 import { DEFAULT_BOOKSHELF_FILTERS } from './components/BookshelfControls'
+import { OpdsBrowserModal, type OpdsBrowserMode } from './components/OpdsBrowserModal'
 import type { BookshelfFilters } from './components/BookshelfControls'
+import { ComicReader, type ComicReaderHandle } from './components/ComicReader'
+import {
+  ComicCacheSyncModal,
+  ComicUrlImportModal,
+  stripComicIpcErrorPrefix
+} from './components/ComicOnlineModals'
 import { FindBar } from './components/FindBar'
 import { FlowReader } from './components/FlowReader'
 import type { ZoomFocalPoint } from './engine/zoomAnchor'
@@ -46,6 +57,7 @@ import { SettingsModal, type SettingsTab } from './components/SettingsModal'
 import { TopBar } from './components/TopBar'
 import { PluginRuntimeManager, type LoadedPluginSnapshot } from './engine/pluginRuntime'
 import { useReadingHistory } from './engine/useReadingHistory'
+import { saveComicPrefs, saveDefaultComicPrefs } from './engine/comicPrefs'
 import {
   clampDrawerWidths,
   clampFloatingRect,
@@ -102,6 +114,18 @@ const DEFAULT_SETTINGS: AppSettings = {
     'https://raw.githubusercontent.com/yelle233/MoonBeam/main/docs/plugins/registry.json'
 }
 
+function withRemoteComicNewCount(
+  counts: Record<string, number>,
+  docId: string,
+  newCount: number
+): Record<string, number> {
+  if (newCount > 0) return counts[docId] === newCount ? counts : { ...counts, [docId]: newCount }
+  if (!(docId in counts)) return counts
+  const next = { ...counts }
+  delete next[docId]
+  return next
+}
+
 function getStoredDocEncoding(docId: string): TextEncodingOption {
   try {
     const val = localStorage.getItem(`moonbeam:doc-encoding:${docId}`)
@@ -142,6 +166,7 @@ export const App: React.FC = () => {
   const [shelfGroups, setShelfGroups] = useState<ShelfGroup[]>([])
   const [libraryLoading, setLibraryLoading] = useState(true)
   const [shelfView, setShelfView] = useState<BookshelfView>('all')
+  const [discoverFocusTarget, setDiscoverFocusTarget] = useState<DiscoverFocusTarget | null>(null)
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
@@ -194,7 +219,7 @@ export const App: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false)
   const [topbarRevealed, setTopbarRevealed] = useState(false)
 
-  // Zoom & Capture Controls (PDF + Flow documents)
+  // Zoom & Capture Controls (PDF + Flow + Comic documents)
   const [pdfPage, setPdfPage] = useState(1)
   const [pdfTotalPages, setPdfTotalPages] = useState(0)
   const [pdfZoom, setPdfZoom] = useState(1.2)
@@ -202,6 +227,36 @@ export const App: React.FC = () => {
   const [flowZoom, setFlowZoom] = useState(1.0)
   const [captureMode, setCaptureMode] = useState(false)
   const [pdfPageJump, setPdfPageJump] = useState<{ page: number; nonce: number } | null>(null)
+  const [comicPrefs, setComicPrefs] = useState<ComicViewPrefs | null>(null)
+  const [comicPrefsNonce, setComicPrefsNonce] = useState(0)
+  const [comicManifest, setComicManifest] = useState<ComicManifest | null>(null)
+  const [comicPage, setComicPage] = useState(1)
+  const [comicTotalPages, setComicTotalPages] = useState(0)
+  const [comicPageJump, setComicPageJump] = useState<{
+    page?: number
+    chapterId?: string
+    nonce: number
+  } | null>(null)
+  const [comicLoadingChapterId, setComicLoadingChapterId] = useState<string | null>(null)
+  const [comicUrlImportOpen, setComicUrlImportOpen] = useState(false)
+  const [opdsLibraries, setOpdsLibraries] = useState<OpdsLibraryRecord[]>([])
+  const [opdsModalState, setOpdsModalState] = useState<{ open: boolean; mode: OpdsBrowserMode; libraryId: string | null }>({
+    open: false,
+    mode: 'browse',
+    libraryId: null
+  })
+  const opdsBrowserOpen = opdsModalState.open
+  const closeOpdsBrowser = useCallback(() => setOpdsModalState((prev) => ({ ...prev, open: false })), [])
+  const [comicCacheModalDoc, setComicCacheModalDoc] = useState<{ id: string; title: string } | null>(
+    null
+  )
+  const [remoteComicIds, setRemoteComicIds] = useState<Set<string>>(() => new Set())
+  const [remoteComicNewCounts, setRemoteComicNewCounts] = useState<Record<string, number>>({})
+  const [syncingComics, setSyncingComics] = useState<Set<string>>(() => new Set())
+  const probedComicIdsRef = useRef<Set<string>>(new Set())
+  const syncingComicsRef = useRef<Set<string>>(new Set())
+  const isMountedRef = useRef(true)
+  const comicActionsRef = useRef<ComicReaderHandle | null>(null)
 
   const [jumpTarget, setJumpTarget] = useState<{
     anchor: DocumentAnchor
@@ -495,6 +550,13 @@ export const App: React.FC = () => {
     setPdfTotalPages(0)
     setPdfFitZoom(null)
     setPdfPageJump(null)
+    setComicPrefs(null)
+    setComicPrefsNonce(0)
+    setComicManifest(null)
+    setComicPage(1)
+    setComicTotalPages(0)
+    setComicPageJump(null)
+    setComicLoadingChapterId(null)
     setJumpTarget(null)
     setTocJumpTarget(null)
     resetSiteReader()
@@ -569,16 +631,28 @@ export const App: React.FC = () => {
   }, [getDocumentById, openDoc, showToast])
 
   const refreshLibrary = useCallback(async (): Promise<DocumentRecord[]> => {
-    const [list, sites, groups] = await Promise.all([
+    const [list, sites, groups, libs] = await Promise.all([
       window.api.listDocuments(),
       window.api.listDocSites(),
-      window.api.listShelfGroups()
+      window.api.listShelfGroups(),
+      window.api.listOpdsLibraries().catch(() => [] as OpdsLibraryRecord[])
     ])
     setDocs(list)
     setSites(sites)
     setShelfGroups(groups)
+    setOpdsLibraries(libs)
     return list
   }, [])
+
+  const handleDeleteOpdsLibrary = useCallback(
+    async (libraryId: string): Promise<void> => {
+      const target = opdsLibraries.find((lib) => lib.id === libraryId)
+      await window.api.deleteOpdsLibrary(libraryId)
+      setOpdsLibraries(await window.api.listOpdsLibraries().catch(() => [] as OpdsLibraryRecord[]))
+      showToast(target ? `已删除书库「${target.name}」` : '已删除 OPDS 书库')
+    },
+    [opdsLibraries, showToast]
+  )
 
   const createShelfGroup = useCallback(async (name: string): Promise<ShelfGroup> => {
     const group = await window.api.createShelfGroup(name)
@@ -621,10 +695,14 @@ export const App: React.FC = () => {
   const notesRef = useRef<NoteRecord[]>([])
   const pdfPageRef = useRef<number>(1)
   const pdfTotalPagesRef = useRef<number>(0)
+  const comicPageRef = useRef<number>(1)
+  const comicTotalPagesRef = useRef<number>(0)
   activeDocRef.current = activeDoc
   notesRef.current = notes
   pdfPageRef.current = pdfPage
   pdfTotalPagesRef.current = pdfTotalPages
+  comicPageRef.current = comicPage
+  comicTotalPagesRef.current = comicTotalPages
 
   const syncPluginHostBridge = useCallback(() => {
     if (!pluginRuntimeRef.current) {
@@ -639,8 +717,18 @@ export const App: React.FC = () => {
           docId: cur?.id ?? null,
           title: cur?.title ?? '',
           format: cur?.format ?? null,
-          currentPage: cur?.format === 'pdf' ? pdfPageRef.current : cur?.lastPdfPage ?? 1,
-          totalPages: cur?.format === 'pdf' ? pdfTotalPagesRef.current : 0
+          currentPage:
+            cur?.format === 'pdf'
+              ? pdfPageRef.current
+              : cur?.format === 'comic'
+                ? comicPageRef.current
+                : cur?.lastPdfPage ?? 1,
+          totalPages:
+            cur?.format === 'pdf'
+              ? pdfTotalPagesRef.current
+              : cur?.format === 'comic'
+                ? comicTotalPagesRef.current
+                : 0
         }
       },
       openDocument: async (docId: string) => {
@@ -654,6 +742,8 @@ export const App: React.FC = () => {
       jumpToPage: (page: number) => {
         if (activeDocRef.current?.format === 'pdf') {
           setPdfPageJump({ page, nonce: Date.now() })
+        } else if (activeDocRef.current?.format === 'comic') {
+          setComicPageJump({ page, nonce: Date.now() })
         }
       },
       jumpToNote: (noteId: string) => {
@@ -664,7 +754,7 @@ export const App: React.FC = () => {
         return true
       },
       scrollToText: (query: string) => {
-        if (!activeDocRef.current) return false
+        if (!activeDocRef.current || activeDocRef.current.format === 'comic') return false
         setFindOpen(true)
         setFindQuery(query)
         setFindActiveIndex(0)
@@ -711,13 +801,13 @@ export const App: React.FC = () => {
   }, [activeDoc])
 
   useEffect(() => {
-    if (!activeDoc || activeDoc.format !== 'pdf') return
+    if (!activeDoc || (activeDoc.format !== 'pdf' && activeDoc.format !== 'comic')) return
     pluginRuntimeRef.current?.emitEvent('page:change', {
       docId: activeDoc.id,
-      page: pdfPage,
-      totalPages: pdfTotalPages
+      page: activeDoc.format === 'comic' ? comicPage : pdfPage,
+      totalPages: activeDoc.format === 'comic' ? comicTotalPages : pdfTotalPages
     })
-  }, [activeDoc, pdfPage, pdfTotalPages])
+  }, [activeDoc, comicPage, comicTotalPages, pdfPage, pdfTotalPages])
 
   useEffect(() => {
     if (!activeDoc) return
@@ -731,7 +821,10 @@ export const App: React.FC = () => {
       docId: activeDoc.id,
       docTitle: activeDoc.title,
       surroundingText: selection.surroundingExplain || selection.surroundingTranslate,
-      pageNumber: selection.anchor.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+      pageNumber:
+        selection.anchor.kind === 'pdf' || selection.anchor.kind === 'comic'
+          ? selection.anchor.pageNumber
+          : undefined,
       imageDataUrl: selection.imageDataUrl
     })
   }, [activeDoc, selection])
@@ -769,23 +862,181 @@ export const App: React.FC = () => {
     }
   }, [handleImported, showToast])
 
+  const handleImportComicFolder = useCallback(async () => {
+    const fromReader = activeDocIdRef.current ? navigationRef.current : null
+    try {
+      await handleImported(await window.api.importComicFolder(), fromReader)
+    } catch {
+      showToast('无法导入漫画目录')
+    }
+  }, [handleImported, showToast])
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
+
+  // Probe comic.json manifests lazily once per doc to mark remote ('site') comics on the bookshelf
+  useEffect(() => {
+    const docIds = new Set(docs.map((d) => d.id))
+    for (const probedId of Array.from(probedComicIdsRef.current)) {
+      if (!docIds.has(probedId)) probedComicIdsRef.current.delete(probedId)
+    }
+    const candidates = docs.filter(
+      (d) =>
+        d.format === 'comic' &&
+        d.filePath.endsWith('comic.json') &&
+        !probedComicIdsRef.current.has(d.id)
+    )
+    if (candidates.length === 0) return
+    for (const doc of candidates) {
+      probedComicIdsRef.current.add(doc.id)
+    }
+    void Promise.all(
+      candidates.map(async (doc) => {
+        const manifest = await window.api.readComicManifest(doc.id).catch(() => null)
+        return manifest?.sourceKind === 'site'
+          ? { id: doc.id, newCount: manifest.sourceMeta?.newChapterCount ?? 0 }
+          : null
+      })
+    ).then((probed) => {
+      if (!isMountedRef.current) return
+      const hits = probed.filter((hit): hit is { id: string; newCount: number } => Boolean(hit))
+      setRemoteComicNewCounts((prev) =>
+        hits.reduce((acc, hit) => withRemoteComicNewCount(acc, hit.id, hit.newCount), prev)
+      )
+      const found = hits.map((hit) => hit.id)
+      if (found.length === 0) return
+      setRemoteComicIds((prev) => {
+        let changed = false
+        const next = new Set(prev)
+        for (const id of found) {
+          if (!next.has(id)) {
+            next.add(id)
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+    })
+  }, [docs])
+
+  const handleOpdsLibraryImported = useCallback(
+    async (result: ComicImportUrlResult) => {
+      if (result.manifest.sourceKind === 'site') {
+        probedComicIdsRef.current.add(result.doc.id)
+        setRemoteComicIds((prev) => {
+          if (prev.has(result.doc.id)) return prev
+          const next = new Set(prev)
+          next.add(result.doc.id)
+          return next
+        })
+      }
+      await refreshLibrary()
+    },
+    [refreshLibrary]
+  )
+
+  const handleComicUrlImported = useCallback(
+    async (result: ComicImportUrlResult) => {
+      if (result.manifest.sourceKind === 'site') {
+        probedComicIdsRef.current.add(result.doc.id)
+        setRemoteComicIds((prev) => {
+          if (prev.has(result.doc.id)) return prev
+          const next = new Set(prev)
+          next.add(result.doc.id)
+          return next
+        })
+      }
+      await refreshLibrary()
+      await openDoc(result.doc)
+      showToast(`已导入《${result.doc.title}》`)
+    },
+    [openDoc, refreshLibrary, showToast]
+  )
+
+  const handleComicManifestUpdated = useCallback((docId: string, manifest: ComicManifest) => {
+    if (manifest.sourceKind === 'site') {
+      probedComicIdsRef.current.add(docId)
+      setRemoteComicIds((prev) => {
+        if (prev.has(docId)) return prev
+        const next = new Set(prev)
+        next.add(docId)
+        return next
+      })
+    }
+    const newCount = manifest.sourceKind === 'site' ? manifest.sourceMeta?.newChapterCount ?? 0 : 0
+    setRemoteComicNewCounts((prev) => withRemoteComicNewCount(prev, docId, newCount))
+    if (activeDocIdRef.current === docId) {
+      setComicManifest(manifest)
+      void window.api
+        .listNotes(docId)
+        .then((fresh) => {
+          if (activeDocIdRef.current === docId) setNotes(fresh)
+        })
+        .catch(() => undefined)
+    }
+  }, [])
+
+  const handleSyncComic = useCallback(
+    async (docId: string) => {
+      if (syncingComicsRef.current.has(docId)) return
+      syncingComicsRef.current.add(docId)
+      setSyncingComics(new Set(syncingComicsRef.current))
+      try {
+        const res = await window.api.syncComicSource(docId)
+        handleComicManifestUpdated(docId, res.manifest)
+        void refreshLibrary()
+          .then((list) => {
+            if (!isMountedRef.current) return
+            const updatedDoc = list.find((d) => d.id === docId)
+            if (updatedDoc && activeDocIdRef.current === docId) {
+              setActiveDoc((cur) =>
+                cur && cur.id === docId && cur.title !== updatedDoc.title
+                  ? { ...cur, title: updatedDoc.title }
+                  : cur
+              )
+            }
+          })
+          .catch(() => undefined)
+        showToast(
+          res.addedChapters > 0
+            ? `已同步目录 · 新增 ${res.addedChapters} 话 · 共 ${res.totalChapters} 话`
+            : `目录已是最新 · 共 ${res.totalChapters} 话`
+        )
+      } catch (err) {
+        showToast(`同步失败：${stripComicIpcErrorPrefix(err)}`)
+      } finally {
+        syncingComicsRef.current.delete(docId)
+        if (isMountedRef.current) {
+          setSyncingComics(new Set(syncingComicsRef.current))
+        }
+      }
+    },
+    [handleComicManifestUpdated, refreshLibrary, showToast]
+  )
+
   // Initial boot
   useEffect(() => {
     let cancelled = false
     void (async () => {
       try {
-        const [loadedSettings, list, maximized, sites, groups] = await Promise.all([
+        const [loadedSettings, list, maximized, sites, groups, libs] = await Promise.all([
           window.api.getSettings(),
           window.api.listDocuments(),
           window.api.isWindowMaximized(),
           window.api.listDocSites(),
-          window.api.listShelfGroups()
+          window.api.listShelfGroups(),
+          window.api.listOpdsLibraries().catch(() => [] as OpdsLibraryRecord[])
         ])
         if (cancelled) return
         setSites(sites)
         setSettings(loadedSettings)
         setDocs(list)
         setShelfGroups(groups)
+        setOpdsLibraries(libs)
         setIsMaximized(maximized)
       } catch {
         if (!cancelled) showToast('无法加载书架')
@@ -1150,10 +1401,26 @@ export const App: React.FC = () => {
     [activeDoc?.format, effectiveSettings.pdfFitWidth, saveQuickAppearance]
   )
 
+  const handleChangeComicPrefs = useCallback(
+    (patch: Partial<ComicViewPrefs>) => {
+      if (!activeDoc?.id || activeDoc.format !== 'comic') return
+      const docId = activeDoc.id
+      setComicPrefs((prev) => {
+        if (!prev) return prev
+        const next = { ...prev, ...patch }
+        saveComicPrefs(docId, next)
+        saveDefaultComicPrefs(next)
+        return next
+      })
+      setComicPrefsNonce((n) => n + 1)
+    },
+    [activeDoc?.id, activeDoc?.format]
+  )
+
   // Ctrl + Mouse Wheel zoom in reading viewport (#11)
   useEffect(() => {
     const el = readerMainRef.current
-    if (!el || !activeDoc || settingsOpen) return
+    if (!el || !activeDoc || activeDoc.format === 'comic' || settingsOpen) return
     const isPdfDoc = activeDoc.format === 'pdf'
     const minZoom = isPdfDoc ? 0.6 : 0.75
     const maxZoom = isPdfDoc ? 2.4 : 1.65
@@ -1190,9 +1457,12 @@ export const App: React.FC = () => {
     setSettingsOpen(false)
   }, [])
 
-  // Global keyboard shortcuts (disabled while Settings modal is open except Escape)
+  // Global keyboard shortcuts (disabled while modals are open except Escape)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (comicUrlImportOpen || comicCacheModalDoc || opdsBrowserOpen) {
+        return
+      }
       if (settingsOpen) {
         if (e.key === 'Escape' && !document.querySelector('dialog:modal')) {
           e.preventDefault()
@@ -1206,7 +1476,7 @@ export const App: React.FC = () => {
         e.preventDefault()
         if (activeDoc) setLeftOpen((v) => !v)
         else setShelfSidebarExpanded((expanded) => !expanded)
-      } else if (activeDoc && mod && key === 'f') {
+      } else if (activeDoc && activeDoc.format !== 'comic' && mod && key === 'f') {
         e.preventDefault()
         setFindOpen(true)
         setFindFocusNonce((n) => n + 1)
@@ -1233,7 +1503,7 @@ export const App: React.FC = () => {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activeDoc, captureMode, closeSettings, findOpen, handleImportDialog, hoveredNote, isMac, selection, settingsOpen])
+  }, [activeDoc, captureMode, closeSettings, comicCacheModalDoc, comicUrlImportOpen, findOpen, handleImportDialog, hoveredNote, isMac, opdsBrowserOpen, selection, settingsOpen])
 
   // Drag & drop files or folders from Finder / Windows Explorer
   const handleDragEnter = (e: React.DragEvent): void => {
@@ -1276,6 +1546,29 @@ export const App: React.FC = () => {
   }
 
   const isPdf = activeDoc?.format === 'pdf'
+  const isComic = activeDoc?.format === 'comic'
+  const isRemoteActiveComic = Boolean(isComic && comicManifest?.sourceKind === 'site')
+  const comicTocItems = useMemo<TocItem[]>(() => {
+    if (!comicManifest) return []
+    const hasLazy = comicManifest.chapters.some((ch) => ch.pagesLoaded === false)
+    if (comicManifest.chapters.length <= 1 && !hasLazy) return []
+    return comicManifest.chapters.map((chapter) => ({
+      id: `comic-chapter-${chapter.id}`,
+      title: chapter.title,
+      level: 1,
+      pageNumber: chapter.pagesLoaded === false ? undefined : chapter.startPage
+    }))
+  }, [comicManifest])
+  const comicUnloadedTocIds = useMemo<ReadonlySet<string>>(() => {
+    const set = new Set<string>()
+    if (!comicManifest) return set
+    for (const chapter of comicManifest.chapters) {
+      if (chapter.pagesLoaded === false) {
+        set.add(`comic-chapter-${chapter.id}`)
+      }
+    }
+    return set
+  }, [comicManifest])
   const isFullscreenReading = isFullscreen && activeDoc !== null
   const availableUpdateVersion =
     updateCheckResult?.status === 'update-available' &&
@@ -1402,6 +1695,24 @@ export const App: React.FC = () => {
             })
           }}
           onTextEncodingChange={handleTextEncodingChange}
+          comicPrefs={comicPrefs}
+          comicPage={comicPage}
+          comicTotalPages={comicTotalPages}
+          comicIsRemote={isRemoteActiveComic}
+          comicSyncing={Boolean(activeDoc && syncingComics.has(activeDoc.id))}
+          onSyncComic={
+            isRemoteActiveComic && activeDoc ? () => void handleSyncComic(activeDoc.id) : undefined
+          }
+          onOpenComicCache={
+            isRemoteActiveComic && activeDoc
+              ? () => setComicCacheModalDoc({ id: activeDoc.id, title: activeDoc.title })
+              : undefined
+          }
+          onChangeComicPrefs={handleChangeComicPrefs}
+          onComicCaptureToggle={() => setCaptureMode((v) => !v)}
+          comicCaptureActive={captureMode}
+          onZoomIn={isComic ? () => comicActionsRef.current?.zoomIn() : undefined}
+          onZoomOut={isComic ? () => comicActionsRef.current?.zoomOut() : undefined}
           onMinimizeWindow={() => void window.api.minimizeWindow()}
           onToggleMaximizeWindow={() => void window.api.toggleMaximizeWindow()}
           onCloseWindow={() => void window.api.closeWindow()}
@@ -1416,6 +1727,11 @@ export const App: React.FC = () => {
           onSync={syncSite}
           cachingSites={cachingSites}
           onCacheAssets={cacheSiteAssets}
+          remoteComicIds={remoteComicIds}
+          remoteComicNewCounts={remoteComicNewCounts}
+          syncingComics={syncingComics}
+          onSyncComic={(doc) => void handleSyncComic(doc.id)}
+          onManageComicCache={(doc) => setComicCacheModalDoc({ id: doc.id, title: doc.title })}
           siteImport={siteImport}
           onImportUrl={importSiteUrl}
           onCancelImport={cancelSiteImport}
@@ -1442,6 +1758,23 @@ export const App: React.FC = () => {
             setSettingsOpen(true)
           }}
           onImport={() => void handleImportDialog()}
+          onImportComicFolder={() => void handleImportComicFolder()}
+          onComicImported={handleComicUrlImported}
+          onImportComicUrl={() => setComicUrlImportOpen(true)}
+          onBrowseOpds={() => setOpdsModalState({ open: true, mode: 'add', libraryId: null })}
+          opdsLibraries={opdsLibraries}
+          onOpenOpdsLibrary={(libraryId) => {
+            setDiscoverFocusTarget({ targetId: `opds:${libraryId}`, nonce: Date.now() })
+            setShelfView('discover')
+          }}
+          onEditOpdsLibrary={(libraryId) => {
+            setDiscoverFocusTarget({ targetId: `opds:${libraryId}`, editOpdsLibraryId: libraryId, nonce: Date.now() })
+            setShelfView('discover')
+          }}
+          discoverFocusTarget={discoverFocusTarget}
+          onOpdsLibrariesChanged={setOpdsLibraries}
+          onDeleteOpdsLibrary={handleDeleteOpdsLibrary}
+          onComicDiscoverImported={handleOpdsLibraryImported}
           onOpenSample={() => void handleImportSample()}
           onOpen={(doc) => void openDoc(doc)}
           onNotice={showToast}
@@ -1510,26 +1843,28 @@ export const App: React.FC = () => {
           )}
 
           <main ref={readerMainRef} data-docsite={activeDoc.siteId ? true : undefined} style={{ flex: 1, minWidth: 0, height: '100%', position: 'relative' }}>
-            <FindBar
-              open={findOpen}
-              focusNonce={findFocusNonce}
-              query={findQuery}
-              caseSensitive={findCaseSensitive}
-              activeIndex={findActiveIndex}
-              totalMatches={findTotalMatches}
-              onQueryChange={(next) => {
-                setFindQuery(next)
-                setFindActiveIndex(0)
-                setFindNavNonce((n) => n + 1)
-              }}
-              onToggleCaseSensitive={() => {
-                setFindCaseSensitive((v) => !v)
-                setFindActiveIndex(0)
-                setFindNavNonce((n) => n + 1)
-              }}
-              onStep={handleStepFind}
-              onClose={() => setFindOpen(false)}
-            />
+            {!isComic && (
+              <FindBar
+                open={findOpen}
+                focusNonce={findFocusNonce}
+                query={findQuery}
+                caseSensitive={findCaseSensitive}
+                activeIndex={findActiveIndex}
+                totalMatches={findTotalMatches}
+                onQueryChange={(next) => {
+                  setFindQuery(next)
+                  setFindActiveIndex(0)
+                  setFindNavNonce((n) => n + 1)
+                }}
+                onToggleCaseSensitive={() => {
+                  setFindCaseSensitive((v) => !v)
+                  setFindActiveIndex(0)
+                  setFindNavNonce((n) => n + 1)
+                }}
+                onStep={handleStepFind}
+                onClose={() => setFindOpen(false)}
+              />
+            )}
             {activeDoc.format === 'pdf' ? (
               <PdfReader
                 key={activeDoc.id}
@@ -1578,6 +1913,81 @@ export const App: React.FC = () => {
                 onNoteHoverStart={handleNoteHoverStart}
                 onNoteHoverEnd={handleNoteHoverEnd}
                 onScrollSave={saveActivePosition}
+              />
+            ) : activeDoc.format === 'comic' ? (
+              <ComicReader
+                key={activeDoc.id}
+                docId={activeDoc.id}
+                initialPage={activeDoc.lastPdfPage}
+                initialScrollPos={activeDoc.lastScrollPos}
+                notes={notes}
+                captureMode={captureMode}
+                prefsNonce={comicPrefsNonce}
+                prefs={comicPrefs}
+                externalManifest={comicManifest}
+                actionsRef={comicActionsRef}
+                onNotice={showToast}
+                onPrefsInit={(resolved) => {
+                  if (activeDocIdRef.current !== activeDoc.id) return
+                  setComicPrefs(resolved)
+                }}
+                onManifestLoaded={(manifest) => {
+                  if (activeDocIdRef.current !== activeDoc.id) return
+                  setComicManifest(manifest)
+                  if (manifest.sourceKind === 'site') {
+                    probedComicIdsRef.current.add(activeDoc.id)
+                    setRemoteComicIds((prev) => {
+                      if (prev.has(activeDoc.id)) return prev
+                      const next = new Set(prev)
+                      next.add(activeDoc.id)
+                      return next
+                    })
+                  }
+                }}
+                onPageRemap={(pageRemap) => {
+                  if (activeDocIdRef.current !== activeDoc.id || Object.keys(pageRemap).length === 0) {
+                    return
+                  }
+                  void window.api
+                    .listNotes(activeDoc.id)
+                    .then((fresh) => {
+                      if (activeDocIdRef.current === activeDoc.id) setNotes(fresh)
+                    })
+                    .catch(() => undefined)
+                }}
+                onChapterLoadingChange={(chId) => {
+                  if (activeDocIdRef.current !== activeDoc.id) return
+                  setComicLoadingChapterId(chId)
+                }}
+                onPageChange={(page, totalPages) => {
+                  if (activeDocIdRef.current !== activeDoc.id) return
+                  setComicPage(page)
+                  setComicTotalPages(totalPages)
+                }}
+                onSaveScroll={saveActivePosition}
+                onCancelCapture={() => setCaptureMode(false)}
+                onSelection={(payload) => {
+                  setHoveredNote(null)
+                  setSelection(payload)
+                  if (payload.kind === 'capture') {
+                    setCaptureMode(false)
+                  }
+                }}
+                onHoverNote={(note, rect) => handleNoteHoverStart(note.id, rect)}
+                onLeaveNote={handleNoteHoverEnd}
+                jumpTarget={
+                  jumpTarget && jumpTarget.anchor.kind === 'comic' && jumpTarget.noteId
+                    ? {
+                        noteId: jumpTarget.noteId,
+                        anchor: jumpTarget.anchor,
+                        nonce: jumpTarget.nonce
+                      }
+                    : null
+                }
+                pageJumpRequest={comicPageJump}
+                onToggleChrome={
+                  isFullscreen ? () => setTopbarRevealed((revealed) => !revealed) : undefined
+                }
               />
             ) : (
               <FlowReader
@@ -1659,9 +2069,25 @@ export const App: React.FC = () => {
             onTabChange={setRightTab}
             activeDoc={activeDoc}
             activeSite={activeSite}
-            currentPdfPage={activeDoc.format === 'pdf' ? pdfPage : undefined}
-            currentChunkIndex={activeDoc.format !== 'pdf' ? activeChunkIndex : undefined}
-            onJumpToPage={(page) => setPdfPageJump({ page, nonce: Date.now() })}
+            currentPdfPage={
+              activeDoc.format === 'pdf'
+                ? pdfPage
+                : activeDoc.format === 'comic'
+                  ? comicPage
+                  : undefined
+            }
+            currentChunkIndex={
+              activeDoc.format !== 'pdf' && activeDoc.format !== 'comic'
+                ? activeChunkIndex
+                : undefined
+            }
+            onJumpToPage={(page) => {
+              if (activeDoc.format === 'comic') {
+                setComicPageJump({ page, nonce: Date.now() })
+              } else {
+                setPdfPageJump({ page, nonce: Date.now() })
+              }
+            }}
             onJumpToEvidence={handleJumpToEvidence}
             onOpenDocById={(docId) => void openReadingHistoryDocument(docId)}
             activeProviderId={settings.activeProviderId}
@@ -1691,12 +2117,27 @@ export const App: React.FC = () => {
                   <ReaderOutline
                     key={activeDoc.id}
                     activeDoc={activeDoc}
-                    toc={toc}
+                    toc={activeDoc.format === 'comic' ? comicTocItems : toc}
                     chunks={chunks}
                     customPrompts={settings.customPrompts}
+                    unloadedItemIds={activeDoc.format === 'comic' ? comicUnloadedTocIds : undefined}
+                    loadingItemId={
+                      activeDoc.format === 'comic' && comicLoadingChapterId
+                        ? `comic-chapter-${comicLoadingChapterId}`
+                        : null
+                    }
                     onJump={(item) => {
                       if (activeDoc.format === 'pdf' && item.pageNumber) {
                         setPdfPageJump({ page: item.pageNumber, nonce: Date.now() })
+                      } else if (activeDoc.format === 'comic') {
+                        const chapterId = item.id.startsWith('comic-chapter-')
+                          ? item.id.slice('comic-chapter-'.length)
+                          : undefined
+                        if (chapterId) {
+                          setComicPageJump({ chapterId, page: item.pageNumber, nonce: Date.now() })
+                        } else if (item.pageNumber) {
+                          setComicPageJump({ page: item.pageNumber, nonce: Date.now() })
+                        }
                       } else {
                         setTocJumpTarget({ headingId: item.id, nonce: Date.now() })
                       }
@@ -1728,6 +2169,7 @@ export const App: React.FC = () => {
         <SelectionPopover
           docId={activeDoc.id}
           docTitle={activeDoc.title}
+          docFormat={activeDoc.format}
           siteId={activeDoc.siteId ?? null}
           outlineMd={activeDoc.outlineMd}
           onJumpToEvidence={handleJumpToEvidence}
@@ -1782,6 +2224,41 @@ export const App: React.FC = () => {
         onPluginsChanged={() => reloadPlugins(settings.pluginSafeMode)}
         onUpdateResultChange={setUpdateCheckResult}
       />
+
+      <ComicUrlImportModal
+        open={comicUrlImportOpen}
+        onClose={() => setComicUrlImportOpen(false)}
+        onImported={handleComicUrlImported}
+        onNotice={showToast}
+      />
+      <OpdsBrowserModal
+        open={opdsBrowserOpen}
+        initialLibraryId={opdsModalState.libraryId}
+        initialMode={opdsModalState.mode}
+        onLibrariesChanged={setOpdsLibraries}
+        onClose={closeOpdsBrowser}
+        onImported={handleOpdsLibraryImported}
+        onOpenDoc={(doc) => {
+          closeOpdsBrowser()
+          void openDoc(doc)
+        }}
+        onManageCache={(doc) => {
+          closeOpdsBrowser()
+          setComicCacheModalDoc({ id: doc.id, title: doc.title })
+        }}
+      />
+
+      {comicCacheModalDoc && (
+        <ComicCacheSyncModal
+          open={Boolean(comicCacheModalDoc)}
+          docId={comicCacheModalDoc.id}
+          docTitle={comicCacheModalDoc.title}
+          initialManifest={activeDoc?.id === comicCacheModalDoc.id ? comicManifest : null}
+          onClose={() => setComicCacheModalDoc(null)}
+          onManifestUpdated={handleComicManifestUpdated}
+          onNotice={showToast}
+        />
+      )}
 
       {isDraggingFiles && (
         <div className="drop-overlay">

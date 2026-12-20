@@ -49,6 +49,8 @@ export function buildNotesMarkdown(
     const locParts: string[] = []
     if (note.anchor?.kind === 'pdf') {
       locParts.push(`第 ${note.anchor.pageNumber} 页`)
+    } else if (note.anchor?.kind === 'comic') {
+      locParts.push(`第 ${note.anchor.pageNumber} 页 · 漫画批注`)
     }
     locParts.push(colorLabel)
     locParts.push(timeStr)

@@ -6,6 +6,9 @@ import {
   ArrowUp,
   BookOpen,
   Check,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
   Folder,
   FolderInput,
   FolderOpen,
@@ -14,6 +17,7 @@ import {
   FilePlus,
   FileText,
   Heart,
+  Image as ImageIcon,
   ImagePlus,
   Inbox,
   Moon,
@@ -23,6 +27,7 @@ import {
   RotateCcw,
   Search,
   ShieldCheck,
+  AlertCircle,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -34,11 +39,15 @@ import {
   Link2,
   Pause,
   Puzzle,
-  RefreshCw
+  RefreshCw,
+  Library,
+  ExternalLink
 } from 'lucide-react'
-import type { DocFormat, DocSite, DocumentRecord, ShelfGroup, ShelfOwner, SiteDeleteSummary, SiteImportActivity } from '../../shared/types'
+import { MOONBEAM_COMICS_TUTORIAL_URL, MOONBEAM_DOCSITE_TUTORIAL_URL, MOONBEAM_IMPORT_TUTORIAL_URL } from '../../shared/docsLinks'
+import type { ComicImportUrlResult, DocFormat, DocSite, DocumentRecord, OpdsLibraryRecord, ShelfGroup, ShelfOwner, SiteDeleteSummary, SiteImportActivity } from '../../shared/types'
+import { detectUrlImportKind } from '../../shared/comics/suwayomiClient'
 import type { ShelfLinkImport } from '../../renderer/src/components/BookshelfControls'
-import { buildGroupMembership, computeAddItemToGroup, computeRemoveItemFromGroup, filterShelfFoldersAndItems, getItemGroupIds } from '../../renderer/src/engine/shelfFolders'
+import { buildGroupMembership, computeAddItemToGroup, computeRemoveItemFromGroup, filterShelfFoldersAndItems, filterVisibleOpdsLibraries, formatOpdsLibraryHost, getItemGroupIds } from '../../renderer/src/engine/shelfFolders'
 import { useShelfPointerDrag } from '../../renderer/src/components/useShelfPointerDrag'
 import type { ShelfDropTarget } from '../../renderer/src/components/useShelfPointerDrag'
 import { getPdfCover } from '../../renderer/src/engine/bookCover'
@@ -67,6 +76,7 @@ const FORMAT_CHOICES: Array<{ value: FormatFilter; label: string }> = [
   { value: 'docx', label: 'Word' },
   { value: 'epub', label: 'EPUB' },
   { value: 'txt', label: 'TXT' },
+  { value: 'comic', label: '漫画' },
   { value: 'html', label: '文档站' }
 ]
 
@@ -76,7 +86,8 @@ const FORMAT_LABELS: Record<DocFormat, string> = {
   docx: 'Word',
   txt: 'TXT',
   epub: 'EPUB',
-  html: 'DocSite'
+  html: 'DocSite',
+  comic: '漫画'
 }
 
 const titleCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
@@ -95,6 +106,13 @@ const SORT_CHOICES: Array<{ value: SortOption; label: string }> = [
   { value: 'title', label: '标题顺序' }
 ]
 
+type PasteMode = 'auto' | 'site' | 'comic'
+const pasteModeChoices: Array<{ value: PasteMode; label: string }> = [
+  { value: 'auto', label: '自动' },
+  { value: 'site', label: '文档站' },
+  { value: 'comic', label: '漫画' }
+]
+
 interface MobileBookshelfProps {
   docs: DocumentRecord[]
   loading: boolean
@@ -102,6 +120,14 @@ interface MobileBookshelfProps {
   onToggleTheme: () => void
   onOpenDoc: (doc: DocumentRecord) => void
   onImport: () => void
+  onOpenComicDiscover?: () => void
+  onImportComicFolder?: () => Promise<void>
+  onComicImported?: (result: ComicImportUrlResult) => void
+  remoteComicIds?: Set<string>
+  remoteComicNewCounts?: Record<string, number>
+  syncingComics?: Set<string>
+  onSyncComic?: (docId: string) => void
+  onOpenComicCache?: (doc: DocumentRecord) => void
   onOpenSample: () => void
   onToggleFavorite: (docId: string, nextFavorite: boolean, owner?: ShelfOwner) => void
   onRenameDoc: (docId: string, title: string, owner?: ShelfOwner) => Promise<void>
@@ -129,6 +155,10 @@ interface MobileBookshelfProps {
   onSyncSite: (site: DocSite) => void
   onCacheSiteAssets: (site: DocSite) => void
   onDeleteSite: (siteId: string) => void
+  opdsLibraries?: OpdsLibraryRecord[]
+  onOpenOpdsLibrary?: (libraryId: string) => void
+  onEditOpdsLibrary?: (libraryId: string) => void
+  onDeleteOpdsLibrary?: (libraryId: string) => Promise<void>
 }
 
 type ShelfEntry = { id: string; title: string; format: DocFormat } & (
@@ -268,7 +298,7 @@ function MobileFolderMiniTile({ entry }: { entry: ShelfEntry }) {
   const doc = entry.doc
   return (
     <span className="m-folder-mini" data-format={doc.format} aria-hidden="true">
-      {src ? <img draggable={false} src={src} alt="" /> : doc.format === 'epub' ? <BookOpen size={10} strokeWidth={1.5} /> : <FileText size={10} strokeWidth={1.5} />}
+      {src ? <img draggable={false} src={src} alt="" /> : doc.format === 'epub' ? <BookOpen size={10} strokeWidth={1.5} /> : doc.format === 'comic' ? <ImageIcon size={10} strokeWidth={1.5} /> : <FileText size={10} strokeWidth={1.5} />}
     </span>
   )
 }
@@ -303,7 +333,8 @@ const COVER_TINTS: Record<string, string> = {
   md: 'linear-gradient(155deg, rgba(47,94,78,0.13), rgba(47,94,78,0.03))',
   docx: 'linear-gradient(155deg, rgba(47,109,184,0.13), rgba(47,109,184,0.03))',
   txt: 'linear-gradient(155deg, rgba(164,132,74,0.13), rgba(164,132,74,0.03))',
-  epub: 'linear-gradient(155deg, rgba(185,106,69,0.16), rgba(125,63,34,0.05))'
+  epub: 'linear-gradient(155deg, rgba(185,106,69,0.16), rgba(125,63,34,0.05))',
+  comic: 'linear-gradient(155deg, rgba(147,51,234,0.13), rgba(147,51,234,0.03))'
 }
 
 function MobileFolderCard({ group, members, dropActive, onOpen, onMore }: {
@@ -338,14 +369,47 @@ function MobileFolderCard({ group, members, dropActive, onOpen, onMore }: {
   )
 }
 
+function MobileOpdsFolderCard({ library, onOpen, onMore }: {
+  library: OpdsLibraryRecord
+  onOpen: () => void
+  onMore: () => void
+}) {
+  const hostLabel = formatOpdsLibraryHost(library.catalogUrl)
+  return (
+    <div className="m-book-card m-folder-card is-opds" onContextMenu={(event) => event.preventDefault()}>
+      <button type="button" className="m-folder-open" onClick={onOpen} aria-label={`打开 OPDS 书库 ${library.name}`}>
+        <span className="m-folder-tab" aria-hidden="true" />
+        <span className="m-folder-cover" aria-hidden="true">
+          <span className="m-folder-opds-glyph">
+            <Library size={26} strokeWidth={1.35} />
+          </span>
+          <span className="m-folder-count is-opds">OPDS</span>
+        </span>
+      </button>
+      <div className="m-book-meta">
+        <div className="m-book-meta-row">
+          <div className="m-book-name">{library.name}</div>
+          <button type="button" className="m-book-more" aria-label={`《${library.name}》的操作`} onClick={onMore}>
+            <MoreVertical size={17} />
+          </button>
+        </div>
+        <div className="m-book-sub"><span title={library.catalogUrl}>{hostLabel}</span></div>
+      </div>
+    </div>
+  )
+}
+
 const MobileBookCard: React.FC<{
   doc: DocumentRecord
+  isRemoteComic?: boolean
+  remoteComicNewCount?: number
+  comicSyncing?: boolean
   onOpen: () => void
   onOpenActions: () => void
   groupNames: string[]
   dragging: boolean
   onBeginDrag: (event: ReactPointerEvent<HTMLElement>, doc: DocumentRecord) => void
-}> = React.memo(({ doc, onOpen, onOpenActions, groupNames, dragging, onBeginDrag }) => {
+}> = React.memo(({ doc, isRemoteComic, remoteComicNewCount, comicSyncing, onOpen, onOpenActions, groupNames, dragging, onBeginDrag }) => {
   const [coverUrl, setCoverUrl] = useState<string | null>(null)
 
   useEffect(() => {
@@ -393,9 +457,16 @@ const MobileBookCard: React.FC<{
       >
         <div className="m-book-cover-spine" />
         {coverUrl && <img draggable={false} src={coverUrl} alt="" loading="lazy" />}
-        <span className="m-book-format-badge">{FORMAT_LABELS[doc.format]}</span>
+        <span className="m-book-format-badge">
+          {FORMAT_LABELS[doc.format]}
+          {isRemoteComic && <span className="m-book-online-badge"> · 在线</span>}
+          {isRemoteComic && remoteComicNewCount ? <span className="m-shelf-new-badge"> · +{remoteComicNewCount} 话</span> : null}
+        </span>
         {!coverUrl && doc.format === 'epub' && (
           <BookOpen className="m-book-cover-mark" size={26} strokeWidth={1.35} />
+        )}
+        {!coverUrl && doc.format === 'comic' && (
+          <ImageIcon className="m-book-cover-mark" size={26} strokeWidth={1.35} />
         )}
         {!coverUrl && (doc.format === 'docx' || doc.format === 'pdf') && (
           <FileText className="m-book-cover-mark" size={26} strokeWidth={1.35} />
@@ -438,8 +509,8 @@ const MobileBookCard: React.FC<{
           />
         </div>
         <div className="m-book-sub">
-          <span>已阅读 {pct}%</span>
-          <span>{doc.format === 'pdf' && doc.lastPdfPage > 1 ? `P${doc.lastPdfPage}` : ''}</span>
+          <span>{comicSyncing ? '同步中…' : `已阅读 ${pct}%`}</span>
+          <span>{(doc.format === 'pdf' || doc.format === 'comic') && doc.lastPdfPage > 1 ? `P${doc.lastPdfPage}` : ''}</span>
         </div>
       </div>
     </div>
@@ -474,7 +545,7 @@ const MobileContinueCard: React.FC<{ doc: DocumentRecord; onOpen: () => void }> 
   return (
     <button type="button" className="m-continue-card" onClick={onOpen}>
       <div className="m-continue-cover" data-format={doc.format} style={{ background: COVER_TINTS[doc.format] ?? COVER_TINTS.md }}>
-        {coverUrl ? <img draggable={false} src={coverUrl} alt="" loading="lazy" /> : doc.format === 'epub' ? <BookOpen size={24} strokeWidth={1.4} /> : <FileText size={24} strokeWidth={1.4} />}
+        {coverUrl ? <img draggable={false} src={coverUrl} alt="" loading="lazy" /> : doc.format === 'epub' ? <BookOpen size={24} strokeWidth={1.4} /> : doc.format === 'comic' ? <ImageIcon size={24} strokeWidth={1.4} /> : <FileText size={24} strokeWidth={1.4} />}
       </div>
       <div className="m-continue-main">
         <div className="m-continue-label">继续阅读</div>
@@ -499,6 +570,14 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onToggleTheme,
   onOpenDoc,
   onImport,
+  onOpenComicDiscover,
+  onImportComicFolder,
+  onComicImported,
+  remoteComicIds,
+  remoteComicNewCounts,
+  syncingComics,
+  onSyncComic,
+  onOpenComicCache,
   onOpenSample,
   onToggleFavorite,
   onRenameDoc,
@@ -525,7 +604,11 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   onCancelImport,
   onSyncSite,
   onCacheSiteAssets,
-  onDeleteSite
+  onDeleteSite,
+  opdsLibraries = [],
+  onOpenOpdsLibrary,
+  onEditOpdsLibrary,
+  onDeleteOpdsLibrary
 }) => {
   const [scope, setScope] = useState<ShelfScope>('all')
   const [selectedGroup, setSelectedGroup] = useState<string | null>(null)
@@ -533,7 +616,18 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   const [importChooserOpen, setImportChooserOpen] = useState(false)
   const [pasteOpen, setPasteOpen] = useState(false)
   const [pasteDraft, setPasteDraft] = useState('')
+  const pasteInputRef = useRef<HTMLInputElement>(null)
   const [pasteError, setPasteError] = useState<string | null>(null)
+  const [pasteMode, setPasteMode] = useState<PasteMode>('auto')
+  const [pasteNeedsAuth, setPasteNeedsAuth] = useState(false)
+  const [comicBusy, setComicBusy] = useState(false)
+  const [customRules, setCustomRules] = useState<Array<{ urlPatterns: string[]; enabled?: boolean }>>([])
+  useEffect(() => {
+    if (!pasteOpen) return
+    setPasteMode('auto')
+    setPasteNeedsAuth(false)
+    void window.api.listCustomComicSources().then(setCustomRules).catch(() => undefined)
+  }, [pasteOpen])
   const pasteOpenRef = useRef(false)
   pasteOpenRef.current = pasteOpen
   const [siteMenuId, setSiteMenuId] = useState<string | null>(null)
@@ -701,10 +795,39 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   const [query, setQuery] = useState('')
   const [menuDoc, setMenuDoc] = useState<DocumentRecord | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [opdsMenuLibrary, setOpdsMenuLibrary] = useState<OpdsLibraryRecord | null>(null)
+  const [confirmDeleteOpds, setConfirmDeleteOpds] = useState(false)
   const [renameDoc, setRenameDoc] = useState<{ id: string; title: string; owner: ShelfOwner } | null>(null)
   const [renameInput, setRenameInput] = useState('')
   const [renameError, setRenameError] = useState<string | null>(null)
   const [renameSaving, setRenameSaving] = useState(false)
+  const [importingComicFolder, setImportingComicFolder] = useState(false)
+
+  const handleImportComicFolder = async (): Promise<void> => {
+    if (importingComicFolder) return
+    setImportingComicFolder(true)
+    try {
+      if (onImportComicFolder) {
+        await onImportComicFolder()
+      } else {
+        const result = await window.api.importComicFolder()
+        if (result.imported.length > 0) {
+          onNotice?.(
+            result.imported.length === 1
+              ? `已导入《${result.imported[0].title}》`
+              : `已导入 ${result.imported.length} 份漫画`
+          )
+          onOpenDoc(result.imported[0])
+        } else if (result.skipped.length > 0) {
+          onNotice?.(result.skipped[0].reason)
+        }
+      }
+    } catch {
+      onNotice?.('无法导入漫画文件夹')
+    } finally {
+      setImportingComicFolder(false)
+    }
+  }
 
   const openRenameSheet = (target: { id: string; title: string; owner: ShelfOwner }): void => {
     setRenameDoc(target)
@@ -766,6 +889,17 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
   }, [docs, sites, scope, formatFilter, sortBy, query, activeGroup, groups, membership])
   const visibleFolders = shelfView.folders
   const filteredEntries = shelfView.entries
+  const visibleOpdsLibraries = useMemo(
+    () =>
+      filterVisibleOpdsLibraries({
+        libraries: opdsLibraries,
+        inAllView: scope === 'all',
+        activeGroupId: activeGroup,
+        format: formatFilter,
+        query
+      }),
+    [opdsLibraries, scope, activeGroup, formatFilter, query]
+  )
 
   const moveOutOfFolder = (target: { id: string; owner: ShelfOwner }, group: ShelfGroup): void => {
     const { nextGroupIds, changed } = computeRemoveItemFromGroup(getItemGroupIds(membership, target.id, target.owner), group.id)
@@ -793,9 +927,47 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     if (currentMobileGroup) moveOutOfFolder(payload, currentMobileGroup)
   }
 
+  const pasteLinkKind: 'comic' | 'site' | null = pasteDraft.trim()
+    ? pasteMode === 'auto'
+      ? detectUrlImportKind(pasteDraft.trim(), customRules)
+      : pasteMode
+    : null
+
+  const submitComicPaste = async (url: string): Promise<void> => {
+    if (!/^https?:\/\//i.test(url)) {
+      setPasteError('请输入 HTTP(S) 漫画地址')
+      return
+    }
+    setPasteError(null)
+    setPasteNeedsAuth(false)
+    setComicBusy(true)
+    try {
+      const result = await window.api.importComicUrl(url)
+      setPasteDraft('')
+      setPasteOpen(false)
+      onComicImported?.(result)
+    } catch (err) {
+      const message = (err instanceof Error ? err.message : String(err)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '').trim()
+      const needsAuth = /认证|凭据|401|403/.test(message)
+      setPasteNeedsAuth(needsAuth)
+      setPasteError(needsAuth ? `${message}。请先在「漫画源」中添加该服务器或书库并保存凭据。` : message || '导入漫画失败')
+    } finally {
+      setComicBusy(false)
+    }
+  }
+
   const submitPasteUrl = async (): Promise<void> => {
-    if (siteImport) return
+    if (siteImport || comicBusy) return
     const url = pasteDraft.trim()
+    if (!url) {
+      setPasteError('请先粘贴网址')
+      pasteInputRef.current?.focus()
+      return
+    }
+    if (pasteLinkKind === 'comic') {
+      await submitComicPaste(url)
+      return
+    }
     let valid = /^https?:\/\//i.test(url)
     if (valid) {
       try {
@@ -848,7 +1020,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
     if (groups.length === 0 && activeGroup === null) return
     if (
       menuDoc || assignTarget || groupManagerOpen || folderMenuGroup || renameDoc || filterOpen ||
-      siteMenuId || siteDeleteTarget || importChooserOpen || pasteOpen
+      siteMenuId || siteDeleteTarget || importChooserOpen || pasteOpen || opdsMenuLibrary
     ) return
     const card = event.currentTarget
     drag.begin(event, payload, () => card.querySelector<HTMLImageElement>('.m-book-cover img')?.getAttribute('src') ?? null)
@@ -998,7 +1170,7 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
         <div className="m-empty">
           <p>正在加载书架…</p>
         </div>
-      ) : visibleFolders.length === 0 && filteredEntries.length === 0 ? (
+      ) : visibleFolders.length === 0 && visibleOpdsLibraries.length === 0 && filteredEntries.length === 0 ? (
         <div className="m-empty">
           <BookOpen size={42} strokeWidth={1.5} color="var(--accent)" />
           <h2>{totalShelfCount === 0 ? '书架还是空的' : '没有匹配的文档'}</h2>
@@ -1012,6 +1184,14 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               <button type="button" className="m-btn m-btn-primary" onClick={() => setImportChooserOpen(true)}>
                 <FilePlus size={17} />
                 导入文档
+              </button>
+              <button
+                type="button"
+                className="m-btn m-btn-secondary"
+                onClick={() => onOpenComicDiscover?.()}
+              >
+                <Compass size={17} />
+                浏览漫画源
               </button>
               <button type="button" className="m-btn m-btn-secondary" onClick={onOpenSample}>
                 <Sparkles size={17} />
@@ -1042,6 +1222,17 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               onMore={() => openFolderMenu(group)}
             />
           ))}
+          {visibleOpdsLibraries.map((library) => (
+            <MobileOpdsFolderCard
+              key={`opds:${library.id}`}
+              library={library}
+              onOpen={() => onOpenOpdsLibrary?.(library.id)}
+              onMore={() => {
+                setConfirmDeleteOpds(false)
+                setOpdsMenuLibrary(library)
+              }}
+            />
+          ))}
           {filteredEntries.map((entry) => {
             const groupNames = getItemGroupIds(membership, entry.id, entry.owner)
               .map((groupId) => groupNameById.get(groupId))
@@ -1064,6 +1255,9 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               <MobileBookCard
                 key={entry.id}
                 doc={entry.doc}
+                isRemoteComic={entry.doc.format === 'comic' && Boolean(remoteComicIds?.has(entry.doc.id))}
+                remoteComicNewCount={remoteComicNewCounts?.[entry.doc.id]}
+                comicSyncing={Boolean(syncingComics?.has(entry.doc.id))}
                 groupNames={groupNames}
                 dragging={dragging?.payload.owner === 'document' && dragging.payload.id === entry.id}
                 onBeginDrag={beginCardDrag}
@@ -1093,6 +1287,40 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
       >
         {menuDoc && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {menuDoc.format === 'comic' && remoteComicIds?.has(menuDoc.id) && (
+              <>
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary"
+                  style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+                  disabled={Boolean(syncingComics?.has(menuDoc.id))}
+                  onClick={() => {
+                    const targetId = menuDoc.id
+                    setMenuDoc(null)
+                    onSyncComic?.(targetId)
+                  }}
+                >
+                  <RefreshCw
+                    size={17}
+                    className={syncingComics?.has(menuDoc.id) ? 'm-comic-spin' : undefined}
+                  />
+                  <span>{syncingComics?.has(menuDoc.id) ? '同步中…' : '同步更新'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary"
+                  style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+                  onClick={() => {
+                    const target = menuDoc
+                    setMenuDoc(null)
+                    onOpenComicCache?.(target)
+                  }}
+                >
+                  <Download size={17} />
+                  <span>离线缓存管理</span>
+                </button>
+              </>
+            )}
             <button
               type="button"
               className="m-btn m-btn-secondary"
@@ -1229,13 +1457,17 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
           style={{ transform: `translate3d(${dragging.x}px, ${dragging.y}px, 0) translate(-50%, -50%) rotate(-2deg)` }}
         >
           <span className="m-drag-ghost-cover" data-format={dragging.payload.format}>
-            {dragging.coverSrc ? <img src={dragging.coverSrc} alt="" draggable={false} /> : dragging.payload.format === 'html' ? <Globe size={14} strokeWidth={1.5} /> : dragging.payload.format === 'epub' ? <BookOpen size={14} strokeWidth={1.5} /> : <FileText size={14} strokeWidth={1.5} />}
+            {dragging.coverSrc ? <img src={dragging.coverSrc} alt="" draggable={false} /> : dragging.payload.format === 'html' ? <Globe size={14} strokeWidth={1.5} /> : dragging.payload.format === 'epub' ? <BookOpen size={14} strokeWidth={1.5} /> : dragging.payload.format === 'comic' ? <ImageIcon size={14} strokeWidth={1.5} /> : <FileText size={14} strokeWidth={1.5} />}
           </span>
           <span className="m-drag-ghost-title">{dragging.payload.title}</span>
         </div>
       )}
 
-      <MobileBottomSheet open={importChooserOpen} title="导入内容" onClose={() => setImportChooserOpen(false)}>
+      <MobileBottomSheet
+        open={importChooserOpen}
+        title="导入内容"
+        onClose={() => setImportChooserOpen(false)}
+      >
         <div className="m-import-options">
           <button
             type="button"
@@ -1248,7 +1480,22 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             <span className="m-import-option-icon"><FilePlus size={18} /></span>
             <span className="m-import-option-text">
               <strong>导入本地文件</strong>
-              <small>PDF / Markdown / EPUB / Word / TXT</small>
+              <small>PDF / MD / EPUB / DOCX / TXT / CBZ</small>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="m-import-option"
+            disabled={importingComicFolder}
+            onClick={() => {
+              setImportChooserOpen(false)
+              void handleImportComicFolder()
+            }}
+          >
+            <span className="m-import-option-icon"><FolderOpen size={18} /></span>
+            <span className="m-import-option-text">
+              <strong>本地漫画目录</strong>
+              <small>含图片的本地文件夹</small>
             </span>
           </button>
           <button
@@ -1262,38 +1509,97 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
           >
             <span className="m-import-option-icon"><Globe size={18} /></span>
             <span className="m-import-option-text">
-              <strong>粘贴文档站链接…</strong>
-              <small>Sphinx 与插件支持的文档站</small>
+              <strong>粘贴链接</strong>
+              <small>文档站 · 漫画网址</small>
+            </span>
+          </button>
+          {onOpenComicDiscover && (
+            <button
+              type="button"
+              className="m-import-option"
+              onClick={() => {
+                setImportChooserOpen(false)
+                onOpenComicDiscover()
+              }}
+            >
+              <span className="m-import-option-icon"><Compass size={18} /></span>
+              <span className="m-import-option-text">
+                <strong>浏览漫画源</strong>
+                <small>Suwayomi · OPDS · 自定义图源</small>
+              </span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="m-import-option"
+            onClick={() => {
+              setImportChooserOpen(false)
+              void window.api.openExternal(MOONBEAM_IMPORT_TUTORIAL_URL)
+            }}
+          >
+            <span className="m-import-option-icon"><ExternalLink size={18} /></span>
+            <span className="m-import-option-text">
+              <strong>查看教程</strong>
+              <small>文档导入 · 文档站 · 漫画源</small>
             </span>
           </button>
         </div>
       </MobileBottomSheet>
 
-      <MobileBottomSheet open={pasteOpen} title="粘贴文档站链接" onClose={() => setPasteOpen(false)}>
+      <MobileBottomSheet open={pasteOpen} title="粘贴链接" onClose={() => setPasteOpen(false)}>
         <div className="m-site-paste">
-          <div className="m-link-caps">
-            <span className="m-link-cap is-native" title="原生内置支持 Sphinx 文档站">
-              <BookOpen size={12} aria-hidden="true" />
-              <span>Sphinx</span>
-            </span>
-            <span className="m-link-cap" title="其他文档站框架可通过插件扩展">
-              <Puzzle size={12} aria-hidden="true" />
-              <span>插件扩展</span>
-            </span>
-            <span className="m-link-cap" title="请粘贴文档站首页网址">
-              <Home size={12} aria-hidden="true" />
-              <span>首页 URL</span>
-            </span>
+          <div className="m-paste-modes" role="group" aria-label="链接类型">
+            {pasteModeChoices.map((choice) => (
+              <button
+                key={choice.value}
+                type="button"
+                aria-pressed={pasteMode === choice.value}
+                disabled={Boolean(siteImport) || comicBusy}
+                className={`m-paste-mode${pasteMode === choice.value ? ' is-active' : ''}`}
+                onClick={() => {
+                  setPasteMode(choice.value)
+                  setPasteError(null)
+                }}
+              >
+                {choice.label}
+              </button>
+            ))}
           </div>
+          <div className="m-tutorial-link-row">
+            <button
+              type="button"
+              className="m-comic-link-btn"
+              onClick={() =>
+                void window.api.openExternal(
+                  pasteMode === 'comic' || pasteLinkKind === 'comic'
+                    ? MOONBEAM_COMICS_TUTORIAL_URL
+                    : MOONBEAM_DOCSITE_TUTORIAL_URL
+                )
+              }
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+              <span>查看教程</span>
+            </button>
+          </div>
+          {pasteLinkKind && (
+            <div className="m-link-caps">
+              <span className="m-link-cap is-native">
+                {pasteLinkKind === 'comic' ? <Library size={12} aria-hidden="true" /> : <Globe size={12} aria-hidden="true" />}
+                <span>{pasteLinkKind === 'comic' ? '漫画' : '文档站'}</span>
+              </span>
+            </div>
+          )}
           <div className="m-link-input-row">
             <Link2 size={15} aria-hidden="true" />
             <input
-              className="m-input"
+              ref={pasteInputRef}
+              className={`m-input${pasteError ? ' is-invalid' : ''}`}
               type="url"
               inputMode="url"
-              placeholder="https://docs.example.com/"
+              aria-invalid={Boolean(pasteError) || undefined}
+              placeholder="文档站或漫画网址"
               value={pasteDraft}
-              disabled={Boolean(siteImport)}
+              disabled={Boolean(siteImport) || comicBusy}
               onChange={(event) => {
                 setPasteDraft(event.target.value)
                 setPasteError(null)
@@ -1311,7 +1617,24 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               </button>
             )}
           </div>
-          {pasteError && <p className="m-form-error" role="alert">{pasteError}</p>}
+          {pasteError && (
+            <p className="m-form-error" role="alert">
+              <AlertCircle size={13} aria-hidden="true" />
+              <span>{pasteError}</span>
+            </p>
+          )}
+          {pasteNeedsAuth && onOpenComicDiscover && (
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              onClick={() => {
+                setPasteOpen(false)
+                onOpenComicDiscover()
+              }}
+            >
+              前往漫画源
+            </button>
+          )}
           {siteImport ? (
             <div className="m-site-import-progress">
               <div className="m-site-import-head">
@@ -1341,11 +1664,11 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
             <button
               type="button"
               className="m-btn m-btn-primary"
-              disabled={!pasteDraft.trim()}
+              disabled={comicBusy}
               onClick={() => void submitPasteUrl()}
             >
               <Plus size={15} />
-              导入
+              {comicBusy ? '正在导入漫画…' : pasteLinkKind === 'comic' ? '导入漫画' : '导入'}
             </button>
           )}
         </div>
@@ -1774,6 +2097,86 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
                 {renameSaving ? '保存中…' : '保存'}
               </button>
             </div>
+          </div>
+        )}
+      </MobileBottomSheet>
+
+      <MobileBottomSheet
+        open={opdsMenuLibrary !== null}
+        title={opdsMenuLibrary?.name ?? ''}
+        onClose={() => {
+          setOpdsMenuLibrary(null)
+          setConfirmDeleteOpds(false)
+        }}
+      >
+        {opdsMenuLibrary && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
+                const targetId = opdsMenuLibrary.id
+                setOpdsMenuLibrary(null)
+                onOpenOpdsLibrary?.(targetId)
+              }}
+            >
+              <Library size={17} />
+              <span>浏览书库</span>
+            </button>
+            <button
+              type="button"
+              className="m-btn m-btn-secondary"
+              style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+              onClick={() => {
+                const targetId = opdsMenuLibrary.id
+                setOpdsMenuLibrary(null)
+                onEditOpdsLibrary?.(targetId)
+              }}
+            >
+              <Pencil size={17} />
+              <span>编辑书库</span>
+            </button>
+            {!confirmDeleteOpds ? (
+              <button
+                type="button"
+                className="m-btn m-btn-danger"
+                style={{ justifyContent: 'flex-start', paddingLeft: 16 }}
+                onClick={() => setConfirmDeleteOpds(true)}
+              >
+                <Trash2 size={17} />
+                <span>删除书库</span>
+              </button>
+            ) : (
+              <div className="m-card-elevated" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontSize: 13.5, color: 'var(--danger)', fontWeight: 600 }}>
+                  确认删除书库「{opdsMenuLibrary.name}」？已导入的漫画不受影响
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="m-btn m-btn-secondary m-btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => setConfirmDeleteOpds(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="m-btn m-btn-danger m-btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => {
+                      const targetId = opdsMenuLibrary.id
+                      setOpdsMenuLibrary(null)
+                      setConfirmDeleteOpds(false)
+                      void onDeleteOpdsLibrary?.(targetId)
+                    }}
+                  >
+                    确认删除
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </MobileBottomSheet>

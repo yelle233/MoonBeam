@@ -49,11 +49,14 @@ class PluginStore(
         private val ALLOWED_PERMISSIONS = setOf(
             "ui:popover", "ui:panel", "ui:styles", "ui:commands",
             "markdown:transform", "notes:export", "network:fetch", "ai:chat",
-            "ai:vision", "library:read", "notes:write", "reader:control", "sites:profile"
+            "ai:vision", "library:read", "notes:write", "reader:control", "sites:profile", "comics:source"
         )
         private val SAFE_PROFILE_ID = Regex("^[a-z0-9][a-z0-9._-]{1,62}$")
+        private val SAFE_AUTH_KEY_RE = Regex("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$")
         private val RESERVED_SITE_PROFILE_IDS = setOf("sphinx")
         private val VALID_BROWSER_MODES = setOf("static", "structure", "auto", "render")
+        private val VALID_AUTH_FIELD_TYPES = setOf("text", "password", "textarea")
+        private val VALID_COMIC_DIRECTIONS = setOf("rtl", "ltr")
     }
 
     // ---------- helpers ----------
@@ -130,6 +133,25 @@ class PluginStore(
         if (siteProfiles.length() > 0 && !seen.contains("sites:profile")) {
             throw IllegalArgumentException("声明 siteProfiles 时必须在 permissions 中包含 sites:profile")
         }
+        val comicSources = JSONArray()
+        val rawComicSources = raw.opt("comicSources")
+        if (rawComicSources != null && rawComicSources !== JSONObject.NULL) {
+            val arr = rawComicSources as? JSONArray ?: throw IllegalArgumentException("manifest.comicSources 必须是相对路径数组")
+            if (arr.length() > 16) throw IllegalArgumentException("manifest.comicSources 最多包含 16 个图源文件")
+            val seenSources = mutableSetOf<String>()
+            for (i in 0 until arr.length()) {
+                val item = arr.opt(i) as? String
+                    ?: throw IllegalArgumentException("manifest.comicSources 只能包含安全的相对 .json 文件路径")
+                if (!isSafeRelativeAsset(item) || !item.trim().lowercase(Locale.ROOT).endsWith(".json")) {
+                    throw IllegalArgumentException("manifest.comicSources 只能包含安全的相对 .json 文件路径")
+                }
+                val norm = item.trim().replace('\\', '/')
+                if (seenSources.add(norm)) comicSources.put(norm)
+            }
+        }
+        if (comicSources.length() > 0 && !seen.contains("comics:source")) {
+            throw IllegalArgumentException("声明 comicSources 时必须在 permissions 中包含 comics:source")
+        }
         val homepage = raw.optStr("homepage", "").trim()
         return JSONObject().apply {
             put("id", id)
@@ -143,6 +165,7 @@ class PluginStore(
             if (styles.isNotEmpty()) put("styles", styles)
             if (cover.isNotEmpty()) put("cover", cover)
             if (siteProfiles.length() > 0) put("siteProfiles", siteProfiles)
+            if (comicSources.length() > 0) put("comicSources", comicSources)
             val categories = raw.optJSONArray("categories")
             if (categories != null && categories.length() > 0) put("categories", categories)
             val platforms = raw.optJSONArray("platforms")
@@ -245,6 +268,177 @@ class PluginStore(
             val adapter = normalized.getString("adapter")
             val adapterBuf = files[adapter] ?: throw IllegalArgumentException("插件缺少文档站适配器脚本 $adapter")
             if (adapterBuf.size > MAX_PLUGIN_ASSET_BYTES) throw IllegalArgumentException("文档站适配器脚本 $adapter 超过 512KB 限制")
+            if (result.none { it.first == adapter }) result.add(adapter to adapterBuf)
+        }
+        return result
+    }
+
+    // Mirrors validateComicSourceProfile in src/shared/plugins.ts. Returns the normalized comic source JSON.
+    private fun validateComicSourceProfileJson(raw: JSONObject): JSONObject {
+        val id = raw.optStr("id", "").trim()
+        if (!SAFE_PROFILE_ID.matches(id)) {
+            throw IllegalArgumentException("漫画图源 id 必须由 2-63 位小写字母、数字或 ._- 组成")
+        }
+        if (raw.has("name") && !raw.isNull("name") && raw.opt("name") !is String) {
+            throw IllegalArgumentException("漫画图源 name 必须是字符串")
+        }
+        val name = raw.optStr("name", "").trim().take(80)
+
+        val rawPatterns = raw.opt("urlPatterns") as? JSONArray
+            ?: throw IllegalArgumentException("漫画图源 urlPatterns 必须是非空字符串数组")
+        if (rawPatterns.length() == 0) {
+            throw IllegalArgumentException("漫画图源 urlPatterns 必须是非空字符串数组")
+        }
+        if (rawPatterns.length() > 16) {
+            throw IllegalArgumentException("漫画图源 urlPatterns 最多包含 16 条规则")
+        }
+        val urlPatterns = JSONArray()
+        val seenPatterns = mutableSetOf<String>()
+        for (i in 0 until rawPatterns.length()) {
+            val item = rawPatterns.opt(i) as? String
+                ?: throw IllegalArgumentException("漫画图源 urlPatterns 每一项必须是字符串")
+            val trimmed = item.trim()
+            if (trimmed.isEmpty() || trimmed.length > 512) {
+                throw IllegalArgumentException("漫画图源 urlPatterns 规则不能为空且不超过 512 个字符")
+            }
+            try {
+                Regex(trimmed)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("漫画图源 urlPatterns 包含无效正则表达式：$trimmed")
+            }
+            if (seenPatterns.add(trimmed)) urlPatterns.put(trimmed)
+        }
+
+        val adapterRaw = raw.opt("adapter") as? String
+        if (adapterRaw == null || !isSafeRelativeAsset(adapterRaw) || !adapterRaw.trim().lowercase(Locale.ROOT).endsWith(".js")) {
+            throw IllegalArgumentException("漫画图源必须声明安全的相对 .js 适配器路径（adapter）")
+        }
+        val adapter = adapterRaw.trim().replace('\\', '/')
+
+        var defaultDirection: String? = null
+        if (raw.has("defaultDirection") && !raw.isNull("defaultDirection")) {
+            val dir = raw.opt("defaultDirection") as? String
+            if (dir == null || dir !in VALID_COMIC_DIRECTIONS) {
+                throw IllegalArgumentException("不支持的 defaultDirection：${raw.opt("defaultDirection")}")
+            }
+            defaultDirection = dir
+        }
+
+        var rateLimitMs: Int? = null
+        if (raw.has("rateLimitMs") && !raw.isNull("rateLimitMs")) {
+            val num = (raw.opt("rateLimitMs") as? Number)?.toDouble()
+            if (num == null || !num.isFinite() || num < 0.0) {
+                throw IllegalArgumentException("漫画图源 rateLimitMs 必须是非负有限数字")
+            }
+            rateLimitMs = Math.round(num).coerceIn(0L, 60_000L).toInt()
+        }
+
+        var authFields: JSONArray? = null
+        if (raw.has("authFields") && !raw.isNull("authFields")) {
+            val arr = raw.opt("authFields") as? JSONArray
+                ?: throw IllegalArgumentException("漫画图源 authFields 必须是数组")
+            if (arr.length() > 16) throw IllegalArgumentException("漫画图源 authFields 最多包含 16 个字段")
+            val seenKeys = mutableSetOf<String>()
+            val cleaned = JSONArray()
+            for (i in 0 until arr.length()) {
+                val f = arr.opt(i) as? JSONObject
+                    ?: throw IllegalArgumentException("漫画图源 authFields 每项必须是对象")
+                val key = f.optStr("key", "").trim()
+                if (!SAFE_AUTH_KEY_RE.matches(key)) {
+                    throw IllegalArgumentException("漫画图源 authFields.key 无效：${f.opt("key")}")
+                }
+                if (!seenKeys.add(key)) {
+                    throw IllegalArgumentException("漫画图源 authFields.key 重复：$key")
+                }
+                val label = f.optStr("label", "").trim()
+                if (label.isEmpty() || label.length > 80) {
+                    throw IllegalArgumentException("漫画图源 authFields.label 不能为空且不超过 80 个字符：$key")
+                }
+                var fieldType: String? = null
+                if (f.has("type") && !f.isNull("type")) {
+                    val rawType = (f.opt("type") as? String)?.trim().orEmpty()
+                    if (rawType !in VALID_AUTH_FIELD_TYPES) {
+                        throw IllegalArgumentException("不支持的 authFields.type：${f.opt("type")}")
+                    }
+                    fieldType = rawType
+                }
+                val secret = if (f.has("secret") && f.opt("secret") is Boolean) f.getBoolean("secret") else null
+                var placeholder: String? = null
+                if (f.has("placeholder") && !f.isNull("placeholder")) {
+                    val pStr = f.opt("placeholder") as? String
+                        ?: throw IllegalArgumentException("authFields.placeholder 必须是字符串：$key")
+                    val pTrimmed = pStr.trim().take(160)
+                    if (pTrimmed.isNotEmpty()) placeholder = pTrimmed
+                }
+                val required = if (f.has("required") && f.opt("required") is Boolean) f.getBoolean("required") else null
+                cleaned.put(JSONObject().apply {
+                    put("key", key)
+                    put("label", label)
+                    if (fieldType != null) put("type", fieldType)
+                    if (secret != null) put("secret", secret)
+                    if (placeholder != null) put("placeholder", placeholder)
+                    if (required != null) put("required", required)
+                })
+            }
+            authFields = cleaned
+        }
+
+        var headers: JSONObject? = null
+        if (raw.has("headers") && !raw.isNull("headers")) {
+            val obj = raw.opt("headers") as? JSONObject
+                ?: throw IllegalArgumentException("漫画图源 headers 必须是键值对象")
+            val cleaned = JSONObject()
+            var count = 0
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val rawKey = keys.next()
+                count++
+                if (count > 16) throw IllegalArgumentException("漫画图源 headers 最多包含 16 项")
+                val k = rawKey.trim()
+                val v = obj.opt(rawKey) as? String
+                if (k.isEmpty() || Regex("[\\r\\n:]").containsMatchIn(k) || v == null || Regex("[\\r\\n]").containsMatchIn(v)) {
+                    throw IllegalArgumentException("漫画图源 headers 包含无效请求头：$rawKey")
+                }
+                cleaned.put(k, v.trim())
+            }
+            headers = cleaned
+        }
+
+        return JSONObject().apply {
+            put("id", id)
+            if (name.isNotEmpty()) put("name", name)
+            put("urlPatterns", urlPatterns)
+            put("adapter", adapter)
+            if (authFields != null) put("authFields", authFields)
+            if (defaultDirection != null) put("defaultDirection", defaultDirection)
+            if (rateLimitMs != null) put("rateLimitMs", rateLimitMs)
+            if (headers != null) put("headers", headers)
+        }
+    }
+
+    private fun validateComicSourceAssets(comicSources: JSONArray?, files: Map<String, ByteArray>): List<Pair<String, ByteArray>> {
+        val result = mutableListOf<Pair<String, ByteArray>>()
+        if (comicSources == null) return result
+        for (i in 0 until comicSources.length()) {
+            val rel = comicSources.getString(i)
+            val buf = files[rel] ?: throw IllegalArgumentException("插件缺少漫画图源文件 $rel")
+            if (buf.size > MAX_PLUGIN_ASSET_BYTES) throw IllegalArgumentException("漫画图源文件 $rel 超过 512KB 限制")
+            val parsed = try {
+                JSONObject(String(buf, Charsets.UTF_8).removePrefix("\uFEFF"))
+            } catch (_: Exception) {
+                throw IllegalArgumentException("漫画图源 $rel 不是合法 JSON")
+            }
+            val normalized = try {
+                validateComicSourceProfileJson(parsed)
+            } catch (e: IllegalArgumentException) {
+                throw IllegalArgumentException("漫画图源 $rel 校验失败：${e.message}")
+            }
+            if (result.none { it.first == rel }) {
+                result.add(rel to normalized.toString(2).toByteArray(Charsets.UTF_8))
+            }
+            val adapter = normalized.getString("adapter")
+            val adapterBuf = files[adapter] ?: throw IllegalArgumentException("插件缺少漫画图源适配器脚本 $adapter")
+            if (adapterBuf.size > MAX_PLUGIN_ASSET_BYTES) throw IllegalArgumentException("漫画图源适配器脚本 $adapter 超过 512KB 限制")
             if (result.none { it.first == adapter }) result.add(adapter to adapterBuf)
         }
         return result
@@ -455,11 +649,54 @@ class PluginStore(
         return out
     }
 
+    /**
+     * Lists enabled plugin comic source profiles with loaded adapter JS code,
+     * mirroring `PluginManager.listEnabledComicSources()` on Desktop.
+     */
+    fun listEnabledComicSources(): JSONArray {
+        val out = JSONArray()
+        if (settingsStore.getPublicSettings().optBoolean("pluginSafeMode", false)) return out
+        val seenIds = HashSet<String>()
+        val installed = listInstalled()
+        for (i in 0 until installed.length()) {
+            val rec = installed.getJSONObject(i)
+            val manifest = rec.getJSONObject("manifest")
+            val sources = manifest.optJSONArray("comicSources") ?: continue
+            if (!rec.optBoolean("enabled", true) || sources.length() == 0 ||
+                !manifestPermissionsList(manifest).contains("comics:source")
+            ) continue
+            val pluginId = manifest.optStr("id")
+            val pluginRoot = File(pluginsDir, rec.optStr("dirName"))
+            for (j in 0 until sources.length()) {
+                try {
+                    val file = File(pluginRoot, sources.getString(j)).canonicalFile
+                    if (!isInsideDir(file, pluginRoot) || !file.isFile || file.length() > MAX_PLUGIN_ASSET_BYTES) continue
+                    val prof = validateComicSourceProfileJson(JSONObject(file.readText(Charsets.UTF_8).removePrefix("\uFEFF")))
+                    val id = prof.getString("id")
+                    if (id in seenIds) continue
+                    val adapterFile = File(pluginRoot, prof.getString("adapter")).canonicalFile
+                    if (!isInsideDir(adapterFile, pluginRoot) || !adapterFile.isFile || adapterFile.length() > MAX_PLUGIN_ASSET_BYTES) continue
+                    prof.put("adapterCode", adapterFile.readText(Charsets.UTF_8))
+                    seenIds.add(id)
+                    out.put(JSONObject().apply {
+                        put("pluginId", pluginId)
+                        put("enabled", true)
+                        put("profile", prof)
+                    })
+                } catch (_: Exception) {
+                    // Broken comic source files are skipped, matching desktop listEnabledComicSources.
+                }
+            }
+        }
+        return out
+    }
+
     private fun writePluginFiles(manifest: JSONObject, files: Map<String, ByteArray>, installSource: String, repo: String?, homepage: String?, coverUrl: String? = null): JSONObject {
         if (manifest.optBoolean("isDesktopOnly", false)) {
             throw IllegalArgumentException("该插件仅支持桌面端（isDesktopOnly: true），暂不支持在手机端安装")
         }
         val profileAssets = validateProfileAssets(manifest.optJSONArray("siteProfiles"), files)
+        val comicSourceAssets = validateComicSourceAssets(manifest.optJSONArray("comicSources"), files)
         val id = manifest.getString("id")
         val targetDir = File(pluginsDir, id)
         if (!isInsideDir(targetDir, pluginsDir)) throw IllegalArgumentException("非法的插件安装目录")
@@ -498,6 +735,13 @@ class PluginStore(
         for ((rel, bytes) in profileAssets) {
             val dest = File(targetDir, rel).canonicalFile
             if (!isInsideDir(dest, targetDir)) throw IllegalArgumentException("非法的文档站画像路径 $rel")
+            dest.parentFile?.mkdirs()
+            dest.writeBytes(bytes)
+        }
+
+        for ((rel, bytes) in comicSourceAssets) {
+            val dest = File(targetDir, rel).canonicalFile
+            if (!isInsideDir(dest, targetDir)) throw IllegalArgumentException("非法的漫画图源路径 $rel")
             dest.parentFile?.mkdirs()
             dest.writeBytes(bytes)
         }
@@ -877,6 +1121,25 @@ class PluginStore(
         if (stylesUrl.isNotBlank() && manifest.optStr("styles", "").isNotBlank()) {
             files[manifest.optStr("styles")] = fetchText(stylesUrl)
         }
+        val manifestBaseUrl = manifestUrl.substringBeforeLast('/')
+        val marketComicSources = manifest.optJSONArray("comicSources")
+        if (marketComicSources != null) {
+            for (i in 0 until marketComicSources.length()) {
+                val sourceRel = marketComicSources.getString(i)
+                val encodedRel = sourceRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                val sb = fetchText("$manifestBaseUrl/$encodedRel")
+                files[sourceRel] = sb
+                val adapterRel = try {
+                    JSONObject(String(sb, Charsets.UTF_8).removePrefix("\uFEFF")).optStr("adapter", "").trim().replace('\\', '/')
+                } catch (_: Exception) {
+                    ""
+                }
+                if (adapterRel.isNotEmpty() && isSafeRelativeAsset(adapterRel) && !files.containsKey(adapterRel)) {
+                    val encodedAdapter = adapterRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                    files[adapterRel] = fetchText("$manifestBaseUrl/$encodedAdapter")
+                }
+            }
+        }
         return writePluginFiles(
             manifest, files, installSourceOverride ?: "marketplace", resolvedRepo, resolvedHomepage,
             entryCoverUrl.ifBlank { null }
@@ -974,7 +1237,8 @@ class PluginStore(
         if (siteProfiles != null) {
             for (i in 0 until siteProfiles.length()) {
                 val profileRel = siteProfiles.getString(i)
-                val (pc, pb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$profileRel", 10000)
+                val encodedProfile = profileRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                val (pc, pb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedProfile", 10000)
                 if (pc !in 200..299) throw IllegalArgumentException("下载文档站画像失败 ($pc)")
                 files[profileRel] = pb
                 val adapterRel = try {
@@ -983,8 +1247,30 @@ class PluginStore(
                     ""
                 }
                 if (adapterRel.isNotEmpty() && isSafeRelativeAsset(adapterRel) && !files.containsKey(adapterRel)) {
-                    val (ac, ab) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$adapterRel", 10000)
+                    val encodedAdapter = adapterRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                    val (ac, ab) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedAdapter", 10000)
                     if (ac !in 200..299) throw IllegalArgumentException("下载文档站适配器失败 ($ac)")
+                    files[adapterRel] = ab
+                }
+            }
+        }
+        val comicSources = manifest.optJSONArray("comicSources")
+        if (comicSources != null) {
+            for (i in 0 until comicSources.length()) {
+                val sourceRel = comicSources.getString(i)
+                val encodedSource = sourceRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                val (sc, sb) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedSource", 10000)
+                if (sc !in 200..299) throw IllegalArgumentException("下载漫画图源失败 ($sc)")
+                files[sourceRel] = sb
+                val adapterRel = try {
+                    JSONObject(String(sb, Charsets.UTF_8).removePrefix("\uFEFF")).optStr("adapter", "").trim().replace('\\', '/')
+                } catch (_: Exception) {
+                    ""
+                }
+                if (adapterRel.isNotEmpty() && isSafeRelativeAsset(adapterRel) && !files.containsKey(adapterRel)) {
+                    val encodedAdapter = adapterRel.split('/').joinToString("/") { android.net.Uri.encode(it) }
+                    val (ac, ab) = httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedAdapter", 10000)
+                    if (ac !in 200..299) throw IllegalArgumentException("下载漫画图源适配器失败 ($ac)")
                     files[adapterRel] = ab
                 }
             }

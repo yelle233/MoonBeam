@@ -3,6 +3,8 @@ import type { ContributorInfo } from './contributors'
 import type { CustomPrompts } from './defaultPrompts'
 import type { HighlightColor, NoteMarkStyle } from './highlightColors'
 import type {
+  ComicSourceAuthField,
+  ComicSourceProfile,
   InstalledPluginRecord,
   MarketplacePluginEntry,
   PluginBundle,
@@ -14,6 +16,8 @@ import type {
 } from './plugins'
 
 export type {
+  ComicSourceAuthField,
+  ComicSourceProfile,
   ContributorInfo,
   CustomPrompts,
   HighlightColor,
@@ -29,7 +33,7 @@ export type {
   PluginUpdateStatus
 }
 
-export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'epub' | 'html'
+export type DocFormat = 'pdf' | 'md' | 'docx' | 'txt' | 'epub' | 'html' | 'comic'
 
 export type AppPlatform = 'darwin' | 'win32' | 'linux' | (string & {})
 
@@ -111,6 +115,377 @@ export type DocumentAnchor =
       quote?: string
       imagePath?: string
     }
+  | {
+      kind: 'comic'
+      pageNumber: number
+      chapterId?: string
+      rects: Array<{ x: number; y: number; w: number; h: number }>
+      quote?: string
+      imagePath?: string
+    }
+
+export const COMIC_ARCHIVE_VERSION = 1
+
+export type ComicSourceKind = 'cbz' | 'folder' | 'site'
+
+export type ComicPageLocator =
+  | {
+      kind: 'zip'
+      entryName: string
+      localOffset: number
+      compressedSize: number
+      uncompressedSize: number
+      method: 0 | 8
+    }
+  | {
+      kind: 'file'
+      relPath: string
+    }
+  | {
+      kind: 'remote'
+      url: string
+      headers?: Record<string, string>
+      cachedFile?: string
+      mime?: string
+      byteSize?: number
+      cacheKey?: string
+    }
+
+export interface ComicChapter {
+  id: string
+  index: number
+  title: string
+  startPage: number
+  pageCount: number
+  remoteUrl?: string
+  cached?: boolean
+  remoteId?: string
+  sourceUrl?: string
+  updatedAt?: number
+  pagesLoaded?: boolean
+  cachedCount?: number
+}
+
+export interface ComicPage {
+  index: number
+  chapterId: string
+  name: string
+  mime: string
+  width?: number
+  height?: number
+  locator: ComicPageLocator
+}
+
+export interface ComicManifest {
+  v: number
+  sourceKind: ComicSourceKind
+  chapters: ComicChapter[]
+  pages: ComicPage[]
+  sourceMeta?: {
+    sourceUrl: string
+    sourcePluginId: string
+    remoteId?: string
+    lastSyncedAt?: number
+    author?: string
+    description?: string
+    coverUrl?: string
+    newChapterCount?: number
+    etag?: string
+    headers?: Record<string, string>
+    defaultDirection?: ComicReadDirection
+    defaultMode?: ComicLayoutMode
+    rateLimitMs?: number
+    authScopeId?: string
+    opdsLibraryId?: string
+    suwayomiServerId?: string
+  }
+}
+
+export interface OpdsLibraryRecord {
+  id: string
+  name: string
+  catalogUrl: string
+  createdAt: number
+  updatedAt: number
+  configuredAuthKeys: string[]
+}
+
+export interface OpdsLibraryInput {
+  id?: string
+  name: string
+  catalogUrl: string
+  auth?: Record<string, string>
+}
+
+export type OpdsEntryKind = 'navigation' | 'book'
+
+export interface OpdsCatalogEntry {
+  id: string
+  title: string
+  subtitle?: string
+  author?: string
+  updatedAt?: number
+  kind: OpdsEntryKind
+  href?: string
+  thumbnailUrl?: string
+  streamable: boolean
+  pageCount?: number
+}
+
+export interface OpdsCatalogFeed {
+  url: string
+  title: string
+  subtitle?: string
+  startUrl?: string
+  upUrl?: string
+  nextUrl?: string
+  prevUrl?: string
+  searchTemplate?: string
+  canImportFeed: boolean
+  isMixedBookFeed?: boolean
+  importableChapterCount: number
+  importablePageCount: number
+  coverUrl?: string
+  entries: OpdsCatalogEntry[]
+}
+
+export type SuwayomiAuthMode = 'none' | 'basic' | 'bearer' | 'ui_login'
+
+export interface SuwayomiServerRecord {
+  id: string
+  name: string
+  serverUrl: string
+  authMode: SuwayomiAuthMode
+  defaultLangs?: string[]
+  configuredAuthKeys: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+export interface SuwayomiServerInput {
+  id?: string
+  name: string
+  serverUrl: string
+  authMode?: SuwayomiAuthMode
+  defaultLangs?: string[]
+  auth?: Record<string, string>
+}
+
+export interface SuwayomiTestResult {
+  ok: boolean
+  version: string
+  buildType?: string
+  sourceCount: number
+}
+
+export interface SuwayomiSourceInfo {
+  id: string
+  name: string
+  displayName: string
+  lang: string
+  supportsLatest: boolean
+  iconUrl?: string
+}
+
+export interface ComicImportUrlOptions {
+  authScopeId?: string
+  opdsLibraryId?: string
+  suwayomiServerId?: string
+  coverUrl?: string
+  coverDataUrl?: string
+}
+
+export interface ComicDiscoveryTab {
+  id: string
+  label: string
+}
+
+export interface ComicDiscoveryItem {
+  id: string
+  sourceId: string
+  sourceName: string
+  title: string
+  url: string
+  coverUrl?: string
+  subtitle?: string
+  author?: string
+}
+
+export interface ComicDiscoveryPage {
+  sourceId: string
+  sourceName: string
+  items: ComicDiscoveryItem[]
+  page: number
+  hasNextPage: boolean
+  tabId?: string
+  query?: string
+}
+
+export interface ComicDiscoverySearchResult {
+  pages: ComicDiscoveryPage[]
+  errors: Array<{ sourceId: string; sourceName: string; message: string }>
+  hasNextPage?: boolean
+}
+
+export interface ComicSeriesPreview {
+  sourceId: string
+  sourceName: string
+  url: string
+  title: string
+  author?: string
+  description?: string
+  coverUrl?: string
+  chapterCount: number
+  chapters: Array<{ id: string; title: string; updatedAt?: number }>
+}
+
+export interface ComicJsonRuleConfig {
+  baseUrl: string
+  searchUrl?: string
+  browseTabs?: Array<{ id: string; label: string; url: string }>
+  listSelector?: string
+  itemTitleSelector?: string
+  itemUrlSelector?: string
+  itemUrlAttr?: string
+  itemCoverSelector?: string
+  itemCoverAttr?: string
+  itemSubtitleSelector?: string
+  nextPageSelector?: string
+  seriesTitleSelector?: string
+  seriesAuthorSelector?: string
+  seriesDescriptionSelector?: string
+  seriesCoverSelector?: string
+  seriesCoverAttr?: string
+  chapterListSelector: string
+  chapterTitleSelector?: string
+  chapterUrlSelector?: string
+  chapterUrlAttr?: string
+  reverseChapters?: boolean
+  pageImageSelector: string
+  pageImageAttr?: string
+}
+
+export interface CustomComicSourceRecord {
+  id: string
+  name: string
+  kind: 'json' | 'js'
+  enabled: boolean
+  lang?: string
+  description?: string
+  homepage?: string
+  urlPatterns: string[]
+  headers?: Record<string, string>
+  rateLimitMs?: number
+  defaultDirection?: ComicReadDirection
+  browseTabs?: ComicDiscoveryTab[]
+  supportsSearch?: boolean
+  jsonRule?: ComicJsonRuleConfig
+  adapterCode?: string
+  subscriptionUrl?: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface CustomComicSourceInput {
+  id?: string
+  name: string
+  kind: 'json' | 'js'
+  enabled?: boolean
+  lang?: string
+  description?: string
+  homepage?: string
+  urlPatterns: string[]
+  headers?: Record<string, string>
+  rateLimitMs?: number
+  defaultDirection?: ComicReadDirection
+  browseTabs?: ComicDiscoveryTab[]
+  supportsSearch?: boolean
+  jsonRule?: ComicJsonRuleConfig
+  adapterCode?: string
+  subscriptionUrl?: string
+}
+
+export interface ComicSourceImportResult {
+  imported: CustomComicSourceRecord[]
+  updated: CustomComicSourceRecord[]
+  skipped: Array<{ id?: string; name?: string; reason: string }>
+}
+
+export interface ComicSourceSummary {
+  id: string
+  name: string
+  builtin: boolean
+  pluginId?: string
+  authFields: ComicSourceAuthField[]
+  urlPatterns: string[]
+  supportsSearch?: boolean
+  browseTabs?: ComicDiscoveryTab[]
+  lang?: string
+  customKind?: 'json' | 'js'
+  homepage?: string
+  subscriptionUrl?: string
+}
+
+export interface ComicSourceAuthMeta {
+  sourceId: string
+  configuredKeys: string[]
+}
+
+export interface ComicImportUrlResult {
+  doc: DocumentRecord
+  manifest: ComicManifest
+  sourceName: string
+}
+
+export interface ComicSyncResult {
+  docId: string
+  manifest: ComicManifest
+  addedChapters: number
+  totalChapters: number
+}
+
+export interface ComicChapterPagesResult {
+  manifest: ComicManifest
+  chapter: ComicChapter
+  pageRemap: Record<number, number>
+}
+
+export interface ComicCacheProgressEvent {
+  docId: string
+  phase: 'expanding' | 'downloading' | 'done' | 'cancelled' | 'error'
+  chapterId?: string
+  completedPages: number
+  totalPages: number
+  failedPages: number
+  error?: string
+}
+
+export interface ComicCacheResult {
+  docId: string
+  cached: number
+  failed: number
+  cancelled: boolean
+  manifest: ComicManifest
+}
+
+export interface ComicCacheStats {
+  docId: string
+  totalPages: number
+  loadedPages: number
+  cachedPages: number
+  cachedBytes: number
+}
+
+export type ComicLayoutMode = 'strip' | 'single' | 'double'
+export type ComicReadDirection = 'rtl' | 'ltr'
+export type ComicFitMode = 'contain' | 'width'
+
+export interface ComicViewPrefs {
+  mode: ComicLayoutMode
+  direction: ComicReadDirection
+  singleCover: boolean
+  fitMode: ComicFitMode
+}
 
 export type ShelfOwner = 'document' | 'site'
 export interface SiteTocSummary {
@@ -650,9 +1025,55 @@ export interface BanduApi {
   getDocument: (id: string) => Promise<DocumentRecord | null>
   listDocuments: () => Promise<DocumentRecord[]>
   openFileDialog: () => Promise<ImportResult>
+  importComicFolder: () => Promise<ImportResult>
   importPaths: (paths: string[]) => Promise<ImportResult>
   importSampleDocument: () => Promise<DocumentRecord>
   readDocumentBytes: (docId: string) => Promise<Uint8Array>
+  readComicManifest: (docId: string) => Promise<ComicManifest>
+  listComicSources: () => Promise<ComicSourceSummary[]>
+  getComicSourceAuthMeta: (sourceId: string) => Promise<ComicSourceAuthMeta>
+  saveComicSourceAuth: (sourceId: string, values: Record<string, string>) => Promise<ComicSourceAuthMeta>
+  importComicUrl: (url: string, sourceId?: string, options?: ComicImportUrlOptions) => Promise<ComicImportUrlResult>
+  listOpdsLibraries: () => Promise<OpdsLibraryRecord[]>
+  saveOpdsLibrary: (input: OpdsLibraryInput) => Promise<OpdsLibraryRecord>
+  deleteOpdsLibrary: (libraryId: string) => Promise<void>
+  browseOpdsCatalog: (libraryId: string, feedUrl?: string) => Promise<OpdsCatalogFeed>
+  fetchOpdsThumbnail: (libraryId: string, thumbnailUrl: string) => Promise<string | null>
+  listSuwayomiServers: () => Promise<SuwayomiServerRecord[]>
+  saveSuwayomiServer: (input: SuwayomiServerInput) => Promise<SuwayomiServerRecord>
+  deleteSuwayomiServer: (serverId: string) => Promise<void>
+  testSuwayomiServer: (input: SuwayomiServerInput) => Promise<SuwayomiTestResult>
+  listSuwayomiServerSources: (serverId: string, forceRefresh?: boolean) => Promise<SuwayomiSourceInfo[]>
+  browseSuwayomiServer: (
+    serverId: string,
+    sourceId: string,
+    tabId: 'popular' | 'latest',
+    page?: number
+  ) => Promise<ComicDiscoveryPage | ComicDiscoverySearchResult>
+  searchSuwayomiServer: (
+    serverId: string,
+    query: string,
+    sourceId?: string | null,
+    page?: number
+  ) => Promise<ComicDiscoverySearchResult>
+  fetchSuwayomiThumbnail: (serverId: string, imageUrl: string) => Promise<string | null>
+  listCustomComicSources: () => Promise<CustomComicSourceRecord[]>
+  saveCustomComicSource: (input: CustomComicSourceInput) => Promise<CustomComicSourceRecord>
+  toggleCustomComicSource: (sourceId: string, enabled: boolean) => Promise<CustomComicSourceRecord>
+  deleteCustomComicSource: (sourceId: string) => Promise<void>
+  importCustomComicSourcesFromUrl: (url: string) => Promise<ComicSourceImportResult>
+  importCustomComicSourcesFromJson: (rawText: string) => Promise<ComicSourceImportResult>
+  browseComicSource: (sourceId: string, tabId: string, page?: number) => Promise<ComicDiscoveryPage>
+  searchComicSources: (query: string, sourceId?: string | null, page?: number) => Promise<ComicDiscoverySearchResult>
+  previewComicSeries: (url: string, sourceId?: string, options?: { authScopeId?: string }) => Promise<ComicSeriesPreview>
+  fetchComicSourceThumbnail: (sourceId: string, imageUrl: string) => Promise<string | null>
+  syncComicSource: (docId: string) => Promise<ComicSyncResult>
+  ensureComicChapterPages: (docId: string, chapterId: string) => Promise<ComicChapterPagesResult>
+  downloadComicChapters: (docId: string, chapterIds?: string[]) => Promise<ComicCacheResult>
+  cancelComicDownload: (docId: string) => Promise<void>
+  clearComicCache: (docId: string) => Promise<ComicCacheStats>
+  getComicCacheStats: (docId: string) => Promise<ComicCacheStats>
+  onComicCacheProgress: (callback: (event: ComicCacheProgressEvent) => void) => () => void
   readDocumentCover: (docId: string, coverId: string, owner?: ShelfOwner) => Promise<string | null>
   chooseDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<string | null>
   resetDocumentCover: (docId: string, owner?: ShelfOwner) => Promise<void>

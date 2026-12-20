@@ -6,6 +6,7 @@ import './styles/global.css'
 import './styles/reader-dock.css'
 import './styles/paper.css'
 import './styles/pdf.css'
+import './styles/comic.css'
 import { App } from './App'
 
 const rootEl = document.getElementById('root')!

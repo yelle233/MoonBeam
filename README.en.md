@@ -28,11 +28,11 @@
 
 <br />
 
-**MoonBeam (月光)** is built for deep reading of papers, technical docs, and ebooks — keeping a calm paper sheet front and center while surfacing in-place AI lookup, region capture, and anchored notes only when needed.
+**MoonBeam (月光)** is built for deep reading of papers, technical docs, ebooks, and comics — keeping a calm paper sheet front and center while surfacing in-place AI lookup, region capture, and anchored notes only when needed.
 
-| Paper-First, Formats & DocSites | In-Place AI, Dismissed on Esc | Local-First & Extensible |
+| Paper-First: Docs, Comics & DocSites | In-Place AI, Dismissed on Esc | Local-First & Extensible |
 | --- | --- | --- |
-| Read **PDF, Markdown, DOCX, TXT, EPUB**, and **Sphinx DocSites** (desktop) with KaTeX, Mermaid, and Callouts. | Select to translate/explain/note/ask, <kbd>Alt</kbd>+drag to capture, <kbd>Esc</kbd> to clear. | Stored locally in SQLite with BYOK / local Ollama support and community plugins (Plugin SDK v2). |
+| Read **PDF, Markdown, DOCX, TXT, EPUB, CBZ comics**, and import **Sphinx DocSites** and **online comics** (desktop & Android) with KaTeX, Mermaid, and Callouts. | Select to translate/explain/note/ask, <kbd>Alt</kbd>+drag to capture (documents and comic dialogue alike), <kbd>Esc</kbd> to clear. | Stored locally in SQLite with BYOK / local Ollama support and community plugins (Plugin SDK v2). |
 
 ---
 
@@ -94,11 +94,13 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 
 | Area | Capabilities |
 | --- | --- |
-| **Reading Engine** | Unified `.pdf` / `.md` / `.docx` / `.txt` / `.epub` library; built-in EPUB cover/image/TOC parser; 8-encoding auto-detection; KaTeX, Mermaid, Callouts, CJK bold fix, local image & `.md` link bundling; long-doc virtualization, scroll & horizontal page-turning across formats; <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd> find and anchored zoom; desktop **Sphinx DocSites** with URL import, atomic incremental resync, nested site tree, CJK-bigram FTS5 site-wide search, and lazy/full offline asset caching (extensible to other frameworks via plugins). |
+| **Reading Engine** | Unified `.pdf` / `.md` / `.docx` / `.txt` / `.epub` library; built-in EPUB cover/image/TOC parser; 8-encoding auto-detection; KaTeX, Mermaid, Callouts, CJK bold fix, local image & `.md` link bundling; long-doc virtualization, scroll & horizontal page-turning across formats; <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>F</kbd> find and anchored zoom; **Sphinx DocSites** (desktop & Android) with URL import, atomic incremental resync, nested site tree, CJK-bigram FTS5 site-wide search, and lazy/full offline asset caching (extensible to other frameworks via plugins). |
+| **Comic Reader** | Native cross-platform `.cbz` / `.zip` streaming reader (parses the ZIP directory directly, no full extraction) and local image folders; gapless vertical strip, single-page, and smart double-page spreads with RTL/LTR, a single cover option, and wide-spread isolation; <kbd>Alt</kbd>+drag to capture dialogue for vision translation or explanation; notes anchored to normalized per-page coordinates, with page numbers remapped when lazy chapters expand. |
+| **Online Comics** | Paste-link import on desktop & Android; built-in open standards **Comic Feed JSON** and **OPDS 1.2 + Page Streaming** (for Komga, Kavita, and Lanraragi); lazy chapter loading, incremental sync (ETag / 304), read-through and offline chapter caching; per-source credentials encrypted with the platform keystore (`safeStorage` on desktop, Android Keystore); community plugins can extend sources via `comics:source`. **No third-party piracy scrapers are bundled** (see the [Comic Source Plugin Guide](./docs/comic-source-plugin-guide.md)). |
 | **AI Assistant** | Selection popover, all-format region capture, multi-session Q&A, **cross-page DocSite Q&A** (continuous across page switches with clickable `[原文 N]` cross-page citations), 7 web search engines (DuckDuckGo / Baidu / Custom AI / Tavily / Serper / Bocha / SearXNG), 12 built-in OpenAI-compatible providers + custom gateways + keyless local Ollama / LM Studio, primary/fast/vision routing, **Prompt Cache** prefix-reuse optimization, and 5 customizable prompts. |
 | **Notes & Bookshelf** | 8-color highlight/underline notes, hover editing, jump-back flashing, `.md` export with assets; hardcover bookshelf (custom covers, rename, filter/sort, recursive folder import, **paste-link DocSite import** with progress/cancel/resync/offline image cache), nested outline tree, AI reading guide, and monthly Reading Calendar. |
 | **Appearance** | Synced Light/Dark themes, 5 paper tints, 7 accents + color picker, local font picker, independent UI scale, resizable drawers, floating right drawer, and unified custom dropdowns. |
-| **Plugins & Updates** | Community Marketplace (with jsDelivr/offline fallback), direct GitHub & local `.zip` install, Plugin SDK v2 (13 fine-grained permissions covering read-only library access, note writes, reader navigation & events, streaming/vision AI, CORS-free network proxy, and desktop `sites:profile` DocSite adapter extension), plugin settings dialogs ([Tutorial](./docs/plugins/TUTORIAL.md) · [SDK](./docs/plugins/SDK_REFERENCE.md)); silent startup update checks with in-app auto-download, SHA-256 verification, and one-click install on all five platforms, with OS proxy support for all remote requests. |
+| **Plugins & Updates** | Community Marketplace (with jsDelivr/offline fallback), direct GitHub & local `.zip` install, Plugin SDK v2 (14 fine-grained permissions covering read-only library access, note writes, reader navigation & events, streaming/vision AI, CORS-free network proxy, `sites:profile` DocSite adapter extension, and `comics:source` online comic source extension), plugin settings dialogs ([Tutorial](./docs/plugins/TUTORIAL.md) · [SDK](./docs/plugins/SDK_REFERENCE.md)); silent startup update checks with in-app auto-download, SHA-256 verification, and one-click install on all five platforms, with OS proxy support for all remote requests. |
 
 ---
 
@@ -160,7 +162,7 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
    - **macOS (Apple / Intel)**: `MoonBeam-*-macos-arm64.dmg` / `x64.dmg` (or `.zip`)
    - **Ubuntu 22.04 / 24.04 / 26.04 (`amd64`)**: `sudo apt install ./MoonBeam-*-linux-amd64.deb`
    - **Android 8.0+**: `MoonBeam-*-android.apk` (sideload APK; supports importing documents via OS share sheet)
-2. **Import**: drag `.pdf` / `.md` / `.docx` / `.txt` / `.epub` files or folders into the window, or open the built-in sample (`阅读示例`). Desktop users can also click `+` → **Paste Link…** (`粘贴链接…`) to import online Sphinx DocSites.
+2. **Import**: drag `.pdf` / `.md` / `.docx` / `.txt` / `.epub` / `.cbz` / `.zip` files or folders into the window, or open the built-in sample (`阅读示例`). Click `+` to choose: **Import Comic Folder…** (`导入漫画目录…`, desktop) / **Import Comic Folder** (`导入漫画文件夹`, Android) for local comic image folders, **Paste Link…** (`粘贴链接…`) for online Sphinx DocSites, or **Import Comic URL…** (`导入漫画网址…`) for online comics (Comic Feed JSON / OPDS 1.2, e.g. Komga or Kavita).
 3. **Connect AI (optional)**: open **Settings (`设置`) → Model API (`模型接口`)**, choose a provider (or `+ 新增服务商`), enter Base URL & Key *(loopback Ollama / LM Studio need no key)*, fetch models, test, and save. Offline reading, notes, find, and export require no AI setup.
 
 ---
@@ -177,6 +179,8 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 | Anchored zoom / Region capture | <kbd>Ctrl</kbd>+Wheel / <kbd>Alt</kbd>+Drag | <kbd>⌘</kbd>+Wheel / <kbd>⌥</kbd>+Drag |
 | PDF pan / Single-page turn | <kbd>Space</kbd>+Drag / <kbd>←</kbd> <kbd>→</kbd> | <kbd>Space</kbd>+Drag / <kbd>←</kbd> <kbd>→</kbd> |
 | Save note / Fullscreen / Dismiss | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> / <kbd>F11</kbd> / <kbd>Esc</kbd> | <kbd>⌘</kbd>+<kbd>Enter</kbd> / <kbd>⌃⌘F</kbd> / <kbd>Esc</kbd> |
+| Comic paging | <kbd>←</kbd> <kbd>→</kbd> / <kbd>PageUp</kbd> <kbd>PageDown</kbd> / <kbd>Space</kbd> | Same |
+| Comic dialogue capture (<kbd>Esc</kbd> cancels) | <kbd>Alt</kbd>+Drag | <kbd>⌥</kbd>+Drag |
 
 ---
 
@@ -186,9 +190,9 @@ Select any term or paragraph to translate, explain, annotate, or ask follow-ups 
 | :--- | :--- | :--- | :--- |
 | `%APPDATA%\MoonBeam\` | `~/Library/Application Support/MoonBeam/` | `${XDG_CONFIG_HOME:-$HOME/.config}/MoonBeam/` | App-private storage |
 
-- All files, indexes, notes, chats, and reading logs stay local (on desktop, override via `MOONBEAM_DATA_DIR`; layout and per-doc encoding live in `localStorage`).
-- No accounts or telemetry; API keys stay local (encrypted via Electron `safeStorage` on desktop when available, or app-private storage on Android).
-- Desktop outbound requests honor OS proxy via Electron `net` (loopback bypasses proxy) and happen only for: AI calls/tests, optional Web Search (doc title + question), default startup GitHub update checks & in-app update downloads (toggleable) and About contributors fetch, importing/syncing online DocSites and their image caches (with same-origin and private-network SSRF guards), and marketplace/plugin actions.
+- All files, indexes, notes, chats, and reading logs stay local (on desktop, override via `MOONBEAM_DATA_DIR`; layout, per-doc encoding, and comic view preferences live in `localStorage`). Comic manifests and offline page caches are stored under `files/<doc-id>-assets/` in the app data directory.
+- No accounts or telemetry; API keys and online comic source credentials stay local (encrypted via Electron `safeStorage` on desktop or Android Keystore on Android, and never shown back in the UI in plaintext).
+- Desktop outbound requests honor OS proxy via Electron `net` (loopback bypasses proxy) and happen only for: AI calls/tests, optional Web Search (doc title + question), default startup GitHub update checks & in-app update downloads (toggleable) and About contributors fetch, importing/syncing online DocSites and online comic sources and their image caches (with same-origin and private-network SSRF guards), and marketplace/plugin actions.
 
 ---
 
@@ -214,14 +218,14 @@ npm run build:win               # or build:mac:apple / build:mac:intel / build:l
 
 ```text
 MoonBeam/
-├── src/main/           # Desktop main process: SQLite/FTS5, EPUB parser, IPC, LLM gateway, search, DocSite engine (sites/), updater & in-app install, proxy, plugins
+├── src/main/           # Desktop main process: SQLite/FTS5, EPUB parser, CBZ archive, IPC, LLM gateway, search, DocSite engine (sites/), online comic service (comicRemoteService.ts), updater & in-app install, proxy, plugins
 ├── src/preload/        # Context-isolated window.api bridge
-├── src/shared/         # Shared desktop & mobile types, 12 providers, appearance tokens, 8 highlights, text encoding, plugin permissions
-├── src/renderer/src/   # Desktop UI components + reader/virtualizer/zoom/find/plugin engines
-├── src/mobile/         # Android mobile React UI and native bridge layer
-├── android/            # Kotlin Android shell, SQLite storage, AI gateway, plugin manager & Gradle project
+├── src/shared/         # Shared desktop & mobile types, 12 providers, appearance tokens, 8 highlights, text encoding, plugin permissions, online comic sources (comics/)
+├── src/renderer/src/   # Desktop UI components (incl. the ComicReader) + reader/virtualizer/zoom/find/plugin engines
+├── src/mobile/         # Android mobile React UI (incl. comic reader and online comic sheets) and native bridge layer
+├── android/            # Kotlin Android shell, SQLite storage, comic archive (ComicArchive), AI gateway, plugin manager & Gradle project
 ├── examples/           # Official example plugin (reading-companion-plugin)
-├── tests/              # Automated smoke, regression & DocSite tests (smoke.mjs, docsite.test.mjs)
+├── tests/              # Automated smoke, regression, DocSite & comic tests (smoke.mjs, docsite.test.mjs, comic.test.mjs, comicSources.test.mjs)
 └── .github/workflows/  # 5-platform builds (Win/macOS×2/Linux/Android), Ubuntu container checks, APK verification & tag release (7 installers + latest.json)
 ```
 
@@ -234,6 +238,9 @@ MoonBeam/
 - **Text Q&A works, but region capture fails?** — Set a multimodal model under **Settings → Model API → Vision (`视觉模型`)** without changing your primary model.
 - **Cannot select text in a scanned PDF?** — Hold <kbd>Alt</kbd> (<kbd>⌥</kbd> on macOS) and drag, or click **Capture (`框选识别`)** in the top bar.
 - **Linux close behavior & uninstall?** — Closing quits by default (switchable to tray in Settings); `sudo apt purge moonbeam` preserves your personal library.
+- **Comic format not supported?** — Only `.cbz` / `.zip` (standard ZIP structure) and image folders are supported. `.cbr`, RAR, and 7z files (including ones with a renamed extension) are rejected; convert them to ZIP / CBZ first.
+- **Self-hosted Komga / Kavita OPDS won't import?** — In the import dialog's source auth settings, choose `OPDS 1.2 + Page Streaming`, fill in your username and password, API key, or `X-API-Key`, then paste the series' OPDS 1.2 link. LAN addresses are allowed only for explicit imports.
+- **An online comic asks for a human verification?** — MoonBeam does not bypass Cloudflare, hCaptcha, or reCAPTCHA. Complete the verification in your browser and retry.
 
 ---
 

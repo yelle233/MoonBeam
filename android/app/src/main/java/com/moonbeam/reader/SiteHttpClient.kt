@@ -20,9 +20,19 @@ import java.util.zip.GZIPInputStream
 
 class SiteHttpException(val code: String, message: String) : IOException(message)
 
+data class SafeHttpResult(
+    val status: Int,
+    val finalUrl: String,
+    val contentType: String?,
+    val headers: Map<String, String>,
+    val bytes: ByteArray,
+    val notModified: Boolean = false
+)
+
 /**
- * SSRF-safe HTTP(S) fetcher for DocSite sources, mirroring src/main/sites/siteConnection.ts and siteSource.ts:
- * every hop re-validates the destination, redirects are followed manually, and conditional GETs reuse stamps.
+ * SSRF-safe HTTP(S) fetcher for DocSite and remote comic sources, mirroring src/main/sites/siteConnection.ts and siteSource.ts:
+ * every hop re-validates the destination, redirects are followed manually, cross-origin redirects strip auth/cookie/etag,
+ * and conditional GETs reuse stamps or ETags.
  */
 class SiteHttpClient {
     private val activeConnections = ConcurrentHashMap<String, CopyOnWriteArrayList<HttpURLConnection>>()
@@ -41,7 +51,7 @@ class SiteHttpClient {
 
     /**
      * Request shape: taskId?, url, method (GET|HEAD), stamp? (JSON `[url, "etag"|"date"|"hash", validator]`),
-     * maxBytes?, explicitLanOrigin?, sameOriginOnly?, allowedOrigin?, referer?.
+     * etag?, headers? (whitelisted JSONObject), maxBytes?, explicitLanOrigin?, sameOriginOnly?, allowedOrigin?, referer?.
      * Responses always carry `status` and `finalUrl`, so 404/410 reach the caller as structured results.
      */
     fun fetch(req: JSONObject): JSONObject {
@@ -57,6 +67,12 @@ class SiteHttpClient {
         val noDowngrade = req.optBoolean("noDowngrade", false)
         val start = URL(req.getString("url"))
         val conditional = parseStamp(stamp)
+        val activeHeaders = filterWhitelistedHeaders(req.optJSONObject("headers"))
+        if (referer != null && !activeHeaders.containsKey("Referer")) {
+            activeHeaders["Referer"] = sanitizeHeaderVal(referer)
+        }
+        var activeEtag = optNonBlankString(req, "etag")?.let { sanitizeHeaderVal(it) }?.ifEmpty { null }
+        var activeMethod = method
         if (taskId != null && cancelledTasks.contains(taskId)) throw SiteHttpException("ECANCELED", "已取消")
 
         run {
@@ -72,28 +88,42 @@ class SiteHttpClient {
                 }
                 val conn = current.openConnection() as HttpURLConnection
                 conn.instanceFollowRedirects = false
-                conn.requestMethod = method
+                conn.requestMethod = activeMethod
                 conn.connectTimeout = CONNECT_TIMEOUT_MS
                 conn.readTimeout = READ_TIMEOUT_MS
                 conn.setRequestProperty("Accept-Encoding", "gzip")
-                conn.setRequestProperty("User-Agent", "MoonBeam-Android/${BuildConfig.VERSION_NAME}")
-                if (referer != null) conn.setRequestProperty("Referer", referer)
+                conn.setRequestProperty("User-Agent", activeHeaders["User-Agent"] ?: "MoonBeam-Android/${BuildConfig.VERSION_NAME}")
+                for ((k, v) in activeHeaders) {
+                    if (k != "User-Agent") conn.setRequestProperty(k, v)
+                }
                 if (conditional != null && conditional.url == current.toString()) {
                     if (conditional.kind == "etag") conn.setRequestProperty("If-None-Match", conditional.validator)
                     if (conditional.kind == "date") conn.setRequestProperty("If-Modified-Since", conditional.validator)
+                } else if (activeEtag != null) {
+                    conn.setRequestProperty("If-None-Match", activeEtag)
                 }
                 if (taskId != null) activeConnections.getOrPut(taskId) { CopyOnWriteArrayList() }.add(conn)
                 try {
                     val code = conn.responseCode
                     checkCancelled(taskId)
-                    if (code == 304 && conditional != null && conditional.url == current.toString()) {
+                    if (code == 304 && ((conditional != null && conditional.url == current.toString()) || activeEtag != null)) {
                         return JSONObject().put("status", 304).put("notModified", true)
-                            .put("stamp", stamp).put("finalUrl", current.toString())
+                            .put("stamp", stamp ?: "").put("finalUrl", current.toString())
                     }
                     if (code in REDIRECT_CODES) {
                         val location = conn.getHeaderField("Location")
                         if (!location.isNullOrBlank()) {
-                            current = URL(current, location)
+                            val next = URL(current, location)
+                            if (originKey(next) != originKey(current)) {
+                                activeHeaders.remove("Authorization")
+                                activeHeaders.remove("Cookie")
+                                activeHeaders.remove("X-API-Key")
+                                activeEtag = null
+                            }
+                            if (code == 303 && activeMethod == "HEAD") {
+                                activeMethod = "GET"
+                            }
+                            current = next
                             continue
                         }
                     }
@@ -106,7 +136,7 @@ class SiteHttpClient {
                             .put("errorCode", "HTTP_$code").put("finalUrl", current.toString())
                     }
                     val contentType = conn.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
-                    if (method == "HEAD") {
+                    if (activeMethod == "HEAD") {
                         return JSONObject().put("status", code).put("notModified", false)
                             .put("stamp", "").put("contentType", contentType ?: JSONObject.NULL)
                             .put("finalUrl", current.toString())
@@ -129,6 +159,187 @@ class SiteHttpClient {
             }
             throw SiteHttpException("ETOOMANYREDIRECTS", "重定向次数过多")
         }
+    }
+
+    /**
+     * Fetches raw bytes with whitelisted headers (`Referer`, `User-Agent`, `Accept`, `Authorization`, `Cookie`),
+     * SSRF host safety on every hop, and automatic stripping of `Authorization`, `Cookie`, and `If-None-Match`
+     * whenever a redirect changes origin. Capped at `MAX_COMIC_PAGE_BYTES` (30MB).
+     */
+    fun fetchBytesWithHeaders(
+        url: String,
+        method: String = "GET",
+        headers: Map<String, String> = emptyMap(),
+        etag: String? = null,
+        maxBytes: Int = MAX_COMIC_PAGE_BYTES,
+        explicitLanOrigin: String? = null,
+        taskId: String? = null,
+        allowErrorBody: Boolean = false,
+        body: String? = null,
+        allowCustomHeaders: Boolean = false
+    ): SafeHttpResult {
+        val upperMethod = method.uppercase(Locale.ROOT)
+        if (upperMethod != "GET" && upperMethod != "HEAD" && upperMethod != "POST") {
+            throw SiteHttpException("EINVAL", "不支持的请求方法：$upperMethod")
+        }
+        val effectiveMaxBytes = maxBytes.coerceIn(1, MAX_BYTES_CAP)
+        val start = try {
+            URL(url)
+        } catch (_: Exception) {
+            throw SiteHttpException("ERR_UNSAFE_HOST", "请求地址格式无效")
+        }
+        val activeHeaders = filterWhitelistedHeaders(headers, allowCustomHeaders)
+        var activeEtag = etag?.let { sanitizeHeaderVal(it) }?.ifEmpty { null }
+        var activeMethod = upperMethod
+        var activeBody: ByteArray? = if (upperMethod == "POST") body?.toByteArray(Charsets.UTF_8) else null
+        if (taskId != null && cancelledTasks.contains(taskId)) throw SiteHttpException("ECANCELED", "已取消")
+
+        var current = start
+        for (hop in 0..MAX_REDIRECTS) {
+            checkCancelled(taskId)
+            checkHostSafety(current, explicitLanOrigin, taskId) { id -> id != null && cancelledTasks.contains(id) }
+            val conn = current.openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.requestMethod = activeMethod
+            conn.connectTimeout = CONNECT_TIMEOUT_MS
+            conn.readTimeout = READ_TIMEOUT_MS
+            conn.setRequestProperty("Accept-Encoding", "gzip")
+            conn.setRequestProperty("User-Agent", activeHeaders["User-Agent"] ?: "MoonBeam-Android/${BuildConfig.VERSION_NAME}")
+            for ((k, v) in activeHeaders) {
+                if (k != "User-Agent") conn.setRequestProperty(k, v)
+            }
+            if (activeEtag != null) {
+                conn.setRequestProperty("If-None-Match", activeEtag)
+            }
+            val bodyBytes = activeBody
+            if (bodyBytes != null) {
+                conn.doOutput = true
+                conn.setFixedLengthStreamingMode(bodyBytes.size)
+                if (!activeHeaders.containsKey("Content-Type")) conn.setRequestProperty("Content-Type", "application/json")
+            }
+            if (taskId != null) activeConnections.getOrPut(taskId) { CopyOnWriteArrayList() }.add(conn)
+            try {
+                bodyBytes?.let { conn.outputStream.use { out -> out.write(it) } }
+                val code = conn.responseCode
+                checkCancelled(taskId)
+                val respHeaders = extractResponseHeaders(conn)
+                if (code in REDIRECT_CODES) {
+                    val location = conn.getHeaderField("Location")
+                    if (!location.isNullOrBlank()) {
+                        if (hop >= MAX_REDIRECTS) {
+                            throw SiteHttpException("ETOOMANYREDIRECTS", "重定向次数过多")
+                        }
+                        val next = try {
+                            URL(current, location)
+                        } catch (_: Exception) {
+                            throw SiteHttpException("ERR_UNSAFE_HOST", "重定向地址格式无效")
+                        }
+                        if (originKey(next) != originKey(current)) {
+                            activeHeaders.keys.retainAll(CROSS_ORIGIN_KEPT_HEADERS)
+                            activeEtag = null
+                        }
+                        if (activeMethod == "POST" && code in 301..303) {
+                            activeMethod = "GET"
+                            activeBody = null
+                            activeHeaders.remove("Content-Type")
+                        }
+                        if (code == 303 && activeMethod == "HEAD") {
+                            activeMethod = "GET"
+                        }
+                        current = next
+                        continue
+                    }
+                }
+                val contentType = conn.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+                if (code == 304) {
+                    return SafeHttpResult(
+                        status = 304,
+                        finalUrl = current.toString(),
+                        contentType = contentType,
+                        headers = respHeaders,
+                        bytes = ByteArray(0),
+                        notModified = true
+                    )
+                }
+                if (activeMethod == "HEAD") {
+                    return SafeHttpResult(
+                        status = code,
+                        finalUrl = current.toString(),
+                        contentType = contentType,
+                        headers = respHeaders,
+                        bytes = ByteArray(0),
+                        notModified = false
+                    )
+                }
+                if (code !in 200..299) {
+                    val errBytes = if (allowErrorBody) {
+                        readStreamBounded(conn.errorStream, conn.contentEncoding, effectiveMaxBytes, taskId)
+                    } else {
+                        ByteArray(0)
+                    }
+                    return SafeHttpResult(
+                        status = code,
+                        finalUrl = current.toString(),
+                        contentType = contentType,
+                        headers = respHeaders,
+                        bytes = errBytes,
+                        notModified = false
+                    )
+                }
+                val declared = conn.contentLengthLong
+                if (declared > effectiveMaxBytes) throw SiteHttpException("EFBIG", "资源体积超过限制")
+                val bytes = readBody(conn, effectiveMaxBytes, taskId)
+                return SafeHttpResult(
+                    status = code,
+                    finalUrl = current.toString(),
+                    contentType = contentType,
+                    headers = respHeaders,
+                    bytes = bytes,
+                    notModified = false
+                )
+            } finally {
+                activeConnections[taskId]?.remove(conn)
+                conn.disconnect()
+            }
+        }
+        throw SiteHttpException("ETOOMANYREDIRECTS", "重定向次数过多")
+    }
+
+    private fun extractResponseHeaders(conn: HttpURLConnection): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        conn.headerFields?.forEach { (k, vals) ->
+            if (!k.isNullOrBlank() && !vals.isNullOrEmpty()) {
+                out[k.lowercase(Locale.ROOT)] = vals.joinToString(", ")
+            }
+        }
+        return out
+    }
+
+    private fun readStreamBounded(
+        raw: InputStream?,
+        contentEncoding: String?,
+        maxBytes: Int,
+        taskId: String?
+    ): ByteArray {
+        if (raw == null) return ByteArray(0)
+        val encoding = contentEncoding?.lowercase(Locale.ROOT).orEmpty()
+        val stream = try {
+            if (encoding.contains("gzip")) GZIPInputStream(raw) else raw
+        } catch (_: Exception) {
+            raw
+        }
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        stream.use { input ->
+            while (true) {
+                checkCancelled(taskId)
+                val read = input.read(buffer)
+                if (read == -1) break
+                if (out.size() + read > maxBytes) throw SiteHttpException("EFBIG", "资源体积超过限制")
+                out.write(buffer, 0, read)
+            }
+        }
+        return out.toByteArray()
     }
 
     private fun checkCancelled(taskId: String?) {
@@ -167,8 +378,62 @@ class SiteHttpClient {
 
     companion object {
         const val DEFAULT_MAX_BYTES = 16 * 1024 * 1024
-        const val MAX_BYTES_CAP = 20 * 1024 * 1024
+        const val MAX_COMIC_PAGE_BYTES = 30 * 1024 * 1024
+        const val MAX_BYTES_CAP = MAX_COMIC_PAGE_BYTES
         private const val MAX_TRACKED_TASKS = 128
+
+        private val SAFE_HEADER_WHITELIST = mapOf(
+            "referer" to "Referer",
+            "user-agent" to "User-Agent",
+            "accept" to "Accept",
+            "authorization" to "Authorization",
+            "cookie" to "Cookie",
+            "x-api-key" to "X-API-Key",
+            "content-type" to "Content-Type"
+        )
+        private val CUSTOM_HEADER_NAME_RE = Regex("""^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$""")
+        private val BLOCKED_CUSTOM_HEADERS = setOf(
+            "host", "content-length", "transfer-encoding", "connection", "keep-alive",
+            "proxy-authorization", "proxy-authenticate", "te", "trailer", "upgrade", "via", "accept-encoding"
+        )
+        private val CROSS_ORIGIN_KEPT_HEADERS = setOf("Referer", "User-Agent", "Accept", "Content-Type")
+        private val CRLF_RE = Regex("[\\r\\n]+")
+
+        private fun canonicalHeaderName(raw: String, allowCustomHeaders: Boolean): String? {
+            val trimmed = raw.trim()
+            val lower = trimmed.lowercase(Locale.ROOT)
+            SAFE_HEADER_WHITELIST[lower]?.let { return it }
+            return if (allowCustomHeaders && CUSTOM_HEADER_NAME_RE.matches(trimmed) && lower !in BLOCKED_CUSTOM_HEADERS) trimmed else null
+        }
+
+        fun sanitizeHeaderVal(raw: String): String =
+            raw.replace(CRLF_RE, " ").trim()
+
+        fun filterWhitelistedHeaders(raw: Map<String, String>?, allowCustomHeaders: Boolean = false): LinkedHashMap<String, String> {
+            val out = LinkedHashMap<String, String>()
+            if (raw == null) return out
+            for ((k, v) in raw) {
+                val canonical = canonicalHeaderName(k, allowCustomHeaders) ?: continue
+                val cleaned = sanitizeHeaderVal(v)
+                if (cleaned.isNotEmpty()) out[canonical] = cleaned
+            }
+            return out
+        }
+
+        fun filterWhitelistedHeaders(raw: JSONObject?, allowCustomHeaders: Boolean = false): LinkedHashMap<String, String> {
+            val out = LinkedHashMap<String, String>()
+            if (raw == null) return out
+            val keys = raw.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (raw.isNull(k)) continue
+                val v = raw.opt(k) as? String ?: continue
+                val canonical = canonicalHeaderName(k, allowCustomHeaders) ?: continue
+                val cleaned = sanitizeHeaderVal(v)
+                if (cleaned.isNotEmpty()) out[canonical] = cleaned
+            }
+            return out
+        }
 
         /** Cancelled-task ids, bounded so a long session cannot grow it without limit. */
         fun newBoundedTaskSet(): MutableSet<String> =

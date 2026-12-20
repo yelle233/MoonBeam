@@ -1,4 +1,4 @@
-import type { DocFormat, ShelfGroup, ShelfOwner } from '../../../shared/types'
+import type { DocFormat, OpdsLibraryRecord, ShelfGroup, ShelfOwner } from '../../../shared/types'
 
 export interface ShelfEntryLike {
   id: string
@@ -92,4 +92,36 @@ export function computeRemoveItemFromGroup(
 ): { nextGroupIds: string[]; changed: boolean } {
   if (!currentGroupIds.includes(groupId)) return { nextGroupIds: [...currentGroupIds], changed: false }
   return { nextGroupIds: currentGroupIds.filter((id) => id !== groupId), changed: true }
+}
+
+/**
+ * Return OPDS libraries visible on the main bookshelf alongside folders and documents.
+ */
+export function filterVisibleOpdsLibraries(params: {
+  libraries: readonly OpdsLibraryRecord[]
+  inAllView: boolean
+  activeGroupId: string | null
+  format: DocFormat | 'all'
+  query: string
+}): OpdsLibraryRecord[] {
+  const { libraries, inAllView, activeGroupId, format, query } = params
+  if (!inAllView || activeGroupId !== null || (format !== 'all' && format !== 'comic')) {
+    return []
+  }
+  const q = query.trim().toLowerCase()
+  if (!q) return [...libraries]
+  return libraries.filter(
+    (lib) => lib.name.toLowerCase().includes(q) || lib.catalogUrl.toLowerCase().includes(q)
+  )
+}
+
+/**
+ * Extract a compact host label from an OPDS catalog URL for bookshelf card subtitles.
+ */
+export function formatOpdsLibraryHost(catalogUrl: string): string {
+  try {
+    return new URL(catalogUrl).host || catalogUrl
+  } catch {
+    return catalogUrl
+  }
 }

@@ -12,6 +12,7 @@ export type PluginPermission =
   | 'notes:write'
   | 'reader:control'
   | 'sites:profile'
+  | 'comics:source'
 
 export const PLUGIN_PERMISSION_META: Record<
   PluginPermission,
@@ -68,6 +69,10 @@ export const PLUGIN_PERMISSION_META: Record<
   'sites:profile': {
     label: '文档站框架画像扩展',
     description: '挂载额外文档站框架画像，在桌面端与 Android 端导入时运行适配器 .js 脚本以识别、枚举与提取正文'
+  },
+  'comics:source': {
+    label: '在线漫画图源扩展',
+    description: '挂载在线漫画图源并在隔离沙盒中运行 adapter.js 适配器脚本以识别链接、解析目录与拉取章节；认证凭据由宿主安全隔离存储，适配器不可读取明文密钥'
   }
 }
 
@@ -98,6 +103,27 @@ export interface SiteProfile {
   browser?: SiteProfileBrowser
   adapter: string
   adapterCode?: string
+}
+
+export interface ComicSourceAuthField {
+  key: string
+  label: string
+  type?: 'text' | 'password' | 'textarea'
+  secret?: boolean
+  placeholder?: string
+  required?: boolean
+}
+
+export interface ComicSourceProfile {
+  id: string
+  name?: string
+  urlPatterns: string[]
+  adapter: string
+  adapterCode?: string
+  authFields?: ComicSourceAuthField[]
+  defaultDirection?: 'rtl' | 'ltr'
+  rateLimitMs?: number
+  headers?: Record<string, string>
 }
 
 export const PLUGIN_CATEGORIES = {
@@ -154,6 +180,7 @@ export interface PluginManifest extends PluginClassification {
   main?: string
   styles?: string
   siteProfiles?: string[]
+  comicSources?: string[]
   cover?: string
   permissions: PluginPermission[]
   homepage?: string
@@ -247,6 +274,29 @@ export function pluginCoverMime(filePath: string): string | undefined {
     : undefined
 }
 
+function validateRelativeJsonAssetList(
+  raw: unknown,
+  field: 'siteProfiles' | 'comicSources',
+  noun: string
+): { ok: true; items: string[] } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, items: [] }
+  if (!Array.isArray(raw)) {
+    return { ok: false, error: `manifest.${field} 必须是相对路径数组` }
+  }
+  if (raw.length > 16) {
+    return { ok: false, error: `manifest.${field} 最多包含 16 个${noun}` }
+  }
+  const items: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string' || !isSafeRelativeAsset(item) || !/\.json$/i.test(item.trim())) {
+      return { ok: false, error: `manifest.${field} 只能包含安全的相对 .json 文件路径` }
+    }
+    const norm = item.trim().replace(/\\/g, '/')
+    if (!items.includes(norm)) items.push(norm)
+  }
+  return { ok: true, items }
+}
+
 export function validatePluginManifest(
   raw: unknown
 ): { ok: true; manifest: PluginManifest } | { ok: false; error: string } {
@@ -287,22 +337,13 @@ export function validatePluginManifest(
   const categories = listedKeys(rec.categories, PLUGIN_CATEGORIES)
   const platforms = listedKeys(rec.platforms, PLUGIN_PLATFORMS)
 
-  const siteProfiles: string[] = []
-  if (rec.siteProfiles !== undefined) {
-    if (!Array.isArray(rec.siteProfiles)) {
-      return { ok: false, error: 'manifest.siteProfiles 必须是相对路径数组' }
-    }
-    if (rec.siteProfiles.length > 16) {
-      return { ok: false, error: 'manifest.siteProfiles 最多包含 16 个画像文件' }
-    }
-    for (const item of rec.siteProfiles) {
-      if (typeof item !== 'string' || !isSafeRelativeAsset(item) || !/\.json$/i.test(item.trim())) {
-        return { ok: false, error: 'manifest.siteProfiles 只能包含安全的相对 .json 文件路径' }
-      }
-      const norm = item.trim().replace(/\\/g, '/')
-      if (!siteProfiles.includes(norm)) siteProfiles.push(norm)
-    }
-  }
+  const siteProfilesRes = validateRelativeJsonAssetList(rec.siteProfiles, 'siteProfiles', '画像文件')
+  if (!siteProfilesRes.ok) return siteProfilesRes
+  const siteProfiles = siteProfilesRes.items
+
+  const comicSourcesRes = validateRelativeJsonAssetList(rec.comicSources, 'comicSources', '图源文件')
+  if (!comicSourcesRes.ok) return comicSourcesRes
+  const comicSources = comicSourcesRes.items
 
   const rawPerms = Array.isArray(rec.permissions) ? rec.permissions : []
   const permissions: PluginPermission[] = []
@@ -316,6 +357,9 @@ export function validatePluginManifest(
   }
   if (siteProfiles.length > 0 && !permissions.includes('sites:profile')) {
     return { ok: false, error: '声明 siteProfiles 时必须在 permissions 中包含 sites:profile' }
+  }
+  if (comicSources.length > 0 && !permissions.includes('comics:source')) {
+    return { ok: false, error: '声明 comicSources 时必须在 permissions 中包含 comics:source' }
   }
 
   const homepage =
@@ -340,6 +384,7 @@ export function validatePluginManifest(
       main,
       ...(styles ? { styles } : {}),
       ...(siteProfiles.length > 0 ? { siteProfiles } : {}),
+      ...(comicSources.length > 0 ? { comicSources } : {}),
       ...(cover ? { cover } : {}),
       ...(categories.length ? { categories } : {}),
       ...(platforms.length ? { platforms } : {}),
@@ -434,6 +479,163 @@ export function validateSiteProfile(
         ...(title ? { title } : {}),
         ...(browser ? { browser } : {}),
         adapter
+      }
+    }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+const SAFE_AUTH_KEY_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$/
+const VALID_AUTH_FIELD_TYPES = new Set(['text', 'password', 'textarea'])
+
+function parseComicSourceAuthFields(raw: unknown): ComicSourceAuthField[] | undefined {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw)) throw new Error('漫画图源 authFields 必须是数组')
+  if (raw.length > 16) throw new Error('漫画图源 authFields 最多包含 16 个字段')
+  const seenKeys = new Set<string>()
+  const fields: ComicSourceAuthField[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('漫画图源 authFields 每项必须是对象')
+    }
+    const f = item as Record<string, unknown>
+    const key = typeof f.key === 'string' ? f.key.trim() : ''
+    if (!SAFE_AUTH_KEY_RE.test(key)) {
+      throw new Error(`漫画图源 authFields.key 无效：${String(f.key)}`)
+    }
+    if (seenKeys.has(key)) {
+      throw new Error(`漫画图源 authFields.key 重复：${key}`)
+    }
+    seenKeys.add(key)
+    const label = typeof f.label === 'string' ? f.label.trim() : ''
+    if (!label || label.length > 80) {
+      throw new Error(`漫画图源 authFields.label 不能为空且不超过 80 个字符：${key}`)
+    }
+    let type: ComicSourceAuthField['type']
+    if (f.type !== undefined) {
+      const rawType = typeof f.type === 'string' ? f.type.trim() : ''
+      if (!VALID_AUTH_FIELD_TYPES.has(rawType)) {
+        throw new Error(`不支持的 authFields.type：${String(f.type)}`)
+      }
+      type = rawType as ComicSourceAuthField['type']
+    }
+    const secret = typeof f.secret === 'boolean' ? f.secret : undefined
+    let placeholder: string | undefined
+    if (f.placeholder !== undefined) {
+      if (typeof f.placeholder !== 'string') throw new Error(`authFields.placeholder 必须是字符串：${key}`)
+      const trimmed = f.placeholder.trim().slice(0, 160)
+      if (trimmed) placeholder = trimmed
+    }
+    const required = typeof f.required === 'boolean' ? f.required : undefined
+    fields.push({
+      key,
+      label,
+      ...(type ? { type } : {}),
+      ...(secret !== undefined ? { secret } : {}),
+      ...(placeholder ? { placeholder } : {}),
+      ...(required !== undefined ? { required } : {})
+    })
+  }
+  return fields
+}
+
+function parseComicSourceHeaders(raw: unknown): Record<string, string> | undefined {
+  if (raw === undefined) return undefined
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('漫画图源 headers 必须是键值对象')
+  }
+  const entries = Object.entries(raw as Record<string, unknown>)
+  if (entries.length > 16) throw new Error('漫画图源 headers 最多包含 16 项')
+  const headers: Record<string, string> = {}
+  for (const [k, v] of entries) {
+    const key = k.trim()
+    if (!key || /[\r\n:]/.test(key) || typeof v !== 'string' || /[\r\n]/.test(v)) {
+      throw new Error(`漫画图源 headers 包含无效请求头：${k}`)
+    }
+    headers[key] = v.trim()
+  }
+  return headers
+}
+
+/**
+ * Validate a plugin comic source profile JSON object (matching validateSiteProfile).
+ */
+export function validateComicSourceProfile(
+  raw: unknown
+): { ok: true; profile: ComicSourceProfile } | { ok: false; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: '漫画图源配置文件必须是合法 JSON 对象' }
+  }
+  const rec = raw as Record<string, unknown>
+  const id = typeof rec.id === 'string' ? rec.id.trim() : ''
+  if (!SAFE_ID_RE.test(id)) {
+    return { ok: false, error: '漫画图源 id 必须由 2-63 位小写字母、数字或 ._- 组成' }
+  }
+  if (rec.name !== undefined && typeof rec.name !== 'string') {
+    return { ok: false, error: '漫画图源 name 必须是字符串' }
+  }
+  const name = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim().slice(0, 80) : undefined
+
+  if (!Array.isArray(rec.urlPatterns) || rec.urlPatterns.length === 0) {
+    return { ok: false, error: '漫画图源 urlPatterns 必须是非空字符串数组' }
+  }
+  if (rec.urlPatterns.length > 16) {
+    return { ok: false, error: '漫画图源 urlPatterns 最多包含 16 条规则' }
+  }
+  const urlPatterns: string[] = []
+  for (const item of rec.urlPatterns) {
+    if (typeof item !== 'string') {
+      return { ok: false, error: '漫画图源 urlPatterns 每一项必须是字符串' }
+    }
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > 512) {
+      return { ok: false, error: '漫画图源 urlPatterns 规则不能为空且不超过 512 个字符' }
+    }
+    try {
+      // Validate regex syntax eagerly so bad patterns fail at profile load time
+      void new RegExp(trimmed)
+    } catch {
+      return { ok: false, error: `漫画图源 urlPatterns 包含无效正则表达式：${trimmed}` }
+    }
+    if (!urlPatterns.includes(trimmed)) urlPatterns.push(trimmed)
+  }
+
+  if (typeof rec.adapter !== 'string' || !isSafeRelativeAsset(rec.adapter) || !/\.js$/i.test(rec.adapter.trim())) {
+    return { ok: false, error: '漫画图源必须声明安全的相对 .js 适配器路径（adapter）' }
+  }
+  const adapter = rec.adapter.trim().replace(/\\/g, '/')
+
+  let defaultDirection: 'rtl' | 'ltr' | undefined
+  if (rec.defaultDirection !== undefined) {
+    if (rec.defaultDirection !== 'rtl' && rec.defaultDirection !== 'ltr') {
+      return { ok: false, error: `不支持的 defaultDirection：${String(rec.defaultDirection)}` }
+    }
+    defaultDirection = rec.defaultDirection
+  }
+
+  let rateLimitMs: number | undefined
+  if (rec.rateLimitMs !== undefined) {
+    if (typeof rec.rateLimitMs !== 'number' || !Number.isFinite(rec.rateLimitMs) || rec.rateLimitMs < 0) {
+      return { ok: false, error: '漫画图源 rateLimitMs 必须是非负有限数字' }
+    }
+    rateLimitMs = Math.min(60000, Math.round(rec.rateLimitMs))
+  }
+
+  try {
+    const authFields = parseComicSourceAuthFields(rec.authFields)
+    const headers = parseComicSourceHeaders(rec.headers)
+    return {
+      ok: true,
+      profile: {
+        id,
+        ...(name ? { name } : {}),
+        urlPatterns,
+        adapter,
+        ...(authFields ? { authFields } : {}),
+        ...(defaultDirection ? { defaultDirection } : {}),
+        ...(rateLimitMs !== undefined ? { rateLimitMs } : {}),
+        ...(headers ? { headers } : {})
       }
     }
   } catch (err) {

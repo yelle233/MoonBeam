@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AppSettingsUpdate,
   BanduApi,
+  ComicCacheProgressEvent,
   CreateNoteInput,
   DocChunkInput,
   DocumentRecord,
@@ -20,7 +21,11 @@ import type {
   UpdateDownloadState,
   UpdateNoteInput,
   DataDirChangeMode,
-  DataDirChangeOptions
+  DataDirChangeOptions,
+  ComicImportUrlOptions,
+  CustomComicSourceInput,
+  OpdsLibraryInput,
+  SuwayomiServerInput
 } from '../shared/types'
 
 const api: BanduApi = {
@@ -65,9 +70,71 @@ const api: BanduApi = {
   chooseShelfGroupCover: (groupId: string) => ipcRenderer.invoke('shelf-group:choose-cover', groupId),
   resetShelfGroupCover: (groupId: string) => ipcRenderer.invoke('shelf-group:reset-cover', groupId),
   openFileDialog: () => ipcRenderer.invoke('doc:open-dialog'),
+  importComicFolder: () => ipcRenderer.invoke('doc:import-comic-folder'),
   importPaths: (paths: string[]) => ipcRenderer.invoke('doc:import-paths', paths),
   importSampleDocument: () => ipcRenderer.invoke('doc:import-sample'),
   readDocumentBytes: (docId: string) => ipcRenderer.invoke('doc:read-file', docId),
+  readComicManifest: (docId: string) => ipcRenderer.invoke('doc:read-comic-manifest', docId),
+  listComicSources: () => ipcRenderer.invoke('comic:list-sources'),
+  getComicSourceAuthMeta: (sourceId: string) => ipcRenderer.invoke('comic:get-auth-meta', sourceId),
+  saveComicSourceAuth: (sourceId: string, values: Record<string, string>) =>
+    ipcRenderer.invoke('comic:save-auth', sourceId, values),
+  importComicUrl: (url: string, sourceId?: string, options?: ComicImportUrlOptions) =>
+    ipcRenderer.invoke('comic:import-url', url, sourceId, options),
+  listOpdsLibraries: () => ipcRenderer.invoke('opds:list-libraries'),
+  saveOpdsLibrary: (input: OpdsLibraryInput) => ipcRenderer.invoke('opds:save-library', input),
+  deleteOpdsLibrary: (libraryId: string) => ipcRenderer.invoke('opds:delete-library', libraryId),
+  browseOpdsCatalog: (libraryId: string, feedUrl?: string) =>
+    ipcRenderer.invoke('opds:browse-catalog', libraryId, feedUrl),
+  fetchOpdsThumbnail: (libraryId: string, thumbnailUrl: string) =>
+    ipcRenderer.invoke('opds:fetch-thumbnail', libraryId, thumbnailUrl),
+  listSuwayomiServers: () => ipcRenderer.invoke('suwayomi:list-servers'),
+  saveSuwayomiServer: (input: SuwayomiServerInput) => ipcRenderer.invoke('suwayomi:save-server', input),
+  deleteSuwayomiServer: (serverId: string) => ipcRenderer.invoke('suwayomi:delete-server', serverId),
+  testSuwayomiServer: (input: SuwayomiServerInput) => ipcRenderer.invoke('suwayomi:test-server', input),
+  listSuwayomiServerSources: (serverId: string, forceRefresh?: boolean) => ipcRenderer.invoke('suwayomi:list-sources', serverId, forceRefresh),
+  browseSuwayomiServer: (serverId: string, sourceId: string, tabId: 'popular' | 'latest', page?: number) =>
+    ipcRenderer.invoke('suwayomi:browse', serverId, sourceId, tabId, page),
+  searchSuwayomiServer: (serverId: string, query: string, sourceId?: string | null, page?: number) =>
+    ipcRenderer.invoke('suwayomi:search', serverId, query, sourceId, page),
+  fetchSuwayomiThumbnail: (serverId: string, imageUrl: string) =>
+    ipcRenderer.invoke('suwayomi:fetch-thumbnail', serverId, imageUrl),
+  listCustomComicSources: () => ipcRenderer.invoke('comic:list-custom-sources'),
+  saveCustomComicSource: (input: CustomComicSourceInput) =>
+    ipcRenderer.invoke('comic:save-custom-source', input),
+  toggleCustomComicSource: (sourceId: string, enabled: boolean) =>
+    ipcRenderer.invoke('comic:toggle-custom-source', sourceId, enabled),
+  deleteCustomComicSource: (sourceId: string) =>
+    ipcRenderer.invoke('comic:delete-custom-source', sourceId),
+  importCustomComicSourcesFromUrl: (url: string) =>
+    ipcRenderer.invoke('comic:import-custom-sources-url', url),
+  importCustomComicSourcesFromJson: (rawText: string) =>
+    ipcRenderer.invoke('comic:import-custom-sources-json', rawText),
+  browseComicSource: (sourceId: string, tabId: string, page?: number) =>
+    ipcRenderer.invoke('comic:browse-source', sourceId, tabId, page),
+  searchComicSources: (query: string, sourceId?: string | null, page?: number) =>
+    ipcRenderer.invoke('comic:search-sources', query, sourceId, page),
+  previewComicSeries: (url: string, sourceId?: string, options?: { authScopeId?: string }) =>
+    ipcRenderer.invoke('comic:preview-series', url, sourceId, options),
+  fetchComicSourceThumbnail: (sourceId: string, imageUrl: string) =>
+    ipcRenderer.invoke('comic:fetch-source-thumbnail', sourceId, imageUrl),
+  syncComicSource: (docId: string) => ipcRenderer.invoke('comic:sync', docId),
+  ensureComicChapterPages: (docId: string, chapterId: string) =>
+    ipcRenderer.invoke('comic:ensure-chapter-pages', docId, chapterId),
+  downloadComicChapters: (docId: string, chapterIds?: string[]) =>
+    ipcRenderer.invoke('comic:download-chapters', docId, chapterIds),
+  cancelComicDownload: (docId: string) => ipcRenderer.invoke('comic:cancel-download', docId),
+  clearComicCache: (docId: string) => ipcRenderer.invoke('comic:clear-cache', docId),
+  getComicCacheStats: (docId: string) => ipcRenderer.invoke('comic:cache-stats', docId),
+  onComicCacheProgress: (callback: (event: ComicCacheProgressEvent) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: ComicCacheProgressEvent): void => {
+      callback(payload)
+    }
+    ipcRenderer.on('comic:cache-progress', handler)
+    return () => {
+      ipcRenderer.removeListener('comic:cache-progress', handler)
+    }
+  },
   readDocumentCover: (docId, coverId, owner) => ipcRenderer.invoke('doc:read-cover', docId, coverId, owner),
   chooseDocumentCover: (docId, owner) => ipcRenderer.invoke('doc:choose-cover', docId, owner),
   resetDocumentCover: (docId, owner) => ipcRenderer.invoke('doc:reset-cover', docId, owner),

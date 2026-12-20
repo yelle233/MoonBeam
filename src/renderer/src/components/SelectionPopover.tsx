@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { BookmarkPlus, Highlighter, PanelRight, Send, Square, Underline } from 'lucide-react'
 import { HIGHLIGHT_COLORS } from '../../../shared/highlightColors'
-import type { CustomPrompts, DocChunk, DocumentAnchor, DocumentEvidence, HighlightColor, NoteMarkStyle, SiteTocSummary } from '../../../shared/types'
+import type { CustomPrompts, DocChunk, DocFormat, DocumentAnchor, DocumentEvidence, HighlightColor, NoteMarkStyle, SiteTocSummary } from '../../../shared/types'
 import {
   buildExplainMessages,
   buildPopoverFollowupMessages,
@@ -95,6 +95,7 @@ interface PopoverTurn {
 interface SelectionPopoverProps {
   docId: string
   docTitle: string
+  docFormat?: DocFormat
   siteId?: string | null
   outlineMd: string | null
   onJumpToEvidence?: (ev: DocumentEvidence) => Promise<{ ok: boolean; reason?: 'removed' | 'changed' }>
@@ -123,6 +124,7 @@ type PopoverMode = 'idle' | 'translate' | 'explain' | 'vision' | 'vision-transla
 export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
   docId,
   docTitle,
+  docFormat,
   siteId,
   outlineMd,
   onJumpToEvidence,
@@ -355,7 +357,7 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         useFastModel: false,
         imagePath: selection.imagePath ?? null,
         imageBase64: selection.imageDataUrl ?? null,
-        messages: buildVisionTranslateMessages(docTitle, customPrompts)
+        messages: buildVisionTranslateMessages(docTitle, customPrompts, docFormat)
       })
     } else {
       await window.api.startLlmStream({
@@ -507,7 +509,10 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         docId,
         docTitle,
         surroundingText: selection.surroundingExplain || selection.surroundingTranslate,
-        pageNumber: selection.anchor.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+        pageNumber:
+          selection.anchor.kind === 'pdf' || selection.anchor.kind === 'comic'
+            ? selection.anchor.pageNumber
+            : undefined,
         imageDataUrl: selection.imageDataUrl
       })
       if (typeof result === 'string' && result.trim()) {
@@ -532,7 +537,10 @@ export const SelectionPopover: React.FC<SelectionPopoverProps> = ({
         docId,
         docTitle,
         surroundingText: selection.surroundingExplain || selection.surroundingTranslate,
-        pageNumber: selection.anchor.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+        pageNumber:
+          selection.anchor.kind === 'pdf' || selection.anchor.kind === 'comic'
+            ? selection.anchor.pageNumber
+            : undefined,
         imageDataUrl: selection.imageDataUrl
       })
     } catch {

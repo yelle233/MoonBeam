@@ -6,6 +6,7 @@ export interface MobileSelectOption {
   value: string
   label: string
   subtitle?: string
+  keywords?: string
   previewText?: string
   previewFontFamily?: string
 }
@@ -24,6 +25,7 @@ interface MobileSelectProps {
   variant?: 'input' | 'pill'
   searchable?: boolean
   searchPlaceholder?: string
+  disabled?: boolean
   onChange: (value: string) => void
 }
 
@@ -36,6 +38,7 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
   variant = 'input',
   searchable,
   searchPlaceholder = '搜索选项…',
+  disabled = false,
   onChange
 }) => {
   const [open, setOpen] = useState(false)
@@ -65,15 +68,20 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
     const q = query.trim().toLowerCase()
     if (!q) return normalizedGroups
     return normalizedGroups
-      .map((g) => ({
-        ...g,
-        options: g.options.filter(
-          (o) =>
-            o.label.toLowerCase().includes(q) ||
-            (o.subtitle?.toLowerCase().includes(q) ?? false) ||
-            o.value.toLowerCase().includes(q)
-        )
-      }))
+      .map((g) => {
+        const groupHit = g.label.toLowerCase().includes(q)
+        return {
+          ...g,
+          options: g.options.filter(
+            (o) =>
+              groupHit ||
+              o.label.toLowerCase().includes(q) ||
+              (o.subtitle?.toLowerCase().includes(q) ?? false) ||
+              (o.keywords?.toLowerCase().includes(q) ?? false) ||
+              o.value.toLowerCase().includes(q)
+          )
+        }
+      })
       .filter((g) => g.options.length > 0)
   }, [normalizedGroups, query])
 
@@ -89,7 +97,8 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
         className={`m-select-trigger ${variant === 'pill' ? 'is-pill' : ''}`}
         aria-haspopup="listbox"
         aria-expanded={open}
-        onClick={() => setOpen(true)}
+        disabled={disabled}
+        onClick={() => { if (!disabled) setOpen(true) }}
       >
         <span
           className="m-select-trigger-label"
@@ -100,7 +109,7 @@ export const MobileSelect: React.FC<MobileSelectProps> = ({
         <ChevronDown size={variant === 'pill' ? 14 : 17} className="m-select-trigger-chevron" />
       </button>
 
-      <MobileBottomSheet open={open} title={title} tall={totalCount > 10} onClose={handleClose}>
+      <MobileBottomSheet open={open} title={title} tall={totalCount > 10} backPriority={60} onClose={handleClose}>
         {shouldSearch && (
           <div className="m-search-box" style={{ marginBottom: 12 }}>
             <Search size={15} />

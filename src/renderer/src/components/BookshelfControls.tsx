@@ -1,6 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react'
-import { AlertCircle, BookOpen, Check, ChevronLeft, FileText, FolderPlus, Globe, Home, Link2, Paintbrush, Palette, Plus, Puzzle, Search, SlidersHorizontal, X } from 'lucide-react'
-import type { DocFormat, SiteImportActivity } from '../../../shared/types'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { AlertCircle, Check, ChevronLeft, Compass, ExternalLink, FileText, FolderOpen, FolderPlus, Globe, Library, Link2, Loader2, Paintbrush, Palette, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
+import type { ComicImportUrlResult, DocFormat, SiteImportActivity } from '../../../shared/types'
+import { detectUrlImportKind } from '../../../shared/comics/suwayomiClient'
+import { MOONBEAM_COMICS_TUTORIAL_URL, MOONBEAM_DOCSITE_TUTORIAL_URL, MOONBEAM_IMPORT_TUTORIAL_URL } from '../../../shared/docsLinks'
 import { formatLabels } from '../engine/formatLabels'
 import { AppearanceControls } from './AppearanceControls'
 import type { AppearanceSettings } from './AppearanceControls'
@@ -25,6 +27,13 @@ const sortChoices = [
 ] as const
 
 type DetailPage = 'appearance' | 'filter'
+
+type LinkMode = 'auto' | 'site' | 'comic'
+const linkModeChoices: Array<{ value: LinkMode; label: string }> = [
+  { value: 'auto', label: '自动' },
+  { value: 'site', label: '文档站' },
+  { value: 'comic', label: '漫画' }
+]
 
 interface PanelChoicesProps<Value extends string> {
   title: string
@@ -55,6 +64,7 @@ const importLabels = {
 } satisfies Record<SiteImportActivity['phase'], string>
 
 const invalidUrlHint = '请输入有效网址'
+const emptyUrlHint = '请先粘贴网址'
 
 function isSiteUrl(value: string): boolean {
   if (!/^https?:\/\/[^/\\?#\s]/i.test(value)) return false
@@ -102,6 +112,9 @@ interface BookshelfControlsProps {
   onFiltersChange: (filters: BookshelfFilters) => void
   onAppearanceChange: (patch: Partial<AppearanceSettings>) => void
   onImport: () => void
+  onOpenComicDiscover?: () => void
+  onImportComicFolder?: () => void
+  onComicImported?: (result: ComicImportUrlResult) => void | Promise<void>
   onImportUrl: (url: string) => Promise<boolean>
   onCancelImport: () => void
   siteImport: ShelfLinkImport | null
@@ -117,7 +130,7 @@ export function BookshelfControls({
   onQueryChange,
   onFiltersChange,
   onAppearanceChange,
-  onImport, onImportUrl, onCancelImport, siteImport, onNotice, onOpenGroupManager, groupManagerOpen
+  onImport, onOpenComicDiscover, onImportComicFolder, onComicImported, onImportUrl, onCancelImport, siteImport, onNotice, onOpenGroupManager, groupManagerOpen
 }: BookshelfControlsProps) {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
   const [searchOpen, setSearchOpen] = useState(false)
@@ -128,12 +141,53 @@ export function BookshelfControls({
   const detailTrigger = useRef<HTMLButtonElement>(null)
   const addPanel = useRef<HTMLDivElement>(null)
   const linkInput = useRef<HTMLInputElement>(null)
-  const [enteringLink, setEnteringLink] = useState(false)
+  const [addPanelMode, setAddPanelMode] = useState<'menu' | 'link'>('menu')
   const [link, setLink] = useState('')
   const [linkError, setLinkError] = useState('')
-  async function submitLink() {
-    if (siteImport) return
+  const [linkMode, setLinkMode] = useState<LinkMode>('auto')
+  const [customRules, setCustomRules] = useState<Array<{ urlPatterns: string[]; enabled?: boolean }>>([])
+  const [comicBusy, setComicBusy] = useState(false)
+  const linkKind: 'comic' | 'site' | null = (() => {
     const url = link.trim()
+    if (!url) return null
+    return linkMode === 'auto' ? detectUrlImportKind(url, customRules) : linkMode
+  })()
+
+  useEffect(() => {
+    if (addPanelMode !== 'link') return
+    void window.api.listCustomComicSources().then(setCustomRules).catch(() => undefined)
+  }, [addPanelMode])
+
+  async function submitComicLink(url: string) {
+    if (!/^https?:\/\//i.test(url)) {
+      setLinkError(invalidUrlHint)
+      linkInput.current?.focus()
+      return
+    }
+    setLinkError('')
+    setComicBusy(true)
+    try {
+      const result = await window.api.importComicUrl(url)
+      setLink('')
+      if (addPanel.current?.matches(':popover-open')) addPanel.current.hidePopover()
+      await onComicImported?.(result)
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+      setLinkError(/认证|凭据|401|403/.test(message) ? `${message}。请先在「漫画源」中添加该服务器或书库并保存凭据后再导入。` : message)
+    } finally {
+      setComicBusy(false)
+    }
+  }
+
+  async function submitLink() {
+    if (siteImport || comicBusy) return
+    const url = link.trim()
+    if (!url) {
+      setLinkError(emptyUrlHint)
+      linkInput.current?.focus()
+      return
+    }
+    if (linkKind === 'comic') return submitComicLink(url)
     if (!isSiteUrl(url)) {
       setLinkError(invalidUrlHint)
       linkInput.current?.focus()
@@ -268,21 +322,42 @@ export function BookshelfControls({
       </div>
 
       <div id="bookshelf-add-panel" className="shelf-add-panel" popover="auto" role="group" aria-label="添加到书架" ref={addPanel}
-        onBeforeToggle={event => { if (event.newState === 'open') setEnteringLink(false) }}>
-        {enteringLink ? (
+        onBeforeToggle={event => { if (event.newState === 'open') { setAddPanelMode('menu'); setLinkMode('auto') } }}>
+        {addPanelMode === 'link' ? (
           <form noValidate onSubmit={event => { event.preventDefault(); void submitLink() }}>
             <div className="shelf-add-header">
-              <button type="button" className="shelf-add-back" aria-label="返回" title="返回" disabled={Boolean(siteImport)}
-                onClick={() => { setEnteringLink(false); setLinkError('') }}>
+              <button type="button" className="shelf-add-back" aria-label="返回" title="返回" disabled={Boolean(siteImport) || comicBusy}
+                onClick={() => { setAddPanelMode('menu'); setLinkError('') }}>
                 <ChevronLeft size={15} aria-hidden="true" />
               </button>
-              <Globe size={15} aria-hidden="true" />
-              <label htmlFor="bookshelf-add-url">文档站链接</label>
+              <Link2 size={15} aria-hidden="true" />
+              <label htmlFor="bookshelf-add-url">粘贴链接</label>
+              <button
+                type="button"
+                className="shelf-add-tutorial-btn"
+                onClick={() =>
+                  void window.api.openExternal(
+                    linkMode === 'comic' || linkKind === 'comic'
+                      ? MOONBEAM_COMICS_TUTORIAL_URL
+                      : MOONBEAM_DOCSITE_TUTORIAL_URL
+                  )
+                }
+              >
+                <ExternalLink size={12} aria-hidden="true" />
+                <span>查看教程</span>
+              </button>
+            </div>
+            <div className="shelf-add-modes" role="group" aria-label="链接类型">
+              {linkModeChoices.map((choice) => (
+                <button key={choice.value} type="button" aria-pressed={linkMode === choice.value} disabled={Boolean(siteImport) || comicBusy}
+                  className={`shelf-add-mode${linkMode === choice.value ? ' is-active' : ''}`}
+                  onClick={() => { setLinkMode(choice.value); setLinkError('') }}>{choice.label}</button>
+              ))}
             </div>
             <div className="shelf-add-url-wrap">
               <Link2 size={14} className="shelf-add-url-icon" aria-hidden="true" />
-              <input id="bookshelf-add-url" ref={linkInput} className="form-input" type="url" autoFocus required readOnly={!!siteImport}
-                value={siteImport?.url ?? link} placeholder="https://docs.example.com/" aria-describedby="bookshelf-link-hint" aria-invalid={linkError === invalidUrlHint || undefined}
+              <input id="bookshelf-add-url" ref={linkInput} className={`form-input${linkError ? ' is-invalid' : ''}`} type="url" autoFocus required readOnly={!!siteImport || comicBusy}
+                value={siteImport?.url ?? link} placeholder="文档站或漫画网址" aria-describedby="bookshelf-link-hint" aria-invalid={Boolean(linkError) || undefined}
                 onChange={event => { setLink(event.target.value); setLinkError('') }} />
             </div>
             {siteImport ? (
@@ -297,21 +372,33 @@ export function BookshelfControls({
                     <AlertCircle size={13} aria-hidden="true" />
                     <span>{linkError}</span>
                   </p>
-                ) : (
-                  <div id="bookshelf-link-hint" className="shelf-add-caps" aria-label="支持说明">
-                    <span className="shelf-add-cap is-native" title="原生内置支持 Sphinx 文档站"><BookOpen size={12} aria-hidden="true" /><span>Sphinx</span></span>
-                    <span className="shelf-add-cap" title="其他文档站框架可通过插件扩展"><Puzzle size={12} aria-hidden="true" /><span>插件扩展</span></span>
-                    <span className="shelf-add-cap" title="请粘贴文档站首页网址"><Home size={12} aria-hidden="true" /><span>首页 URL</span></span>
+                ) : linkKind ? (
+                  <div id="bookshelf-link-hint" className="shelf-add-caps" aria-label="链接识别">
+                    <span className="shelf-add-cap is-native">
+                      {linkKind === 'comic' ? <Library size={12} aria-hidden="true" /> : <Globe size={12} aria-hidden="true" />}
+                      <span>{linkKind === 'comic' ? '漫画' : '文档站'}</span>
+                    </span>
                   </div>
-                )}
-                <button type="submit" className="btn-primary btn-sm" disabled={!link.trim()}><Plus size={14} aria-hidden="true" /> 导入</button>
+                ) : null}
+                <button type="submit" className="btn-primary btn-sm" disabled={comicBusy}>
+                  {comicBusy ? <Loader2 size={14} className="comic-spin" aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}{' '}
+                  {linkKind === 'comic' ? '导入漫画' : '导入'}
+                </button>
               </>
             )}
           </form>
         ) : (
           <>
             <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImport() }}><FileText /><span>选择文件…</span><kbd>{isMac ? '⌘O' : 'Ctrl+O'}</kbd></button>
-            <button type="button" className="shelf-add-choice" onClick={() => setEnteringLink(true)}><Link2 /><span>{siteImport ? '查看链接导入进度…' : '粘贴链接…'}</span></button>
+            {onImportComicFolder && (
+              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onImportComicFolder() }}><FolderOpen /><span>本地漫画目录…</span></button>
+            )}
+            <button type="button" className="shelf-add-choice" onClick={() => setAddPanelMode('link')}><Link2 /><span>{siteImport ? '查看链接导入进度…' : '粘贴链接…'}</span></button>
+            {onOpenComicDiscover && (
+              <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onOpenComicDiscover() }}><Compass /><span>浏览漫画源</span></button>
+            )}
+            <div className="shelf-add-divider" role="separator" />
+            <button type="button" className="shelf-add-choice shelf-add-tutorial-choice" onClick={() => { addPanel.current?.hidePopover(); void window.api.openExternal(MOONBEAM_IMPORT_TUTORIAL_URL) }}><ExternalLink /><span>查看教程</span></button>
           </>
         )}
       </div>

@@ -8,10 +8,14 @@ import { LibraryDatabase } from './db'
 import { SiteAssetCacheManager } from './sites/siteAssetCache'
 import { recoverSiteStages } from './sites/siteStage'
 import { importLocalFiles, registerIpcHandlers } from './ipc'
+import { ComicManifestCache, isAllowedComicArchivePath, readCbzPageBytes } from './comicArchive'
+import { ComicAuthStore } from './comicAuthStore'
+import { ComicRemoteService } from './comicRemoteService'
 import { LlmGateway } from './llm'
 import { isAllowedMoonbeamAssetPath } from './markdownAssets'
 import { getAppPaths } from './paths'
 import { setElectronNet } from './netFetch'
+import { PluginManager } from './pluginManager'
 import { SettingsStore } from './settings'
 
 protocol.registerSchemesAsPrivileged([
@@ -27,7 +31,7 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 const isMac = process.platform === 'darwin'
-const SUPPORTED_EXTS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub'])
+const SUPPORTED_EXTS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub', '.cbz'])
 
 function normalizeIncomingFileArg(arg: string): string | null {
   if (!arg || arg.startsWith('-')) return null
@@ -80,15 +84,19 @@ let dbInstance: LibraryDatabase | null = null
 let settingsInstance: SettingsStore | null = null
 let llmInstance: LlmGateway | null = null
 
-function flushPendingExternalFiles(): void {
+async function flushPendingExternalFiles(): Promise<void> {
   if (!rendererReady || !mainWindow || mainWindow.isDestroyed() || !dbInstance) return
   if (pendingExternalFiles.length === 0) return
 
   const batch = pendingExternalFiles.splice(0, pendingExternalFiles.length)
   const paths = getAppPaths()
-  const result = importLocalFiles(batch, dbInstance, paths)
-  if (result.imported.length > 0) {
-    mainWindow.webContents.send('app:open-document', result.imported[0])
+  try {
+    const result = await importLocalFiles(batch, dbInstance, paths)
+    if (result.imported.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('app:open-document', result.imported[0])
+    }
+  } catch (err) {
+    console.error('[MoonBeam] Failed to import external files:', err)
   }
 }
 
@@ -446,7 +454,7 @@ if (!gotLock) {
     }
     if (app.isReady()) {
       showMainWindow()
-      flushPendingExternalFiles()
+      void flushPendingExternalFiles()
     }
   })
 
@@ -454,7 +462,7 @@ if (!gotLock) {
     const incoming = extractOpenFilePaths(argv)
     if (incoming.length > 0) {
       pendingExternalFiles.push(...incoming)
-      flushPendingExternalFiles()
+      void flushPendingExternalFiles()
     }
     showMainWindow()
   })
@@ -476,15 +484,90 @@ if (!gotLock) {
     })
 
     let assetCache: SiteAssetCacheManager | null = null
+    let comicRemoteService: ComicRemoteService | null = null
     app.on('before-quit', () => {
       assetCache?.cancelAll()
+      comicRemoteService?.cancelAll()
     })
 
-    // Serve local capture PNGs & archived Markdown/Site assets safely via moonbeam-asset://
+    const comicCache = new ComicManifestCache(8)
+
+    // Serve local capture PNGs & archived Markdown/Site/Comic assets safely via moonbeam-asset://
     protocol.handle('moonbeam-asset', async (request) => {
       try {
         const parsed = new URL(request.url)
         const rel = decodeURIComponent(`${parsed.hostname}${parsed.pathname}`).replace(/^\/+/, '').replace(/\\/g, '/')
+        const comicMatch = /^files\/comic\/([^/]+)\/(\d+)$/.exec(rel)
+        if (comicMatch && dbInstance) {
+          const docId = comicMatch[1]
+          const pageNum = Number(comicMatch[2])
+          if (!docId || docId.includes('..') || !Number.isInteger(pageNum) || pageNum < 1) {
+            return new Response('Bad Request', { status: 400 })
+          }
+          const doc = dbInstance.getDocument(docId)
+          if (!doc || doc.format !== 'comic') {
+            return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+          }
+          const manifest = comicCache.get(docId, doc.filePath, paths.rootDir, paths.filesDir)
+          const page = manifest.pages.find((p) => p.index === pageNum)
+          if (!page) {
+            return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+          }
+          if (page.locator.kind === 'zip') {
+            const absCbz = doc.filePath
+              ? (path.isAbsolute(doc.filePath) ? doc.filePath : path.join(paths.rootDir, doc.filePath))
+              : path.join(paths.filesDir, `${docId}.cbz`)
+            if (!isAllowedComicArchivePath(absCbz, paths.filesDir) || !fs.existsSync(absCbz)) {
+              return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+            }
+            const bytes = readCbzPageBytes(absCbz, page)
+            return new Response(new Uint8Array(bytes), {
+              status: 200,
+              headers: {
+                'Content-Type': page.mime,
+                'Cache-Control': 'public, max-age=31536000, immutable',
+                'X-Content-Type-Options': 'nosniff',
+                'Access-Control-Allow-Origin': '*'
+              }
+            })
+          }
+          if (page.locator.kind === 'file') {
+            const comicPagesDir = path.join(paths.filesDir, `${docId}-assets`, 'pages')
+            const pageAbs = path.resolve(paths.filesDir, `${docId}-assets`, page.locator.relPath)
+            const relToPages = path.relative(comicPagesDir, pageAbs)
+            if (relToPages === '' || relToPages.startsWith('..') || path.isAbsolute(relToPages) || !fs.existsSync(pageAbs)) {
+              return new Response('Not Found', { status: 404, headers: { 'Cache-Control': 'no-store' } })
+            }
+            const upstream = await net.fetch(pathToFileURL(pageAbs).toString())
+            const headers = new Headers(upstream.headers)
+            headers.set('Access-Control-Allow-Origin', '*')
+            return new Response(upstream.body, {
+              status: upstream.status,
+              statusText: upstream.statusText,
+              headers
+            })
+          }
+          if (page.locator.kind === 'remote') {
+            if (!comicRemoteService) {
+              return new Response('Service Unavailable', { status: 503, headers: { 'Cache-Control': 'no-store' } })
+            }
+            try {
+              const served = await comicRemoteService.serveRemotePage(docId, pageNum)
+              return new Response(new Uint8Array(served.bytes), {
+                status: 200,
+                headers: {
+                  'Content-Type': served.mime,
+                  'Cache-Control': 'public, max-age=31536000, immutable',
+                  'X-Content-Type-Options': 'nosniff',
+                  'Access-Control-Allow-Origin': '*'
+                }
+              })
+            } catch {
+              return new Response('Bad Gateway', { status: 502, headers: { 'Cache-Control': 'no-store' } })
+            }
+          }
+          return new Response('Not Implemented', { status: 501 })
+        }
         const abs = path.resolve(paths.rootDir, rel)
         if (!isAllowedMoonbeamAssetPath(abs, paths.capturesDir, paths.filesDir)) {
           return new Response('Forbidden', { status: 403 })
@@ -529,6 +612,21 @@ if (!gotLock) {
     )
     settingsInstance = new SettingsStore(paths.settingsPath)
     llmInstance = new LlmGateway(settingsInstance, paths.rootDir)
+    const pluginManager = new PluginManager(paths.pluginsDir, settingsInstance, llmInstance)
+    const comicAuthStore = new ComicAuthStore(paths.pluginsDir)
+    comicRemoteService = new ComicRemoteService({
+      db: dbInstance,
+      paths,
+      authStore: comicAuthStore,
+      pluginManager,
+      comicCache,
+      resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+      onProgress: (ev) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('comic:cache-progress', ev)
+        }
+      }
+    })
 
     registerIpcHandlers({
       db: dbInstance,
@@ -536,10 +634,14 @@ if (!gotLock) {
       settingsStore: settingsInstance,
       llm: llmInstance,
       assetCache,
+      comicCache,
+      pluginManager,
+      comicAuthStore,
+      comicRemoteService,
       getMainWindow: () => mainWindow,
       onRendererReady: () => {
         rendererReady = true
-        flushPendingExternalFiles()
+        void flushPendingExternalFiles()
         while (pendingRendererChannels.length > 0) {
           const ch = pendingRendererChannels.shift()
           if (ch && mainWindow && !mainWindow.isDestroyed()) {

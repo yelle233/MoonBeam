@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Copy,
   Crop,
+  Download,
   FolderOpen,
   Heart,
   Maximize2,
@@ -15,6 +16,7 @@ import {
   MoveHorizontal,
   PanelLeft,
   PanelRight,
+  RefreshCw,
   Search,
   Settings,
   Square,
@@ -29,7 +31,7 @@ import {
   type DetectedTextEncoding,
   type TextEncodingOption
 } from '../../../shared/textEncoding'
-import type { DocumentRecord } from '../../../shared/types'
+import type { ComicViewPrefs, DocumentRecord } from '../../../shared/types'
 import { BrandLogo } from './BrandLogo'
 import { SelectMenu } from './SelectMenu'
 
@@ -70,6 +72,18 @@ interface TopBarProps {
   onToggleCaptureMode: () => void
   onToggleFind: () => void
   onTextEncodingChange?: (encoding: TextEncodingOption) => void
+  comicPrefs?: ComicViewPrefs | null
+  comicPage?: number
+  comicTotalPages?: number
+  comicIsRemote?: boolean
+  comicSyncing?: boolean
+  onSyncComic?: () => void
+  onOpenComicCache?: () => void
+  onChangeComicPrefs?: (patch: Partial<ComicViewPrefs>) => void
+  onComicCaptureToggle?: () => void
+  comicCaptureActive?: boolean
+  onZoomIn?: () => void
+  onZoomOut?: () => void
   onMinimizeWindow: () => void
   onToggleMaximizeWindow: () => void
   onCloseWindow: () => void
@@ -112,6 +126,18 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleCaptureMode,
   onToggleFind,
   onTextEncodingChange,
+  comicPrefs,
+  comicPage = 1,
+  comicTotalPages = 0,
+  comicIsRemote = false,
+  comicSyncing = false,
+  onSyncComic,
+  onOpenComicCache,
+  onChangeComicPrefs,
+  onComicCaptureToggle,
+  comicCaptureActive,
+  onZoomIn,
+  onZoomOut,
   onMinimizeWindow,
   onToggleMaximizeWindow,
   onCloseWindow
@@ -173,7 +199,155 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
       </div>
 
-      {doc && (
+      {doc && doc.format === 'comic' ? (
+        <div className="pdf-controls comic-controls">
+          {comicPrefs && onChangeComicPrefs && (
+            <>
+              {(
+                [
+                  { mode: 'strip', label: '条漫' },
+                  { mode: 'single', label: '单页' },
+                  { mode: 'double', label: '双页' }
+                ] as const
+              ).map(({ mode, label }) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`icon-btn ${comicPrefs.mode === mode ? 'active' : ''}`}
+                  style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
+                  aria-pressed={comicPrefs.mode === mode}
+                  onClick={() => onChangeComicPrefs({ mode })}
+                >
+                  <span>{label}</span>
+                </button>
+              ))}
+
+              {comicPrefs.mode !== 'strip' && (
+                <>
+                  <div className="divider-v" />
+                  <button
+                    type="button"
+                    className={`icon-btn ${comicPrefs.direction === 'rtl' ? 'active' : ''}`}
+                    style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
+                    aria-pressed={comicPrefs.direction === 'rtl'}
+                    title={comicPrefs.direction === 'rtl' ? 'RTL' : 'LTR'}
+                    onClick={() =>
+                      onChangeComicPrefs({
+                        direction: comicPrefs.direction === 'rtl' ? 'ltr' : 'rtl'
+                      })
+                    }
+                  >
+                    <span>{comicPrefs.direction === 'rtl' ? 'RTL' : 'LTR'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`icon-btn ${comicPrefs.fitMode === 'width' ? 'active' : ''}`}
+                    style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
+                    aria-pressed={comicPrefs.fitMode === 'width'}
+                    title={comicPrefs.fitMode === 'contain' ? '适应窗口' : '适应宽度'}
+                    onClick={() =>
+                      onChangeComicPrefs({
+                        fitMode: comicPrefs.fitMode === 'contain' ? 'width' : 'contain'
+                      })
+                    }
+                  >
+                    <span>{comicPrefs.fitMode === 'contain' ? '适窗' : '适宽'}</span>
+                  </button>
+                  {comicPrefs.mode === 'double' && (
+                    <button
+                      type="button"
+                      className={`icon-btn ${comicPrefs.singleCover ? 'active' : ''}`}
+                      style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
+                      aria-pressed={comicPrefs.singleCover}
+                      title="首页封面单独显示"
+                      onClick={() => onChangeComicPrefs({ singleCover: !comicPrefs.singleCover })}
+                    >
+                      <span>单页封面</span>
+                    </button>
+                  )}
+                </>
+              )}
+              <div className="divider-v" />
+            </>
+          )}
+
+          {onZoomOut && onZoomIn && (
+            <>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ height: 24, padding: '0 6px' }}
+                onClick={onZoomOut}
+                title="缩小"
+              >
+                <ZoomOut size={14} />
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ height: 24, padding: '0 6px' }}
+                onClick={onZoomIn}
+                title="放大"
+              >
+                <ZoomIn size={14} />
+              </button>
+              <div className="divider-v" />
+            </>
+          )}
+
+          <span
+            className="zoom-label"
+            style={{ minWidth: 'auto', padding: '0 6px' }}
+          >
+            第 {comicTotalPages > 0 ? comicPage : '—'} / {comicTotalPages || '—'} 页
+          </span>
+
+          <div className="divider-v" />
+
+          <button
+            type="button"
+            className={`icon-btn ${(comicCaptureActive ?? captureMode) ? 'active' : ''}`}
+            style={{ height: 24, padding: '0 8px', fontSize: 'var(--ui-text-12)' }}
+            aria-pressed={comicCaptureActive ?? captureMode}
+            onClick={onComicCaptureToggle ?? onToggleCaptureMode}
+            title={`框选识别 (${isMac ? '⌥+拖拽' : 'Alt+拖拽'})`}
+          >
+            <Crop size={13} />
+            <span>框选识别</span>
+          </button>
+
+          {comicIsRemote && (onSyncComic || onOpenComicCache) && (
+            <>
+              <div className="divider-v" />
+              {onSyncComic && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
+                  disabled={comicSyncing}
+                  onClick={onSyncComic}
+                  title="同步在线漫画目录"
+                >
+                  <RefreshCw size={13} className={comicSyncing ? 'comic-spin' : undefined} />
+                  <span>{comicSyncing ? '同步中' : '同步'}</span>
+                </button>
+              )}
+              {onOpenComicCache && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ height: 24, padding: '0 7px', fontSize: 'var(--ui-text-12)' }}
+                  onClick={onOpenComicCache}
+                  title="管理离线缓存与章节同步"
+                >
+                  <Download size={13} />
+                  <span>缓存</span>
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      ) : doc && (
         <div className="pdf-controls">
           {doc.format === 'pdf' && (
             <>

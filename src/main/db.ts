@@ -1262,6 +1262,53 @@ export class LibraryDatabase {
     }
   }
 
+  /**
+   * Transactionally updates `anchor.pageNumber` for comic notes belonging to `docId`
+   * whenever `pageRemap[anchor.pageNumber]` maps to a different 1-based page number.
+   */
+  remapComicNotePages(docId: string, pageRemap: Record<number, number>): number {
+    if (!docId || !pageRemap || Object.keys(pageRemap).length === 0) return 0
+
+    this.db.exec('BEGIN')
+    try {
+      const rows = this.db
+        .prepare('SELECT id, anchor_json FROM notes WHERE doc_id = ? AND anchor_json IS NOT NULL')
+        .all(docId) as Array<{ id: string; anchor_json: string }>
+
+      const now = Date.now()
+      const updateStmt = this.db.prepare('UPDATE notes SET anchor_json = ?, updated_at = ? WHERE id = ?')
+      let updatedCount = 0
+
+      for (const row of rows) {
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(row.anchor_json)
+        } catch {
+          continue
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+        const anchor = parsed as Record<string, unknown>
+        if (anchor.kind !== 'comic' || typeof anchor.pageNumber !== 'number') continue
+        const nextPage = pageRemap[anchor.pageNumber]
+        if (
+          typeof nextPage === 'number' &&
+          Number.isInteger(nextPage) &&
+          nextPage >= 1 &&
+          nextPage !== anchor.pageNumber
+        ) {
+          updateStmt.run(JSON.stringify({ ...anchor, pageNumber: nextPage }), now, row.id)
+          updatedCount += 1
+        }
+      }
+
+      this.db.exec('COMMIT')
+      return updatedCount
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   listChatSessions(id: string, owner: ShelfOwner = 'document'): ChatSession[] {
     const col = owner === 'site' ? 'site_id' : 'doc_id'
     const rows = this.db.prepare(`SELECT * FROM chat_sessions WHERE ${col} = ?
