@@ -15,6 +15,7 @@ import {
 import { HIGHLIGHT_COLORS } from '../../shared/highlightColors'
 import type {
   CustomPrompts,
+  DocFormat,
   DocumentAnchor,
   HighlightColor,
   NoteMarkStyle
@@ -46,6 +47,7 @@ export interface MobileSelectionPayload extends MobileTextSelection {
 interface MobileSelectionBarProps {
   docId: string
   docTitle: string
+  docFormat?: DocFormat
   outlineMd: string | null
   customPrompts: CustomPrompts
   defaultMarkStyle: NoteMarkStyle
@@ -70,6 +72,7 @@ type SheetMode = 'closed' | 'translate' | 'explain' | 'note'
 export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
   docId,
   docTitle,
+  docFormat,
   outlineMd,
   customPrompts,
   defaultMarkStyle,
@@ -102,7 +105,10 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     docId,
     docTitle,
     surroundingText: selection.surroundingExplain || selection.surroundingTranslate || '',
-    pageNumber: selection.anchor?.kind === 'pdf' ? selection.anchor.pageNumber : undefined,
+    pageNumber:
+      selection.anchor?.kind === 'pdf' || selection.anchor?.kind === 'comic'
+        ? selection.anchor.pageNumber
+        : undefined,
     imageDataUrl: selection.imageDataUrl
   }
   const visiblePluginActions = (pluginActions ?? []).filter((action) => {
@@ -287,7 +293,7 @@ export const MobileSelectionBar: React.FC<MobileSelectionBarProps> = ({
     setStreaming(true)
     const messages = isCapture
       ? kind === 'translate'
-        ? buildVisionTranslateMessages(docTitle, customPrompts)
+        ? buildVisionTranslateMessages(docTitle, customPrompts, docFormat)
         : buildVisionFormulaMessages(docTitle, outlineMd, undefined, customPrompts)
       : buildExplainMessages(
           docTitle,

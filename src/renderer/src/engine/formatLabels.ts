@@ -7,8 +7,11 @@ export const formatLabels = {
   txt: "TXT",
   epub: "EPUB",
   html: "DocSite",
+  comic: "漫画",
 } satisfies Record<DocFormat, string>;
 
 export function shortFormatLabel(format: DocFormat): string {
-  return format === "html" ? formatLabels.html : format.toUpperCase();
+  return format === "html" || format === "comic"
+    ? formatLabels[format]
+    : format.toUpperCase();
 }

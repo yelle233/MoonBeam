@@ -351,6 +351,9 @@
 .shelf-add-choice:hover, .shelf-add-choice:focus-visible { background: var(--shelf-highlight); }
 .shelf-add-choice svg { width: 17px; height: 17px; flex: none; color: var(--text-secondary); }
 .shelf-add-choice kbd { margin-inline-start: auto; font: inherit; font-size: var(--ui-text-11); color: var(--text-secondary); }
+.shelf-add-choice .shelf-add-chevron { margin-inline-start: auto; width: 15px; height: 15px; color: var(--text-muted); }
+.shelf-add-sub-header { padding: 4px 4px 6px; margin-bottom: 2px; border-bottom: 1px solid var(--border-subtle); }
+.shelf-add-sub-title { font-size: var(--ui-text-13); font-weight: 600; color: var(--text-primary); }
 .shelf-add-panel:has(form) { width: min(340px, calc(100vw - 24px)); }
 .shelf-add-panel form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 6px 8px; }
 .shelf-add-panel label { font-size: var(--ui-text-15); font-weight: 600; }
@@ -486,4 +489,87 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
+}
+
+.shelf-add-modes {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-muted);
+}
+
+.shelf-add-mode {
+  flex: 1;
+  height: 26px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--ui-text-12);
+  cursor: pointer;
+}
+
+.shelf-add-mode:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.shelf-add-mode.is-active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.shelf-add-mode:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.shelf-add-panel .form-input.is-invalid {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px rgba(181, 61, 61, 0.16);
+  animation: shelf-field-shake 220ms ease-in-out;
+}
+
+@keyframes shelf-field-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-4px);
+  }
+  75% {
+    transform: translateX(4px);
+  }
+}
+
+.shelf-add-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle);
+}
+
+.shelf-add-tutorial-choice svg {
+  color: var(--accent);
+}
+
+.shelf-add-tutorial-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--ui-text-12);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.shelf-add-tutorial-btn:hover {
+  background: var(--accent-soft);
 }

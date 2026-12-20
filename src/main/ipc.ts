@@ -1,7 +1,7 @@
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, session, shell } from 'electron'
 import type { OpenDialogOptions } from 'electron'
 import type {
   AppSettingsUpdate,
@@ -23,6 +23,18 @@ import type {
   UpdateNoteInput
 } from '../shared/types'
 import { decodeTextBytes } from '../shared/textEncoding'
+import { detectImageMime } from './sites/siteImage'
+import {
+  archiveComicFolder,
+  buildAndWriteCbzManifest,
+  ComicManifestCache,
+  computeFolderComicHash,
+  copyFileAndHashSha256,
+  isComicImageDirectory,
+  readOrRebuildComicManifest
+} from './comicArchive'
+import { ComicAuthStore } from './comicAuthStore'
+import { ComicRemoteService } from './comicRemoteService'
 import type { LibraryDatabase } from './db'
 import { registerSiteIpc } from './sites/siteIpc'
 import { sanitizeFilename, writeNotesExportFile } from './exporter'
@@ -32,7 +44,15 @@ import { bundleMarkdownLocalImages, rewriteMarkdownLocalDocLinks } from './markd
 import { getDataDirInfo, getDefaultDataDir, type AppPaths } from './paths'
 import { inspectDataDirTarget, migrateOrSwitchDataDir } from './dataDirMigration'
 import { PluginManager } from './pluginManager'
-import type { DataDirChangeMode, DataDirChangeOptions, DataDirChangeResult } from '../shared/types'
+import type {
+  ComicImportUrlOptions,
+  CustomComicSourceInput,
+  DataDirChangeMode,
+  DataDirChangeOptions,
+  DataDirChangeResult,
+  OpdsLibraryInput,
+  SuwayomiServerInput
+} from '../shared/types'
 import { SAMPLE_DOCUMENT_CONTENT, SAMPLE_DOCUMENT_TITLE } from './sampleDoc'
 import type { SettingsStore } from './settings'
 import type { SiteAssetCacheManager } from './sites/siteAssetCache'
@@ -40,7 +60,7 @@ import { TutorChat } from './tutorChat'
 import { checkLatestRelease, fetchRepoContributors } from './updater'
 import { DesktopUpdateInstaller } from './updateInstaller'
 
-const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub'])
+const SUPPORTED_EXTENSIONS = new Set(['.pdf', '.md', '.markdown', '.docx', '.txt', '.epub', '.cbz', '.zip'])
 const MAX_COVER_FILE_BYTES = 20 * 1024 * 1024
 const MAX_COVER_WIDTH = 540
 const MAX_COVER_HEIGHT = 800
@@ -90,12 +110,15 @@ function extToFormat(ext: string): DocFormat | null {
       return 'txt'
     case '.epub':
       return 'epub'
+    case '.cbz':
+    case '.zip':
+      return 'comic'
     default:
       return null
   }
 }
 
-function convertEpubCoverToPng(coverBytes: Buffer): Uint8Array | null {
+function convertImageCoverToPng(coverBytes: Buffer): Uint8Array | null {
   try {
     const image = (nativeImage as unknown as {
       createFromBuffer?: (buf: Buffer) => {
@@ -168,16 +191,122 @@ function collectFilesRecursively(inputPaths: string[]): string[] {
   return collected
 }
 
-export function importLocalFiles(
+function saveBestEffortCover(db: LibraryDatabase, docId: string, coverBytes: Buffer | null): void {
+  if (!coverBytes) return
+  const coverPng = convertImageCoverToPng(coverBytes)
+  if (!coverPng) return
+  try {
+    db.setDocumentCover(docId, coverPng)
+  } catch {
+    // cover extraction is best-effort
+  }
+}
+
+function importComicFolderPath(
+  folderPath: string,
+  db: LibraryDatabase,
+  paths: AppPaths
+): DocumentRecord {
+  const fileHash = computeFolderComicHash(folderPath)
+  const existing = db.findDocumentByHash(fileHash)
+  if (existing) {
+    db.touchDocument(existing.id)
+    return db.getDocument(existing.id) ?? existing
+  }
+
+  const docId = crypto.randomUUID()
+  const assetsDir = path.join(paths.filesDir, `${docId}-assets`)
+  try {
+    const { coverBytes } = archiveComicFolder(folderPath, docId, paths.filesDir)
+    const title = path.basename(path.resolve(folderPath)) || '未命名漫画'
+    const relPath = path.join('files', `${docId}-assets`, 'comic.json')
+    const record = db.insertDocument({
+      id: docId,
+      title,
+      format: 'comic',
+      filePath: relPath,
+      fileHash
+    })
+    saveBestEffortCover(db, docId, coverBytes)
+    return record
+  } catch (err) {
+    fs.rmSync(assetsDir, { recursive: true, force: true })
+    throw err
+  }
+}
+
+async function importComicArchiveFile(
+  filePath: string,
+  db: LibraryDatabase,
+  paths: AppPaths
+): Promise<DocumentRecord> {
+  const docId = crypto.randomUUID()
+  const ext = path.extname(filePath).toLowerCase() || '.cbz'
+  const relArchivePath = path.join('files', `${docId}${ext}`)
+  const absArchivePath = path.join(paths.rootDir, relArchivePath)
+  const assetsDir = path.join(paths.filesDir, `${docId}-assets`)
+
+  const fileHash = await copyFileAndHashSha256(filePath, absArchivePath)
+  const existing = db.findDocumentByHash(fileHash)
+  if (existing) {
+    fs.rmSync(absArchivePath, { force: true })
+    if (existing.filePath) {
+      try {
+        readOrRebuildComicManifest(existing.id, existing.filePath, paths.rootDir, paths.filesDir)
+      } catch {
+        // best-effort manifest rebuild on re-import
+      }
+    }
+    db.touchDocument(existing.id)
+    return db.getDocument(existing.id) ?? existing
+  }
+
+  try {
+    const { coverBytes } = buildAndWriteCbzManifest(absArchivePath, docId, paths.filesDir)
+    const title = path.basename(filePath, path.extname(filePath)) || '未命名文档'
+    const record = db.insertDocument({
+      id: docId,
+      title,
+      format: 'comic',
+      filePath: relArchivePath,
+      fileHash
+    })
+    saveBestEffortCover(db, docId, coverBytes)
+    return record
+  } catch (err) {
+    fs.rmSync(absArchivePath, { force: true })
+    fs.rmSync(assetsDir, { recursive: true, force: true })
+    throw err
+  }
+}
+
+export async function importLocalFiles(
   pathsInput: string[],
   db: LibraryDatabase,
   paths: AppPaths
-): ImportResult {
-  const files = collectFilesRecursively(pathsInput)
+): Promise<ImportResult> {
   const imported: DocumentRecord[] = []
   const skipped: Array<{ filePath: string; reason: string }> = []
+  const nonComicDirTargets: string[] = []
 
-  if (files.length === 0 && pathsInput.length > 0) {
+  for (const target of pathsInput) {
+    if (fs.existsSync(target) && fs.statSync(target).isDirectory() && isComicImageDirectory(target)) {
+      try {
+        imported.push(importComicFolderPath(target, db, paths))
+      } catch (err) {
+        skipped.push({
+          filePath: target,
+          reason: err instanceof Error ? err.message : String(err)
+        })
+      }
+    } else {
+      nonComicDirTargets.push(target)
+    }
+  }
+
+  const files = collectFilesRecursively(nonComicDirTargets)
+
+  if (files.length === 0 && imported.length === 0 && skipped.length === 0 && pathsInput.length > 0) {
     skipped.push({
       filePath: pathsInput[0],
       reason: '未找到受支持的文档格式'
@@ -203,8 +332,8 @@ export function importLocalFiles(
 
     const ext = path.extname(filePath).toLowerCase()
     const format = extToFormat(ext)
-    if (!format) {
-      if (isPrimary) skipped.push({ filePath, reason: '不支持的文件格式' })
+    if (!format || format === 'comic') {
+      if (isPrimary && !format) skipped.push({ filePath, reason: '不支持的文件格式' })
       return null
     }
 
@@ -313,16 +442,7 @@ export function importLocalFiles(
         filePath: relArchivePath,
         fileHash
       })
-      if (epubCoverBytes) {
-        const coverPng = convertEpubCoverToPng(epubCoverBytes)
-        if (coverPng) {
-          try {
-            db.setDocumentCover(docId, coverPng)
-          } catch {
-            // cover extraction is best-effort
-          }
-        }
-      }
+      saveBestEffortCover(db, docId, epubCoverBytes)
     } catch (err) {
       fs.rmSync(absArchivePath, { force: true })
       fs.rmSync(path.join(paths.filesDir, `${docId}-assets`), { recursive: true, force: true })
@@ -333,7 +453,10 @@ export function importLocalFiles(
 
   for (const filePath of files) {
     try {
-      const record = importSingleFile(filePath, true)
+      const ext = path.extname(filePath).toLowerCase()
+      const record = extToFormat(ext) === 'comic'
+        ? await importComicArchiveFile(filePath, db, paths)
+        : importSingleFile(filePath, true)
       if (record) imported.push(record)
     } catch (err) {
       skipped.push({
@@ -352,6 +475,10 @@ export interface RegisterIpcDeps {
   settingsStore: SettingsStore
   llm: LlmGateway
   assetCache: SiteAssetCacheManager
+  comicCache?: ComicManifestCache
+  pluginManager?: PluginManager
+  comicAuthStore?: ComicAuthStore
+  comicRemoteService?: ComicRemoteService
   getMainWindow: () => BrowserWindow | null
   onRendererReady: () => void
   onThemeChanged?: (theme: 'light' | 'dark', paperBgPreset: import('../shared/types').PaperBgPreset) => void
@@ -374,9 +501,27 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     onPrepareForUpdateQuit,
     onRelaunchApp
   } = deps
+  const comicCache = deps.comicCache ?? new ComicManifestCache(8)
   let dataDirMigrating = false
 
-  const pluginManager = new PluginManager(paths.pluginsDir, settingsStore, llm)
+  const pluginManager = deps.pluginManager ?? new PluginManager(paths.pluginsDir, settingsStore, llm)
+  const comicAuthStore = deps.comicAuthStore ?? new ComicAuthStore(paths.pluginsDir)
+  const comicRemoteService =
+    deps.comicRemoteService ??
+    new ComicRemoteService({
+      db,
+      paths,
+      authStore: comicAuthStore,
+      pluginManager,
+      comicCache,
+      resolveProxy: (url) => session.defaultSession.resolveProxy(url),
+      onProgress: (ev) => {
+        const win = getMainWindow()
+        if (win && !win.isDestroyed()) {
+          win.webContents.send('comic:cache-progress', ev)
+        }
+      }
+    })
   registerSiteIpc({ db, paths, assetCache, pluginManager, getMainWindow })
   ipcMain.handle('doc:get', (_e, id: string) => db.getDocument(id))
 
@@ -420,11 +565,12 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
       title: '导入本地学习资料',
       properties: ['openFile', 'multiSelections'],
       filters: [
-        { name: '支持的学习文档', extensions: ['pdf', 'md', 'markdown', 'docx', 'txt', 'epub'] },
+        { name: '支持的学习文档', extensions: ['pdf', 'md', 'markdown', 'docx', 'txt', 'epub', 'cbz', 'zip'] },
         { name: 'PDF 文档', extensions: ['pdf'] },
         { name: 'Markdown / 纯文本', extensions: ['md', 'markdown', 'txt'] },
         { name: 'Word 文档', extensions: ['docx'] },
-        { name: 'EPUB 电子书', extensions: ['epub'] }
+        { name: 'EPUB 电子书', extensions: ['epub'] },
+        { name: '漫画压缩包 (CBZ)', extensions: ['cbz', 'zip'] }
       ]
     })
     if (result.canceled || result.filePaths.length === 0) {
@@ -433,9 +579,111 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     return importLocalFiles(result.filePaths, db, paths)
   })
 
+  ipcMain.handle('doc:import-comic-folder', async () => {
+    const win = getMainWindow()
+    const result = await dialog.showOpenDialog(win ?? undefined!, {
+      title: '导入漫画图片文件夹',
+      properties: ['openDirectory', 'multiSelections']
+    })
+    if (result.canceled || result.filePaths.length === 0) {
+      return { imported: [], skipped: [] } satisfies ImportResult
+    }
+    const imported: DocumentRecord[] = []
+    const skipped: Array<{ filePath: string; reason: string }> = []
+    for (const folderPath of result.filePaths) {
+      try {
+        imported.push(importComicFolderPath(folderPath, db, paths))
+      } catch (err) {
+        skipped.push({
+          filePath: folderPath,
+          reason: err instanceof Error ? err.message : String(err)
+        })
+      }
+    }
+    return { imported, skipped } satisfies ImportResult
+  })
+
   ipcMain.handle('doc:import-paths', (_e, rawPaths: string[]) => {
     return importLocalFiles(rawPaths ?? [], db, paths)
   })
+
+  ipcMain.handle('doc:read-comic-manifest', (_e, docId: string) => {
+    const doc = db.getDocument(docId)
+    if (!doc || doc.format !== 'comic') {
+      throw new Error('漫画不存在')
+    }
+    return comicCache.get(docId, doc.filePath, paths.rootDir, paths.filesDir)
+  })
+
+  ipcMain.handle('comic:list-sources', () => comicRemoteService.listSources())
+  ipcMain.handle('comic:get-auth-meta', (_e, sourceId: string) => comicRemoteService.getAuthMeta(sourceId))
+  ipcMain.handle('comic:save-auth', (_e, sourceId: string, values: Record<string, string>) =>
+    comicRemoteService.saveAuth(sourceId, values)
+  )
+  ipcMain.handle('comic:import-url', (_e, url: string, sourceId?: string, options?: ComicImportUrlOptions) =>
+    comicRemoteService.importComicUrl(url, sourceId, options)
+  )
+  ipcMain.handle('opds:list-libraries', () => comicRemoteService.listOpdsLibraries())
+  ipcMain.handle('opds:save-library', (_e, input: OpdsLibraryInput) => comicRemoteService.saveOpdsLibrary(input))
+  ipcMain.handle('opds:delete-library', (_e, libraryId: string) => comicRemoteService.deleteOpdsLibrary(libraryId))
+  ipcMain.handle('opds:browse-catalog', (_e, libraryId: string, feedUrl?: string) =>
+    comicRemoteService.browseOpdsCatalog(libraryId, feedUrl)
+  )
+  ipcMain.handle('opds:fetch-thumbnail', (_e, libraryId: string, thumbnailUrl: string) =>
+    comicRemoteService.fetchOpdsThumbnail(libraryId, thumbnailUrl)
+  )
+  ipcMain.handle('suwayomi:list-servers', () => comicRemoteService.listSuwayomiServers())
+  ipcMain.handle('suwayomi:save-server', (_e, input: SuwayomiServerInput) => comicRemoteService.saveSuwayomiServer(input))
+  ipcMain.handle('suwayomi:delete-server', (_e, serverId: string) => comicRemoteService.deleteSuwayomiServer(serverId))
+  ipcMain.handle('suwayomi:test-server', (_e, input: SuwayomiServerInput) => comicRemoteService.testSuwayomiServer(input))
+  ipcMain.handle('suwayomi:list-sources', (_e, serverId: string, forceRefresh?: boolean) => comicRemoteService.listSuwayomiServerSources(serverId, Boolean(forceRefresh)))
+  ipcMain.handle('suwayomi:browse', (_e, serverId: string, sourceId: string, tabId: 'popular' | 'latest', page?: number) =>
+    comicRemoteService.browseSuwayomiServer(serverId, sourceId, tabId, page)
+  )
+  ipcMain.handle('suwayomi:search', (_e, serverId: string, query: string, sourceId?: string | null, page?: number) =>
+    comicRemoteService.searchSuwayomiServer(serverId, query, sourceId, page)
+  )
+  ipcMain.handle('suwayomi:fetch-thumbnail', (_e, serverId: string, imageUrl: string) =>
+    comicRemoteService.fetchSuwayomiThumbnail(serverId, imageUrl)
+  )
+  ipcMain.handle('comic:list-custom-sources', () => comicRemoteService.listCustomComicSources())
+  ipcMain.handle('comic:save-custom-source', (_e, input: CustomComicSourceInput) =>
+    comicRemoteService.saveCustomComicSource(input)
+  )
+  ipcMain.handle('comic:toggle-custom-source', (_e, sourceId: string, enabled: boolean) =>
+    comicRemoteService.toggleCustomComicSource(sourceId, enabled)
+  )
+  ipcMain.handle('comic:delete-custom-source', (_e, sourceId: string) =>
+    comicRemoteService.deleteCustomComicSource(sourceId)
+  )
+  ipcMain.handle('comic:import-custom-sources-url', (_e, url: string) =>
+    comicRemoteService.importCustomComicSourcesFromUrl(url)
+  )
+  ipcMain.handle('comic:import-custom-sources-json', (_e, rawText: string) =>
+    comicRemoteService.importCustomComicSourcesFromJson(rawText)
+  )
+  ipcMain.handle('comic:browse-source', (_e, sourceId: string, tabId: string, page?: number) =>
+    comicRemoteService.browseComicSource(sourceId, tabId, page)
+  )
+  ipcMain.handle('comic:search-sources', (_e, query: string, sourceId?: string | null, page?: number) =>
+    comicRemoteService.searchComicSources(query, sourceId, page)
+  )
+  ipcMain.handle('comic:preview-series', (_e, url: string, sourceId?: string, options?: { authScopeId?: string }) =>
+    comicRemoteService.previewComicSeries(url, sourceId, options)
+  )
+  ipcMain.handle('comic:fetch-source-thumbnail', (_e, sourceId: string, imageUrl: string) =>
+    comicRemoteService.fetchComicSourceThumbnail(sourceId, imageUrl)
+  )
+  ipcMain.handle('comic:sync', (_e, docId: string) => comicRemoteService.syncComicSource(docId))
+  ipcMain.handle('comic:ensure-chapter-pages', (_e, docId: string, chapterId: string) =>
+    comicRemoteService.ensureComicChapterPages(docId, chapterId)
+  )
+  ipcMain.handle('comic:download-chapters', (_e, docId: string, chapterIds?: string[]) =>
+    comicRemoteService.downloadChapters(docId, chapterIds)
+  )
+  ipcMain.handle('comic:cancel-download', (_e, docId: string) => comicRemoteService.cancelDownload(docId))
+  ipcMain.handle('comic:clear-cache', (_e, docId: string) => comicRemoteService.clearCache(docId))
+  ipcMain.handle('comic:cache-stats', (_e, docId: string) => comicRemoteService.getCacheStats(docId))
 
   ipcMain.handle('doc:import-sample', () => {
     const buf = Buffer.from(SAMPLE_DOCUMENT_CONTENT, 'utf8')
@@ -462,6 +710,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     if (!doc || !doc.filePath) {
       throw new Error('文档不存在或缺少归档文件')
     }
+    if (doc.format === 'comic') {
+      throw new Error('漫画文档不支持通过 doc:read-file 整包读取，请使用漫画索引接口。')
+    }
     const absPath = path.isAbsolute(doc.filePath)
       ? doc.filePath
       : path.join(paths.rootDir, doc.filePath)
@@ -481,7 +732,12 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
 
   ipcMain.handle('doc:read-cover', (_e, docId: string, coverId: string, owner?: ShelfOwner) => {
     const png = db.readDocumentCover(docId, coverId, owner)
-    return png ? `data:image/png;base64,${Buffer.from(png).toString('base64')}` : null
+    if (!png) return null
+    let mime = detectImageMime(png)
+    if (!mime && png.length >= 12 && png[4] === 0x66 && png[5] === 0x74 && png[6] === 0x79 && png[7] === 0x70) {
+      mime = 'image/avif'
+    }
+    return `data:${mime ?? 'image/png'};base64,${Buffer.from(png).toString('base64')}`
   })
 
   ipcMain.handle('doc:choose-cover', async (_e, docId: string, owner?: ShelfOwner) => {
@@ -540,7 +796,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
     db.updateOutline(docId, outlineMd)
   })
 
-  ipcMain.handle('doc:delete', (_e, docId: string) => {
+  ipcMain.handle('doc:delete', async (_e, docId: string) => {
+    await comicRemoteService.cancelDownload(docId, 500)
+    comicCache.invalidate(docId)
     db.deleteDocument(docId)
   })
 
@@ -662,6 +920,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
         sourceDocCount: db.getDocumentCount(),
         beforeCloseDb: async () => {
           assetCache.cancelAll()
+          comicRemoteService.cancelAll()
           const { waitForSiteWriters } = await import('./sites/siteTasks')
           await waitForSiteWriters()
         },

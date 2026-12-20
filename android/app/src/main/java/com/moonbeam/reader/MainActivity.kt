@@ -35,6 +35,8 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.InputStream
+import java.net.URL
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -55,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settingsStore: SettingsStore
     private lateinit var llmClient: LlmClient
     private lateinit var pluginStore: PluginStore
+    private lateinit var comicAuthStore: ComicAuthStore
     private lateinit var appUpdater: AppUpdater
 
     private val ioExecutor = Executors.newFixedThreadPool(4)
@@ -71,7 +74,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var siteAssetCache: SiteAssetCache
     private lateinit var siteRenderHost: SiteRenderHost
     private val siteNetMethods = setOf("site-http:fetch", "site:cache-assets", "site-render:page")
+    private val comicNetMethods = setOf(
+        "comic:fetch-http",
+        "comic:render-page",
+        "comic:cache-remote-page",
+        "comic:save-remote-comic",
+        "suwayomi:login"
+    )
+    private val suwayomiLoginMutation =
+        "mutation(\$input: LoginInput!) { login(input: \$input) { accessToken refreshToken } }"
     private var pendingImportCallId: String? = null
+    private var pendingComicFolderCallId: String? = null
     private var pendingCoverCall: Triple<String, String, String>? = null
     private var pendingExportCall: Pair<String, String>? = null
     private var pendingFontImportCallId: String? = null
@@ -161,6 +174,26 @@ class MainActivity : AppCompatActivity() {
         if (callId == null) return@registerForActivityResult
         ioExecutor.execute {
             val result = importContentUris(uris)
+            sendNativeResponse(callId, true, result.toString())
+        }
+    }
+
+    private val chooseComicFolderLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        val callId = pendingComicFolderCallId
+        pendingComicFolderCallId = null
+        if (callId == null) return@registerForActivityResult
+        if (uri == null) {
+            val empty = JSONObject().apply {
+                put("imported", JSONArray())
+                put("skipped", JSONArray())
+            }
+            sendNativeResponse(callId, true, empty.toString())
+            return@registerForActivityResult
+        }
+        ioExecutor.execute {
+            val result = handlePickedComicTree(uri)
             sendNativeResponse(callId, true, result.toString())
         }
     }
@@ -257,6 +290,7 @@ class MainActivity : AppCompatActivity() {
         settingsStore = SettingsStore(this, dataRootDir)
         llmClient = LlmClient(settingsStore, dataRootDir)
         pluginStore = PluginStore(this, dataRootDir, settingsStore)
+        comicAuthStore = ComicAuthStore(dataRootDir)
         siteAssetCache = SiteAssetCache(db, siteHttpClient, db.filesDir)
         siteRenderHost = SiteRenderHost(this, siteHttpClient)
         appUpdater = AppUpdater(this)
@@ -291,12 +325,27 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        ComicArchive.closeAll()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            ComicArchive.closeAll()
+        }
+    }
+
     override fun onDestroy() {
         appUpdater.cancelDownload {}
         llmClient.abortAll()
         llmClient.shutdown()
         ioExecutor.shutdownNow()
         netExecutor.shutdownNow()
+        ComicArchive.closeAll()
         siteRenderHost.dispose()
         siteNetExecutor.shutdownNow()
         db.close()
@@ -393,7 +442,7 @@ class MainActivity : AppCompatActivity() {
                 serveDocumentBinary(Uri.decode(docIdRaw.trimStart('/')))
             })
             .addPathHandler("/moonbeam-asset/", WebViewAssetLoader.PathHandler { relRaw ->
-                serveUserAsset(Uri.decode(relRaw.trimStart('/')))
+                serveMoonbeamAsset(relRaw.trimStart('/'))
             })
             .addPathHandler("/sysfont/", WebViewAssetLoader.PathHandler { nameRaw ->
                 serveSystemFont(Uri.decode(nameRaw.trimStart('/')))
@@ -423,8 +472,8 @@ class MainActivity : AppCompatActivity() {
             ): WebResourceResponse? {
                 val uri = request.url
                 if (uri.scheme == "moonbeam-asset") {
-                    val rel = "${uri.host.orEmpty()}${uri.path.orEmpty()}".trimStart('/')
-                    return serveUserAsset(Uri.decode(rel))
+                    val rawRel = "${uri.host.orEmpty()}${uri.encodedPath.orEmpty()}".trimStart('/')
+                    return serveMoonbeamAsset(rawRel)
                 }
                 return assetLoader.shouldInterceptRequest(uri)
             }
@@ -464,6 +513,8 @@ class MainActivity : AppCompatActivity() {
             "jpg", "jpeg" -> "image/jpeg"
             "webp" -> "image/webp"
             "gif" -> "image/gif"
+            "avif" -> "image/avif"
+            "bmp" -> "image/bmp"
             "json" -> "application/json"
             "pdf" -> "application/pdf"
             else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
@@ -671,6 +722,109 @@ class MainActivity : AppCompatActivity() {
         return WebResourceResponse(guessMimeType(candidate.name), null, 200, "OK", headers, FileInputStream(candidate))
     }
 
+    private fun serveMoonbeamAsset(rawRel: String): WebResourceResponse {
+        val clean = rawRel.trimStart('/')
+        val comicMatch = COMIC_ASSET_PATH_RE.matchEntire(clean)
+        if (comicMatch != null) {
+            val docId = Uri.decode(comicMatch.groupValues[1])
+            val pageIndex = comicMatch.groupValues[2].toIntOrNull() ?: 0
+            return serveComicPage(docId, pageIndex)
+        }
+        return serveUserAsset(Uri.decode(clean))
+    }
+
+    private fun comicNotFoundResponse(): WebResourceResponse {
+        return WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+    }
+
+    private fun serveComicPage(docId: String, pageIndex: Int): WebResourceResponse {
+        if (docId.isEmpty() || docId.contains("..") || docId.contains('/') || docId.contains('\\') || pageIndex <= 0) {
+            return comicNotFoundResponse()
+        }
+        val doc = db.getDocument(docId) ?: return comicNotFoundResponse()
+        if (doc.optString("format", "") != "comic") {
+            return comicNotFoundResponse()
+        }
+        val relFilePath = doc.optString("filePath", "").ifBlank { null }
+        val manifest = try {
+            ComicArchive.readOrRebuildManifest(docId, relFilePath, dataRootDir, db.filesDir)
+        } catch (_: Exception) {
+            return comicNotFoundResponse()
+        }
+        val pages = manifest.optJSONArray("pages") ?: return comicNotFoundResponse()
+        var targetPage: JSONObject? = null
+        val fastCandidate = pages.optJSONObject(pageIndex - 1)
+        if (fastCandidate != null && fastCandidate.optInt("index", -1) == pageIndex) {
+            targetPage = fastCandidate
+        } else {
+            for (i in 0 until pages.length()) {
+                val p = pages.optJSONObject(i) ?: continue
+                if (p.optInt("index", -1) == pageIndex) {
+                    targetPage = p
+                    break
+                }
+            }
+        }
+        if (targetPage == null) return comicNotFoundResponse()
+
+        var resolvedMime = targetPage.optString("mime", "image/jpeg").ifBlank { "image/jpeg" }
+        val locator = targetPage.optJSONObject("locator") ?: return comicNotFoundResponse()
+        val stream: InputStream = try {
+            when (locator.optString("kind", "")) {
+                "zip" -> {
+                    val archiveRel = relFilePath ?: return comicNotFoundResponse()
+                    val filesRoot = db.filesDir.canonicalFile.toPath()
+                    val cbzFile = File(dataRootDir, archiveRel).canonicalFile
+                    val cbzPath = cbzFile.toPath()
+                    if (cbzPath == filesRoot || !cbzPath.startsWith(filesRoot) || !cbzFile.exists() || !cbzFile.isFile) {
+                        return comicNotFoundResponse()
+                    }
+                    val entryName = locator.optString("entryName", "")
+                    if (!ComicArchive.isSafeEntryPath(entryName)) {
+                        return comicNotFoundResponse()
+                    }
+                    ComicArchive.openZipEntryStream(cbzFile, entryName)
+                }
+                "file" -> {
+                    val pageRel = locator.optString("relPath", "")
+                    if (pageRel.isEmpty() || pageRel.contains("..")) {
+                        return comicNotFoundResponse()
+                    }
+                    val assetsDir = File(db.filesDir, "$docId-assets").canonicalFile
+                    val assetsPath = assetsDir.toPath()
+                    val target = File(assetsDir, pageRel).canonicalFile
+                    val targetPath = target.toPath()
+                    if (targetPath == assetsPath || !targetPath.startsWith(assetsPath) || !target.exists() || !target.isFile) {
+                        return comicNotFoundResponse()
+                    }
+                    FileInputStream(target)
+                }
+                "remote" -> {
+                    val cached = ComicArchive.cacheRemotePage(
+                        docId = docId,
+                        pageIndex = pageIndex,
+                        rootDir = dataRootDir,
+                        filesDir = db.filesDir,
+                        db = db,
+                        httpClient = siteHttpClient,
+                        authStore = comicAuthStore
+                    )
+                    resolvedMime = cached.mime
+                    FileInputStream(cached.file)
+                }
+                else -> return comicNotFoundResponse()
+            }
+        } catch (_: Exception) {
+            return comicNotFoundResponse()
+        }
+
+        val headers = mapOf(
+            "Access-Control-Allow-Origin" to "*",
+            "Cache-Control" to "public, max-age=31536000, immutable"
+        )
+        return WebResourceResponse(resolvedMime, null, 200, "OK", headers, stream)
+    }
+
     private fun serveUserAsset(relPath: String): WebResourceResponse {
         val target = File(dataRootDir, relPath).canonicalFile
         val siteAsset = Regex("^files/site-([^/\\\\]+)-assets/([^/\\\\]+)$").matchEntire(relPath.replace('\\', '/'))
@@ -709,7 +863,7 @@ class MainActivity : AppCompatActivity() {
         return uri.lastPathSegment?.substringAfterLast('/') ?: "document.txt"
     }
 
-    private fun extToFormat(fileName: String, mimeType: String?): Pair<String, String>? {
+    private fun detectImportFormat(fileName: String, mimeType: String?): Pair<String, String>? {
         val lower = fileName.lowercase(Locale.ROOT)
         return when {
             lower.endsWith(".pdf") -> "pdf" to ".pdf"
@@ -717,10 +871,13 @@ class MainActivity : AppCompatActivity() {
             lower.endsWith(".docx") -> "docx" to ".docx"
             lower.endsWith(".txt") -> "txt" to ".txt"
             lower.endsWith(".epub") -> "epub" to ".epub"
+            lower.endsWith(".cbz") || lower.endsWith(".zip") -> "comic" to ".cbz"
             mimeType == "application/pdf" -> "pdf" to ".pdf"
             mimeType == "text/markdown" -> "md" to ".md"
             mimeType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx" to ".docx"
             mimeType == "application/epub+zip" -> "epub" to ".epub"
+            mimeType == "application/vnd.comicbook+zip" || mimeType == "application/x-cbz" -> "comic" to ".cbz"
+            mimeType == "application/zip" || mimeType == "application/x-zip-compressed" -> "comic" to ".cbz"
             mimeType == "text/plain" -> "txt" to ".txt"
             else -> null
         }
@@ -734,7 +891,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val fileName = resolveDisplayName(uri)
                 val mime = contentResolver.getType(uri)
-                val fmtPair = extToFormat(fileName, mime)
+                val fmtPair = detectImportFormat(fileName, mime)
                 if (fmtPair == null) {
                     skipped.put(JSONObject().apply {
                         put("filePath", fileName)
@@ -760,8 +917,8 @@ class MainActivity : AppCompatActivity() {
                 val hash = digest.digest().joinToString("") { "%02x".format(it) }
                 val existing = db.findDocumentByHash(hash)
                 if (existing != null) {
+                    val existingId = existing.getString("id")
                     if (fmtPair.first == "epub") {
-                        val existingId = existing.getString("id")
                         val bookJson = File(db.filesDir, "$existingId-assets/book.json")
                         val archivedEpub = File(dataRootDir, existing.optString("filePath", ""))
                         if (!bookJson.exists() && archivedEpub.exists()) {
@@ -769,9 +926,18 @@ class MainActivity : AppCompatActivity() {
                                 EpubArchive.extractAndArchive(archivedEpub.readBytes(), existingId, db.filesDir)
                             } catch (_: Exception) {}
                         }
+                    } else if (fmtPair.first == "comic") {
+                        try {
+                            ComicArchive.readOrRebuildManifest(
+                                existingId,
+                                existing.optString("filePath", "").ifBlank { null },
+                                dataRootDir,
+                                db.filesDir
+                            )
+                        } catch (_: Exception) {}
                     }
-                    db.touchDocument(existing.getString("id"))
-                    imported.put(db.getDocument(existing.getString("id")) ?: existing)
+                    db.touchDocument(existingId)
+                    imported.put(db.getDocument(existingId) ?: existing)
                     continue
                 }
                 val docId = UUID.randomUUID().toString()
@@ -780,22 +946,43 @@ class MainActivity : AppCompatActivity() {
                 if (!staged.renameTo(target)) staged.copyTo(target, overwrite = true)
                 var title = fileName.substringBeforeLast('.').ifBlank { "未命名文档" }
                 var epubCoverBytes: ByteArray? = null
-                if (fmtPair.first == "epub") {
-                    val parsed = EpubArchive.extractAndArchive(target.readBytes(), docId, db.filesDir)
-                    if (!parsed.title.isNullOrBlank()) title = parsed.title
-                    epubCoverBytes = parsed.coverBytes
-                }
-                val record = db.insertDocument(docId, title, fmtPair.first, relPath, hash)
-                if (epubCoverBytes != null) {
-                    val coverPng = EpubArchive.convertCoverToPng(epubCoverBytes)
-                    if (coverPng != null) {
-                        try {
-                            db.setDocumentCover(docId, coverPng)
-                            imported.put(db.getDocument(docId) ?: record)
-                        } catch (_: Exception) {
-                            imported.put(record)
+                var comicCoverPng: ByteArray? = null
+                val assetsDir = File(db.filesDir, "$docId-assets")
+                val record = try {
+                    if (fmtPair.first == "epub") {
+                        val parsed = EpubArchive.extractAndArchive(target.readBytes(), docId, db.filesDir)
+                        if (!parsed.title.isNullOrBlank()) title = parsed.title
+                        epubCoverBytes = parsed.coverBytes
+                    } else if (fmtPair.first == "comic") {
+                        val manifest = ComicArchive.buildAndWriteCbzManifest(target, docId, db.filesDir)
+                        val firstPage = manifest.optJSONArray("pages")?.optJSONObject(0)
+                        val entryName = firstPage?.optJSONObject("locator")?.optString("entryName", "")
+                        if (!entryName.isNullOrEmpty()) {
+                            comicCoverPng = try {
+                                ComicArchive.openZipEntryStream(target, entryName).use { stream ->
+                                    ComicArchive.convertCoverToPng(stream.readBytes())
+                                }
+                            } catch (_: Exception) {
+                                null
+                            }
                         }
-                    } else {
+                    }
+                    db.insertDocument(docId, title, fmtPair.first, relPath, hash)
+                } catch (t: Throwable) {
+                    if (fmtPair.first == "comic") {
+                        ComicArchive.invalidateZipPool(target)
+                    }
+                    target.delete()
+                    assetsDir.deleteRecursively()
+                    ComicArchive.invalidateManifest(docId)
+                    throw t
+                }
+                val coverPng = comicCoverPng ?: epubCoverBytes?.let { EpubArchive.convertCoverToPng(it) }
+                if (coverPng != null) {
+                    try {
+                        db.setDocumentCover(docId, coverPng)
+                        imported.put(db.getDocument(docId) ?: record)
+                    } catch (_: Exception) {
                         imported.put(record)
                     }
                 } else {
@@ -819,6 +1006,408 @@ class MainActivity : AppCompatActivity() {
             put("imported", imported)
             put("skipped", skipped)
         }
+    }
+
+    private fun handlePickedComicTree(treeUri: Uri): JSONObject {
+        val imported = JSONArray()
+        val skipped = JSONArray()
+        val docId = UUID.randomUUID().toString()
+        val assetsDir = File(db.filesDir, "$docId-assets")
+        try {
+            val (_, coverBytes, fileHash) = ComicArchive.archiveSafFolder(this, treeUri, docId, db.filesDir)
+            val existing = db.findDocumentByHash(fileHash)
+            if (existing != null) {
+                assetsDir.deleteRecursively()
+                ComicArchive.invalidateManifest(docId)
+                val existingId = existing.getString("id")
+                db.touchDocument(existingId)
+                imported.put(db.getDocument(existingId) ?: existing)
+            } else {
+                val title = ComicArchive.resolveSafFolderTitle(this, treeUri)
+                val relPath = "files/$docId-assets/comic.json"
+                val record = db.insertDocument(docId, title, "comic", relPath, fileHash)
+                if (coverBytes != null) {
+                    val coverPng = ComicArchive.convertCoverToPng(coverBytes)
+                    if (coverPng != null) {
+                        try {
+                            db.setDocumentCover(docId, coverPng)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                imported.put(db.getDocument(docId) ?: record)
+            }
+        } catch (_: OutOfMemoryError) {
+            assetsDir.deleteRecursively()
+            ComicArchive.invalidateManifest(docId)
+            skipped.put(JSONObject().apply {
+                put("filePath", treeUri.toString())
+                put("reason", "文件过大，内存不足，无法导入")
+            })
+        } catch (e: Exception) {
+            assetsDir.deleteRecursively()
+            ComicArchive.invalidateManifest(docId)
+            skipped.put(JSONObject().apply {
+                put("filePath", treeUri.toString())
+                put("reason", e.message ?: "导入漫画文件夹失败")
+            })
+        } catch (t: Throwable) {
+            assetsDir.deleteRecursively()
+            ComicArchive.invalidateManifest(docId)
+            throw t
+        }
+        return JSONObject().apply {
+            put("imported", imported)
+            put("skipped", skipped)
+        }
+    }
+
+    /**
+     * Logs into a Suwayomi server with UI credentials. Stored username/password/custom headers are read natively and
+     * overridden by non-empty request fields. The access token is saved as `apiKey` in the scoped Keystore store
+     * when `persist` is true; it is only returned to JS for an unsaved test connection.
+     */
+    private fun handleSuwayomiLogin(req: JSONObject): JSONObject {
+        val serverUrl = SiteHttpClient.optNonBlankString(req, "serverUrl")
+            ?: throw IllegalArgumentException("suwayomi:login 缺少 serverUrl")
+        val scopeId = SiteHttpClient.optNonBlankString(req, "scopeId")
+        val stored = if (scopeId != null) comicAuthStore.getAuth(scopeId) else emptyMap()
+        val username = SiteHttpClient.optNonBlankString(req, "username") ?: stored["username"].orEmpty()
+        val password = req.optString("password").ifEmpty { stored["password"].orEmpty() }
+        val customHeadersJson = SiteHttpClient.optNonBlankString(req, "customHeadersJson")
+            ?: stored["customHeadersJson"].orEmpty()
+        val base = serverUrl.trim().trimEnd('/').removeSuffix("/api/graphql").trimEnd('/')
+        val origin = ComicArchive.getOriginSafe(base) ?: throw IllegalArgumentException("Suwayomi 服务器地址无效")
+        val headers = LinkedHashMap(ComicAuthStore.buildAuthHeaders(mapOf("customHeadersJson" to customHeadersJson)))
+        headers["Content-Type"] = "application/json"
+        headers["Accept"] = "application/json"
+        val body = JSONObject()
+            .put("query", suwayomiLoginMutation)
+            .put(
+                "variables",
+                JSONObject().put("input", JSONObject().put("username", username).put("password", password))
+            )
+            .toString()
+        val res = siteHttpClient.fetchBytesWithHeaders(
+            url = "$base/api/graphql",
+            method = "POST",
+            headers = headers,
+            maxBytes = 1024 * 1024,
+            explicitLanOrigin = origin,
+            allowErrorBody = true,
+            body = body,
+            allowCustomHeaders = true
+        )
+        val payload = try {
+            JSONObject(String(res.bytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val token = payload.optJSONObject("data")?.optJSONObject("login")?.optString("accessToken").orEmpty()
+        if (token.isEmpty()) {
+            val detail = payload.optJSONArray("errors")?.optJSONObject(0)?.optString("message").orEmpty()
+                .lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+            throw SiteHttpException(
+                "ERR_AUTH_REQUIRED",
+                if (detail.isEmpty()) "Suwayomi UI 登录失败，请检查用户名与密码" else "Suwayomi UI 登录失败：$detail"
+            )
+        }
+        val persist = req.optBoolean("persist", false) && scopeId != null
+        if (persist && scopeId != null) {
+            comicAuthStore.saveAuth(scopeId, JSONObject().put("apiKey", token))
+        }
+        return JSONObject().put("ok", true).apply { if (!persist) put("accessToken", token) }
+    }
+
+    private fun handleComicFetchHttp(req: JSONObject): JSONObject {
+        val url = SiteHttpClient.optNonBlankString(req, "url")
+            ?: throw IllegalArgumentException("comic:fetch-http 缺少有效的 url")
+        val method = SiteHttpClient.optNonBlankString(req, "method")?.uppercase(Locale.ROOT) ?: "GET"
+        val maxBytes = req.optInt("maxBytes", SiteHttpClient.DEFAULT_MAX_BYTES)
+            .coerceIn(1, SiteHttpClient.MAX_COMIC_PAGE_BYTES)
+        val rawExplicitLanOrigin = SiteHttpClient.optNonBlankString(req, "explicitLanOrigin")
+        val explicitLanOrigin = rawExplicitLanOrigin?.let { ComicArchive.getOriginSafe(it) ?: it }
+        val etag = SiteHttpClient.optNonBlankString(req, "etag")
+        val taskId = SiteHttpClient.optNonBlankString(req, "taskId")
+        val sourceId = SiteHttpClient.optNonBlankString(req, "sourceId")
+        val sourceOrigin = SiteHttpClient.optNonBlankString(req, "sourceOrigin")
+
+        val body = if (req.isNull("body")) null else req.optString("body").ifEmpty { null }
+        val mergedHeaders = SiteHttpClient.filterWhitelistedHeaders(req.optJSONObject("headers"), allowCustomHeaders = true)
+        if (sourceId != null && sourceOrigin != null) {
+            val targetOrigin = ComicArchive.getOriginSafe(url)
+            val allowedOrigin = ComicArchive.getOriginSafe(sourceOrigin) ?: sourceOrigin.lowercase(Locale.ROOT)
+            if (targetOrigin != null && targetOrigin == allowedOrigin) {
+                val authHeaders = SiteHttpClient.filterWhitelistedHeaders(
+                    ComicAuthStore.buildAuthHeaders(comicAuthStore.getAuth(sourceId)),
+                    allowCustomHeaders = true
+                )
+                for ((k, v) in authHeaders) {
+                    if (!mergedHeaders.containsKey(k)) {
+                        mergedHeaders[k] = v
+                    }
+                }
+            }
+        }
+
+        val res = siteHttpClient.fetchBytesWithHeaders(
+            url = url,
+            method = method,
+            headers = mergedHeaders,
+            etag = etag,
+            maxBytes = maxBytes,
+            explicitLanOrigin = explicitLanOrigin,
+            taskId = taskId,
+            allowErrorBody = true,
+            body = body,
+            allowCustomHeaders = true
+        )
+        val respHeaders = JSONObject()
+        for ((k, v) in res.headers) {
+            respHeaders.put(k, v)
+        }
+        return JSONObject().apply {
+            put("status", res.status)
+            put("finalUrl", res.finalUrl)
+            put("contentType", res.contentType ?: JSONObject.NULL)
+            put("headers", respHeaders)
+            put("bodyBase64", Base64.encodeToString(res.bytes, Base64.NO_WRAP))
+            put("notModified", res.notModified)
+        }
+    }
+
+    private fun handleComicRenderPage(taskId: String, req: JSONObject): JSONObject {
+        val urlStr = SiteHttpClient.optNonBlankString(req, "url")
+            ?: throw IllegalArgumentException("renderPage 目标地址无效")
+        val scopeOriginStr = SiteHttpClient.optNonBlankString(req, "scopeOrigin")
+            ?: throw IllegalArgumentException("renderPage 目标地址无效")
+        val targetUrl = try {
+            URL(urlStr)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("renderPage 目标地址无效")
+        }
+        val scopeUrl = try {
+            URL(scopeOriginStr)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("renderPage 目标地址无效")
+        }
+        if ((targetUrl.protocol != "http" && targetUrl.protocol != "https") ||
+            (scopeUrl.protocol != "http" && scopeUrl.protocol != "https") ||
+            targetUrl.userInfo != null ||
+            scopeUrl.userInfo != null
+        ) {
+            throw SiteHttpException("ERR_OUT_OF_SCOPE", "renderPage 仅支持 HTTP/HTTPS 且不允许嵌入凭据")
+        }
+        val rawExplicitLanOrigin = SiteHttpClient.optNonBlankString(req, "explicitLanOrigin")
+        val explicitLanOrigin = rawExplicitLanOrigin?.let { ComicArchive.getOriginSafe(it) ?: it }
+        SiteHttpClient.checkHostSafety(targetUrl, explicitLanOrigin)
+        SiteHttpClient.checkHostSafety(scopeUrl, explicitLanOrigin)
+        val normalizedScopeOrigin = SiteHttpClient.originKey(scopeUrl)
+        if (SiteHttpClient.originKey(targetUrl) != normalizedScopeOrigin) {
+            throw SiteHttpException("ERR_OUT_OF_SCOPE", "renderPage 目标地址不在允许访问范围内")
+        }
+        val normalizedReq = JSONObject(req.toString()).apply {
+            put("url", targetUrl.toString())
+            put("scopeOrigin", normalizedScopeOrigin)
+            if (explicitLanOrigin != null) put("explicitLanOrigin", explicitLanOrigin)
+        }
+        return siteRenderHost.render(taskId, normalizedReq)
+    }
+
+    private fun fetchRemoteComicCoverBestEffort(coverUrl: String?, manifest: JSONObject): ByteArray? {
+        if (coverUrl.isNullOrBlank()) return null
+        return try {
+            val sourceOrigin = ComicArchive.getOriginSafe(
+                manifest.optJSONObject("sourceMeta")?.let { SiteHttpClient.optNonBlankString(it, "sourceUrl") }
+            )
+            val headers = ComicArchive.buildRemoteAssetHeaders(coverUrl, manifest, comicAuthStore)
+            val res = siteHttpClient.fetchBytesWithHeaders(
+                url = coverUrl,
+                method = "GET",
+                headers = headers,
+                maxBytes = 20 * 1024 * 1024,
+                explicitLanOrigin = sourceOrigin,
+                allowErrorBody = false
+            )
+            if (res.status !in 200..299 || res.bytes.isEmpty()) return null
+            if (ComicArchive.detectComicImage(res.bytes) == null) return null
+            ComicArchive.convertCoverToPng(res.bytes) ?: res.bytes
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeCoverBase64BestEffort(rawBase64: String?): ByteArray? {
+        if (rawBase64.isNullOrBlank()) return null
+        return try {
+            val bytes = Base64.decode(rawBase64, Base64.DEFAULT)
+            if (bytes.isEmpty() || bytes.size > 20 * 1024 * 1024) return null
+            if (ComicArchive.detectComicImage(bytes) == null) return null
+            ComicArchive.convertCoverToPng(bytes) ?: bytes
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun resolveRemoteComicCover(payload: JSONObject, manifest: JSONObject): ByteArray? {
+        val explicitCoverUrl = SiteHttpClient.optNonBlankString(payload, "coverUrl")
+        val metaCoverUrl = manifest.optJSONObject("sourceMeta")?.let { SiteHttpClient.optNonBlankString(it, "coverUrl") }
+        val fallbackCoverUrl = SiteHttpClient.optNonBlankString(payload, "fallbackCoverUrl")
+        val firstPageUrl = manifest.optJSONArray("pages")
+            ?.optJSONObject(0)
+            ?.optJSONObject("locator")
+            ?.takeIf { it.optString("kind", "") == "remote" }
+            ?.let { SiteHttpClient.optNonBlankString(it, "url") }
+
+        val candidates = linkedSetOf<String>()
+        for (url in listOf(explicitCoverUrl, metaCoverUrl, fallbackCoverUrl, firstPageUrl)) {
+            if (!url.isNullOrBlank()) candidates.add(url)
+        }
+        for (url in candidates) {
+            val bytes = fetchRemoteComicCoverBestEffort(url, manifest)
+            if (bytes != null) return bytes
+        }
+        return decodeCoverBase64BestEffort(SiteHttpClient.optNonBlankString(payload, "coverBase64"))
+    }
+
+    private fun handleSaveRemoteComic(payload: JSONObject): JSONObject {
+        val fileHash = SiteHttpClient.optNonBlankString(payload, "fileHash")
+            ?: throw IllegalArgumentException("缺少有效的漫画 fileHash")
+        val manifest = payload.optJSONObject("manifest")
+            ?: throw IllegalArgumentException("缺少有效的漫画 manifest")
+        val pages = manifest.optJSONArray("pages")
+        if (manifest.optInt("v", -1) != ComicArchive.COMIC_ARCHIVE_VERSION || pages == null) {
+            throw IllegalArgumentException("漫画 manifest 格式无效")
+        }
+        if (pages.length() > ComicArchive.MAX_COMIC_PAGES) {
+            throw IllegalArgumentException("漫画总页数超出上限（${ComicArchive.MAX_COMIC_PAGES} 页）。")
+        }
+        val rawTitle = SiteHttpClient.optNonBlankString(payload, "title") ?: "未命名漫画"
+
+        val existing = db.findDocumentByHash(fileHash)
+        if (existing != null) {
+            val existingId = existing.getString("id")
+            db.touchDocument(existingId)
+            var freshDoc = db.getDocument(existingId) ?: existing
+            val effectiveManifest = try {
+                val loaded = ComicArchive.readOrRebuildManifest(
+                    existingId,
+                    freshDoc.optString("filePath", "").ifBlank { null },
+                    dataRootDir,
+                    db.filesDir
+                )
+                val incomingMeta = manifest.optJSONObject("sourceMeta")
+                val inAuthScope = incomingMeta?.let { SiteHttpClient.optNonBlankString(it, "authScopeId") }
+                val inLibraryId = incomingMeta?.let { SiteHttpClient.optNonBlankString(it, "opdsLibraryId") }
+                val loadedMeta = loaded.optJSONObject("sourceMeta")
+                if (loadedMeta != null && (inAuthScope != null || inLibraryId != null)) {
+                    val curAuthScope = SiteHttpClient.optNonBlankString(loadedMeta, "authScopeId")
+                    val curLibraryId = SiteHttpClient.optNonBlankString(loadedMeta, "opdsLibraryId")
+                    if ((inAuthScope != null && inAuthScope != curAuthScope) ||
+                        (inLibraryId != null && inLibraryId != curLibraryId)
+                    ) {
+                        if (inAuthScope != null) loadedMeta.put("authScopeId", inAuthScope)
+                        if (inLibraryId != null) loadedMeta.put("opdsLibraryId", inLibraryId)
+                        ComicArchive.withManifestLock(existingId) {
+                            ComicArchive.writeManifestAtomic(existingId, db.filesDir, loaded)
+                        }
+                    }
+                }
+                loaded
+            } catch (_: Exception) {
+                ComicArchive.withManifestLock(existingId) {
+                    ComicArchive.writeManifestAtomic(existingId, db.filesDir, manifest)
+                }
+                manifest
+            }
+            if (freshDoc.isNull("coverId") || freshDoc.optString("coverId", "").isBlank()) {
+                val coverPng = resolveRemoteComicCover(payload, effectiveManifest)
+                if (coverPng != null) {
+                    runCatching { db.setDocumentCover(existingId, coverPng) }
+                    freshDoc = db.getDocument(existingId) ?: freshDoc
+                }
+            }
+            return JSONObject().apply {
+                put("doc", freshDoc)
+                put("manifest", effectiveManifest)
+                put("deduped", true)
+            }
+        }
+
+        val coverPng = resolveRemoteComicCover(payload, manifest)
+
+        val docId = UUID.randomUUID().toString()
+        val relPath = "files/$docId-assets/comic.json"
+        val assetsDir = File(db.filesDir, "$docId-assets")
+        var inserted = false
+        try {
+            ComicArchive.withManifestLock(docId) {
+                ComicArchive.writeManifestAtomic(docId, db.filesDir, manifest)
+            }
+            db.insertDocument(docId, rawTitle.trim().ifEmpty { "未命名漫画" }, "comic", relPath, fileHash)
+            inserted = true
+            if (coverPng != null) {
+                runCatching { db.setDocumentCover(docId, coverPng) }
+            }
+            val doc = db.getDocument(docId) ?: throw IllegalStateException("写入漫画记录失败")
+            return JSONObject().apply {
+                put("doc", doc)
+                put("manifest", manifest)
+                put("deduped", false)
+            }
+        } catch (t: Throwable) {
+            if (inserted) {
+                runCatching { db.deleteDocument(docId) }
+            }
+            assetsDir.deleteRecursively()
+            ComicArchive.invalidateManifest(docId)
+            throw t
+        }
+    }
+
+    private fun handleUpdateRemoteManifest(docId: String, manifest: JSONObject, options: JSONObject?): JSONObject {
+        val doc = db.getDocument(docId)
+        if (doc == null || doc.optString("format", "") != "comic") {
+            throw IllegalArgumentException("漫画不存在")
+        }
+        val pages = manifest.optJSONArray("pages")
+        if (manifest.optInt("v", -1) != ComicArchive.COMIC_ARCHIVE_VERSION || pages == null) {
+            throw IllegalArgumentException("漫画 manifest 格式无效")
+        }
+        if (pages.length() > ComicArchive.MAX_COMIC_PAGES) {
+            throw IllegalArgumentException("漫画总页数超出上限（${ComicArchive.MAX_COMIC_PAGES} 页）。")
+        }
+        ComicArchive.withManifestLock(docId) {
+            ComicArchive.writeManifestAtomic(docId, db.filesDir, manifest)
+        }
+        val nextTitle = options?.let { SiteHttpClient.optNonBlankString(it, "title") }
+        if (nextTitle != null && nextTitle != doc.optString("title", "")) {
+            db.renameDocument(docId, nextTitle)
+        }
+        if (options?.optBoolean("touch", false) == true) {
+            db.touchDocument(docId)
+        }
+        val freshDoc = db.getDocument(docId) ?: doc
+        return JSONObject().apply {
+            put("doc", freshDoc)
+            put("manifest", manifest)
+        }
+    }
+
+    private fun handleRemapComicNotePages(docId: String, remapObj: JSONObject): Int {
+        val remap = HashMap<Int, Int>()
+        val keys = remapObj.keys()
+        while (keys.hasNext()) {
+            val rawKey = keys.next()
+            val oldPage = rawKey.toIntOrNull() ?: continue
+            if (oldPage < 1 || remapObj.isNull(rawKey)) continue
+            val nextVal = remapObj.opt(rawKey) as? Number ?: continue
+            val nextPage = nextVal.toInt()
+            if (nextVal.toDouble() == nextPage.toDouble() && nextPage >= 1) {
+                remap[oldPage] = nextPage
+            }
+        }
+        return db.remapComicNotePages(docId, remap)
     }
 
     private fun importSampleDocument(): JSONObject {
@@ -1082,9 +1671,19 @@ class MainActivity : AppCompatActivity() {
                             "text/plain",
                             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                             "application/epub+zip",
+                            "application/vnd.comicbook+zip",
+                            "application/zip",
                             "*/*"
                         )
                     )
+                }
+                return
+            }
+
+            if (method == "doc:import-comic-folder") {
+                runOnUiThread {
+                    pendingComicFolderCallId = callId
+                    chooseComicFolderLauncher.launch(null)
                 }
                 return
             }
@@ -1151,7 +1750,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val executor = when {
-                method in siteNetMethods -> siteNetExecutor
+                method in siteNetMethods || method in comicNetMethods -> siteNetExecutor
                 method in networkMethods -> netExecutor
                 else -> ioExecutor
             }
@@ -1189,7 +1788,114 @@ class MainActivity : AppCompatActivity() {
                             null
                         }
                         "doc:update-outline" -> { db.updateOutline(args.getString(0), args.getString(1)); null }
-                        "doc:delete" -> { db.deleteDocument(args.getString(0)); null }
+                        "doc:read-comic-manifest" -> {
+                            val docId = args.getString(0)
+                            val doc = db.getDocument(docId)
+                            if (doc == null || doc.optString("format", "") != "comic") {
+                                throw IllegalArgumentException("漫画不存在")
+                            }
+                            val relFilePath = doc.optString("filePath", "").ifBlank { null }
+                            ComicArchive.readOrRebuildManifest(docId, relFilePath, dataRootDir, db.filesDir)
+                        }
+                        "comic:list-plugin-sources" -> pluginStore.listEnabledComicSources()
+                        "comic:get-auth-meta" -> comicAuthStore.getAuthMeta(args.getString(0))
+                        "comic:save-auth" -> comicAuthStore.saveAuth(args.getString(0), args.getJSONObject(1))
+                        "comic:fetch-http" -> handleComicFetchHttp(args.getJSONObject(0))
+                        "suwayomi:login" -> handleSuwayomiLogin(args.getJSONObject(0))
+                        "comic:render-page" -> {
+                            if (args.length() == 1 && args.optJSONObject(0) != null) {
+                                val req = args.getJSONObject(0)
+                                val taskId = SiteHttpClient.optNonBlankString(req, "taskId")
+                                    ?: "comic-render-${UUID.randomUUID()}"
+                                handleComicRenderPage(taskId, req)
+                            } else {
+                                handleComicRenderPage(args.getString(0), args.getJSONObject(1))
+                            }
+                        }
+                        "comic:save-remote-comic" -> handleSaveRemoteComic(args.getJSONObject(0))
+                        "comic:update-remote-manifest" -> handleUpdateRemoteManifest(
+                            args.getString(0),
+                            args.getJSONObject(1),
+                            if (args.length() > 2 && !args.isNull(2)) args.optJSONObject(2) else null
+                        )
+                        "comic:cache-remote-page" -> {
+                            val docId = args.getString(0)
+                            val pageIndex = args.getInt(1)
+                            val taskId = if (args.length() > 2 && !args.isNull(2)) {
+                                args.optString(2, "").ifBlank { null }
+                            } else null
+                            val cached = ComicArchive.cacheRemotePage(
+                                docId = docId,
+                                pageIndex = pageIndex,
+                                rootDir = dataRootDir,
+                                filesDir = db.filesDir,
+                                db = db,
+                                httpClient = siteHttpClient,
+                                authStore = comicAuthStore,
+                                taskId = taskId
+                            )
+                            JSONObject().apply {
+                                put("cachedFile", cached.relCachedFile)
+                                put("mime", cached.mime)
+                                put("byteSize", cached.byteSize)
+                            }
+                        }
+                        "comic:clear-cache" -> {
+                            val docId = args.getString(0)
+                            val doc = db.getDocument(docId)
+                            if (doc == null || doc.optString("format", "") != "comic") {
+                                throw IllegalArgumentException("漫画不存在")
+                            }
+                            val relFilePath = doc.optString("filePath", "").ifBlank { null }
+                            ComicArchive.clearRemoteCache(docId, dataRootDir, db.filesDir, relFilePath)
+                        }
+                        "comic:cache-stats" -> {
+                            val docId = args.getString(0)
+                            val doc = db.getDocument(docId)
+                            if (doc == null || doc.optString("format", "") != "comic") {
+                                throw IllegalArgumentException("漫画不存在")
+                            }
+                            val relFilePath = doc.optString("filePath", "").ifBlank { null }
+                            val manifest = ComicArchive.readOrRebuildManifest(docId, relFilePath, dataRootDir, db.filesDir)
+                            ComicArchive.computeRemoteComicStats(docId, manifest)
+                        }
+                        "comic:remap-note-pages" -> handleRemapComicNotePages(args.getString(0), args.getJSONObject(1))
+                        "doc:delete" -> {
+                            val docId = args.getString(0)
+                            val doc = db.getDocument(docId)
+                            val cbzFile = if (doc != null && doc.optString("format", "") == "comic") {
+                                val relFilePath = doc.optString("filePath", "").ifBlank { null }
+                                if (relFilePath != null) {
+                                    val lower = relFilePath.lowercase(Locale.ROOT)
+                                    if (lower.endsWith(".cbz") || lower.endsWith(".zip")) {
+                                        File(relFilePath).let {
+                                            if (it.isAbsolute) it else File(dataRootDir, relFilePath)
+                                        }
+                                    } else null
+                                } else null
+                            } else null
+                            if (cbzFile != null) {
+                                ComicArchive.invalidateZipPool(cbzFile)
+                            }
+                            db.deleteDocument(docId)
+                            ComicArchive.cancelRemoteDownloads(docId, siteHttpClient)
+                            ComicArchive.withManifestLock(docId) {
+                                if (cbzFile != null) {
+                                    ComicArchive.invalidateZipPool(cbzFile)
+                                }
+                                if (doc != null && docId.isNotBlank() && !docId.contains("..") && !docId.contains('/') && !docId.contains('\\')) {
+                                    val assetsDir = File(db.filesDir, "$docId-assets")
+                                    val canonicalFiles = db.filesDir.canonicalFile.toPath()
+                                    val canonicalAssets = assetsDir.canonicalFile.toPath()
+                                    if (canonicalAssets.startsWith(canonicalFiles) && canonicalAssets != canonicalFiles && assetsDir.exists()) {
+                                        assetsDir.deleteRecursively()
+                                    }
+                                }
+                                ComicArchive.invalidateManifest(docId)
+                            }
+                            ComicArchive.removeManifestLock(docId)
+                            null
+                        }
                         "shelf-group:list" -> db.listShelfGroups()
                         "shelf-group:read-cover" -> db.readShelfGroupCover(args.getString(0), args.getString(1))
                         "shelf-group:reset-cover" -> { db.resetShelfGroupCover(args.getString(0)); null }
@@ -1459,10 +2165,17 @@ class MainActivity : AppCompatActivity() {
                     }
                     sendNativeResponse(callId, true, encoded)
                 } catch (e: Exception) {
-                    val err = JSONObject().apply { put("message", e.message ?: e.javaClass.simpleName) }
+                    val err = JSONObject().apply {
+                        put("message", e.message ?: e.javaClass.simpleName)
+                        if (e is SiteHttpException) put("code", e.code)
+                    }
                     sendNativeResponse(callId, false, err.toString())
                 }
             }
         }
+    }
+
+    companion object {
+        private val COMIC_ASSET_PATH_RE = Regex("^files/comic/([^/]+)/(\\d+)$")
     }
 }

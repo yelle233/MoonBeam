@@ -2,6 +2,7 @@ import { DEFAULT_PROMPTS } from '../../../shared/defaultPrompts'
 import type {
   CustomPrompts,
   DocChunk,
+  DocFormat,
   LlmChatMessagePayload,
   SiteTocSummary,
   TocItem
@@ -70,9 +71,23 @@ export function buildVisionFormulaMessages(
 
 export function buildVisionTranslateMessages(
   docTitle: string,
-  customPrompts?: Partial<CustomPrompts>
-): LlmChatMessagePayload[] {
+  customPrompts?: Partial<CustomPrompts>,
+  format?: DocFormat
+): Array<{ role: 'system' | 'user'; content: string }> {
   const translateStyle = customPrompts?.translate?.trim()
+  if (format === 'comic') {
+    const styleHint = translateStyle ? `\n附加翻译要求：${translateStyle}` : ''
+    return [
+      {
+        role: 'system',
+        content: `你是一位精通漫画汉化与台词润色的双语翻译助手。请识别截图中的所有对白气泡、旁白与拟声词，按自然阅读顺序分段译成生动、口语化的中文（如含双关或文化梗可附简短注释）。${styleHint}`
+      },
+      {
+        role: 'user',
+        content: `请识别并翻译这张来自漫画《${docTitle}》截图中的对白、旁白与文字内容：`
+      }
+    ]
+  }
   const styleHint = translateStyle ? `\n参考翻译规范：${translateStyle}` : ''
   return [
     {

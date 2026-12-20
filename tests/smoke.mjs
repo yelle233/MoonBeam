@@ -2114,7 +2114,7 @@ test('Markdown-to-Markdown local links auto-import cleanly without cycles or bla
     fs.writeFileSync(noteB, '# B\n## 核心要点\nBack to [Note A](../a.md)', 'utf8')
 
     db = new LibraryDatabase(path.join(root, 'data', 'library.db'), path.join(root, 'data'))
-    const result = importLocalFiles([noteA], db, {
+    const result = await importLocalFiles([noteA], db, {
       rootDir: path.join(root, 'data'),
       filesDir,
       capturesDir,
@@ -3660,7 +3660,7 @@ test('EPUB import archives book, extracts cover/images/OPF metadata, builds hier
       dbPath: path.join(root, 'data', 'library.db'),
       settingsPath: path.join(root, 'data', 'settings.json')
     }
-    const result = importLocalFiles([epubPath], db, pathsObj)
+    const result = await importLocalFiles([epubPath], db, pathsObj)
     assert.equal(result.skipped.length, 0, `import should not skip: ${JSON.stringify(result.skipped)}`)
     assert.equal(result.imported.length, 1)
     const doc = db.getDocument(result.imported[0].id) ?? result.imported[0]
@@ -3713,7 +3713,7 @@ test('EPUB import archives book, extracts cover/images/OPF metadata, builds hier
     // EPUB2 NCX-only fallback
     const epub2Path = path.join(root, 'legacy.epub')
     fs.writeFileSync(epub2Path, makeSyntheticEpub({ withNav: false }))
-    const result2 = importLocalFiles([epub2Path], db, pathsObj)
+    const result2 = await importLocalFiles([epub2Path], db, pathsObj)
     assert.equal(result2.imported.length, 1)
     const doc2 = result2.imported[0]
     const book2 = JSON.parse(fs.readFileSync(path.join(filesDir, `${doc2.id}-assets`, 'book.json'), 'utf8'))
@@ -6341,7 +6341,7 @@ test('Android SQLite v6 DocSite schema, FTS4 full-site search, and PluginStore s
   assert.ok(pluginKt.includes('siteProfiles') && pluginKt.includes('必须在 permissions 中包含 sites:profile'), 'manifest validates siteProfiles against permissions')
   assert.ok(pluginKt.includes('private fun validateSiteProfileJson(') && pluginKt.includes('站点画像必须声明安全的相对 .js 适配器路径'), 'profile JSON validation mirrors shared/plugins.ts')
   assert.ok(pluginKt.includes('private fun validateProfileAssets(') && pluginKt.includes('val profileAssets = validateProfileAssets('), 'install validates and copies profiles and adapters')
-  assert.ok(pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$profileRel"') && pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$adapterRel"'), 'GitHub installs fetch profiles and adapters')
+  assert.ok(pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedProfile"') && pluginKt.includes('httpGet("https://raw.githubusercontent.com/$repo/$resolvedBranch/$encodedAdapter"'), 'GitHub installs fetch Uri-encoded profiles and adapters')
   assert.ok(pluginKt.includes('fun listEnabledSiteProfiles(): JSONArray') && pluginKt.includes('prof.put("adapterCode"') && pluginKt.includes('pluginSafeMode'), 'listEnabledSiteProfiles loads adapter code and honors safe mode')
 })
 
@@ -6495,7 +6495,7 @@ test('Mobile DocSite bridge, shared-engine Android adapters, and bookshelf align
   assert.ok(bookshelfSrc.includes("{ value: 'html', label: '文档站' }"), 'format filter includes DocSite')
   assert.ok(bookshelfSrc.includes('type ShelfEntry =') && bookshelfSrc.includes('function entryInScope(') && bookshelfSrc.includes('filterShelfFoldersAndItems({'), 'unified documents and sites share filters and folders')
   assert.ok(bookshelfSrc.includes('const MobileSiteCard') && bookshelfSrc.includes('useItemCoverSrc({ id: site.id, coverId: site.coverId, owner: \'site\' })'), 'site card with custom cover support')
-  assert.ok(bookshelfSrc.includes('导入内容') && bookshelfSrc.includes('粘贴文档站链接') && bookshelfSrc.includes('取消导入') && bookshelfSrc.includes('m-site-import-banner'), 'import chooser, paste sheet, cancel, and active-import banner')
+  assert.ok(bookshelfSrc.includes('导入内容') && bookshelfSrc.includes('粘贴链接') && bookshelfSrc.includes('取消导入') && bookshelfSrc.includes('m-site-import-banner'), 'import chooser, paste sheet, cancel, and active-import banner')
   assert.ok(bookshelfSrc.includes('缓存离线图片（待缓存') && bookshelfSrc.includes('管理分组') && bookshelfSrc.includes("owner: 'site' as ShelfOwner"), 'site action sheet routes owner-aware actions')
   assert.ok(bookshelfSrc.includes('将删除 ${siteDeleteSummary.pages} 个页面') && bookshelfSrc.includes('getSiteDeleteSummary(site.id)'), 'delete confirmation shows the summary')
   assert.ok(bookshelfSrc.includes('dragging?.payload.owner === \'site\'') && bookshelfSrc.includes('const beginSiteDrag'), 'long-press drag supports sites')
@@ -6688,7 +6688,7 @@ test('Mobile DocSite import: no silent failure, error surfacing, native Fake-IP 
   assert.ok(submit.indexOf('setPasteOpen(false)') > submit.indexOf('await onImportUrl(url)') && submit.indexOf('setPasteOpen(false)') > 0, 'sheet closes only after the import resolves')
   assert.ok(submit.includes('catch (err)') && submit.includes('setPasteError(message)') && submit.includes('if (!pasteOpenRef.current) onNotice?.(message)'), 'failures are shown in the sheet, or as a notice when it is dismissed')
   assert.ok(submit.includes("/^https?:\\/\\//i.test(url)") && submit.includes('parsed.username') && submit.includes("setPasteError('请输入 HTTP(S) 文档站地址')"), 'URL is validated for scheme and credentials')
-  assert.ok(sheet.includes('onKeyDown={(event) => {') && sheet.includes("event.key === 'Enter'") && sheet.includes('disabled={Boolean(siteImport)}'), 'Enter submits and the input locks during import')
+  assert.ok(sheet.includes('onKeyDown={(event) => {') && sheet.includes("event.key === 'Enter'") && sheet.includes('disabled={Boolean(siteImport) || comicBusy}'), 'Enter submits and the input locks during import')
   assert.ok(sheet.includes('可关闭弹窗在后台继续导入'), 'user is told the import continues in the background')
 
   // Native: Fake-IP verification via DoH, descriptive transient errors, noDowngrade, and null-safe parsing.

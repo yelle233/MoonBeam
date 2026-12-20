@@ -1028,7 +1028,10 @@ test('MobileApp boots once without useDocSite effect loop, redundant font styles
 
     // 3. Changing uiFontFamily does not change @font-face inventory and must not rewrite #mb-android-fonts
     await act(async () => {
-      domDocument.querySelectorAll('.m-tab-btn')[2]?.click()
+      const settingsTab = Array.from(domDocument.querySelectorAll('.m-tab-btn')).find((b) =>
+        b.textContent?.includes('设置')
+      )
+      settingsTab?.click()
       await new Promise((r) => setTimeout(r, 20))
     })
     assert.ok(captured.settings?.onQuickAppearance, 'settings view mounted')

@@ -8,8 +8,10 @@ import {
   extractGithubRepoFromUrl,
   pluginCoverMime,
   resolvePluginHomepageUrl,
+  validateComicSourceProfile,
   validatePluginManifest,
   validateSiteProfile,
+  type ComicSourceProfile,
   type InstalledPluginRecord,
   type MarketplacePluginEntry,
   type PluginBundle,
@@ -18,6 +20,7 @@ import {
   type PluginUpdateCheckResponse,
   type SiteProfile
 } from '../shared/plugins'
+import type { PluginComicSourceEntry } from '../shared/comics/types'
 import type {
   PluginAiCompleteResponse,
   PluginAiRequestOptions,
@@ -360,37 +363,40 @@ function resolveExamplePluginDir(exampleId: string): string | null {
   return null
 }
 
-function validateProfileAssets(
-  siteProfiles: string[] | undefined,
-  readAsset: (rel: string) => Buffer | null
+function validateJsonAdapterAssets<T extends { adapter: string }>(
+  rels: string[] | undefined,
+  readAsset: (rel: string) => Buffer | null,
+  validateFn: (raw: unknown) => { ok: true; profile: T } | { ok: false; error: string },
+  noun: string,
+  adapterNoun: string
 ): Array<{ rel: string; buf: Buffer }> {
   const result: Array<{ rel: string; buf: Buffer }> = []
-  for (const rel of siteProfiles ?? []) {
+  for (const rel of rels ?? []) {
     const buf = readAsset(rel)
     if (!buf) {
-      throw new Error(`插件缺少文档站画像文件 ${rel}`)
+      throw new Error(`插件缺少${noun}文件 ${rel}`)
     }
     if (buf.length > MAX_PLUGIN_ASSET_BYTES) {
-      throw new Error(`文档站画像文件 ${rel} 超过 512KB 限制`)
+      throw new Error(`${noun}文件 ${rel} 超过 512KB 限制`)
     }
     let parsed: unknown
     try {
       parsed = JSON.parse(buf.toString('utf8').replace(/^\uFEFF/, ''))
     } catch {
-      throw new Error(`文档站画像 ${rel} 不是合法 JSON`)
+      throw new Error(`${noun} ${rel} 不是合法 JSON`)
     }
-    const check = validateSiteProfile(parsed)
+    const check = validateFn(parsed)
     if (!check.ok) {
-      throw new Error(`文档站画像 ${rel} 校验失败：${check.error}`)
+      throw new Error(`${noun} ${rel} 校验失败：${check.error}`)
     }
     result.push({ rel, buf: Buffer.from(JSON.stringify(check.profile, null, 2), 'utf8') })
     if (check.profile.adapter) {
       const adapterBuf = readAsset(check.profile.adapter)
       if (!adapterBuf) {
-        throw new Error(`插件缺少文档站适配器脚本 ${check.profile.adapter}`)
+        throw new Error(`插件缺少${adapterNoun} ${check.profile.adapter}`)
       }
       if (adapterBuf.length > MAX_PLUGIN_ASSET_BYTES) {
-        throw new Error(`文档站适配器脚本 ${check.profile.adapter} 超过 512KB 限制`)
+        throw new Error(`${adapterNoun} ${check.profile.adapter} 超过 512KB 限制`)
       }
       if (!result.some((item) => item.rel === check.profile.adapter)) {
         result.push({ rel: check.profile.adapter, buf: adapterBuf })
@@ -400,11 +406,32 @@ function validateProfileAssets(
   return result
 }
 
+function validatePluginSourceAssets(
+  manifest: { siteProfiles?: string[]; comicSources?: string[] },
+  readAsset: (rel: string) => Buffer | null
+): Array<{ rel: string; buf: Buffer }> {
+  const siteAssets = validateJsonAdapterAssets(
+    manifest.siteProfiles,
+    readAsset,
+    validateSiteProfile,
+    '文档站画像',
+    '文档站适配器脚本'
+  )
+  const comicAssets = validateJsonAdapterAssets(
+    manifest.comicSources,
+    readAsset,
+    validateComicSourceProfile,
+    '漫画图源',
+    '漫画图源适配器脚本'
+  )
+  return [...siteAssets, ...comicAssets]
+}
+
 function writeProfileAssets(targetDir: string, profiles: Array<{ rel: string; buf: Buffer }>): void {
   for (const { rel, buf } of profiles) {
     const dest = path.resolve(targetDir, rel)
     if (!isInsideDir(dest, targetDir)) {
-      throw new Error(`非法的文档站画像路径 ${rel}`)
+      throw new Error(`非法的插件资源路径 ${rel}`)
     }
     fs.mkdirSync(path.dirname(dest), { recursive: true })
     fs.writeFileSync(dest, buf)
@@ -509,27 +536,32 @@ export class PluginManager {
     return { manifest: rec.manifest, mainCode, stylesCss }
   }
 
-  listEnabledSiteProfiles(): SiteProfile[] {
+  private listEnabledAdapterProfiles<T extends { id: string; adapter: string; adapterCode?: string }>(
+    permission: PluginPermission,
+    getRels: (rec: InstalledPluginRecord) => string[] | undefined,
+    validateFn: (raw: unknown) => { ok: true; profile: T } | { ok: false; error: string }
+  ): Array<{ pluginId: string; profile: T }> {
     if (this.settingsStore.getPublicSettings().pluginSafeMode) {
       return []
     }
-    const profiles: SiteProfile[] = []
+    const items: Array<{ pluginId: string; profile: T }> = []
     const seenIds = new Set<string>()
     for (const rec of this.listInstalled()) {
-      if (!rec.enabled || !rec.manifest.permissions.includes('sites:profile') || !rec.manifest.siteProfiles?.length) {
+      const rels = getRels(rec)
+      if (!rec.enabled || !rec.manifest.permissions.includes(permission) || !rels?.length) {
         continue
       }
       const pluginRoot = path.join(this.pluginsDir, rec.dirName)
-      for (const rel of rec.manifest.siteProfiles) {
+      for (const rel of rels) {
         const filePath = path.resolve(pluginRoot, rel)
         if (!isInsideDir(filePath, pluginRoot) || !fs.existsSync(filePath)) continue
         try {
           const stat = fs.statSync(filePath)
           if (stat.size > MAX_PLUGIN_ASSET_BYTES) continue
           const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''))
-          const checked = validateSiteProfile(parsed)
+          const checked = validateFn(parsed)
           if (checked.ok && !seenIds.has(checked.profile.id)) {
-            const prof: SiteProfile = { ...checked.profile }
+            const prof: T = { ...checked.profile }
             if (prof.adapter) {
               const adapterPath = path.resolve(pluginRoot, prof.adapter)
               if (!isInsideDir(adapterPath, pluginRoot) || !fs.existsSync(adapterPath)) continue
@@ -538,14 +570,34 @@ export class PluginManager {
               prof.adapterCode = fs.readFileSync(adapterPath, 'utf8')
             }
             seenIds.add(prof.id)
-            profiles.push(prof)
+            items.push({ pluginId: rec.manifest.id, profile: prof })
           }
         } catch {
           // ignore broken profile JSON
         }
       }
     }
-    return profiles
+    return items
+  }
+
+  listEnabledSiteProfiles(): SiteProfile[] {
+    return this.listEnabledAdapterProfiles<SiteProfile>(
+      'sites:profile',
+      (rec) => rec.manifest.siteProfiles,
+      validateSiteProfile
+    ).map((item) => item.profile)
+  }
+
+  listEnabledComicSources(): PluginComicSourceEntry[] {
+    return this.listEnabledAdapterProfiles<ComicSourceProfile>(
+      'comics:source',
+      (rec) => rec.manifest.comicSources,
+      validateComicSourceProfile
+    ).map((item) => ({
+      pluginId: item.pluginId,
+      enabled: true,
+      profile: item.profile
+    }))
   }
 
   async readPluginCover(pluginId: string, marketplace: boolean, fetchImpl = systemFetch): Promise<string | null> {
@@ -615,7 +667,7 @@ export class PluginManager {
     if (mainStat.size > MAX_PLUGIN_ASSET_BYTES) {
       throw new Error(`入口文件 ${mainRel} 超过 512KB 限制`)
     }
-    const profileAssets = validateProfileAssets(manifest.siteProfiles, (rel) => {
+    const profileAssets = validatePluginSourceAssets(manifest, (rel) => {
       const srcProfile = path.resolve(resolvedDir, rel)
       if (!isInsideDir(srcProfile, resolvedDir) || !fs.existsSync(srcProfile)) return null
       return fs.readFileSync(srcProfile)
@@ -703,8 +755,8 @@ export class PluginManager {
     if (!mainBuf) {
       throw new Error(`插件压缩包缺少入口文件 ${mainRel}`)
     }
-    const profileAssets = validateProfileAssets(
-      manifest.siteProfiles,
+    const profileAssets = validatePluginSourceAssets(
+      manifest,
       (rel) => entries.get(rel.replace(/\\/g, '/')) ?? null
     )
 
@@ -828,7 +880,10 @@ export class PluginManager {
     const stylesCss = entry.stylesUrl ? await fetchText(entry.stylesUrl) : ''
     const cover = await downloadPluginAsset(manifestCoverUrl(validated.manifest.cover, entry.manifestUrl), fetchImpl)
     const profileBuffers = new Map<string, Buffer>()
-    for (const rel of validated.manifest.siteProfiles ?? []) {
+    for (const rel of [
+      ...(validated.manifest.siteProfiles ?? []),
+      ...(validated.manifest.comicSources ?? [])
+    ]) {
       const profileUrl = new URL(rel.replace(/^\/+/, ''), entry.manifestUrl).href
       const profileText = await fetchText(profileUrl)
       profileBuffers.set(rel, Buffer.from(profileText, 'utf8'))
@@ -842,11 +897,11 @@ export class PluginManager {
           }
         }
       } catch {
-        // Invalid JSON will be reported by validateProfileAssets below.
+        // Invalid JSON will be reported by validatePluginSourceAssets below.
       }
     }
-    const profileAssets = validateProfileAssets(
-      validated.manifest.siteProfiles,
+    const profileAssets = validatePluginSourceAssets(
+      validated.manifest,
       (rel) => profileBuffers.get(rel) ?? null
     )
 
