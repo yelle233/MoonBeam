@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="site-root" content="../" />
-    <meta name="description" content="书架、五种格式、查找与阅读日历" />
+    <meta name="description" content="书架、多格式阅读、查找与阅读日历" />
     <title>书架与阅读 — MoonBeam 月光使用文档</title>
     <link rel="canonical" href="https://moonbeamapp.app/docs/reading" />
     <link rel="icon" type="image/png" href="../assets/icon.png" />
@@ -88,6 +88,8 @@
   <div class="sidebar-group-items">
     <a class="sidebar-link active" href="./reading">书架与阅读</a>
 <a class="sidebar-link " href="./markdown-syntax">Markdown 增强</a>
+<a class="sidebar-link " href="./docsite">文档站</a>
+<a class="sidebar-link " href="./comics">漫画导入与漫画源</a>
 <a class="sidebar-link " href="./ai-tutor">AI 伴读</a>
 <a class="sidebar-link " href="./notes-and-export">笔记与导出</a>
   </div>
@@ -127,7 +129,7 @@
 <div class="feature-grid"><div class="feature-card"><div class="feature-card-title">继续阅读</div><p>一键回到上次位置与进度</p></div><div class="feature-card"><div class="feature-card-title">封面与收藏</div><p>自定义封面，星标常读资料</p></div><div class="feature-card"><div class="feature-card-title">筛选排序</div><p>按格式、收藏、标题与时间筛选</p></div><div class="feature-card"><div class="feature-card-title">干净删除</div><p>同步清理副本、图片与截图</p></div></div>
 <div class="callout callout-note"><div class="callout-title">导入即归档</div><p>文档按内容哈希保存副本，原文件移动或删除不影响阅读。重复导入会复用原条目，保留笔记与对话。</p></div>
 <h2 id="支持格式">支持格式<a class="heading-anchor" href="#支持格式" aria-label="锚点链接">#</a></h2>
-<div class="table-wrap"><table><thead><tr><th>格式</th><th>扩展名</th><th>特性</th></tr></thead><tbody><tr><td>PDF</td><td><code>.pdf</code></td><td>可选中文本层、书签大纲、后台增量索引</td></tr><tr><td>Markdown</td><td><code>.md</code> <code>.markdown</code></td><td>公式、Mermaid、Callout、图片打包、文档互链</td></tr><tr><td>Word</td><td><code>.docx</code></td><td>保留标题层级，自动生成目录</td></tr><tr><td>纯文本</td><td><code>.txt</code></td><td>自动识别 UTF-8、UTF-16、GBK/GB18030、Big5、Shift_JIS 等编码</td></tr><tr><td>EPUB</td><td><code>.epub</code></td><td>自动提取封面、内嵌插图与多级 Nav/NCX 目录</td></tr></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>格式</th><th>扩展名</th><th>特性</th></tr></thead><tbody><tr><td>PDF</td><td><code>.pdf</code></td><td>可选中文本层、书签大纲、后台增量索引</td></tr><tr><td>Markdown</td><td><code>.md</code> <code>.markdown</code></td><td>公式、Mermaid、Callout、图片打包、文档互链</td></tr><tr><td>Word</td><td><code>.docx</code></td><td>保留标题层级，自动生成目录</td></tr><tr><td>纯文本</td><td><code>.txt</code></td><td>自动识别 UTF-8、UTF-16、GBK/GB18030、Big5、Shift_JIS 等编码</td></tr><tr><td>EPUB</td><td><code>.epub</code></td><td>自动提取封面、内嵌插图与多级 Nav/NCX 目录</td></tr><tr><td>漫画</td><td><code>.cbz</code> <code>.zip</code> / 目录</td><td>条漫、单页、双页、RTL/LTR 与在线漫画源，详见 <a href="./comics">漫画导入与漫画源</a></td></tr><tr><td>文档站</td><td>在线网址 / Sphinx 目录</td><td>多级目录树、全站检索、增量同步与跨页 AI 问答，详见 <a href="./docsite">文档站</a></td></tr></tbody></table></div>
 <h2 id="pdf-阅读">PDF 阅读<a class="heading-anchor" href="#pdf-阅读" aria-label="锚点链接">#</a></h2>
 <ul><li><strong>视图</strong>：连续滚动与单页左右翻页切换，支持适应宽度</li><li><strong>缩放</strong>：<kbd>Ctrl</kbd>+滚轮（锚定光标/视口位置不跳跃）</li><li><strong>平移</strong>：<kbd>Space</kbd>+拖拽、中键拖拽或 <kbd>Shift</kbd>+滚轮</li><li><strong>大文件</strong>：离屏页面自动释放内存，文本索引后台分批写入并可断点续跑</li></ul>
 <h2 id="长文档与翻页">长文档与翻页<a class="heading-anchor" href="#长文档与翻页" aria-label="锚点链接">#</a></h2>

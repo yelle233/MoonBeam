@@ -23,6 +23,8 @@
 | Word | `.docx` | 保留标题层级，自动生成目录 |
 | 纯文本 | `.txt` | 自动识别 UTF-8、UTF-16、GBK/GB18030、Big5、Shift_JIS 等编码 |
 | EPUB | `.epub` | 自动提取封面、内嵌插图与多级 Nav/NCX 目录 |
+| 漫画 | `.cbz` `.zip` / 目录 | 条漫、单页、双页、RTL/LTR 与在线漫画源，详见 [漫画导入与漫画源](./comics) |
+| 文档站 | 在线网址 / Sphinx 目录 | 多级目录树、全站检索、增量同步与跨页 AI 问答，详见 [文档站](./docsite) |
 
 ## PDF 阅读
 

@@ -31,7 +31,7 @@ const CHAPTERS = [
     num: '03',
     category: '核心功能',
     title: '书架与阅读',
-    summary: '书架、五种格式、查找与阅读日历'
+    summary: '书架、多格式阅读、查找与阅读日历'
   },
   {
     file: '03-markdown-syntax.md',
@@ -42,9 +42,25 @@ const CHAPTERS = [
     summary: '图片打包、文档互链、公式与图表'
   },
   {
+    file: '13-docsite.md',
+    slug: 'docsite',
+    num: '05',
+    category: '核心功能',
+    title: '文档站',
+    summary: '离线导入、跨页导航、增量同步与全站 AI 问答'
+  },
+  {
+    file: '14-comics.md',
+    slug: 'comics',
+    num: '06',
+    category: '核心功能',
+    title: '漫画导入与漫画源',
+    summary: '本地漫画、Suwayomi、OPDS 书库、自定义规则与离线缓存'
+  },
+  {
     file: '04-ai-tutor.md',
     slug: 'ai-tutor',
-    num: '05',
+    num: '07',
     category: '核心功能',
     title: 'AI 伴读',
     summary: '划词气泡、框选识图与多会话问答'
@@ -52,7 +68,7 @@ const CHAPTERS = [
   {
     file: '06-notes-and-export.md',
     slug: 'notes-and-export',
-    num: '06',
+    num: '08',
     category: '核心功能',
     title: '笔记与导出',
     summary: '锚定标注、悬停编辑与 Markdown 导出'
@@ -60,7 +76,7 @@ const CHAPTERS = [
   {
     file: '05-models-and-search.md',
     slug: 'models-and-search',
-    num: '07',
+    num: '09',
     category: '配置',
     title: '模型与搜索',
     summary: '主力、快速与视觉模型，本地模型与联网搜索'
@@ -68,7 +84,7 @@ const CHAPTERS = [
   {
     file: '07-shortcuts-and-appearance.md',
     slug: 'shortcuts-and-appearance',
-    num: '08',
+    num: '10',
     category: '配置',
     title: '快捷键与外观',
     summary: '快捷键、纸张预设、排版与工作区'
@@ -76,7 +92,7 @@ const CHAPTERS = [
   {
     file: '08-privacy-and-faq.md',
     slug: 'privacy-and-faq',
-    num: '09',
+    num: '11',
     category: '配置',
     title: '数据与常见问题',
     summary: '数据目录、隐私与故障排查'
@@ -84,7 +100,7 @@ const CHAPTERS = [
   {
     file: '10-plugins.md',
     slug: 'plugins',
-    num: '10',
+    num: '12',
     category: '开发',
     title: '插件开发',
     summary: 'SDK v2 从零开发、跨端实战与市场发布'
@@ -92,7 +108,7 @@ const CHAPTERS = [
   {
     file: '12-plugin-sdk.md',
     slug: 'plugin-sdk',
-    num: '11',
+    num: '13',
     category: '开发',
     title: 'SDK v2 接口参考',
     summary: '12 项权限、ctx 全量 API、流式/视觉与事件字典'
@@ -100,7 +116,7 @@ const CHAPTERS = [
   {
     file: '09-development.md',
     slug: 'development',
-    num: '12',
+    num: '14',
     category: '开发',
     title: '源码构建',
     summary: '技术栈、五端构建、宿主源码与贡献流程'
