@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, ChevronDown, Code2, Download, FileJson, Globe, Library, Link2, Loader2, Plus, Settings2, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ChevronDown, Code2, Download, ExternalLink, FileJson, Globe, Library, Link2, Loader2, Plus, Settings2, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react'
+import { MOONBEAM_COMICS_TUTORIAL_URL } from '../../../shared/docsLinks'
 import { parseCustomHeadersText } from '../../../shared/comics/customHeaders'
 import { SAMPLE_JSON_COMIC_SOURCE_TEMPLATE } from '../../../shared/comics/customSourceCompiler'
 import type {
@@ -375,9 +376,19 @@ export function ComicSourceManagerModal({
             <Settings2 size={16} aria-hidden="true" />
             <h2 className="comic-modal-title">漫画图源</h2>
           </div>
-          <button type="button" className="icon-btn" aria-label="关闭" disabled={busy} onClick={onClose}>
-            <X size={16} />
-          </button>
+          <div className="comic-modal-header-actions">
+            <button
+              type="button"
+              className="comic-link-btn"
+              onClick={() => void window.api.openExternal(MOONBEAM_COMICS_TUTORIAL_URL)}
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+              <span>查看教程</span>
+            </button>
+            <button type="button" className="icon-btn" aria-label="关闭" disabled={busy} onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
         </div>
         <div className="comic-source-manager-body" ref={bodyRef}>
           <div className="segmented-control comic-source-manager-tabs" role="tablist" aria-label="图源操作">

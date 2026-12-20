@@ -4377,6 +4377,12 @@ body,
   color: var(--danger);
 }
 
+.m-tutorial-link-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -2px;
+}
+
 .m-comic-error-banner {
   padding: 10px 12px;
   border-radius: 10px;

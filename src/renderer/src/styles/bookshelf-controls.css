@@ -543,3 +543,33 @@
     transform: translateX(4px);
   }
 }
+
+.shelf-add-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border-subtle);
+}
+
+.shelf-add-tutorial-choice svg {
+  color: var(--accent);
+}
+
+.shelf-add-tutorial-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--ui-text-12);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.shelf-add-tutorial-btn:hover {
+  background: var(--accent-soft);
+}

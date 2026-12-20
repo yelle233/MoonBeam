@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertCircle, CheckCircle2, ChevronDown, Code2, Download, FileJson, Globe, Library, Link2, Loader2, Plus, SlidersHorizontal, Sparkles, Trash2 } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ChevronDown, Code2, Download, ExternalLink, FileJson, Globe, Library, Link2, Loader2, Plus, SlidersHorizontal, Sparkles, Trash2 } from 'lucide-react'
+import { MOONBEAM_COMICS_TUTORIAL_URL } from '../../shared/docsLinks'
 import { parseCustomHeadersText } from '../../shared/comics/customHeaders'
 import { SAMPLE_JSON_COMIC_SOURCE_TEMPLATE } from '../../shared/comics/customSourceCompiler'
 import type {
@@ -380,6 +381,16 @@ export function MobileComicSourceManagerSheet({
           </button>
           <button type="button" role="tab" aria-selected={tab === 'add'} className={`m-segmented-btn ${tab === 'add' ? 'active' : ''}`} onClick={() => setTab('add')}>
             {editS || editO ? '编辑' : '添加'}
+          </button>
+        </div>
+        <div className="m-tutorial-link-row">
+          <button
+            type="button"
+            className="m-comic-link-btn"
+            onClick={() => void window.api.openExternal(MOONBEAM_COMICS_TUTORIAL_URL)}
+          >
+            <ExternalLink size={13} aria-hidden="true" />
+            <span>查看教程</span>
           </button>
         </div>
 

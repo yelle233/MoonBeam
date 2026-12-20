@@ -344,6 +344,12 @@
   color: var(--text-primary);
 }
 
+.comic-modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .comic-modal-title {
   margin: 0;
   font-size: var(--ui-text-15, 15px);

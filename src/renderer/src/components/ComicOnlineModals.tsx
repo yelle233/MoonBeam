@@ -22,6 +22,7 @@ import {
   X,
   Zap
 } from 'lucide-react'
+import { MOONBEAM_COMICS_TUTORIAL_URL } from '../../../shared/docsLinks'
 import type {
   ComicCacheProgressEvent,
   ComicCacheStats,
@@ -375,16 +376,26 @@ export const ComicUrlImportModal: React.FC<ComicUrlImportModalProps> = ({
               导入在线漫画网址
             </h2>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={importing}
-            onClick={onClose}
-            aria-label="关闭"
-            title="关闭"
-          >
-            <X size={16} />
-          </button>
+          <div className="comic-modal-header-actions">
+            <button
+              type="button"
+              className="comic-link-btn"
+              onClick={() => void window.api.openExternal(MOONBEAM_COMICS_TUTORIAL_URL)}
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+              <span>查看教程</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={importing}
+              onClick={onClose}
+              aria-label="关闭"
+              title="关闭"
+            >
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         <form className="comic-modal-form" noValidate onSubmit={(e) => void handleSubmit(e)}>

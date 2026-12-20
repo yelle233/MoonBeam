@@ -22,6 +22,7 @@ import {
   X,
   Zap
 } from 'lucide-react'
+import { MOONBEAM_COMICS_TUTORIAL_URL } from '../../shared/docsLinks'
 import type {
   ComicCacheProgressEvent,
   ComicCacheStats,
@@ -341,6 +342,16 @@ export const MobileComicUrlImportSheet: React.FC<MobileComicUrlImportSheetProps>
       }}
     >
       <form className="m-comic-online-sheet" noValidate onSubmit={(e) => void handleSubmit(e)}>
+        <div className="m-tutorial-link-row">
+          <button
+            type="button"
+            className="m-comic-link-btn"
+            onClick={() => void window.api.openExternal(MOONBEAM_COMICS_TUTORIAL_URL)}
+          >
+            <ExternalLink size={13} aria-hidden="true" />
+            <span>查看教程</span>
+          </button>
+        </div>
         <div className="m-field">
           <label className="m-label" htmlFor="m-comic-import-url">
             漫画地址

@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { AlertCircle, Check, ChevronLeft, Compass, FileText, FolderOpen, FolderPlus, Globe, Library, Link2, Loader2, Paintbrush, Palette, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
+import { AlertCircle, Check, ChevronLeft, Compass, ExternalLink, FileText, FolderOpen, FolderPlus, Globe, Library, Link2, Loader2, Paintbrush, Palette, Plus, Search, SlidersHorizontal, X } from 'lucide-react'
 import type { ComicImportUrlResult, DocFormat, SiteImportActivity } from '../../../shared/types'
 import { detectUrlImportKind } from '../../../shared/comics/suwayomiClient'
+import { MOONBEAM_COMICS_TUTORIAL_URL, MOONBEAM_DOCSITE_TUTORIAL_URL, MOONBEAM_IMPORT_TUTORIAL_URL } from '../../../shared/docsLinks'
 import { formatLabels } from '../engine/formatLabels'
 import { AppearanceControls } from './AppearanceControls'
 import type { AppearanceSettings } from './AppearanceControls'
@@ -331,6 +332,20 @@ export function BookshelfControls({
               </button>
               <Link2 size={15} aria-hidden="true" />
               <label htmlFor="bookshelf-add-url">粘贴链接</label>
+              <button
+                type="button"
+                className="shelf-add-tutorial-btn"
+                onClick={() =>
+                  void window.api.openExternal(
+                    linkMode === 'comic' || linkKind === 'comic'
+                      ? MOONBEAM_COMICS_TUTORIAL_URL
+                      : MOONBEAM_DOCSITE_TUTORIAL_URL
+                  )
+                }
+              >
+                <ExternalLink size={12} aria-hidden="true" />
+                <span>查看教程</span>
+              </button>
             </div>
             <div className="shelf-add-modes" role="group" aria-label="链接类型">
               {linkModeChoices.map((choice) => (
@@ -382,6 +397,8 @@ export function BookshelfControls({
             {onOpenComicDiscover && (
               <button type="button" className="shelf-add-choice" onClick={() => { addPanel.current?.hidePopover(); onOpenComicDiscover() }}><Compass /><span>浏览漫画源</span></button>
             )}
+            <div className="shelf-add-divider" role="separator" />
+            <button type="button" className="shelf-add-choice shelf-add-tutorial-choice" onClick={() => { addPanel.current?.hidePopover(); void window.api.openExternal(MOONBEAM_IMPORT_TUTORIAL_URL) }}><ExternalLink /><span>查看教程</span></button>
           </>
         )}
       </div>

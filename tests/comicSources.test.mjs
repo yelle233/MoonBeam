@@ -5066,7 +5066,7 @@ test('Suwayomi desktop service: save/test/list/browse/search/thumbnail/preview/i
 })
 
 test('Suwayomi and Android wiring: IPC, preload, nativeBridge, and Kotlin HTTP/auth changes are connected; no private server addresses in source', async () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const ipc = read('src/main/ipc.ts')
   const preload = read('src/preload/index.ts')
   const bridge = read('src/mobile/nativeBridge.ts')
@@ -5111,7 +5111,7 @@ test('Suwayomi and Android wiring: IPC, preload, nativeBridge, and Kotlin HTTP/a
 })
 
 test('Android ui_login: native suwayomi:login RPC keeps secrets in Keystore and JS retries once on 401', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const mainActivity = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
   assert.ok(mainActivity.includes('"suwayomi:login" -> handleSuwayomiLogin(args.getJSONObject(0))'), 'suwayomi:login is dispatched')
   assert.match(mainActivity, /comicNetMethods = setOf\([\s\S]*?"suwayomi:login"[\s\S]*?\)/, 'suwayomi:login runs on the network executor')
@@ -5134,7 +5134,7 @@ test('Android ui_login: native suwayomi:login RPC keeps secrets in Keystore and 
 })
 
 test('Unified comic source center UI wiring: flat + menu, smart paste, merged manager, inline panels, bookshelf focus, contrast, privacy', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
 
   // Flat + menu and smart paste on both platforms; paste never writes a global credential scope
   const desktopMenu = read('src/renderer/src/components/BookshelfControls.tsx')
@@ -5229,7 +5229,7 @@ test('Unified comic source center UI wiring: flat + menu, smart paste, merged ma
 })
 
 test('Runtime regression guards: Suwayomi preview/import source id, fallback selection, preview cover proxy, mobile refresh, Android scope', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
   const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
 
@@ -5255,7 +5255,7 @@ test('Runtime regression guards: Suwayomi preview/import source id, fallback sel
 })
 
 test('Copy polish and form feedback: no parenthetical hints, auto-recognition removed, advanced toggles with chevron, visible field validation', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const desktopPaste = read('src/renderer/src/components/BookshelfControls.tsx')
   const mobilePaste = read('src/mobile/components/MobileBookshelf.tsx')
   const desktopMgr = read('src/renderer/src/components/ComicSourceManagerModal.tsx')
@@ -5311,7 +5311,7 @@ test('Copy polish and form feedback: no parenthetical hints, auto-recognition re
 })
 
 test('Alignment polish: mobile manager labels wrap text and markers in a span, error banners align icon and text, and the delete confirm has no parenthetical', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const mobileMgr = read('src/mobile/components/MobileComicSourceManagerSheet.tsx')
   const mobileBookshelf = read('src/mobile/components/MobileBookshelf.tsx')
   const comicCss = read('src/renderer/src/styles/comic.css')
@@ -5324,7 +5324,7 @@ test('Alignment polish: mobile manager labels wrap text and markers in a span, e
 })
 
 test('Mobile bottom sheets render through a body portal so header and tabbar stacking cannot clip them, and nested selects close first on back', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const sheet = read('src/mobile/components/MobileBottomSheet.tsx')
   const select = read('src/mobile/components/MobileSelect.tsx')
   assert.ok(sheet.includes("import { createPortal } from 'react-dom'"), 'MobileBottomSheet imports createPortal')
@@ -5451,7 +5451,7 @@ test('Suwayomi aggregate batching: batch selection, concurrent browse with parti
 })
 
 test('Suwayomi aggregate UI wiring: flat sub-source select, no language strip or early-return bug, searchable SelectMenu, and grouped mobile select', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
   const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
   const selectMenu = read('src/renderer/src/components/SelectMenu.tsx')
@@ -5503,7 +5503,7 @@ test('Aggregate pagination survives an all-failed batch and the panels keep load
     await server.close()
   }
 
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
   const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
   for (const [name, src] of [['ComicSuwayomiPanel.tsx', desktopPanel], ['MobileComicSuwayomiPanel.tsx', mobilePanel]]) {
@@ -5690,7 +5690,7 @@ test('Suwayomi forced refresh bypasses the source cache, connection counts skip 
 })
 
 test('Suwayomi refresh, empty-state, badge, and thumbnail parity across desktop and mobile, plus discover-view and reader wiring', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
   const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
   const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
@@ -5762,7 +5762,7 @@ test('Suwayomi refresh, empty-state, badge, and thumbnail parity across desktop 
   assert.ok(reader.includes("if (prefs?.mode !== 'strip') revealScrubber()"), 'strip-mode scrolling does not keep revealing the scrubber')
   assert.ok(reader.includes('}, [scrubberDraft, scrubberPinned, revealScrubber])'), 'idle timer restarts when the pinned state changes')
   assert.ok(comicCss.includes('.comic-discover-page-num { display: inline-flex; align-items: center; gap: 4px;'), 'desktop page number aligns the spinner inline')
-  assert.match(desktopDiscover, /<\/>\r?\n\s*\)\}\s*\{previewItem && \(/, 'desktop preview modal renders outside the Suwayomi/OPDS fallback branch')
+  assert.match(desktopDiscover, /<\/>\r?\n\s*\)\}\s*\{active && previewItem && \(/, 'desktop preview modal renders outside the Suwayomi/OPDS fallback branch')
   assert.ok(
     desktopDiscover.includes('previewData?.coverUrl ? thumbs[`${previewItem.sourceId}\\0${previewData.coverUrl}`] : undefined'),
     'desktop previewThumb prefers previewData coverUrl and falls back to previewItem coverUrl'
@@ -5800,7 +5800,7 @@ test('selectProxyRoute skips unsupported schemes and explicit LAN connects direc
 })
 
 test('Comic discover tab stays mounted across tab switches and comic UI avoids parenthetical hints', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const bookshelf = read('src/renderer/src/components/Bookshelf.tsx')
   const mobileApp = read('src/mobile/MobileApp.tsx')
   const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
@@ -5842,5 +5842,27 @@ test('Comic discover tab stays mounted across tab switches and comic UI avoids p
   }
   for (const rel of ['src/shared/comics/suwayomiClient.ts', 'src/shared/comics/builtinSources.ts']) {
     assert.doesNotMatch(read(rel), /\(Basic/, `${rel} must not contain (Basic parenthetical labels`)
+  }
+})
+
+test('Import UIs expose 查看教程 buttons opening official tutorial URLs', () => {
+  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
+  const docsLinks = read('src/shared/docsLinks.ts')
+  assert.ok(docsLinks.includes("https://moonbeamapp.app/docs"))
+  assert.ok(docsLinks.includes('/usage-tutorial'))
+  assert.ok(docsLinks.includes('/docsite'))
+  assert.ok(docsLinks.includes('/comics'))
+
+  for (const rel of [
+    'src/renderer/src/components/BookshelfControls.tsx',
+    'src/mobile/components/MobileBookshelf.tsx',
+    'src/renderer/src/components/ComicSourceManagerModal.tsx',
+    'src/mobile/components/MobileComicSourceManagerSheet.tsx',
+    'src/renderer/src/components/ComicOnlineModals.tsx',
+    'src/mobile/components/MobileComicOnlineSheets.tsx'
+  ]) {
+    const src = read(rel)
+    assert.ok(src.includes('查看教程'), `${rel} renders 查看教程`)
+    assert.ok(src.includes('window.api.openExternal('), `${rel} opens tutorial externally`)
   }
 })

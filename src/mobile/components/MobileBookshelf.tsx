@@ -40,8 +40,10 @@ import {
   Pause,
   Puzzle,
   RefreshCw,
-  Library
+  Library,
+  ExternalLink
 } from 'lucide-react'
+import { MOONBEAM_COMICS_TUTORIAL_URL, MOONBEAM_DOCSITE_TUTORIAL_URL, MOONBEAM_IMPORT_TUTORIAL_URL } from '../../shared/docsLinks'
 import type { ComicImportUrlResult, DocFormat, DocSite, DocumentRecord, OpdsLibraryRecord, ShelfGroup, ShelfOwner, SiteDeleteSummary, SiteImportActivity } from '../../shared/types'
 import { detectUrlImportKind } from '../../shared/comics/suwayomiClient'
 import type { ShelfLinkImport } from '../../renderer/src/components/BookshelfControls'
@@ -1527,6 +1529,20 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
               </span>
             </button>
           )}
+          <button
+            type="button"
+            className="m-import-option"
+            onClick={() => {
+              setImportChooserOpen(false)
+              void window.api.openExternal(MOONBEAM_IMPORT_TUTORIAL_URL)
+            }}
+          >
+            <span className="m-import-option-icon"><ExternalLink size={18} /></span>
+            <span className="m-import-option-text">
+              <strong>查看教程</strong>
+              <small>文档导入 · 文档站 · 漫画源</small>
+            </span>
+          </button>
         </div>
       </MobileBottomSheet>
 
@@ -1548,6 +1564,22 @@ export const MobileBookshelf: React.FC<MobileBookshelfProps> = ({
                 {choice.label}
               </button>
             ))}
+          </div>
+          <div className="m-tutorial-link-row">
+            <button
+              type="button"
+              className="m-comic-link-btn"
+              onClick={() =>
+                void window.api.openExternal(
+                  pasteMode === 'comic' || pasteLinkKind === 'comic'
+                    ? MOONBEAM_COMICS_TUTORIAL_URL
+                    : MOONBEAM_DOCSITE_TUTORIAL_URL
+                )
+              }
+            >
+              <ExternalLink size={13} aria-hidden="true" />
+              <span>查看教程</span>
+            </button>
           </div>
           {pasteLinkKind && (
             <div className="m-link-caps">
