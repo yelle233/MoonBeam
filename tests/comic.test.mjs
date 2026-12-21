@@ -4,11 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import zlib from 'node:zlib'
-import { createServer } from 'vite'
+import { createTestServer } from './testHelpers.mjs'
 
 function createModuleLoader() {
-  return createServer({
-    configFile: false,
+  return createTestServer({
     plugins: [{
       name: 'test-electron-stub',
       enforce: 'pre',
@@ -36,8 +35,6 @@ function createModuleLoader() {
       }
     }],
     ssr: { noExternal: ['electron'] },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
 }
 

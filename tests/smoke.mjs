@@ -10,7 +10,7 @@ import { marked } from 'marked'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
-import { createServer } from 'vite'
+import { createTestServer } from './testHelpers.mjs'
 
 function transpileToDataUrl(fileUrl, cache = new Map()) {
   if (cache.has(fileUrl.href)) return cache.get(fileUrl.href)
@@ -32,8 +32,7 @@ async function importTypeScript(relativePath) {
 }
 
 function createSettingsTestServer() {
-  return createServer({
-    configFile: false,
+  return createTestServer({
     plugins: [{
       name: 'test-electron-safe-storage',
       enforce: 'pre',
@@ -45,8 +44,6 @@ function createSettingsTestServer() {
       }
     }],
     ssr: { noExternal: ['electron'] },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
 }
 
@@ -108,11 +105,8 @@ test('Unsaved model providers never inherit another provider credential', async 
 })
 
 test('Remote Ollama and LM Studio settings expose the API key input', async () => {
-  const server = await createServer({
-    configFile: false,
+  const server = await createTestServer({
     esbuild: { jsx: 'automatic' },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
   try {
     const { SettingsModal } = await server.ssrLoadModule('/src/renderer/src/components/SettingsModal.tsx')
@@ -414,11 +408,8 @@ test('Markdown + KaTeX math protection preserves underscores and asterisks', () 
 })
 
 test('The bookshelf exposes an exit control when the app is fullscreen', async () => {
-  const server = await createServer({
-    configFile: false,
+  const server = await createTestServer({
     esbuild: { jsx: 'automatic' },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
   try {
     const { TopBar } = await server.ssrLoadModule('/src/renderer/src/components/TopBar.tsx')
@@ -1499,11 +1490,7 @@ test('Legacy tutor messages migrate once and independent sessions resume after r
 })
 
 test('Markdown rendering sanitizes unsafe HTML/CSS (#34), protects display math $ sequences, and matches full-text budget (#38)', async () => {
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   try {
     const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
     const { buildTutorContext, estimateTextTokens } = await server.ssrLoadModule('/src/main/tutorContext.ts')
@@ -1613,11 +1600,7 @@ test('Virtualization (#29-#31, #35), streaming races (#36), PDF lifecycle (#37),
 })
 
 test('Markdown extended syntax (#28): Callouts, CJK bold emphasis boundaries, and Mermaid diagrams', async () => {
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   try {
     const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
 
@@ -1673,11 +1656,7 @@ test('Markdown extended syntax (#28): Callouts, CJK bold emphasis boundaries, an
 })
 
 test('Obsidian [[#Heading]] internal heading links & standard # anchors render cleanly and wire to virtualized TOC jumps', async () => {
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   try {
     const { renderMarkdownWithMath } = await server.ssrLoadModule('/src/renderer/src/engine/docParser.ts')
     const md = [
@@ -1733,10 +1712,7 @@ test('Settings modal and shared appearance controls align with desktop UI font s
 // Replay is tested at the actual HTTP boundary, not just the prompt builder.
 test('Tutor replays the exact previous request after restart and rolls over before the input cap', async () => {
   const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
-  const server = await createServer({
-    configFile: false, optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-replay-'))
   const dbPath = path.join(root, 'library.db')
   const originalFetch = globalThis.fetch
@@ -1900,10 +1876,7 @@ test('Tutor estimates tokens without UTF-8 byte inflation and keeps 20KB multi-c
 
 test('Screenshot turns preserve TutorReplay text prefix without persisting base64 image payloads', async () => {
   const { LibraryDatabase } = await importTypeScript('../src/main/db.ts')
-  const server = await createServer({
-    configFile: false, optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-image-replay-'))
   const dbPath = path.join(root, 'library.db')
   const originalFetch = globalThis.fetch
@@ -1966,10 +1939,7 @@ test('Screenshot turns preserve TutorReplay text prefix without persisting base6
 })
 
 test('LlmGateway sends stream_options.include_usage for OpenAI-compatible endpoints and falls back on 400', async () => {
-  const server = await createServer({
-    configFile: false, optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-usage-stream-'))
   const originalFetch = globalThis.fetch
   try {
@@ -2074,8 +2044,7 @@ test('Markdown upward scroll hysteresis and anchor-none stability (#49)', async 
 })
 
 test('Markdown-to-Markdown local links auto-import cleanly without cycles or blank-page navigation', async () => {
-  const server = await createServer({
-    configFile: false,
+  const server = await createTestServer({
     plugins: [{
       name: 'test-electron-stub',
       enforce: 'pre',
@@ -2087,8 +2056,6 @@ test('Markdown-to-Markdown local links auto-import cleanly without cycles or bla
       }
     }],
     ssr: { noExternal: ['electron'] },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-md-links-'))
   const srcDir = path.join(root, 'source')
@@ -2214,8 +2181,7 @@ test('UI font scale persists independently of reader layout, including legacy se
 })
 
 test('Independent vision model routes image requests without disturbing text models (#43)', async () => {
-  const server = await createServer({
-    configFile: false,
+  const server = await createTestServer({
     plugins: [{
       name: 'test-electron-safe-storage',
       enforce: 'pre',
@@ -2227,8 +2193,6 @@ test('Independent vision model routes image requests without disturbing text mod
       }
     }],
     ssr: { noExternal: ['electron'] },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-vision-route-'))
   const originalFetch = globalThis.fetch
@@ -2282,10 +2246,7 @@ function releasePageResponse(url, init) {
 
 test('Update checker reads the release page before requesting optional tag-specific details (#57)', async (t) => {
   const { buildUpdateManifest, packageNames, verifyReleaseInventory } = await import('../scripts/ci-packages.mjs')
-  const server = await createServer({
-    configFile: false, optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   try {
     const { checkLatestRelease } = await server.ssrLoadModule('/src/main/updater.ts')
     const version = '1.2.3', tag = `v${version}`, repo = 'yelle233/MoonBeam'
@@ -2355,11 +2316,7 @@ test('Update checker reads the release page before requesting optional tag-speci
 })
 
 test('Update checker compares semver, selects platform assets, and contributors metadata exist (#39, #51)', async () => {
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   try {
     const { compareSemver, selectPlatformReleaseAsset, checkLatestRelease, fetchRepoContributors } = await server.ssrLoadModule('/src/main/updater.ts')
     const { CORE_CONTRIBUTORS } = await server.ssrLoadModule('/src/shared/contributors.ts')
@@ -2416,8 +2373,7 @@ test('Update checker compares semver, selects platform assets, and contributors 
 
 test('Cross-platform plugin validation, lifecycle, permissions, and official example (#52)', async () => {
   const { validatePluginManifest, getPluginClassification } = await importTypeScript('../src/shared/plugins.ts')
-  const server = await createServer({
-    configFile: false,
+  const server = await createTestServer({
     plugins: [{
       name: 'test-electron-stub',
       enforce: 'pre',
@@ -2429,8 +2385,6 @@ test('Cross-platform plugin validation, lifecycle, permissions, and official exa
       }
     }],
     ssr: { noExternal: ['electron'] },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
 
   const badManifest = validatePluginManifest({ id: '../evil', name: 'Bad', version: '1.0.0', permissions: [] })
@@ -2713,8 +2667,7 @@ test('Plugin semver comparison, homepage resolution, dual-source update checking
   assert.equal(resolvePluginHomepageUrl({ homepage: 'https://example.com/p' }), 'https://example.com/p')
   assert.equal(resolvePluginHomepageUrl({}), null)
 
-  const server = await createServer({
-    configFile: false,
+  const server = await createTestServer({
     plugins: [{
       name: 'test-electron-stub',
       enforce: 'pre',
@@ -2726,8 +2679,6 @@ test('Plugin semver comparison, homepage resolution, dual-source update checking
       }
     }],
     ssr: { noExternal: ['electron'] },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
 
   const tempPluginsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-plugin-updates-'))
@@ -3621,8 +3572,7 @@ function makeSyntheticEpub({ withNav = true } = {}) {
 }
 
 test('EPUB import archives book, extracts cover/images/OPF metadata, builds hierarchical Nav/NCX TOC, and parses into FlowReader chunks (#68)', async () => {
-  const server = await createServer({
-    configFile: false,
+  const server = await createTestServer({
     plugins: [{
       name: 'test-electron-stub',
       enforce: 'pre',
@@ -3634,8 +3584,6 @@ test('EPUB import archives book, extracts cover/images/OPF metadata, builds hier
       }
     }],
     ssr: { noExternal: ['electron'] },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-epub-'))
   const filesDir = path.join(root, 'data', 'files')
@@ -5362,11 +5310,7 @@ test('P1 cache optimizations: popover stable system prefix, LRU translation cach
 test('#73 CI manifest embeds sha256 checksums and updater selects platform auto-update assets', async () => {
   const { createHash } = await import('node:crypto')
   const { buildUpdateManifest, computeFileSha256, packageNames } = await import('../scripts/ci-packages.mjs')
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sha-'))
   try {
     const sampleFile = path.join(tmpDir, 'sample.bin')
@@ -5420,11 +5364,7 @@ test('#73 CI manifest embeds sha256 checksums and updater selects platform auto-
 })
 
 test('#73 DesktopUpdateInstaller validates URLs, streams with sha256 check, handles cancel, and builds native install flows', async () => {
-  const server = await createServer({
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
-  })
+  const server = await createTestServer()
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-upd-'))
   try {
     const {
@@ -5675,8 +5615,7 @@ test('Plugin SDK v2 permissions, loopback long timeout, base64 fetch, vision/str
   })
   assert.equal(v2ManifestCheck.ok, true)
 
-  const server = await createServer({
-    configFile: false,
+  const server = await createTestServer({
     plugins: [{
       name: 'test-electron-stub-sdk-v2',
       enforce: 'pre',
@@ -5688,8 +5627,6 @@ test('Plugin SDK v2 permissions, loopback long timeout, base64 fetch, vision/str
       }
     }],
     ssr: { noExternal: ['electron'] },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'moonbeam-sdk-v2-'))
