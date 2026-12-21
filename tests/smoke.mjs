@@ -10,7 +10,7 @@ import { marked } from 'marked'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
-import { createTestServer } from './testHelpers.mjs'
+import { createTestServer, readSource as read } from './testHelpers.mjs'
 
 function transpileToDataUrl(fileUrl, cache = new Map()) {
   if (cache.has(fileUrl.href)) return cache.get(fileUrl.href)
@@ -4693,7 +4693,6 @@ test('Tutor drawer shows selections on user bubbles only, keeps stopped answers 
 })
 
 test('Reader UI guards document deletion, finishes selections outside the text, waits for PDF find highlights, labels sampled outlines and damps pinch zoom', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const left = read('src/renderer/src/components/LeftDrawer.tsx')
   assert.ok(left.includes('confirmDeleteId !== doc.id') && left.includes('确认删除'), 'reader document list asks before deleting')
   const flow = read('src/renderer/src/components/FlowReader.tsx')
@@ -4710,7 +4709,6 @@ test('Reader UI guards document deletion, finishes selections outside the text, 
 })
 
 test('Mobile reader keeps stopped answers, follows chat output only at the bottom and shares PDF text joining', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const reader = read('src/mobile/components/MobileReader.tsx')
   assert.ok(/abortLlmStream\(requestId\)\s*\.then\(/.test(reader), 'stop shows the answer the native side saved')
   assert.ok(reader.includes('chatStickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <'))
@@ -4990,7 +4988,6 @@ test('Desktop settings clear legacy pluginSafeMode, SelectionPopover locks befor
 })
 
 test('Android audit fixes cover plugin permission prompts, cover bounds, PDF outline context, settings drafts, PDF find cleanup and bookshelf sort', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const pluginsSheet = read('src/mobile/components/MobilePluginsSheet.tsx')
   const permPos = pluginsSheet.indexOf('{renderPermConfirm()}')
   const detailPos = pluginsSheet.indexOf('{detailEntry ? (')
@@ -5019,7 +5016,6 @@ test('Android audit fixes cover plugin permission prompts, cover bounds, PDF out
 })
 
 test('Four-platform CI, typecheck, and Android Gradle config include mobile and APK verification', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const pkg = JSON.parse(read('package.json'))
   assert.ok(pkg.scripts.typecheck.includes('tsconfig.mobile.json'), 'npm run typecheck must check src/mobile')
   assert.ok(pkg.scripts['build:mobile'] && pkg.scripts['build:android'], 'package.json must expose build:mobile and build:android')
@@ -5287,7 +5283,6 @@ test('P1 cache optimizations: popover stable system prefix, LRU translation cach
   }
 
   // 3) Popover UI & Android native DB/LLM wiring checks
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const desktopPopover = read('src/renderer/src/components/SelectionPopover.tsx')
   assert.ok(desktopPopover.includes('getCachedTranslation(cacheKey)') && desktopPopover.includes('setCachedTranslation('))
   assert.ok(desktopPopover.includes('alreadyDescribedImage'), 'desktop popover skips resending image after first answer')
@@ -5558,7 +5553,6 @@ test('#73 DesktopUpdateInstaller validates URLs, streams with sha256 check, hand
 })
 
 test('#73 Android APK updater, FileProvider permissions, and desktop/mobile update UI are wired', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const manifest = read('android/app/src/main/AndroidManifest.xml')
   assert.ok(manifest.includes('android.permission.REQUEST_INSTALL_PACKAGES'))
   assert.ok(manifest.includes('androidx.core.content.FileProvider'))
@@ -5583,7 +5577,6 @@ test('#73 Android APK updater, FileProvider permissions, and desktop/mobile upda
 })
 
 test('#72 Android settings remove manual Save button and persist all edits immediately with debounce and flush', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const mobileSettings = read('src/mobile/components/MobileSettings.tsx')
   assert.ok(!mobileSettings.includes('<span>保存设置</span>'), 'top-right manual save button must be removed')
   assert.ok(!mobileSettings.includes('handleSaveAll'), 'legacy batch save handler must be removed')
@@ -5886,7 +5879,6 @@ test('Plugin SDK v2 permissions, loopback long timeout, base64 fetch, vision/str
     }
 
     // Verify Android native parity wiring
-    const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
     const pluginStoreKt = read('android/app/src/main/java/com/moonbeam/reader/PluginStore.kt')
     assert.ok(pluginStoreKt.includes('"ai:vision"') && pluginStoreKt.includes('"library:read"') && pluginStoreKt.includes('"notes:write"') && pluginStoreKt.includes('"reader:control"'))
     assert.ok(pluginStoreKt.includes('MAX_LOCAL_PROXY_TIMEOUT_MS = 120_000') && pluginStoreKt.includes('fun proxyAiStreamStart('))
@@ -5901,7 +5893,6 @@ test('Plugin SDK v2 permissions, loopback long timeout, base64 fetch, vision/str
 })
 
 test('Plugin dialog close button resists topbar drag hit-testing and plugin settings buttons stay persistent (#74, #75)', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const globalCss = read('src/renderer/src/styles/global.css')
   assert.ok(globalCss.includes('body:has(.modal-backdrop) .topbar'), 'modals disable topbar drag region')
   assert.ok(globalCss.includes('body:has(dialog[open]) .topbar'), 'open dialogs disable topbar drag region')
@@ -6005,7 +5996,6 @@ test('Android IME inset resizing (#76), native selection handle dismissal (#77),
   assert.equal(classifyTapZone(360, 0, 400), 'next')
 
   // 4. Native Android #76 + #77 + #78 SettingsStore & WebView contracts
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const mainAct = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
   assert.ok(mainAct.includes('private lateinit var rootContainer: FrameLayout'))
   assert.ok(mainAct.includes('ViewCompat.setOnApplyWindowInsetsListener(rootContainer)'))
@@ -6603,7 +6593,6 @@ test('Mobile DocSite reader 5B fixes: site session read-only, per-page notes, si
 })
 
 test('Mobile DocSite import: no silent failure, error surfacing, native Fake-IP VPN verification, noDowngrade, and JSON-null-safe parsing', () => {
-  const read = (p) => fs.readFileSync(path.resolve(p), 'utf8').replace(/\r\n/g, '\n')
   const app = read('src/mobile/MobileApp.tsx')
   const sheet = read('src/mobile/components/MobileBookshelf.tsx')
   const hook = read('src/renderer/src/hooks/useDocSite.ts')

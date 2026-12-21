@@ -44,7 +44,17 @@ export function useComicImport(
         setState({ phase: 'importing', target: download ? 'download' : 'shelf' })
         result = await create()
         if (!current()) return
-        await onImported(result)
+        try {
+          await onImported(result)
+        } catch (err) {
+          if (!current()) return
+          const warning = `已加入书架，但书架刷新失败：${comicErrorMessage(err)}`
+          if (!download) {
+            setState({ phase: 'done', result, error: warning })
+            return
+          }
+          onNotice?.(warning)
+        }
         if (!current()) return
       }
       if (!download) {
@@ -75,5 +85,17 @@ export function useComicImport(
     }
   }
 
-  return { ...state, busy, start }
+  async function cancel() {
+    if (state.phase !== 'downloading' || !state.result) return
+    const run = generation.current
+    try {
+      await window.api.cancelComicDownload(state.result.doc.id)
+    } catch (err) {
+      if (run === generation.current) {
+        setState((prev) => (prev.phase === 'downloading' ? { ...prev, error: comicErrorMessage(err) } : prev))
+      }
+    }
+  }
+
+  return { ...state, busy, start, cancel }
 }

@@ -15,7 +15,7 @@ export interface MobileComicOpdsInlinePanelProps {
   searchNonce?: number
   refreshNonce?: number
   onSearchCapabilityChange?: (capability: { enabled: boolean; placeholder?: string }) => void
-  onImported: (result: ComicImportUrlResult, openAfter?: boolean) => void
+  onImported: (result: ComicImportUrlResult, openAfter?: boolean) => void | Promise<void>
   onNotice?: (message: string) => void
 }
 
@@ -40,7 +40,8 @@ export function MobileComicOpdsInlinePanel({
     progress,
     error: importError,
     start,
-    busy: importBusy
+    busy: importBusy,
+    cancel: cancelDownload
   } = useComicImport(feed ? `${library.id}\0${feed.url}` : null, (result) => onImported(result, false), onNotice)
   const requestSeq = useRef(0)
   const capabilityRef = useRef(onSearchCapabilityChange)
@@ -193,13 +194,13 @@ export function MobileComicOpdsInlinePanel({
           </div>
           <div className="m-opds-import-actions">
             {importPhase === 'downloading' ? (
-              <button type="button" className="m-btn m-btn-secondary" onClick={() => void window.api.cancelComicDownload(importedResult?.doc.id ?? '')}>取消下载</button>
+              <button type="button" className="m-btn m-btn-secondary" onClick={() => void cancelDownload()}>取消下载</button>
             ) : importedResult ? (
               <>
                 <button type="button" className="m-btn m-btn-primary" disabled={busy} onClick={() => onImported(importedResult, true)}>
                   <BookOpen size={14} aria-hidden="true" /> 立即阅读
                 </button>
-                {importError && <button type="button" className="m-btn m-btn-secondary" disabled={busy} onClick={() => void addToShelf(true)}>重试下载</button>}
+                {importPhase === 'error' && importError && <button type="button" className="m-btn m-btn-secondary" disabled={busy} onClick={() => void addToShelf(true)}>重试下载</button>}
               </>
             ) : (
               <>

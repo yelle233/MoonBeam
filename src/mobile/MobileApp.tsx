@@ -155,6 +155,7 @@ export const MobileApp: React.FC = () => {
   const [updateNoticeNonce, setUpdateNoticeNonce] = useState(0)
   const [comicUrlImportOpen, setComicUrlImportOpen] = useState(false)
   const [discoverFocusTarget, setDiscoverFocusTarget] = useState<{ targetId: string; editOpdsLibraryId?: string; nonce: number } | null>(null)
+  const [pluginRevision, setPluginRevision] = useState(0)
   const [opdsLibraries, setOpdsLibraries] = useState<OpdsLibraryRecord[]>([])
   const [opdsModalState, setOpdsModalState] = useState<{ open: boolean; mode: OpdsBrowserMode; libraryId: string | null }>({
     open: false,
@@ -1381,6 +1382,7 @@ export const MobileApp: React.FC = () => {
                   onOpenDoc={(doc) => void openDoc(doc)}
                   onManageCache={(doc) => setComicCacheSheetDoc({ id: doc.id, title: doc.title })}
                   focusTarget={discoverFocusTarget}
+                  pluginRevision={pluginRevision}
                   onOpdsLibrariesChanged={setOpdsLibraries}
                   onNotice={showToast}
                 />
@@ -1453,7 +1455,9 @@ export const MobileApp: React.FC = () => {
                 onQuickAppearance={handleQuickAppearance}
                 onNotice={showToast}
                 pluginSnapshot={pluginSnapshot}
-                onPluginsChanged={() => void reloadPlugins(false)}
+                onPluginsChanged={() => {
+                  void reloadPlugins(false).then(() => setPluginRevision((n) => n + 1))
+                }}
                 initialUpdateResult={updateCheckResult}
                 onUpdateResultChange={setUpdateCheckResult}
                 updateNoticeNonce={updateNoticeNonce}

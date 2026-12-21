@@ -4,7 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import zlib from 'node:zlib'
-import { createTestServer } from './testHelpers.mjs'
+import { createTestServer, readSource as read } from './testHelpers.mjs'
 
 function createModuleLoader() {
   return createTestServer({
@@ -702,7 +702,6 @@ test('Comic vision prompt specialization, asset protocol wiring, and Android nat
     )
     assert.equal(findSpreadIndexForPage(singleSpread, 99), 0)
 
-    const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
     const mainTs = read('src/main/index.ts')
     const desktopComicMatch = mainTs.match(/const comicMatch = \/(.*)\/\.exec\(rel\)/)
     assert.ok(mainTs.includes("'.cbz'") && mainTs.includes('^files\\/comic\\/([^/]+)\\/(\\d+)$'))
@@ -816,7 +815,6 @@ test('Global default comic reading prefs: per-document prefs win, the saved defa
 })
 
 test('Global default comic prefs are wired into both readers, App, and the mobile reader reset', () => {
-  const read = (file) => fs.readFileSync(path.resolve(file), 'utf8').replace(/\r\n/g, '\n')
   const mobileReader = read('src/mobile/components/MobileReader.tsx')
   const app = read('src/renderer/src/App.tsx')
   const mobileComicReader = read('src/mobile/components/MobileComicReader.tsx')

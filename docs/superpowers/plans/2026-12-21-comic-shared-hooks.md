@@ -19,8 +19,8 @@
 
 Files: `tests/testHelpers.mjs`, `tests/smoke.mjs`, `tests/docsite.test.mjs`, `tests/comic.test.mjs`, `tests/comicSources.test.mjs`.
 
-- [ ] Start two loaders, observe listening attempts for 24678 via `net.Server.prototype.listen`. Require `assert.equal(attempts, 0)` and close both loaders. The old middleware configuration should fail.
-- [ ] Share these helpers, retaining per-test plugin stubs and SSR options:
+- [x] Start two loaders, observe listening attempts for 24678 via `net.Server.prototype.listen`. Require `assert.equal(attempts, 0)` and close both loaders. The old middleware configuration should fail.
+- [x] Share these helpers, retaining per-test plugin stubs and SSR options:
 
 ```js
 export function createTestServer(options = {}) {
@@ -36,15 +36,15 @@ export function readSource(relativePath) {
 }
 ```
 
-- [ ] Use `node --test --test-name-pattern='Vite test loaders' tests/comicSources.test.mjs` to verify no listener; keep the normal development server intact. Review and commit as `test: isolate Vite loaders and share source reading`.
+- [x] Use `node --test --test-name-pattern='Vite test loaders' tests/comicSources.test.mjs` to verify no listener; keep the normal development server intact. Review and commit as `test: isolate Vite loaders and share source reading`.
 
 ### Task 2: Isolate imports and report download results
 
 Files: `tests/comicDiscovery.test.mjs`, `package.json`, `src/renderer/src/hooks/useComicImport.ts`, `src/renderer/src/components/ComicOpdsInlinePanel.tsx`, `src/mobile/components/MobileComicOpdsInlinePanel.tsx`.
 
-- [ ] With `createTestServer({ esbuild: { jsx: 'automatic' } })`, `createRoot`, `act` and stubbed bridge methods mount both clients. Click A, add it, return to root, visit B. Require `assert.ok(button('加入书架'))` and `assert.deepEqual(opened, ['B'])` after importing and opening B. Exercise failed, cancelled, partial, retry and success results. Require `assert.equal(imports, 1)` after retry, and verify listener disposal.
-- [ ] Run `node --test --test-name-pattern='OPDS' tests/comicDiscovery.test.mjs` and confirm failures against the original UI.
-- [ ] Implement `useComicImport` with per-work state, one progress listener per download, stale result guards, and retry using the existing document. Share the following decision order between OPDS and preview:
+- [x] With `createTestServer({ esbuild: { jsx: 'automatic' } })`, `createRoot`, `act` and stubbed bridge methods mount both clients. Click A, add it, return to root, visit B. Require `assert.ok(button('加入书架'))` and `assert.deepEqual(opened, ['B'])` after importing and opening B. Exercise failed, cancelled, partial, retry and success results. Require `assert.equal(imports, 1)` after retry, and verify listener disposal.
+- [x] Run `node --test --test-name-pattern='OPDS' tests/comicDiscovery.test.mjs` and confirm failures against the original UI.
+- [x] Implement `useComicImport` with per-work state, one progress listener per download, stale result guards, and retry using the existing document. Share the following decision order between OPDS and preview:
 
 ```ts
 const message = result.cancelled
@@ -54,18 +54,18 @@ const message = result.cancelled
     : '已离线下载'
 ```
 
-- [ ] Re-run the OPDS command and require all selected cases green. Review and commit as `fix: scope OPDS imports and handle incomplete downloads`.
+- [x] Re-run the OPDS command and require all selected cases green. Review and commit as `fix: scope OPDS imports and handle incomplete downloads`.
 
 ### Task 3: Share discovery and preview
 
 Files: `src/renderer/src/hooks/useComicDiscovery.ts`, `src/renderer/src/hooks/useComicPreview.ts`, `src/renderer/src/App.tsx`, `src/renderer/src/components/Bookshelf.tsx`, `src/renderer/src/components/ComicDiscoverView.tsx`, `src/mobile/MobileApp.tsx`, `src/mobile/components/MobileComicDiscoverView.tsx`, `tests/comicDiscovery.test.mjs`, `tests/comicSources.test.mjs`.
 
-- [ ] Run `node --test tests/comicDiscovery.test.mjs` with both real views. Assert `assert.deepEqual(calls, [['custom:test', 'hot', 1]])` on entry, unchanged counts across unmodified switches, one list refresh on plugin revision and `assert.equal(image.getAttribute('src'), detailThumbnail)` after selecting a result. Exercise stale responses and Suwayomi scope plus download feedback. Confirm the regressions before changing production code.
-- [ ] Route explicit plugin changes through a numeric `pluginRevision` prop. In `useComicDiscovery` derive a valid tab before browsing, without changing effect inputs during the request:
+- [x] Run `node --test tests/comicDiscovery.test.mjs` with both real views. Assert `assert.deepEqual(calls, [['custom:test', 'hot', 1]])` on entry, unchanged counts across unmodified switches, one list refresh on plugin revision and `assert.equal(image.getAttribute('src'), detailThumbnail)` after selecting a result. Exercise stale responses and Suwayomi scope plus download feedback. Confirm the regressions before changing production code.
+- [x] Route explicit plugin changes through a numeric `pluginRevision` prop. In `useComicDiscovery` derive a valid tab before browsing, without changing effect inputs during the request:
 
 ```ts
 const activeTabId = tabs.some(tab => tab.id === requestedTabId) ? requestedTabId : tabs[0]?.id ?? ''
 ```
 
-- [ ] In `useComicPreview` select `const previewThumb = detailThumb ?? listThumb`, retain scoped requests and close invalidation, and reuse `useComicImport`. Replace affected string checks with the behavior tests, retaining separate platform UI and back actions.
-- [ ] Require `node --test tests/comicDiscovery.test.mjs`, `npm run typecheck`, `npm test` and `git diff --check` to pass without WebSocket port errors. Review and commit as `refactor: share comic discovery and preview across clients`.
+- [x] In `useComicPreview` select `const previewThumb = detailThumb ?? listThumb`, retain scoped requests and close invalidation, and reuse `useComicImport`. Replace affected string checks with the behavior tests, retaining separate platform UI and back actions.
+- [x] Require `node --test tests/comicDiscovery.test.mjs`, `npm run typecheck`, `npm test` and `git diff --check` to pass without WebSocket port errors. Review and commit as `refactor: share comic discovery and preview across clients`.

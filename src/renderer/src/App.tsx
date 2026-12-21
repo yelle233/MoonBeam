@@ -167,6 +167,7 @@ export const App: React.FC = () => {
   const [libraryLoading, setLibraryLoading] = useState(true)
   const [shelfView, setShelfView] = useState<BookshelfView>('all')
   const [discoverFocusTarget, setDiscoverFocusTarget] = useState<DiscoverFocusTarget | null>(null)
+  const [pluginRevision, setPluginRevision] = useState(0)
   const [shelfSidebarExpanded, setShelfSidebarExpanded] = useState(false)
   const [shelfFilters, setShelfFilters] = useState<BookshelfFilters>(DEFAULT_BOOKSHELF_FILTERS)
   const [activeDoc, setActiveDoc] = useState<DocumentRecord | null>(null)
@@ -1772,6 +1773,7 @@ export const App: React.FC = () => {
             setShelfView('discover')
           }}
           discoverFocusTarget={discoverFocusTarget}
+          pluginRevision={pluginRevision}
           onOpdsLibrariesChanged={setOpdsLibraries}
           onDeleteOpdsLibrary={handleDeleteOpdsLibrary}
           onComicDiscoverImported={handleOpdsLibraryImported}
@@ -2221,7 +2223,10 @@ export const App: React.FC = () => {
         onClose={closeSettings}
         onSave={handleSaveSettings}
         onPreviewChange={setPreviewAppearance}
-        onPluginsChanged={() => reloadPlugins(settings.pluginSafeMode)}
+        onPluginsChanged={async () => {
+          await reloadPlugins(settings.pluginSafeMode)
+          setPluginRevision((n) => n + 1)
+        }}
         onUpdateResultChange={setUpdateCheckResult}
       />
 

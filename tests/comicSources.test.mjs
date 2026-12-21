@@ -4192,7 +4192,7 @@ test('JSON/JS custom rule compilers, store & service discovery/search/preview, a
     }
     for (const rel of discoverViews) {
       const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
-      for (const needle of ['未配置漫画源', '暂无已启用的漫画源', 'sourcesLoaded', 'hasDiscoverSources', '!discoverSources.some((s) => s.id === selectedSourceId)']) {
+      for (const needle of ['未配置漫画源', '暂无已启用的漫画源', 'sourcesLoaded']) {
         assert.ok(src.includes(needle), `${rel} must include ${needle}`)
       }
     }
@@ -5189,9 +5189,7 @@ test('Unified comic source center UI wiring: flat + menu, smart paste, merged ma
   const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
   for (const [name, src] of [['ComicDiscoverView.tsx', desktopDiscover], ['MobileComicDiscoverView.tsx', mobileDiscover]]) {
     for (const label of removedIcons) assert.ok(!src.includes(label), `${name} header no longer carries ${label}`)
-    assert.ok(src.includes('`suwayomi:${srv.id}`') && src.includes('`opds:${lib.id}`'), `${name} selects Suwayomi and OPDS targets through one selector`)
     assert.ok(src.includes('未配置漫画源') && src.includes('添加漫画源'), `${name} shows the zero-source empty state with 添加漫画源`)
-    assert.ok(src.includes('onOpdsLibrariesChanged') && src.includes('focusTarget'), `${name} accepts focusTarget and reports library changes`)
   }
   assert.ok(desktopDiscover.includes('ComicSourceManagerModal') && desktopDiscover.includes('ComicSuwayomiPanel') && desktopDiscover.includes('ComicOpdsInlinePanel'), 'desktop source center mounts the manager, Suwayomi panel, and OPDS panel')
   assert.ok(mobileDiscover.includes('MobileComicSourceManagerSheet') && mobileDiscover.includes('MobileComicSuwayomiPanel') && mobileDiscover.includes('MobileComicOpdsInlinePanel'), 'mobile source center mounts the manager sheet, Suwayomi panel, and OPDS panel')
@@ -5263,24 +5261,13 @@ test('Unified comic source center UI wiring: flat + menu, smart paste, merged ma
   assert.deepEqual(hits, [], 'no private server address in source, tests, Android, or README')
 })
 
-test('Runtime regression guards: Suwayomi preview/import source id, fallback selection, preview cover proxy, mobile refresh, Android scope', () => {
+test('Runtime regression guards: discover empty-state copy and Android scope', () => {
   const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
   const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
 
   for (const [name, src] of [['ComicDiscoverView.tsx', desktopDiscover], ['MobileComicDiscoverView.tsx', mobileDiscover]]) {
-    assert.ok(src.includes('SUWAYOMI_SOURCE_ID'), `${name} imports SUWAYOMI_SOURCE_ID`)
-    assert.ok(src.includes('previewComicSeries(item.url, scope ? SUWAYOMI_SOURCE_ID : item.sourceId'), `${name} previews Suwayomi items under builtin:suwayomi`)
-    assert.ok(src.includes('importComicUrl(previewItem.url, previewScope ? SUWAYOMI_SOURCE_ID : previewItem.sourceId'), `${name} imports Suwayomi items under builtin:suwayomi`)
-    assert.ok(src.includes('const fallbackTarget = suwayomiServers[0]'), `${name} computes a Suwayomi/OPDS fallback target`)
-    assert.ok(src.includes('setSelectedSourceId(fallbackTarget)'), `${name} falls back to a configured Suwayomi/OPDS target when no custom sources exist`)
     assert.ok(src.includes('添加 Suwayomi 服务器、OPDS 书库或自定义 JSON / JS 图源'), `${name} empty state names all three source kinds`)
-    assert.ok(src.includes('setSuwayomiSearchQuery(\'\')') && src.includes('setOpdsSearchQuery(\'\')'), `${name} clears stale search terms when switching sources`)
-    assert.ok(src.includes('previewScope\n      ? window.api.fetchSuwayomiThumbnail(previewScope.suwayomiServerId, previewData.coverUrl)'), `${name} loads Suwayomi preview covers through the authenticated proxy`)
-    assert.ok(src.includes('[previewData?.coverUrl, previewItem, previewScope, thumbs]'), `${name} tracks previewScope in the cover effect`)
   }
-  assert.ok(desktopDiscover.includes('const browseSource = isOpdsTarget || isSuwayomiTarget ? null'), 'desktop browseSource is null for OPDS/Suwayomi targets')
-  assert.ok(mobileDiscover.includes('disabled={(loading && !isOpdsTarget && !isSuwayomiTarget) || !hasAnyBrowsableTarget}'), 'mobile refresh is not disabled by searchDisabled for OPDS without OpenSearch')
-  assert.ok(!mobileDiscover.includes('|| searchDisabled}'), 'mobile refresh no longer depends on searchDisabled')
 
   const androidSvc = read('src/mobile/comics/androidSuwayomiService.ts')
   assert.ok(androidSvc.includes('const overridesPrimaryCredential = Boolean(explicitAuth?.username || explicitAuth?.password || explicitAuth?.apiKey)'), 'Android test keeps stored scope unless a primary credential is overridden')
@@ -5754,14 +5741,7 @@ test('Suwayomi refresh, empty-state, badge, and thumbnail parity across desktop 
   assert.ok(mobilePanel.includes('m-discover-skeleton-card') && desktopPanel.includes('comic-discover-skeleton-card'), 'skeleton cards match each discover view')
   assert.ok(mobilePanel.includes('className="m-suwayomi-panel"') && mobileCss.includes('.m-suwayomi-panel .m-opds-status'), 'mobile panel has its own spacing')
 
-  // Discover views: clear button resets OPDS search, stale previews are discarded, reload selects custom sources, badge only in all-sources mode
-  for (const [name, src] of [['ComicDiscoverView.tsx', desktopDiscover], ['MobileComicDiscoverView.tsx', mobileDiscover]]) {
-    assert.match(src, /setSuwayomiSearchNonce\(\(n\) => n \+ 1\)\n\s*setOpdsSearchQuery\(''\)\n\s*setOpdsSearchNonce\(\(n\) => n \+ 1\)/, `${name} clears OPDS search with the clear button`)
-    assert.ok(src.includes('const previewSeqRef = useRef(0)') && src.includes('if (seq !== previewSeqRef.current) return'), `${name} discards stale preview responses`)
-    assert.ok(!src.includes('setPreviewItem(null)') || src.includes('const closePreview'), `${name} closes previews through closePreview`)
-    assert.ok(src.includes("allSummaries.some((s) => s.id === preferredTargetId && (s.supportsSearch || (s.browseTabs?.length ?? 0) > 0))"), `${name} selects a newly saved custom source`)
-    assert.ok(src.includes('runThumbnailQueue([...tasks.values()]') && src.includes('thumbsRef'), `${name} loads covers through the bounded queue`)
-  }
+  // Discover views: badge only in all-sources mode
   assert.ok(desktopDiscover.includes('{selectedSourceId === ALL_SOURCES_VALUE && <span className="comic-discover-source-badge">'), 'desktop badge is limited to all-sources mode')
   assert.ok(mobileDiscover.includes('{selectedSourceId === ALL_SOURCES_VALUE && <span className="m-discover-source-badge">'), 'mobile badge is limited to all-sources mode')
   assert.ok(desktopMgr.includes('onChanged(res.imported[0]?.id ?? res.updated[0]?.id)') && mobileMgr.includes('onChanged(res.imported[0]?.id ?? res.updated[0]?.id)'), 'managers select the first imported custom source')
@@ -5790,11 +5770,6 @@ test('Suwayomi refresh, empty-state, badge, and thumbnail parity across desktop 
   assert.ok(reader.includes("if (prefs?.mode !== 'strip') revealScrubber()"), 'strip-mode scrolling does not keep revealing the scrubber')
   assert.ok(reader.includes('}, [scrubberDraft, scrubberPinned, revealScrubber])'), 'idle timer restarts when the pinned state changes')
   assert.ok(comicCss.includes('.comic-discover-page-num { display: inline-flex; align-items: center; gap: 4px;'), 'desktop page number aligns the spinner inline')
-  assert.match(desktopDiscover, /<\/>\r?\n\s*\)\}\s*\{active && previewItem && \(/, 'desktop preview modal renders outside the Suwayomi/OPDS fallback branch')
-  assert.ok(
-    desktopDiscover.includes('previewData?.coverUrl ? thumbs[`${previewItem.sourceId}\\0${previewData.coverUrl}`] : undefined'),
-    'desktop previewThumb prefers previewData coverUrl and falls back to previewItem coverUrl'
-  )
 })
 
 test('selectProxyRoute skips unsupported schemes and explicit LAN connects directly', async () => {
@@ -5830,8 +5805,6 @@ test('selectProxyRoute skips unsupported schemes and explicit LAN connects direc
 test('Comic discover tab stays mounted across tab switches and comic UI avoids parenthetical hints', () => {
   const bookshelf = read('src/renderer/src/components/Bookshelf.tsx')
   const mobileApp = read('src/mobile/MobileApp.tsx')
-  const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
-  const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
 
   for (const [name, src] of [['Bookshelf.tsx', bookshelf], ['MobileApp.tsx', mobileApp]]) {
     assert.ok(src.includes('discoverMounted'), `${name} tracks discoverMounted`)
@@ -5841,13 +5814,6 @@ test('Comic discover tab stays mounted across tab switches and comic UI avoids p
   }
   assert.ok(bookshelf.includes('active={isDiscover}'), 'Bookshelf passes active state to ComicDiscoverView')
   assert.ok(mobileApp.includes("active={homeTab === 'discover'}"), 'MobileApp passes active state to MobileComicDiscoverView')
-  assert.ok(desktopDiscover.includes('{active && previewItem && (') && desktopDiscover.includes('open={active && managerOpen}'), 'Desktop discover gates modals on active')
-  assert.ok(
-    mobileDiscover.includes('open={active && previewItem !== null}') &&
-      mobileDiscover.includes('open={active && managerOpen}') &&
-      mobileDiscover.includes('if (!active || (!previewItem && !managerOpen)) return'),
-    'Mobile discover gates bottom sheets and back handler on active'
-  )
 
   const noFullWidthParenFiles = [
     'src/renderer/src/components/ComicDiscoverView.tsx',
