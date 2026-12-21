@@ -2,13 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen, ChevronLeft, ChevronRight, Download, Home, Library } from 'lucide-react'
 import { expandOpenSearchTemplate, getOpdsLibraryAuthScopeId } from '../../../shared/comics/opdsCatalog'
 import type {
-  ComicCacheProgressEvent,
   ComicImportUrlResult,
   OpdsCatalogEntry,
   OpdsCatalogFeed,
   OpdsLibraryRecord
 } from '../../../shared/types'
-import { stripComicIpcErrorPrefix } from './ComicOnlineModals'
+import { comicErrorMessage, useComicImport } from '../hooks/useComicImport'
 
 export interface ComicOpdsInlinePanelProps {
   library: OpdsLibraryRecord
@@ -19,8 +18,6 @@ export interface ComicOpdsInlinePanelProps {
   onImported: (result: ComicImportUrlResult, openAfter?: boolean) => void
   onNotice?: (message: string) => void
 }
-
-type ImportPhase = 'idle' | 'importing' | 'downloading' | 'done' | 'error'
 
 function isDrillable(entry: OpdsCatalogEntry): boolean {
   return Boolean(entry.href)
@@ -41,16 +38,21 @@ export function ComicOpdsInlinePanel({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
-  const [importPhase, setImportPhase] = useState<ImportPhase>('idle')
-  const [importedResult, setImportedResult] = useState<ComicImportUrlResult | null>(null)
-  const [progress, setProgress] = useState<ComicCacheProgressEvent | null>(null)
+  const {
+    phase: importPhase,
+    result: importedResult,
+    progress,
+    error: importError,
+    start,
+    busy: importBusy
+  } = useComicImport(feed ? `${library.id}\0${feed.url}` : null, (result) => onImported(result, false), onNotice)
   const requestSeq = useRef(0)
   const capabilityRef = useRef(onSearchCapabilityChange)
   capabilityRef.current = onSearchCapabilityChange
   const lastSearchNonce = useRef(searchNonce)
   const lastRefreshNonce = useRef(refreshNonce)
 
-  const busy = loading || importPhase === 'importing' || importPhase === 'downloading'
+  const busy = loading || importBusy
 
   const load = useCallback(
     async (url: string) => {
@@ -66,7 +68,7 @@ export function ComicOpdsInlinePanel({
           placeholder: next.searchTemplate ? `在 ${library.name} 中搜索…` : '当前目录不支持搜索'
         })
       } catch (err) {
-        if (seq === requestSeq.current) setError(stripComicIpcErrorPrefix(err))
+        if (seq === requestSeq.current) setError(comicErrorMessage(err))
       } finally {
         if (seq === requestSeq.current) setLoading(false)
       }
@@ -80,9 +82,6 @@ export function ComicOpdsInlinePanel({
     setStack([])
     setCurrentUrl(library.catalogUrl)
     setThumbs({})
-    setImportPhase('idle')
-    setImportedResult(null)
-    setProgress(null)
     void load(library.catalogUrl)
   }, [library.id, library.catalogUrl, load])
 
@@ -150,39 +149,14 @@ export function ComicOpdsInlinePanel({
     void load(library.catalogUrl)
   }
 
-  const addToShelf = async (download: boolean): Promise<void> => {
+  const addToShelf = (download: boolean) => {
     if (!feed) return
-    setImportPhase('importing')
-    setError(null)
-    setProgress(null)
-    try {
-      const result = await window.api.importComicUrl(feed.url, 'builtin:opds-pse', {
-        authScopeId: getOpdsLibraryAuthScopeId(library.id),
-        opdsLibraryId: library.id,
-        ...(feed.coverUrl ? { coverUrl: feed.coverUrl } : {}),
-        ...(feed.coverUrl && thumbs[feed.coverUrl] ? { coverDataUrl: thumbs[feed.coverUrl] } : {})
-      })
-      setImportedResult(result)
-      onImported(result, false)
-      if (!download) {
-        setImportPhase('done')
-        return
-      }
-      setImportPhase('downloading')
-      const unsubscribe = window.api.onComicCacheProgress((event) => {
-        if (event.docId === result.doc.id) setProgress(event)
-      })
-      try {
-        await window.api.downloadComicChapters(result.doc.id)
-        setImportPhase('done')
-        onNotice?.('已离线下载')
-      } finally {
-        unsubscribe()
-      }
-    } catch (err) {
-      setImportPhase('error')
-      setError(stripComicIpcErrorPrefix(err))
-    }
+    return start(download, () => window.api.importComicUrl(feed.url, 'builtin:opds-pse', {
+      authScopeId: getOpdsLibraryAuthScopeId(library.id),
+      opdsLibraryId: library.id,
+      ...(feed.coverUrl ? { coverUrl: feed.coverUrl } : {}),
+      ...(feed.coverUrl && thumbs[feed.coverUrl] ? { coverDataUrl: thumbs[feed.coverUrl] } : {})
+    }))
   }
 
   const coverSrc = feed?.coverUrl ? thumbs[feed.coverUrl] : undefined
@@ -224,10 +198,13 @@ export function ComicOpdsInlinePanel({
           <div className="opds-import-actions">
             {importPhase === 'downloading' ? (
               <button type="button" className="btn-secondary btn-sm" onClick={() => void window.api.cancelComicDownload(importedResult?.doc.id ?? '')}>取消下载</button>
-            ) : importPhase === 'done' && importedResult ? (
-              <button type="button" className="btn-primary btn-sm" onClick={() => onImported(importedResult, true)}>
-                <BookOpen size={13} aria-hidden="true" /> 立即阅读
-              </button>
+            ) : importedResult ? (
+              <>
+                <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => onImported(importedResult, true)}>
+                  <BookOpen size={13} aria-hidden="true" /> 立即阅读
+                </button>
+                {importError && <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void addToShelf(true)}>重试下载</button>}
+              </>
             ) : (
               <>
                 <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void addToShelf(false)}>加入书架</button>
@@ -237,6 +214,12 @@ export function ComicOpdsInlinePanel({
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {feed && feed.canImportFeed && !feed.isMixedBookFeed && importError && (
+        <div className="comic-error-banner is-error opds-error-row" role="alert">
+          <p className="comic-error-banner-msg">{importError}</p>
         </div>
       )}
 
