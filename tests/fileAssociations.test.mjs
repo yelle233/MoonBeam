@@ -493,7 +493,7 @@ test('file associations UI: draft toggle, cancel, failed save then retry, and ma
     platform: 'linux',
     getDataDir: async () => dir,
     getDataDirInfo: async () => null,
-    getAppVersion: async () => '1.1.0',
+    getAppVersion: async () => '1.1.1',
     listPlugins: async () => [],
     onUpdateStateChanged: () => () => undefined
   }

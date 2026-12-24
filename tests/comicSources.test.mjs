@@ -1381,7 +1381,7 @@ function createDesktopModuleLoader(safeStorageAvailable = false) {
       load(id) {
         if (id === '\0test-desktop-electron') {
           return `
-            export const app = { getVersion: () => '1.1.0', getAppPath: () => process.cwd(), getPath: () => '' };
+            export const app = { getVersion: () => '1.1.1', getAppPath: () => process.cwd(), getPath: () => '' };
             export const BrowserWindow = class {};
             export const session = { defaultSession: { resolveProxy: async () => 'DIRECT' } };
             export const dialog = {};
