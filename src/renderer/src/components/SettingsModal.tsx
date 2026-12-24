@@ -105,6 +105,38 @@ interface DataDirPlan {
   cleanupOldData: boolean
 }
 
+function FileAssociationSwitch({
+  enabled,
+  disabled,
+  onChange
+}: {
+  enabled: boolean
+  disabled: boolean
+  onChange: (next: boolean) => void
+}) {
+  return (
+    <div className="form-field">
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <div>
+          <div className="form-label">文件关联</div>
+          <p className="form-label-hint">将月光添加至打开方式选项</p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label="文件关联"
+          disabled={disabled}
+          className={`mb-switch${enabled ? ' is-checked' : ''}`}
+          onClick={() => onChange(!enabled)}
+        >
+          <span className="mb-switch-thumb" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function formatDataDirBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`
@@ -246,6 +278,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onUpdateResultChange
 }) => {
   const isMac = typeof window !== 'undefined' && window.api?.platform === 'darwin'
+  const fileAssociationsSupported = settings.fileAssociationsSupported === true
   const [tab, setTab] = useState<SettingsTab>(initialTab ?? 'model')
   const [modelSubTab, setModelSubTab] = useState<'primary' | 'vision'>('primary')
   const [providerDrafts, setProviderDrafts] = useState<ProviderDraft[]>(() =>
@@ -268,6 +301,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [appearancePatch, setAppearancePatch] = useState<Partial<AppearanceSettings>>({})
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(settings.closeBehavior)
+  const [fileAssociationsEnabled, setFileAssociationsEnabled] = useState(settings.fileAssociationsEnabled ?? false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   const [prompts, setPrompts] = useState<CustomPrompts>(settings.customPrompts)
   const [temperature, setTemperature] = useState(settings.temperature)
@@ -279,6 +314,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [dataDirPlan, setDataDirPlan] = useState<DataDirPlan | null>(null)
   const [dataDirError, setDataDirError] = useState<string | null>(null)
   const [dataDirBusy, setDataDirBusy] = useState(false)
+  const [saving, setSaving] = useState(false)
   const [appVersion, setAppVersion] = useState('')
 
   const planDataDirTarget = async (targetDir: string, isReset = false) => {
@@ -299,7 +335,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   }
 
   useEffect(() => {
-    if (!dataDirBusy) return
+    if (!dataDirBusy && !saving) return
     const blockEscape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
       e.preventDefault()
@@ -307,10 +343,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     window.addEventListener('keydown', blockEscape, true)
     return () => window.removeEventListener('keydown', blockEscape, true)
-  }, [dataDirBusy])
+  }, [dataDirBusy, saving])
 
   const guardedClose = () => {
-    if (!dataDirBusy) onClose()
+    if (!dataDirBusy && !saving) onClose()
   }
 
   const chooseDataDirTarget = async () => {
@@ -390,7 +426,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [togglingPluginIds, setTogglingPluginIds] = useState<Record<string, boolean>>({})
   const [pluginActionBusy, setPluginActionBusy] = useState(false)
   const [marketOpen, setMarketOpen] = useState(false)
-  const [saving, setSaving] = useState(false)
   const mouseDownOnBackdropRef = useRef(false)
   const wasOpenRef = useRef(false)
 
@@ -431,6 +466,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setAiSearchExtraBody(settings.aiSearchExtraBody ?? '')
     setAppearancePatch({})
     setCloseBehavior(settings.closeBehavior)
+    setFileAssociationsEnabled(settings.fileAssociationsEnabled ?? false)
+    setSaveError(null)
     setPrompts({ ...DEFAULT_PROMPTS, ...settings.customPrompts })
     setTemperature(settings.temperature)
     setMaxTokensInput(settings.maxTokens ? String(settings.maxTokens) : '')
@@ -855,6 +892,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleSave = async (): Promise<void> => {
     setSaving(true)
+    setSaveError(null)
     try {
       const parsedMaxTokens = maxTokensInput.trim()
         ? Number.parseInt(maxTokensInput.trim(), 10)
@@ -886,6 +924,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         aiSearchExtraBody,
         ...appearancePatch,
         closeBehavior,
+        ...(fileAssociationsSupported && fileAssociationsEnabled !== (settings.fileAssociationsEnabled ?? false)
+          ? { fileAssociationsEnabled }
+          : {}),
         customPrompts: prompts,
         temperature,
         maxTokens:
@@ -905,6 +946,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       }
 
       onClose()
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err))
     } finally {
       setSaving(false)
     }
@@ -933,7 +976,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       >
         <div className="modal-header">
           <strong className="settings-modal-title">设置</strong>
-          <button className="icon-btn" onClick={guardedClose} disabled={dataDirBusy}>
+          <button className="icon-btn" onClick={guardedClose} disabled={dataDirBusy || saving}>
             <X size={16} />
           </button>
         </div>
@@ -1661,6 +1704,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </div>
 
+                {fileAssociationsSupported ? (
+                  <FileAssociationSwitch
+                    enabled={fileAssociationsEnabled}
+                    disabled={saving}
+                    onChange={setFileAssociationsEnabled}
+                  />
+                ) : isMac ? (
+                  <div className="form-field">
+                    <div className="form-label">文件关联</div>
+                    <p className="form-label-hint">在访达中选中文件，打开「显示简介」→「打开方式」，选择应用后点击「全部更改」。</p>
+                  </div>
+                ) : null}
+
                 <div className="settings-data-dir">
                   <span
                     style={{
@@ -2367,12 +2423,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           onUpdateItem={handleUpdateItem}
         />
 
+        {saveError && (
+          <p className="form-label-hint" role="alert" style={{ color: 'var(--danger)', margin: '0 16px 8px' }}>
+            保存失败：{saveError}
+          </p>
+        )}
+
         <div className="modal-footer">
           <span className="settings-version">
             MoonBeam {appVersion ? `v${appVersion}` : ''}
           </span>
           <div className="modal-footer-actions">
-            <button className="btn-secondary" onClick={guardedClose} disabled={dataDirBusy}>
+            <button className="btn-secondary" onClick={guardedClose} disabled={dataDirBusy || saving}>
               取消
             </button>
             <button className="btn-primary" onClick={() => void handleSave()} disabled={saving}>

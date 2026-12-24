@@ -144,7 +144,7 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
   const [temperature, setTemperature] = useState(settings.temperature)
   const [maxTokensInput, setMaxTokensInput] = useState(settings.maxTokens ? String(settings.maxTokens) : '')
   const [showPrompts, setShowPrompts] = useState(false)
-  const [appVersion, setAppVersion] = useState('1.1.0')
+  const [appVersion, setAppVersion] = useState('1.1.1')
   const [modelMode, setModelMode] = useState<'primary' | 'vision'>('primary')
   const [visionProviderId, setVisionProviderId] = useState(settings.visionProviderId ?? '')
   const [visionModelOverride, setVisionModelOverride] = useState(settings.visionModel ?? '')
@@ -1051,6 +1051,14 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
             ))}
           </div>
         </div>
+      </section>
+
+      {/* File associations */}
+      <section className="m-card">
+        <div className="m-section-label">文件关联</div>
+        <p style={{ fontSize: 'var(--ui-text-12-5)', color: 'var(--text-muted)' }}>
+          在系统设置中打开「应用」→「月光」→「默认打开」，可清除默认打开方式。
+        </p>
       </section>
 
       {/* Web Search & Advanced */}

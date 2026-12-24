@@ -11,8 +11,8 @@ val pkgVersionMatch = Regex(""""version"\s*:\s*"(\d+)\.(\d+)\.(\d+)"""")
     .find(if (pkgJsonFile.exists()) pkgJsonFile.readText() else "")
 val verMajor = pkgVersionMatch?.groupValues?.get(1)?.toIntOrNull() ?: 1
 val verMinor = pkgVersionMatch?.groupValues?.get(2)?.toIntOrNull() ?: 1
-val verPatch = pkgVersionMatch?.groupValues?.get(3)?.toIntOrNull() ?: 0
-val computedVersionName = if (pkgVersionMatch != null) "$verMajor.$verMinor.$verPatch" else "1.1.0"
+val verPatch = pkgVersionMatch?.groupValues?.get(3)?.toIntOrNull() ?: 1
+val computedVersionName = if (pkgVersionMatch != null) "$verMajor.$verMinor.$verPatch" else "1.1.1"
 val computedVersionCode = verMajor * 10000 + verMinor * 100 + verPatch
 
 // Signing secrets live in android/keystore.properties or CI environment variables, never in git.
