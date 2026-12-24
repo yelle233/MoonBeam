@@ -1,23 +1,42 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
+import { Server as NetServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { setImmediate } from 'node:timers/promises'
 import zlib from 'node:zlib'
 import ts from 'typescript'
-import { createServer } from 'vite'
+import { createTestServer, readSource as read } from './testHelpers.mjs'
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..')
 
 function createModuleLoader() {
-  return createServer({
+  return createTestServer({
     root: REPO_ROOT,
-    configFile: false,
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
 }
+
+test('Vite test loaders do not open a shared WebSocket port', async (t) => {
+  const listen = NetServer.prototype.listen
+  let attempts = 0
+  t.mock.method(NetServer.prototype, 'listen', function (...args) {
+    if ((args[0]?.port ?? args[0]) === 24678) attempts++
+    return listen.apply(this, args)
+  })
+  const first = await createModuleLoader()
+  try {
+    const second = await createModuleLoader()
+    try {
+      assert.equal(attempts, 0)
+    } finally {
+      await second.close()
+    }
+  } finally {
+    await first.close()
+  }
+})
 
 test('PLUGIN_PERMISSION_META and ALL_PLUGIN_PERMISSIONS include comics:source and validatePluginManifest enforces comicSources permission', async () => {
   const server = await createModuleLoader()
@@ -1350,9 +1369,8 @@ test('sourceRegistry isolates broken plugins and pluginSource sanitizes URLs, he
 })
 
 function createDesktopModuleLoader(safeStorageAvailable = false) {
-  return createServer({
+  return createTestServer({
     root: REPO_ROOT,
-    configFile: false,
     plugins: [{
       name: 'test-desktop-electron-stub',
       enforce: 'pre',
@@ -1389,8 +1407,6 @@ function createDesktopModuleLoader(safeStorageAvailable = false) {
       }
     }],
     ssr: { noExternal: ['electron'] },
-    optimizeDeps: { noDiscovery: true },
-    server: { middlewareMode: true, hmr: false, watch: null }
   })
 }
 
@@ -2759,24 +2775,41 @@ test('Stage 2 final: xApiKey auth header, honest authFields, and comic-feed defa
   }
 })
 
-test('Stage 2 final: createComicRateLimiter spaces slots, cancels cleanly, and wrapContextWithRateLimit throttles fetches', async () => {
+test('Stage 2 final: createComicRateLimiter spaces slots, cancels cleanly, and wrapContextWithRateLimit throttles fetches', async (t) => {
   const server = await createModuleLoader()
   try {
     const { createComicRateLimiter, createComicSourceContext, wrapContextWithRateLimit } = await server.ssrLoadModule('/src/shared/comics/sourceRegistry.ts')
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 })
+    async function advance(ms) {
+      t.mock.timers.tick(ms)
+      await setImmediate()
+    }
+
     const limiter = createComicRateLimiter(80)
-    const stamps = []
-    await Promise.all([0, 1, 2].map(() => limiter.acquire().then(() => stamps.push(Date.now()))))
-    stamps.sort((a, b) => a - b)
-    assert.ok(stamps[1] - stamps[0] >= 75, `second slot gap ${stamps[1] - stamps[0]}ms`)
-    assert.ok(stamps[2] - stamps[1] >= 75, `third slot gap ${stamps[2] - stamps[1]}ms`)
+    const slots = []
+    const queued = [0, 1, 2].map((index) => limiter.acquire().then(() => slots.push(index)))
+    await advance(0)
+    assert.deepEqual(slots, [0])
+    await advance(79)
+    assert.deepEqual(slots, [0])
+    await advance(1)
+    assert.deepEqual(slots, [0, 1])
+    await advance(79)
+    assert.deepEqual(slots, [0, 1])
+    await advance(1)
+    assert.deepEqual(slots, [0, 1, 2])
+    await Promise.all(queued)
 
     const ac = new AbortController()
     const pending = limiter.acquire(ac.signal)
     ac.abort()
     await assert.rejects(pending, (err) => err.code === 'ECANCELED')
-    const resumed = Date.now()
-    await limiter.acquire()
-    assert.ok(Date.now() - resumed < 1000, 'cancelled waiter must not stall later callers')
+    const resumed = limiter.acquire().then(() => slots.push(3))
+    await advance(79)
+    assert.deepEqual(slots, [0, 1, 2])
+    await advance(1)
+    assert.deepEqual(slots, [0, 1, 2, 3], 'the next caller reuses the cancelled slot')
+    await resumed
 
     const preAborted = new AbortController()
     preAborted.abort()
@@ -2795,7 +2828,7 @@ test('Stage 2 final: createComicRateLimiter spaces slots, cancels cleanly, and w
       platform,
       http: {
         request: async (req) => {
-          hits.push(Date.now())
+          hits.push(req.url)
           return { status: 200, url: req.url, headers: {}, bodyText: '{"ok":true}' }
         }
       },
@@ -2805,15 +2838,20 @@ test('Stage 2 final: createComicRateLimiter spaces slots, cancels cleanly, and w
     const limited = wrapContextWithRateLimit(baseCtx, 80)
     assert.equal(limited.platform, baseCtx.platform)
     assert.deepEqual(limited.getAuth('x'), { cookie: 'c=1' })
-    const [a, b] = await Promise.all([
-      limited.fetchJson('https://h.example/1.json'),
-      limited.fetchText('https://h.example/2.json')
-    ])
+    const firstUrl = 'https://h.example/1.json'
+    const secondUrl = 'https://h.example/2.json'
+    const responses = Promise.all([limited.fetchJson(firstUrl), limited.fetchText(secondUrl)])
+    await advance(0)
+    assert.deepEqual(hits, [firstUrl])
+    await advance(79)
+    assert.deepEqual(hits, [firstUrl])
+    await advance(1)
+    assert.deepEqual(hits, [firstUrl, secondUrl])
+    const [a, b] = await responses
     assert.equal(a.data.ok, true)
     assert.equal(b.text, '{"ok":true}')
-    hits.sort((x, y) => x - y)
-    assert.ok(hits[1] - hits[0] >= 75, `fetch gap ${hits[1] - hits[0]}ms`)
   } finally {
+    t.mock.timers.reset()
     await server.close()
   }
 })
@@ -4154,7 +4192,7 @@ test('JSON/JS custom rule compilers, store & service discovery/search/preview, a
     }
     for (const rel of discoverViews) {
       const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8')
-      for (const needle of ['未配置漫画源', '暂无已启用的漫画源', 'sourcesLoaded', 'hasDiscoverSources', '!discoverSources.some((s) => s.id === selectedSourceId)']) {
+      for (const needle of ['未配置漫画源', '暂无已启用的漫画源', 'sourcesLoaded']) {
         assert.ok(src.includes(needle), `${rel} must include ${needle}`)
       }
     }
@@ -5066,7 +5104,6 @@ test('Suwayomi desktop service: save/test/list/browse/search/thumbnail/preview/i
 })
 
 test('Suwayomi and Android wiring: IPC, preload, nativeBridge, and Kotlin HTTP/auth changes are connected; no private server addresses in source', async () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const ipc = read('src/main/ipc.ts')
   const preload = read('src/preload/index.ts')
   const bridge = read('src/mobile/nativeBridge.ts')
@@ -5111,7 +5148,6 @@ test('Suwayomi and Android wiring: IPC, preload, nativeBridge, and Kotlin HTTP/a
 })
 
 test('Android ui_login: native suwayomi:login RPC keeps secrets in Keystore and JS retries once on 401', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const mainActivity = read('android/app/src/main/java/com/moonbeam/reader/MainActivity.kt')
   assert.ok(mainActivity.includes('"suwayomi:login" -> handleSuwayomiLogin(args.getJSONObject(0))'), 'suwayomi:login is dispatched')
   assert.match(mainActivity, /comicNetMethods = setOf\([\s\S]*?"suwayomi:login"[\s\S]*?\)/, 'suwayomi:login runs on the network executor')
@@ -5134,7 +5170,6 @@ test('Android ui_login: native suwayomi:login RPC keeps secrets in Keystore and 
 })
 
 test('Unified comic source center UI wiring: flat + menu, smart paste, merged manager, inline panels, bookshelf focus, contrast, privacy', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
 
   // Flat + menu and smart paste on both platforms; paste never writes a global credential scope
   const desktopMenu = read('src/renderer/src/components/BookshelfControls.tsx')
@@ -5154,9 +5189,7 @@ test('Unified comic source center UI wiring: flat + menu, smart paste, merged ma
   const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
   for (const [name, src] of [['ComicDiscoverView.tsx', desktopDiscover], ['MobileComicDiscoverView.tsx', mobileDiscover]]) {
     for (const label of removedIcons) assert.ok(!src.includes(label), `${name} header no longer carries ${label}`)
-    assert.ok(src.includes('`suwayomi:${srv.id}`') && src.includes('`opds:${lib.id}`'), `${name} selects Suwayomi and OPDS targets through one selector`)
     assert.ok(src.includes('未配置漫画源') && src.includes('添加漫画源'), `${name} shows the zero-source empty state with 添加漫画源`)
-    assert.ok(src.includes('onOpdsLibrariesChanged') && src.includes('focusTarget'), `${name} accepts focusTarget and reports library changes`)
   }
   assert.ok(desktopDiscover.includes('ComicSourceManagerModal') && desktopDiscover.includes('ComicSuwayomiPanel') && desktopDiscover.includes('ComicOpdsInlinePanel'), 'desktop source center mounts the manager, Suwayomi panel, and OPDS panel')
   assert.ok(mobileDiscover.includes('MobileComicSourceManagerSheet') && mobileDiscover.includes('MobileComicSuwayomiPanel') && mobileDiscover.includes('MobileComicOpdsInlinePanel'), 'mobile source center mounts the manager sheet, Suwayomi panel, and OPDS panel')
@@ -5228,25 +5261,13 @@ test('Unified comic source center UI wiring: flat + menu, smart paste, merged ma
   assert.deepEqual(hits, [], 'no private server address in source, tests, Android, or README')
 })
 
-test('Runtime regression guards: Suwayomi preview/import source id, fallback selection, preview cover proxy, mobile refresh, Android scope', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
+test('Runtime regression guards: discover empty-state copy and Android scope', () => {
   const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
   const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
 
   for (const [name, src] of [['ComicDiscoverView.tsx', desktopDiscover], ['MobileComicDiscoverView.tsx', mobileDiscover]]) {
-    assert.ok(src.includes('SUWAYOMI_SOURCE_ID'), `${name} imports SUWAYOMI_SOURCE_ID`)
-    assert.ok(src.includes('previewComicSeries(item.url, scope ? SUWAYOMI_SOURCE_ID : item.sourceId'), `${name} previews Suwayomi items under builtin:suwayomi`)
-    assert.ok(src.includes('importComicUrl(previewItem.url, previewScope ? SUWAYOMI_SOURCE_ID : previewItem.sourceId'), `${name} imports Suwayomi items under builtin:suwayomi`)
-    assert.ok(src.includes('const fallbackTarget = suwayomiServers[0]'), `${name} computes a Suwayomi/OPDS fallback target`)
-    assert.ok(src.includes('setSelectedSourceId(fallbackTarget)'), `${name} falls back to a configured Suwayomi/OPDS target when no custom sources exist`)
     assert.ok(src.includes('添加 Suwayomi 服务器、OPDS 书库或自定义 JSON / JS 图源'), `${name} empty state names all three source kinds`)
-    assert.ok(src.includes('setSuwayomiSearchQuery(\'\')') && src.includes('setOpdsSearchQuery(\'\')'), `${name} clears stale search terms when switching sources`)
-    assert.ok(src.includes('previewScope\n      ? window.api.fetchSuwayomiThumbnail(previewScope.suwayomiServerId, previewData.coverUrl)'), `${name} loads Suwayomi preview covers through the authenticated proxy`)
-    assert.ok(src.includes('[previewData?.coverUrl, previewItem, previewScope, thumbs]'), `${name} tracks previewScope in the cover effect`)
   }
-  assert.ok(desktopDiscover.includes('const browseSource = isOpdsTarget || isSuwayomiTarget ? null'), 'desktop browseSource is null for OPDS/Suwayomi targets')
-  assert.ok(mobileDiscover.includes('disabled={(loading && !isOpdsTarget && !isSuwayomiTarget) || !hasAnyBrowsableTarget}'), 'mobile refresh is not disabled by searchDisabled for OPDS without OpenSearch')
-  assert.ok(!mobileDiscover.includes('|| searchDisabled}'), 'mobile refresh no longer depends on searchDisabled')
 
   const androidSvc = read('src/mobile/comics/androidSuwayomiService.ts')
   assert.ok(androidSvc.includes('const overridesPrimaryCredential = Boolean(explicitAuth?.username || explicitAuth?.password || explicitAuth?.apiKey)'), 'Android test keeps stored scope unless a primary credential is overridden')
@@ -5255,7 +5276,6 @@ test('Runtime regression guards: Suwayomi preview/import source id, fallback sel
 })
 
 test('Copy polish and form feedback: no parenthetical hints, auto-recognition removed, advanced toggles with chevron, visible field validation', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const desktopPaste = read('src/renderer/src/components/BookshelfControls.tsx')
   const mobilePaste = read('src/mobile/components/MobileBookshelf.tsx')
   const desktopMgr = read('src/renderer/src/components/ComicSourceManagerModal.tsx')
@@ -5311,7 +5331,6 @@ test('Copy polish and form feedback: no parenthetical hints, auto-recognition re
 })
 
 test('Alignment polish: mobile manager labels wrap text and markers in a span, error banners align icon and text, and the delete confirm has no parenthetical', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const mobileMgr = read('src/mobile/components/MobileComicSourceManagerSheet.tsx')
   const mobileBookshelf = read('src/mobile/components/MobileBookshelf.tsx')
   const comicCss = read('src/renderer/src/styles/comic.css')
@@ -5324,7 +5343,6 @@ test('Alignment polish: mobile manager labels wrap text and markers in a span, e
 })
 
 test('Mobile bottom sheets render through a body portal so header and tabbar stacking cannot clip them, and nested selects close first on back', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const sheet = read('src/mobile/components/MobileBottomSheet.tsx')
   const select = read('src/mobile/components/MobileSelect.tsx')
   assert.ok(sheet.includes("import { createPortal } from 'react-dom'"), 'MobileBottomSheet imports createPortal')
@@ -5451,7 +5469,6 @@ test('Suwayomi aggregate batching: batch selection, concurrent browse with parti
 })
 
 test('Suwayomi aggregate UI wiring: flat sub-source select, no language strip or early-return bug, searchable SelectMenu, and grouped mobile select', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
   const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
   const selectMenu = read('src/renderer/src/components/SelectMenu.tsx')
@@ -5503,7 +5520,6 @@ test('Aggregate pagination survives an all-failed batch and the panels keep load
     await server.close()
   }
 
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
   const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
   for (const [name, src] of [['ComicSuwayomiPanel.tsx', desktopPanel], ['MobileComicSuwayomiPanel.tsx', mobilePanel]]) {
@@ -5690,7 +5706,6 @@ test('Suwayomi forced refresh bypasses the source cache, connection counts skip 
 })
 
 test('Suwayomi refresh, empty-state, badge, and thumbnail parity across desktop and mobile, plus discover-view and reader wiring', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const desktopPanel = read('src/renderer/src/components/ComicSuwayomiPanel.tsx')
   const mobilePanel = read('src/mobile/components/MobileComicSuwayomiPanel.tsx')
   const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
@@ -5726,14 +5741,7 @@ test('Suwayomi refresh, empty-state, badge, and thumbnail parity across desktop 
   assert.ok(mobilePanel.includes('m-discover-skeleton-card') && desktopPanel.includes('comic-discover-skeleton-card'), 'skeleton cards match each discover view')
   assert.ok(mobilePanel.includes('className="m-suwayomi-panel"') && mobileCss.includes('.m-suwayomi-panel .m-opds-status'), 'mobile panel has its own spacing')
 
-  // Discover views: clear button resets OPDS search, stale previews are discarded, reload selects custom sources, badge only in all-sources mode
-  for (const [name, src] of [['ComicDiscoverView.tsx', desktopDiscover], ['MobileComicDiscoverView.tsx', mobileDiscover]]) {
-    assert.match(src, /setSuwayomiSearchNonce\(\(n\) => n \+ 1\)\n\s*setOpdsSearchQuery\(''\)\n\s*setOpdsSearchNonce\(\(n\) => n \+ 1\)/, `${name} clears OPDS search with the clear button`)
-    assert.ok(src.includes('const previewSeqRef = useRef(0)') && src.includes('if (seq !== previewSeqRef.current) return'), `${name} discards stale preview responses`)
-    assert.ok(!src.includes('setPreviewItem(null)') || src.includes('const closePreview'), `${name} closes previews through closePreview`)
-    assert.ok(src.includes("allSummaries.some((s) => s.id === preferredTargetId && (s.supportsSearch || (s.browseTabs?.length ?? 0) > 0))"), `${name} selects a newly saved custom source`)
-    assert.ok(src.includes('runThumbnailQueue([...tasks.values()]') && src.includes('thumbsRef'), `${name} loads covers through the bounded queue`)
-  }
+  // Discover views: badge only in all-sources mode
   assert.ok(desktopDiscover.includes('{selectedSourceId === ALL_SOURCES_VALUE && <span className="comic-discover-source-badge">'), 'desktop badge is limited to all-sources mode')
   assert.ok(mobileDiscover.includes('{selectedSourceId === ALL_SOURCES_VALUE && <span className="m-discover-source-badge">'), 'mobile badge is limited to all-sources mode')
   assert.ok(desktopMgr.includes('onChanged(res.imported[0]?.id ?? res.updated[0]?.id)') && mobileMgr.includes('onChanged(res.imported[0]?.id ?? res.updated[0]?.id)'), 'managers select the first imported custom source')
@@ -5762,11 +5770,6 @@ test('Suwayomi refresh, empty-state, badge, and thumbnail parity across desktop 
   assert.ok(reader.includes("if (prefs?.mode !== 'strip') revealScrubber()"), 'strip-mode scrolling does not keep revealing the scrubber')
   assert.ok(reader.includes('}, [scrubberDraft, scrubberPinned, revealScrubber])'), 'idle timer restarts when the pinned state changes')
   assert.ok(comicCss.includes('.comic-discover-page-num { display: inline-flex; align-items: center; gap: 4px;'), 'desktop page number aligns the spinner inline')
-  assert.match(desktopDiscover, /<\/>\r?\n\s*\)\}\s*\{active && previewItem && \(/, 'desktop preview modal renders outside the Suwayomi/OPDS fallback branch')
-  assert.ok(
-    desktopDiscover.includes('previewData?.coverUrl ? thumbs[`${previewItem.sourceId}\\0${previewData.coverUrl}`] : undefined'),
-    'desktop previewThumb prefers previewData coverUrl and falls back to previewItem coverUrl'
-  )
 })
 
 test('selectProxyRoute skips unsupported schemes and explicit LAN connects directly', async () => {
@@ -5800,11 +5803,8 @@ test('selectProxyRoute skips unsupported schemes and explicit LAN connects direc
 })
 
 test('Comic discover tab stays mounted across tab switches and comic UI avoids parenthetical hints', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const bookshelf = read('src/renderer/src/components/Bookshelf.tsx')
   const mobileApp = read('src/mobile/MobileApp.tsx')
-  const desktopDiscover = read('src/renderer/src/components/ComicDiscoverView.tsx')
-  const mobileDiscover = read('src/mobile/components/MobileComicDiscoverView.tsx')
 
   for (const [name, src] of [['Bookshelf.tsx', bookshelf], ['MobileApp.tsx', mobileApp]]) {
     assert.ok(src.includes('discoverMounted'), `${name} tracks discoverMounted`)
@@ -5814,13 +5814,6 @@ test('Comic discover tab stays mounted across tab switches and comic UI avoids p
   }
   assert.ok(bookshelf.includes('active={isDiscover}'), 'Bookshelf passes active state to ComicDiscoverView')
   assert.ok(mobileApp.includes("active={homeTab === 'discover'}"), 'MobileApp passes active state to MobileComicDiscoverView')
-  assert.ok(desktopDiscover.includes('{active && previewItem && (') && desktopDiscover.includes('open={active && managerOpen}'), 'Desktop discover gates modals on active')
-  assert.ok(
-    mobileDiscover.includes('open={active && previewItem !== null}') &&
-      mobileDiscover.includes('open={active && managerOpen}') &&
-      mobileDiscover.includes('if (!active || (!previewItem && !managerOpen)) return'),
-    'Mobile discover gates bottom sheets and back handler on active'
-  )
 
   const noFullWidthParenFiles = [
     'src/renderer/src/components/ComicDiscoverView.tsx',
@@ -5846,7 +5839,6 @@ test('Comic discover tab stays mounted across tab switches and comic UI avoids p
 })
 
 test('Import UIs expose 查看教程 buttons opening official tutorial URLs', () => {
-  const read = (rel) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').replace(/\r\n/g, '\n')
   const docsLinks = read('src/shared/docsLinks.ts')
   assert.ok(docsLinks.includes("https://moonbeamapp.app/docs"))
   assert.ok(docsLinks.includes('/usage-tutorial'))

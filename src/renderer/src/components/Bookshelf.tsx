@@ -459,6 +459,7 @@ interface BookshelfProps extends Omit<BookCardProps, 'doc' | 'onOpen' | 'syncing
   onDeleteOpdsLibrary?: (libraryId: string) => Promise<void>
   onComicDiscoverImported?: (result: ComicImportUrlResult) => void | Promise<void>
   discoverFocusTarget?: DiscoverFocusTarget | null
+  pluginRevision?: number
   onOpdsLibrariesChanged?: (libs: OpdsLibraryRecord[]) => void
 }
 
@@ -792,6 +793,7 @@ export function Bookshelf({
   onDeleteOpdsLibrary,
   onComicDiscoverImported,
   discoverFocusTarget,
+  pluginRevision,
   onOpdsLibrariesChanged
 }: BookshelfProps) {
   const [query, setQuery] = useState('')
@@ -1013,6 +1015,7 @@ export function Bookshelf({
               externalOpdsLibraries={opdsLibraries}
               onImported={onComicDiscoverImported ?? (() => undefined)}
               focusTarget={discoverFocusTarget}
+              pluginRevision={pluginRevision}
               onOpdsLibrariesChanged={onOpdsLibrariesChanged}
               onOpenDoc={onOpen}
               onManageCache={onManageComicCache}

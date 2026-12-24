@@ -25,6 +25,27 @@ mac:
   target:
     - dmg
     - zip
+  fileAssociations:
+    - ext: pdf
+      name: PDF Document
+      description: PDF Document (MoonBeam)
+      role: Viewer
+    - ext: md
+      name: Markdown Document
+      description: Markdown Document (MoonBeam)
+      role: Viewer
+    - ext: docx
+      name: Word Document
+      description: Word Document (MoonBeam)
+      role: Viewer
+    - ext: epub
+      name: EPUB Ebook
+      description: EPUB Ebook (MoonBeam)
+      role: Viewer
+    - ext: txt
+      name: Text Document
+      description: Text Document (MoonBeam)
+      role: Viewer
 dmg:
   title: MoonBeam ${version}
   background: resources/dmg-background.png
@@ -54,6 +75,7 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: MoonBeam
+  include: build/file-associations.nsh
 linux:
   target:
     - target: deb
@@ -63,12 +85,6 @@ linux:
   icon: resources/icon.png
   maintainer: yelle233 <yelle233@users.noreply.github.com>
   category: Education;Office;Utility
-  mimeTypes:
-    - application/pdf
-    - text/markdown
-    - application/vnd.openxmlformats-officedocument.wordprocessingml.document
-    - text/plain
-    - application/epub+zip
   desktop:
     entry:
       Name: MoonBeam
@@ -95,24 +111,3 @@ deb:
     - xdg-utils
   recommends:
     - libayatana-appindicator3-1 | libappindicator3-1
-fileAssociations:
-  - ext: pdf
-    name: PDF Document
-    description: PDF Document (MoonBeam)
-    role: Viewer
-  - ext: md
-    name: Markdown Document
-    description: Markdown Document (MoonBeam)
-    role: Viewer
-  - ext: docx
-    name: Word Document
-    description: Word Document (MoonBeam)
-    role: Viewer
-  - ext: epub
-    name: EPUB Ebook
-    description: EPUB Ebook (MoonBeam)
-    role: Viewer
-  - ext: txt
-    name: Text Document
-    description: Text Document (MoonBeam)
-    role: Viewer

@@ -1053,6 +1053,14 @@ export const MobileSettings: React.FC<MobileSettingsProps> = ({
         </div>
       </section>
 
+      {/* File associations */}
+      <section className="m-card">
+        <div className="m-section-label">文件关联</div>
+        <p style={{ fontSize: 'var(--ui-text-12-5)', color: 'var(--text-muted)' }}>
+          在系统设置中打开「应用」→「月光」→「默认打开」，可清除默认打开方式。
+        </p>
+      </section>
+
       {/* Web Search & Advanced */}
       <section className="m-card">
         <div className="m-section-label">联网搜索</div>

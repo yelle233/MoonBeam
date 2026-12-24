@@ -17,9 +17,10 @@ export interface ComicSuwayomiPanelProps {
   searchNonce?: number
   refreshNonce?: number
   onSelectItem: (item: ComicDiscoveryItem, coverDataUrl?: string) => void
+  onThumbnails?: (batch: Record<string, string>) => void
 }
 
-export function ComicSuwayomiPanel({ server, searchQuery, searchNonce, refreshNonce, onSelectItem }: ComicSuwayomiPanelProps) {
+export function ComicSuwayomiPanel({ server, searchQuery, searchNonce, refreshNonce, onSelectItem, onThumbnails }: ComicSuwayomiPanelProps) {
   const [subSources, setSubSources] = useState<SuwayomiSourceInfo[]>([])
   const [subLoading, setSubLoading] = useState(true)
   const [subError, setSubError] = useState<string | null>(null)
@@ -170,8 +171,11 @@ export function ComicSuwayomiPanel({ server, searchQuery, searchNonce, refreshNo
       keys.add(key)
       if (!thumbsRef.current[key] && !tasks.has(key)) tasks.set(key, { key, load: () => window.api.fetchSuwayomiThumbnail(server.id, coverUrl) })
     }
-    return runThumbnailQueue([...tasks.values()], (batch) => setThumbs((prev) => mergeThumbnailCache(prev, batch, 120, keys)))
-  }, [items, server.id])
+    return runThumbnailQueue([...tasks.values()], (batch) => {
+      setThumbs((prev) => mergeThumbnailCache(prev, batch, 120, keys))
+      onThumbnails?.(batch)
+    })
+  }, [items, server.id, onThumbnails])
 
   const changePage = (nextPage: number): void => {
     setPage(Math.max(1, nextPage))

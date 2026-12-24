@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { BookOpen, ChevronLeft, ChevronRight, Home, Library } from 'lucide-react'
 import { expandOpenSearchTemplate, getOpdsLibraryAuthScopeId } from '../../shared/comics/opdsCatalog'
 import type {
-  ComicCacheProgressEvent,
   ComicImportUrlResult,
   OpdsCatalogEntry,
   OpdsCatalogFeed,
   OpdsLibraryRecord
 } from '../../shared/types'
+import { comicErrorMessage, useComicImport } from '../../renderer/src/hooks/useComicImport'
 
 export interface MobileComicOpdsInlinePanelProps {
   library: OpdsLibraryRecord
@@ -15,16 +15,8 @@ export interface MobileComicOpdsInlinePanelProps {
   searchNonce?: number
   refreshNonce?: number
   onSearchCapabilityChange?: (capability: { enabled: boolean; placeholder?: string }) => void
-  onImported: (result: ComicImportUrlResult, openAfter?: boolean) => void
+  onImported: (result: ComicImportUrlResult, openAfter?: boolean) => void | Promise<void>
   onNotice?: (message: string) => void
-}
-
-type ImportPhase = 'idle' | 'importing' | 'downloading' | 'done' | 'error'
-
-function errorText(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err))
-    .replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
-    .trim()
 }
 
 export function MobileComicOpdsInlinePanel({
@@ -42,16 +34,22 @@ export function MobileComicOpdsInlinePanel({
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [thumbs, setThumbs] = useState<Record<string, string>>({})
-  const [importPhase, setImportPhase] = useState<ImportPhase>('idle')
-  const [importedResult, setImportedResult] = useState<ComicImportUrlResult | null>(null)
-  const [progress, setProgress] = useState<ComicCacheProgressEvent | null>(null)
+  const {
+    phase: importPhase,
+    result: importedResult,
+    progress,
+    error: importError,
+    start,
+    busy: importBusy,
+    cancel: cancelDownload
+  } = useComicImport(feed ? `${library.id}\0${feed.url}` : null, (result) => onImported(result, false), onNotice)
   const requestSeq = useRef(0)
   const capabilityRef = useRef(onSearchCapabilityChange)
   capabilityRef.current = onSearchCapabilityChange
   const lastSearchNonce = useRef(searchNonce)
   const lastRefreshNonce = useRef(refreshNonce)
 
-  const busy = loading || importPhase === 'importing' || importPhase === 'downloading'
+  const busy = loading || importBusy
 
   const load = useCallback(
     async (url: string) => {
@@ -67,7 +65,7 @@ export function MobileComicOpdsInlinePanel({
           placeholder: next.searchTemplate ? `在 ${library.name} 中搜索…` : '当前目录不支持搜索'
         })
       } catch (err) {
-        if (seq === requestSeq.current) setError(errorText(err))
+        if (seq === requestSeq.current) setError(comicErrorMessage(err))
       } finally {
         if (seq === requestSeq.current) setLoading(false)
       }
@@ -81,9 +79,6 @@ export function MobileComicOpdsInlinePanel({
     setStack([])
     setCurrentUrl(library.catalogUrl)
     setThumbs({})
-    setImportPhase('idle')
-    setImportedResult(null)
-    setProgress(null)
     void load(library.catalogUrl)
   }, [library.id, library.catalogUrl, load])
 
@@ -151,39 +146,14 @@ export function MobileComicOpdsInlinePanel({
     void load(library.catalogUrl)
   }
 
-  const addToShelf = async (download: boolean): Promise<void> => {
+  const addToShelf = (download: boolean) => {
     if (!feed) return
-    setImportPhase('importing')
-    setError(null)
-    setProgress(null)
-    try {
-      const result = await window.api.importComicUrl(feed.url, 'builtin:opds-pse', {
-        authScopeId: getOpdsLibraryAuthScopeId(library.id),
-        opdsLibraryId: library.id,
-        ...(feed.coverUrl ? { coverUrl: feed.coverUrl } : {}),
-        ...(feed.coverUrl && thumbs[feed.coverUrl] ? { coverDataUrl: thumbs[feed.coverUrl] } : {})
-      })
-      setImportedResult(result)
-      onImported(result, false)
-      if (!download) {
-        setImportPhase('done')
-        return
-      }
-      setImportPhase('downloading')
-      const unsubscribe = window.api.onComicCacheProgress((event) => {
-        if (event.docId === result.doc.id) setProgress(event)
-      })
-      try {
-        await window.api.downloadComicChapters(result.doc.id)
-        setImportPhase('done')
-        onNotice?.('已离线下载')
-      } finally {
-        unsubscribe()
-      }
-    } catch (err) {
-      setImportPhase('error')
-      setError(errorText(err))
-    }
+    return start(download, () => window.api.importComicUrl(feed.url, 'builtin:opds-pse', {
+      authScopeId: getOpdsLibraryAuthScopeId(library.id),
+      opdsLibraryId: library.id,
+      ...(feed.coverUrl ? { coverUrl: feed.coverUrl } : {}),
+      ...(feed.coverUrl && thumbs[feed.coverUrl] ? { coverDataUrl: thumbs[feed.coverUrl] } : {})
+    }))
   }
 
   const coverSrc = feed?.coverUrl ? thumbs[feed.coverUrl] : undefined
@@ -224,11 +194,14 @@ export function MobileComicOpdsInlinePanel({
           </div>
           <div className="m-opds-import-actions">
             {importPhase === 'downloading' ? (
-              <button type="button" className="m-btn m-btn-secondary" onClick={() => void window.api.cancelComicDownload(importedResult?.doc.id ?? '')}>取消下载</button>
-            ) : importPhase === 'done' && importedResult ? (
-              <button type="button" className="m-btn m-btn-primary" onClick={() => onImported(importedResult, true)}>
-                <BookOpen size={14} aria-hidden="true" /> 立即阅读
-              </button>
+              <button type="button" className="m-btn m-btn-secondary" onClick={() => void cancelDownload()}>取消下载</button>
+            ) : importedResult ? (
+              <>
+                <button type="button" className="m-btn m-btn-primary" disabled={busy} onClick={() => onImported(importedResult, true)}>
+                  <BookOpen size={14} aria-hidden="true" /> 立即阅读
+                </button>
+                {importPhase === 'error' && importError && <button type="button" className="m-btn m-btn-secondary" disabled={busy} onClick={() => void addToShelf(true)}>重试下载</button>}
+              </>
             ) : (
               <>
                 <button type="button" className="m-btn m-btn-secondary" disabled={busy} onClick={() => void addToShelf(false)}>加入书架</button>
@@ -236,6 +209,12 @@ export function MobileComicOpdsInlinePanel({
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {feed && feed.canImportFeed && !feed.isMixedBookFeed && importError && (
+        <div className="m-comic-error" role="alert">
+          <span>{importError}</span>
         </div>
       )}
 

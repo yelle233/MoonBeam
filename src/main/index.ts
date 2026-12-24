@@ -610,7 +610,10 @@ if (!gotLock) {
         }
       },
     )
-    settingsInstance = new SettingsStore(paths.settingsPath)
+    settingsInstance = new SettingsStore(paths.settingsPath, {
+      fileAssociationsSupported:
+        app.isPackaged && (process.platform === 'win32' || process.platform === 'linux')
+    })
     llmInstance = new LlmGateway(settingsInstance, paths.rootDir)
     const pluginManager = new PluginManager(paths.pluginsDir, settingsInstance, llmInstance)
     const comicAuthStore = new ComicAuthStore(paths.pluginsDir)
