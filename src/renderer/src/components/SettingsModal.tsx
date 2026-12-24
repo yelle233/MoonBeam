@@ -119,7 +119,7 @@ function FileAssociationSwitch({
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <div>
           <div className="form-label">文件关联</div>
-          <p className="form-label-hint">在系统「打开方式」中显示月光，支持 PDF、EPUB、Markdown、Word 和 TXT。不更改默认应用。</p>
+          <p className="form-label-hint">将月光添加至打开方式选项</p>
         </div>
         <button
           type="button"
