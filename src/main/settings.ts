@@ -60,6 +60,7 @@ interface StoredSettings {
   temperature: number
   maxTokens: number | null
   closeBehavior: CloseBehavior
+  fileAssociationsEnabled: boolean
   pdfLayoutMode: PdfLayoutMode
   flowLayoutMode: PdfLayoutMode
   visionProviderId: string
@@ -98,6 +99,7 @@ const DEFAULT_SETTINGS: StoredSettings = {
   temperature: 0.35,
   maxTokens: null,
   closeBehavior: process.platform === 'linux' ? 'quit' : 'tray',
+  fileAssociationsEnabled: false,
   pdfLayoutMode: 'scroll',
   flowLayoutMode: 'scroll',
   visionProviderId: '',
@@ -187,8 +189,11 @@ export class SettingsStore {
   private settingsPath: string
   private state: StoredSettings
 
-  constructor(settingsPath: string) {
+  private fileAssociationsSupported: boolean
+
+  constructor(settingsPath: string, options: { fileAssociationsSupported?: boolean } = {}) {
     this.settingsPath = settingsPath
+    this.fileAssociationsSupported = options.fileAssociationsSupported === true
     this.state = this.loadFromDisk()
   }
 
@@ -260,6 +265,7 @@ export class SettingsStore {
           raw.closeBehavior === 'quit' || raw.closeBehavior === 'tray'
             ? raw.closeBehavior
             : DEFAULT_SETTINGS.closeBehavior,
+        fileAssociationsEnabled: raw.fileAssociationsEnabled === true,
         pdfLayoutMode: raw.pdfLayoutMode === 'paged' ? 'paged' : 'scroll',
         flowLayoutMode: raw.flowLayoutMode === 'paged' ? 'paged' : 'scroll',
         visionProviderId:
@@ -347,6 +353,8 @@ export class SettingsStore {
       temperature: this.state.temperature,
       maxTokens: this.state.maxTokens,
       closeBehavior: this.state.closeBehavior,
+      fileAssociationsEnabled: this.state.fileAssociationsEnabled,
+      fileAssociationsSupported: this.fileAssociationsSupported,
       pdfLayoutMode: this.state.pdfLayoutMode,
       flowLayoutMode: this.state.flowLayoutMode,
       visionProviderId: this.state.visionProviderId,
@@ -440,6 +448,7 @@ export class SettingsStore {
   }
 
   saveSettings(patch: AppSettingsUpdate): AppSettings {
+    const priorFileAssociationsEnabled = this.state.fileAssociationsEnabled
     if (patch.modelProviders !== undefined) {
       this.state.modelProviders = mergeModelProviderUpdates(
         this.state.modelProviders,
@@ -554,6 +563,9 @@ export class SettingsStore {
     if (patch.closeBehavior !== undefined) {
       this.state.closeBehavior = patch.closeBehavior === 'quit' ? 'quit' : 'tray'
     }
+    if (typeof patch.fileAssociationsEnabled === 'boolean') {
+      this.state.fileAssociationsEnabled = patch.fileAssociationsEnabled
+    }
     if (patch.pdfLayoutMode !== undefined) {
       this.state.pdfLayoutMode = patch.pdfLayoutMode === 'paged' ? 'paged' : 'scroll'
     }
@@ -584,7 +596,12 @@ export class SettingsStore {
       this.state.pluginRegistryUrl =
         patch.pluginRegistryUrl.trim() || DEFAULT_SETTINGS.pluginRegistryUrl
     }
-    this.persist()
+    try {
+      this.persist()
+    } catch (err) {
+      this.state.fileAssociationsEnabled = priorFileAssociationsEnabled
+      throw err
+    }
     return this.getPublicSettings()
   }
 }

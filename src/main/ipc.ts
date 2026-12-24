@@ -33,6 +33,7 @@ import {
   isComicImageDirectory,
   readOrRebuildComicManifest
 } from './comicArchive'
+import { saveWithFileAssociations } from './fileAssociations'
 import { ComicAuthStore } from './comicAuthStore'
 import { ComicRemoteService } from './comicRemoteService'
 import type { LibraryDatabase } from './db'
@@ -881,8 +882,8 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): void {
   })
 
   ipcMain.handle('settings:get', () => settingsStore.getPublicSettings())
-  ipcMain.handle('settings:save', (_e, patch: AppSettingsUpdate) => {
-    const updated = settingsStore.saveSettings(patch)
+  ipcMain.handle('settings:save', async (_e, patch: AppSettingsUpdate) => {
+    const updated = await saveWithFileAssociations(settingsStore, patch)
     if (patch.theme !== undefined || patch.paperBgPreset !== undefined) {
       onThemeChanged?.(updated.theme, updated.paperBgPreset)
     }

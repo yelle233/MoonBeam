@@ -741,6 +741,8 @@ export interface AppSettings {
   temperature: number
   maxTokens: number | null
   closeBehavior: CloseBehavior
+  fileAssociationsEnabled?: boolean
+  fileAssociationsSupported?: boolean
   pdfLayoutMode: PdfLayoutMode
   flowLayoutMode: PdfLayoutMode
   visionProviderId: string
@@ -787,6 +789,7 @@ export interface AppSettingsUpdate {
   temperature?: number
   maxTokens?: number | null
   closeBehavior?: CloseBehavior
+  fileAssociationsEnabled?: boolean
   pdfLayoutMode?: PdfLayoutMode
   flowLayoutMode?: PdfLayoutMode
   visionProviderId?: string
